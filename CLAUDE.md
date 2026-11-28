@@ -101,6 +101,7 @@ them. When changing a skill or hook in a way users need to notice, update
 
 - **Local-first defaults**: Ollama for embeddings; summarization disabled by default. Public alpha ships no remote provider integrations.
 - **Provider abstraction**: embedding and summarization providers are config-driven and constructor-injected.
+- **Typed graph, not flat RAG**: code, history, knowledge, and documents stay typed nodes and edges; they are never replaced by a flat text-chunk store. Documents enrich the graph through typed links; see `docs/2026-05-21-jira-confluence-ingestion-lessons.md`.
 - **Polymorphic edge graph**: one table represents calls, implementations, datastore references, coupling, document links, and knowledge anchors.
 - **Two-axis edge trust**: every edge carries `provenance` (parser, callgraph, sql_scanner, history, knowledge, docs) and `confidence_class` (extracted, inferred, ambiguous), in addition to the numeric `confidence` score. Both are CHECK-constrained — new producers must extend the CHECK in the same migration. Graphify-style vocabulary; see `docs/2026-05-22-confidence-and-provenance-design.md`.
 - **SCIP-style symbol IDs**: debuggable hierarchical text IDs for cross-referencing.
