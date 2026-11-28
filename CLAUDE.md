@@ -87,7 +87,9 @@ their required environment variables are not set.
 High-priority features run through Spec Kit (`/speckit-specify`, `-plan`,
 `-tasks`, `-implement`). `.specify/` is committed; the `/speckit-*` skills live
 in the gitignored `.claude/skills/`, so on a fresh clone run
-`specify integration install claude` to restore them. Spec Kit does not create
+`specify integration upgrade claude` to restore them (then
+`git checkout .specify/integrations/claude.manifest.json`: only its
+`installed_at` timestamp changes). Spec Kit does not create
 branches here: create the feature branch yourself before `/speckit-specify`.
 
 ## Agent Assets
