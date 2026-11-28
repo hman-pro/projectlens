@@ -89,8 +89,10 @@ High-priority features run through Spec Kit (`/speckit-specify`, `-plan`,
 in the gitignored `.claude/skills/`, so on a fresh clone run
 `specify integration upgrade claude` to restore them (then
 `git checkout .specify/integrations/claude.manifest.json`: only its
-`installed_at` timestamp changes). Spec Kit does not create
-branches here: create the feature branch yourself before `/speckit-specify`.
+`installed_at` timestamp changes). `/speckit-specify` creates
+the feature branch (`NNN-slug`, git extension) from the current HEAD, so start
+from an up-to-date `main`. Its auto-commit hooks stay off
+(`.specify/extensions/git/git-config.yml`); commit by hand, one line.
 
 ## Agent Assets
 
