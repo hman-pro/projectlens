@@ -271,12 +271,11 @@ These are valuable, but not immediate:
 
 - One-command local binary install.
 - Snapshot distribution.
-- Jira ingestion. See `docs/2026-05-21-jira-confluence-ingestion-lessons.md` for future-spec guidance.
 - Confluence ingestion. See `docs/2026-05-21-jira-confluence-ingestion-lessons.md` for future-spec guidance.
 - Slack ingestion.
-- PR / review-context ingestion.
-- Public packaging.
-- Replacing ProjectLens's typed schema with a flat RAG chunk store.
+- PR / review-context ingestion: pull-request descriptions and review comments as
+  history context, so agents can answer why a change was made (commit messages
+  alone often do not say). Needs schema and privacy design.
 
 Additional future-spec inputs:
 
@@ -287,7 +286,7 @@ Additional future-spec inputs:
 
 1. Done: agent setup UX (`lens agent install/uninstall/status/doctor`).
 2. Done: end-to-end smoke test (`make smoke`, CI `smoke` job).
-3. Revisit Jira/Confluence only if external document/context ingestion becomes
+3. Revisit Confluence only if external document/context ingestion becomes
    a product priority again.
 
 ## Planning Boundary
