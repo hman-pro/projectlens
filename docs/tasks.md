@@ -33,7 +33,7 @@ None.
 
 | Priority | Task | Status | Evidence |
 |---|---|---|---|
-| `P2` | `lens agent status <agent>` flags a lost manifest instead of reporting live wiring `current` | Done | `liveUnowned` in `cmd/lens/agent.go`, `agentsetup.UnownedPaths`, `TestAgentCmd_StatusAgentFlagsLostManifest`, `TestAgentCmd_StatusFlagsWiringLeftAfterPartialRecovery`, manifest-loss limitation in `AGENT_SETUP.md` |
+| `P2` | `lens agent status <agent>` flags a lost manifest instead of reporting live wiring `current` | Done | `recoverableWiring` in `cmd/lens/agent.go`, `agentsetup.UnownedPaths`, `ItemStatus.Adoptable`, `TestAgentCmd_Status*` in `cmd/lens/agent_test.go`, manifest-loss limitation in `AGENT_SETUP.md` |
 | `P2` | Agent setup follow-ups (structure refactor and small hardening) | Done | `internal/gitenv/` (every git call scrubs inherited `GIT_DIR`), `checkURL`/`checkPortFlag` in `internal/agentsetup/resolve.go`, `writeFileStaged` + `Target.stageDir`, manifest-loss limitation in `AGENT_SETUP.md` |
 | `P2` | End-to-end smoke test (`make smoke`: migrate, index fixture repo, call every MCP tool) | Done | `internal/smoketest/`, `testdata/smoke-repo/`, `make smoke`, CI `smoke` job |
 | `P1` | Agent setup UX (`lens agent install/uninstall/status/doctor` for Claude and Codex, personal and git-invisible) | Done | `cmd/lens/agent.go`, `internal/agentsetup/` |

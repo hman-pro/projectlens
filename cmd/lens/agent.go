@@ -448,20 +448,20 @@ func printNothingInstalled(w io.Writer, t agentsetup.Target, m *agentsetup.Manif
 	return nil
 }
 
-// liveUnowned returns the unowned paths that still hold one of the evaluated
-// items. Status would otherwise judge that wiring by content alone and call it
-// current, though no manifest owns it and uninstall cannot remove it. A file
-// kept after uninstall holds none, so its items are missing and it is skipped.
-func liveUnowned(sts []agentsetup.ItemStatus, unowned []string) []string {
-	present := map[string]bool{}
+// recoverableWiring returns the unowned paths holding an item the next
+// install of its agent takes back (see ItemStatus.Adoptable). Status would
+// otherwise call that wiring current, though no manifest owns it and uninstall
+// cannot remove it. Items install would skip keep their own non-current row.
+func recoverableWiring(sts []agentsetup.ItemStatus, unowned []string) []string {
+	adoptable := map[string]bool{}
 	for _, st := range sts {
-		if st.State != agentsetup.StateMissing {
-			present[st.Path] = true
+		if st.Adoptable() {
+			adoptable[st.Path] = true
 		}
 	}
 	var out []string
 	for _, p := range unowned {
-		if present[p] {
+		if adoptable[p] {
 			out = append(out, p)
 		}
 	}
@@ -564,7 +564,9 @@ func newAgentStatusCmd() *cobra.Command {
 					url = ar.URL
 				} else if url, err = agentsetup.ResolveURL(env, o, t); err != nil {
 					if extra[a] {
-						continue // the footer still lists its paths
+						// Unchecked wiring is not healthy; the footer lists its paths.
+						unhealthy = true
+						continue
 					}
 					return fmt.Errorf("resolve url: %w", err)
 				}
@@ -576,16 +578,8 @@ func newAgentStatusCmd() *cobra.Command {
 				if err != nil {
 					return fmt.Errorf("evaluate %s: %w", a, err)
 				}
-				if live := liveUnowned(sts, unowned); len(live) > 0 {
-					unhealthy = true
-					fmt.Fprintf(nw, "\n%s\n", a)
-					printRecovery(nw, t, live, []agentsetup.Agent{a})
-					for _, p := range live {
-						reported[p] = true
-					}
-					continue
-				}
-				if extra[a] {
+				adopt := recoverableWiring(sts, unowned)
+				if extra[a] && len(adopt) == 0 {
 					continue
 				}
 				for _, st := range sts {
@@ -601,6 +595,14 @@ func newAgentStatusCmd() *cobra.Command {
 						rows = append(rows, row{action: string(st.State), item: st.Item, detail: itemDetail(st.Item, st.Detail)})
 					}
 					printRows(w, rows, 15)
+				}
+				if len(adopt) > 0 {
+					unhealthy = true
+					fmt.Fprintln(nw)
+					printRecovery(nw, t, adopt, []agentsetup.Agent{a})
+					for _, p := range adopt {
+						reported[p] = true
+					}
 				}
 			}
 			if asJSON {

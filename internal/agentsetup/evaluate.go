@@ -30,6 +30,14 @@ type ItemStatus struct {
 	symlinkAt string // blocked: the symlinked path component
 }
 
+// Adoptable reports whether install records this unowned item as its own when
+// it sits in a path install created (planItem's StateCurrent rule): it matches
+// the canonical content, and uninstall could remove it (not tracked, not
+// defined outside the managed block).
+func (st ItemStatus) Adoptable() bool {
+	return st.State == StateCurrent && !st.Owned && !st.Tracked && !st.foreign
+}
+
 // installed is what installedHash finds on disk for one item.
 type installed struct {
 	hash       string

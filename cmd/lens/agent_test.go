@@ -580,10 +580,20 @@ func TestAgentCmd_ManifestDeletedPointsToRecovery(t *testing.T) {
 			t.Errorf("%v output:\n%s", args, out)
 		}
 	}
-	for _, args := range [][]string{{"status", "--json"}, {"status", "claude", "--json"}} {
-		out, errOut, err := runAgent(t, args...)
-		if exitCode(t, err) != 1 || strings.TrimSpace(out) != "[]" || !strings.Contains(errOut, "run: lens agent install claude") {
-			t.Fatalf("%v: err=%v stdout:\n%s\nstderr:\n%s", args, err, out, errOut)
+	out, errOut, err := runAgent(t, "status", "--json")
+	if exitCode(t, err) != 1 || strings.TrimSpace(out) != "[]" || !strings.Contains(errOut, "run: lens agent install claude") {
+		t.Fatalf("status --json: err=%v stdout:\n%s\nstderr:\n%s", err, out, errOut)
+	}
+	// Named, the items are listed (unowned) and the notice goes to stderr.
+	out, errOut, err = runAgent(t, "status", "claude", "--json")
+	var sts []agentsetup.ItemStatus
+	if exitCode(t, err) != 1 || json.Unmarshal([]byte(out), &sts) != nil || len(sts) == 0 ||
+		!strings.Contains(errOut, "run: lens agent install claude") {
+		t.Fatalf("status claude --json: err=%v stdout:\n%s\nstderr:\n%s", err, out, errOut)
+	}
+	for _, st := range sts {
+		if st.Owned {
+			t.Errorf("%s %s reported owned", st.Kind, st.ID)
 		}
 	}
 }
@@ -600,8 +610,7 @@ func TestAgentCmd_StatusAgentFlagsLostManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, _, err := runAgent(t, "status", "claude")
-	if exitCode(t, err) != 1 || strings.Contains(out, "current") ||
-		!strings.Contains(out, "no manifest in") || !strings.Contains(out, "run: lens agent install claude") {
+	if exitCode(t, err) != 1 || !strings.Contains(out, "no manifest in") || !strings.Contains(out, "run: lens agent install claude") {
 		t.Fatalf("status claude: err=%v\n%s", err, out)
 	}
 
@@ -637,7 +646,8 @@ func TestAgentCmd_StatusFlagsWiringLeftAfterPartialRecovery(t *testing.T) {
 		}
 	}
 	out, errOut, err := runAgent(t, "status", "claude", "--json")
-	if exitCode(t, err) != 1 || strings.TrimSpace(out) != "[]" || !strings.Contains(errOut, "run: lens agent install claude") {
+	if exitCode(t, err) != 1 || !strings.HasPrefix(strings.TrimSpace(out), "[") || strings.Contains(out, "run: lens") ||
+		!strings.Contains(errOut, "run: lens agent install claude") {
 		t.Fatalf("status claude --json: err=%v stdout:\n%s\nstderr:\n%s", err, out, errOut)
 	}
 	if _, _, err := runAgent(t, "install", "claude"); err != nil {
@@ -645,6 +655,26 @@ func TestAgentCmd_StatusFlagsWiringLeftAfterPartialRecovery(t *testing.T) {
 	}
 	if out, _, err := runAgent(t, "status"); err != nil {
 		t.Fatalf("status after full recovery: %v\n%s", err, out)
+	}
+}
+
+// An item recovery install skips (here the MCP entry, written for another URL)
+// keeps its own non-current row; status does not point to an install that would
+// change nothing.
+func TestAgentCmd_StatusNoRecoveryNoticeForSkippedItem(t *testing.T) {
+	root := agentFixture(t)
+	if _, _, err := runAgent(t, "install", "claude", "--url", "http://localhost:1/mcp"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, agentsetup.ManifestPath)); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, err := runAgent(t, "install", "claude"); err != nil || !strings.Contains(out, "skipped") {
+		t.Fatalf("recovery install: err=%v\n%s", err, out)
+	}
+	out, _, err := runAgent(t, "status", "claude")
+	if exitCode(t, err) != 1 || !strings.Contains(out, "unmanaged") || strings.Contains(out, "run: lens agent install claude") {
+		t.Fatalf("status claude: err=%v\n%s", err, out)
 	}
 }
 

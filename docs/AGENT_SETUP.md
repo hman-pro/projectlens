@@ -313,15 +313,20 @@ file that install created and that is empty after removal is deleted.
 ## Limitations
 
 - If `.projectlens/agent-manifest.json` is deleted, the next install
-  recovers ownership from the marked block in `.git/info/exclude`. Until
-  then, `lens agent status [agent]`, `lens agent doctor`, and
+  recovers ownership from the marked block in `.git/info/exclude` of every
+  item that still matches the canonical content. Until then,
+  `lens agent status`, `lens agent doctor`, and
   `lens agent uninstall <agent|all>` list the paths the block still hides
   and print the `lens agent install <agent>` command to run, and `status`
-  exits 1. With an agent named, `doctor <agent>` instead reports each item
-  `unmanaged` with the same command. An install recovers only the agent it
-  names: until you install the other one too, `status` keeps listing that
-  agent's paths and exits 1. Uninstall after recovery may leave empty parent
-  directories (`.claude/`, `.agents/`, `.codex/`).
+  exits 1. With an agent named, `status <agent>` also lists its items
+  (`--json`: unowned, `"owned": false`; the notice goes to stderr), and
+  `doctor <agent>` reports each item `unmanaged` with the same command. An
+  install recovers only the agent it names: until you install the other one
+  too, `status` keeps listing that agent's paths and exits 1. An item whose
+  content differs (for example, an MCP entry written with another `--url`)
+  is skipped and stays `unmanaged`: re-run install with the original
+  `--url`, or with `--force` to take it over. Uninstall after recovery may
+  leave empty parent directories (`.claude/`, `.agents/`, `.codex/`).
 - If you add your own content to a config file install created (Claude Code
   adds `permissions` to `.claude/settings.local.json` whenever you choose
   "always allow"), uninstall removes only the lens entries and keeps the
