@@ -88,8 +88,7 @@ High-priority features run through Spec Kit (`/speckit-specify`, `-plan`,
 `-tasks`, `-implement`). `.specify/` is committed; the `/speckit-*` skills live
 in the gitignored `.claude/skills/`, so on a fresh clone run
 `specify integration upgrade claude` to restore them (then
-`git checkout .specify/integrations/claude.manifest.json`: only its
-`installed_at` timestamp changes). `/speckit-specify` creates
+`git checkout -- .specify`: only timestamps change). `/speckit-specify` creates
 the feature branch (`NNN-slug`, git extension) from the current HEAD, so start
 from an up-to-date `main`. Its auto-commit hooks stay off
 (`.specify/extensions/git/git-config.yml`); commit by hand, one line.
