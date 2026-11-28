@@ -580,9 +580,35 @@ func TestAgentCmd_ManifestDeletedPointsToRecovery(t *testing.T) {
 			t.Errorf("%v output:\n%s", args, out)
 		}
 	}
-	out, errOut, err := runAgent(t, "status", "--json")
-	if exitCode(t, err) != 1 || strings.TrimSpace(out) != "[]" || !strings.Contains(errOut, "run: lens agent install claude") {
-		t.Fatalf("status --json: err=%v stdout:\n%s\nstderr:\n%s", err, out, errOut)
+	for _, args := range [][]string{{"status", "--json"}, {"status", "claude", "--json"}} {
+		out, errOut, err := runAgent(t, args...)
+		if exitCode(t, err) != 1 || strings.TrimSpace(out) != "[]" || !strings.Contains(errOut, "run: lens agent install claude") {
+			t.Fatalf("%v: err=%v stdout:\n%s\nstderr:\n%s", args, err, out, errOut)
+		}
+	}
+}
+
+// With the manifest deleted, status for the agent whose wiring is still on
+// disk prints the recovery notice instead of reporting it current, even with
+// the default URL, where every file still matches the canonical content.
+func TestAgentCmd_StatusAgentFlagsLostManifest(t *testing.T) {
+	root := agentFixture(t)
+	if _, _, err := runAgent(t, "install", "claude"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, agentsetup.ManifestPath)); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := runAgent(t, "status", "claude")
+	if exitCode(t, err) != 1 || strings.Contains(out, "current") ||
+		!strings.Contains(out, "no manifest in") || !strings.Contains(out, "run: lens agent install claude") {
+		t.Fatalf("status claude: err=%v\n%s", err, out)
+	}
+
+	// An agent with nothing left to recover still gets its per-item report.
+	out, _, err = runAgent(t, "status", "codex")
+	if exitCode(t, err) != 1 || strings.Contains(out, "no manifest in") || !strings.Contains(out, "missing") {
+		t.Fatalf("status codex: err=%v\n%s", err, out)
 	}
 }
 

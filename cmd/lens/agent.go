@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/hman-pro/projectlens/internal/agentsetup"
@@ -437,6 +438,22 @@ func printNothingInstalled(w io.Writer, t agentsetup.Target, m *agentsetup.Manif
 	return nil
 }
 
+// lostManifestFor reports whether the manifest is gone while the exclude block
+// still hides wiring of one of agents. Status would otherwise compare that
+// wiring by content alone and call it current, though no manifest owns it.
+func lostManifestFor(t agentsetup.Target, agents []agentsetup.Agent) (bool, error) {
+	recoverable, err := agentsetup.RecoverablePaths(t)
+	if err != nil {
+		return false, fmt.Errorf("read exclude block: %w", err)
+	}
+	for _, r := range agentsetup.RecoveryAgents(recoverable) {
+		if slices.Contains(agents, r) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // printUnmanaged lists created paths that stay excluded from git although no
 // record refers to them. With no agent installed, deleting such a path leaves
 // its exclude entry until the next uninstall, so the hint names it.
@@ -479,8 +496,12 @@ func newAgentStatusCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			lost, err := lostManifestFor(t, agents)
+			if err != nil {
+				return err
+			}
 			w := cmd.OutOrStdout()
-			if len(agents) == 0 {
+			if len(agents) == 0 || lost {
 				// With --json, stdout stays a JSON array and the text goes to stderr.
 				tw := w
 				if asJSON {

@@ -27,14 +27,13 @@ None.
 
 ## Next Tasks
 
-| Priority | Task | Status | Next Action | Done When |
-|---|---|---|---|---|
-| `P2` | `lens agent status <agent>` reports `current` and exits 0 after manifest loss | Next | Decide whether `status <agent>` should print the same recovery notice as plain `status` (and exit non-zero), or stay content-only as documented. | `status <agent>` either flags a lost manifest or the content-only behavior is kept on purpose, with docs matching. |
+None.
 
 ## Recently Done
 
 | Priority | Task | Status | Evidence |
 |---|---|---|---|
+| `P2` | `lens agent status <agent>` flags a lost manifest instead of reporting live wiring `current` | Done | `lostManifestFor` in `cmd/lens/agent.go`, `TestAgentCmd_StatusAgentFlagsLostManifest`, manifest-loss limitation in `AGENT_SETUP.md` |
 | `P2` | Agent setup follow-ups (structure refactor and small hardening) | Done | `internal/gitenv/` (every git call scrubs inherited `GIT_DIR`), `checkURL`/`checkPortFlag` in `internal/agentsetup/resolve.go`, `writeFileStaged` + `Target.stageDir`, manifest-loss limitation in `AGENT_SETUP.md` |
 | `P2` | End-to-end smoke test (`make smoke`: migrate, index fixture repo, call every MCP tool) | Done | `internal/smoketest/`, `testdata/smoke-repo/`, `make smoke`, CI `smoke` job |
 | `P1` | Agent setup UX (`lens agent install/uninstall/status/doctor` for Claude and Codex, personal and git-invisible) | Done | `cmd/lens/agent.go`, `internal/agentsetup/` |
@@ -226,8 +225,8 @@ Small hardening:
   through, as git does for submodules, so `safe.directory` set by env in a
   container keeps working; `lens agent` drops it too, as before.
 - Done: the manifest-loss limitation in `AGENT_SETUP.md` now says what
-  `status <agent>` and `doctor <agent>` each report. The `status <agent>`
-  behavior itself is queued as its own task above.
+  `status <agent>` and `doctor <agent>` each report. `status <agent>` now
+  prints the same recovery notice as plain `status` and exits 1.
 
 ## 4. End-to-End Smoke Test
 

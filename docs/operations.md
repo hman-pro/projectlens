@@ -207,8 +207,8 @@ present; unset strings are `""`.
 | `status` | `agent`, `kind`, `id`, `path`, `state`, `owned`, `tracked`, `detail` |
 | `doctor` | `name`, `agent` (`""` when not per agent), `result`, `detail`, `next` |
 
-Exit codes: `status` exits 1 when any item is not current or nothing is
-installed; `doctor` exits 1 when a check fails or nothing is installed; a
+Exit codes: `status` exits 1 when any item is not current, nothing is
+installed, or the manifest is gone while installed wiring remains; `doctor` exits 1 when a check fails or nothing is installed; a
 usage error exits 2; `install` and `uninstall` exit 0 even when items were
 skipped, blocked, or need a manual step, so run `lens agent status` afterward.
 
