@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/hman-pro/projectlens/internal/agentsetup"
@@ -413,18 +414,28 @@ func targetAgents(args []string, m *agentsetup.Manifest) ([]agentsetup.Agent, er
 // installed. Otherwise it prints lead and the created paths that stay excluded.
 func printNotInstalled(w io.Writer, t agentsetup.Target, lead string, unmanaged, recoverable []string) {
 	if len(recoverable) > 0 {
-		fmt.Fprintf(w, "no manifest in %s, but %s still hides paths lens writes:\n", t.Root, excludeDisplay(t))
-		for _, p := range recoverable {
-			fmt.Fprintf(w, "  %s\n", p)
-		}
-		fmt.Fprintln(w, "They may still hold ProjectLens wiring. To take them back under management:")
-		for _, a := range agentsetup.RecoveryAgents(recoverable) {
-			fmt.Fprintf(w, "  run: lens agent install %s\n", a)
-		}
+		printRecovery(w, t, recoverable, agentsetup.RecoveryAgents(recoverable))
 		return
 	}
 	fmt.Fprintln(w, lead)
 	printUnmanaged(w, unmanaged, false)
+}
+
+// printRecovery lists paths the exclude block hides that no manifest record
+// owns, and the installs that take them back.
+func printRecovery(w io.Writer, t agentsetup.Target, paths []string, agents []agentsetup.Agent) {
+	if t.Exists(agentsetup.ManifestPath) {
+		fmt.Fprintf(w, "no record in %s owns these paths, which %s still hides:\n", agentsetup.ManifestPath, excludeDisplay(t))
+	} else {
+		fmt.Fprintf(w, "no manifest in %s, but %s still hides paths lens writes:\n", t.Root, excludeDisplay(t))
+	}
+	for _, p := range paths {
+		fmt.Fprintf(w, "  %s\n", p)
+	}
+	fmt.Fprintln(w, "They may still hold ProjectLens wiring. To take them back under management:")
+	for _, a := range agents {
+		fmt.Fprintf(w, "  run: lens agent install %s\n", a)
+	}
 }
 
 // printNothingInstalled is printNotInstalled for status and doctor.
@@ -435,6 +446,26 @@ func printNothingInstalled(w io.Writer, t agentsetup.Target, m *agentsetup.Manif
 	}
 	printNotInstalled(w, t, "nothing installed in "+t.Root+"\nrun: lens agent install <claude|codex>", m.UnreferencedPaths(), recoverable)
 	return nil
+}
+
+// recoverableWiring returns the unowned paths holding an item the next
+// install of its agent takes back (see ItemStatus.Adoptable). Status would
+// otherwise call that wiring current, though no manifest owns it and uninstall
+// cannot remove it. Items install would skip keep their own non-current row.
+func recoverableWiring(sts []agentsetup.ItemStatus, unowned []string) []string {
+	adoptable := map[string]bool{}
+	for _, st := range sts {
+		if st.Adoptable() {
+			adoptable[st.Path] = true
+		}
+	}
+	var out []string
+	for _, p := range unowned {
+		if adoptable[p] {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // printUnmanaged lists created paths that stay excluded from git although no
@@ -496,6 +527,22 @@ func newAgentStatusCmd() *cobra.Command {
 				}
 				return failure()
 			}
+			unowned, err := agentsetup.UnownedPaths(t, m)
+			if err != nil {
+				return fmt.Errorf("read exclude block: %w", err)
+			}
+			// Without an argument, also check agents the manifest does not
+			// record but whose paths lens still excludes: a partial recovery
+			// leaves them behind.
+			extra := map[agentsetup.Agent]bool{}
+			if len(args) == 0 {
+				for _, a := range agentsetup.RecoveryAgents(unowned) {
+					if !slices.Contains(agents, a) {
+						agents = append(agents, a)
+						extra[a] = true
+					}
+				}
+			}
 			assets, err := agentsetup.ResolveAssets(env, o)
 			if err != nil {
 				return err
@@ -503,7 +550,12 @@ func newAgentStatusCmd() *cobra.Command {
 
 			all := []agentsetup.ItemStatus{}
 			unhealthy := false
-			if !asJSON {
+			reported := map[string]bool{}
+			// With --json, stdout stays a JSON array and notices go to stderr.
+			nw := w
+			if asJSON {
+				nw = cmd.ErrOrStderr()
+			} else {
 				fmt.Fprintf(w, "Target: %s\n", t.Root)
 			}
 			for _, a := range agents {
@@ -511,6 +563,11 @@ func newAgentStatusCmd() *cobra.Command {
 				if ar := m.Agents[a]; ar != nil && ar.URL != "" {
 					url = ar.URL
 				} else if url, err = agentsetup.ResolveURL(env, o, t); err != nil {
+					if extra[a] {
+						// Unchecked wiring is not healthy; the footer lists its paths.
+						unhealthy = true
+						continue
+					}
 					return fmt.Errorf("resolve url: %w", err)
 				}
 				canon, err := agentsetup.LoadCanonical(assets, a, url)
@@ -520,6 +577,10 @@ func newAgentStatusCmd() *cobra.Command {
 				sts, err := agentsetup.Evaluate(t, a, canon, m)
 				if err != nil {
 					return fmt.Errorf("evaluate %s: %w", a, err)
+				}
+				adopt := recoverableWiring(sts, unowned)
+				if extra[a] && len(adopt) == 0 {
+					continue
 				}
 				for _, st := range sts {
 					if st.State != agentsetup.StateCurrent {
@@ -535,13 +596,27 @@ func newAgentStatusCmd() *cobra.Command {
 					}
 					printRows(w, rows, 15)
 				}
+				if len(adopt) > 0 {
+					unhealthy = true
+					fmt.Fprintln(nw)
+					printRecovery(nw, t, adopt, []agentsetup.Agent{a})
+					for _, p := range adopt {
+						reported[p] = true
+					}
+				}
 			}
 			if asJSON {
 				if err := printJSON(w, all); err != nil {
 					return err
 				}
 			} else {
-				printUnmanaged(w, m.UnreferencedPaths(), true)
+				var rest []string
+				for _, p := range m.UnreferencedPaths() {
+					if !reported[p] {
+						rest = append(rest, p)
+					}
+				}
+				printUnmanaged(w, rest, true)
 			}
 			if unhealthy {
 				return failure()

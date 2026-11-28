@@ -274,7 +274,7 @@ changes nothing. With no argument it covers every agent you installed.
 
 | Command | Exit |
 |---|---|
-| `status` | 0 when everything is `current`; 1 when anything is not, and also 1 when nothing is installed. |
+| `status` | 0 when everything is `current`; 1 when anything is not, when nothing is installed, and when wiring is still on disk that no manifest owns (see [Limitations](#limitations)). |
 | `doctor` | 0 when no check failed; 1 when a check failed, and also 1 when nothing is installed. |
 | any | 2 for a usage error (unknown subcommand, bad flag, wrong arguments). |
 | `install`, `uninstall` | 0, even when some items were skipped, blocked, or need a manual step. Run `lens agent status` to check the result. |
@@ -313,15 +313,20 @@ file that install created and that is empty after removal is deleted.
 ## Limitations
 
 - If `.projectlens/agent-manifest.json` is deleted, the next install
-  recovers ownership from the marked block in `.git/info/exclude`. Until
-  then, `lens agent status`, `lens agent doctor`, and
+  recovers ownership from the marked block in `.git/info/exclude` of every
+  item that still matches the canonical content. Until then,
+  `lens agent status`, `lens agent doctor`, and
   `lens agent uninstall <agent|all>` list the paths the block still hides
-  and print the `lens agent install <agent>` command to run. With an agent
-  named, `doctor <agent>` instead reports each item `unmanaged` with the
-  same command, and `status <agent>` compares file contents only: it reports
-  wiring still on disk as `current` and exits 0, so use `doctor` to spot a
-  lost manifest. Uninstall after recovery may leave empty parent directories
-  (`.claude/`, `.agents/`, `.codex/`).
+  and print the `lens agent install <agent>` command to run, and `status`
+  exits 1. With an agent named, `status <agent>` also lists its items
+  (`--json`: unowned, `"owned": false`; the notice goes to stderr), and
+  `doctor <agent>` reports each item `unmanaged` with the same command. An
+  install recovers only the agent it names: until you install the other one
+  too, `status` keeps listing that agent's paths and exits 1. An item whose
+  content differs (for example, an MCP entry written with another `--url`)
+  is skipped and stays `unmanaged`: re-run install with the original
+  `--url`, or with `--force` to take it over. Uninstall after recovery may
+  leave empty parent directories (`.claude/`, `.agents/`, `.codex/`).
 - If you add your own content to a config file install created (Claude Code
   adds `permissions` to `.claude/settings.local.json` whenever you choose
   "always allow"), uninstall removes only the lens entries and keeps the

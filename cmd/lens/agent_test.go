@@ -584,6 +584,132 @@ func TestAgentCmd_ManifestDeletedPointsToRecovery(t *testing.T) {
 	if exitCode(t, err) != 1 || strings.TrimSpace(out) != "[]" || !strings.Contains(errOut, "run: lens agent install claude") {
 		t.Fatalf("status --json: err=%v stdout:\n%s\nstderr:\n%s", err, out, errOut)
 	}
+	// Named, the items are listed (unowned) and the notice goes to stderr.
+	out, errOut, err = runAgent(t, "status", "claude", "--json")
+	var sts []agentsetup.ItemStatus
+	if exitCode(t, err) != 1 || json.Unmarshal([]byte(out), &sts) != nil || len(sts) == 0 ||
+		!strings.Contains(errOut, "run: lens agent install claude") {
+		t.Fatalf("status claude --json: err=%v stdout:\n%s\nstderr:\n%s", err, out, errOut)
+	}
+	for _, st := range sts {
+		if st.Owned {
+			t.Errorf("%s %s reported owned", st.Kind, st.ID)
+		}
+	}
+}
+
+// With the manifest deleted, status for the agent whose wiring is still on
+// disk prints the recovery notice instead of reporting it current, even with
+// the default URL, where every file still matches the canonical content.
+func TestAgentCmd_StatusAgentFlagsLostManifest(t *testing.T) {
+	root := agentFixture(t)
+	if _, _, err := runAgent(t, "install", "claude"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, agentsetup.ManifestPath)); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := runAgent(t, "status", "claude")
+	if exitCode(t, err) != 1 || !strings.Contains(out, "no manifest in") || !strings.Contains(out, "run: lens agent install claude") {
+		t.Fatalf("status claude: err=%v\n%s", err, out)
+	}
+
+	// An agent with nothing left to recover still gets its per-item report.
+	out, _, err = runAgent(t, "status", "codex")
+	if exitCode(t, err) != 1 || strings.Contains(out, "no manifest in") || !strings.Contains(out, "missing") {
+		t.Fatalf("status codex: err=%v\n%s", err, out)
+	}
+}
+
+// Installing one agent after the manifest was deleted recovers only that
+// agent; the other one's wiring stays unowned, and status says so.
+func TestAgentCmd_StatusFlagsWiringLeftAfterPartialRecovery(t *testing.T) {
+	root := agentFixture(t)
+	for _, a := range []string{"claude", "codex"} {
+		if _, _, err := runAgent(t, "install", a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(filepath.Join(root, agentsetup.ManifestPath)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runAgent(t, "install", "codex"); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"status", "claude"}, {"status"}} {
+		out, _, err := runAgent(t, args...)
+		if exitCode(t, err) != 1 || !strings.Contains(out, "  .mcp.json") || !strings.Contains(out, "run: lens agent install claude") {
+			t.Fatalf("%v: err=%v\n%s", args, err, out)
+		}
+		if strings.Contains(out, "Excluded from git but not managed") {
+			t.Errorf("%v reports the paths twice:\n%s", args, out)
+		}
+	}
+	out, errOut, err := runAgent(t, "status", "claude", "--json")
+	if exitCode(t, err) != 1 || !strings.HasPrefix(strings.TrimSpace(out), "[") || strings.Contains(out, "run: lens") ||
+		!strings.Contains(errOut, "run: lens agent install claude") {
+		t.Fatalf("status claude --json: err=%v stdout:\n%s\nstderr:\n%s", err, out, errOut)
+	}
+	if _, _, err := runAgent(t, "install", "claude"); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, err := runAgent(t, "status"); err != nil {
+		t.Fatalf("status after full recovery: %v\n%s", err, out)
+	}
+}
+
+// An item recovery install skips (here the MCP entry, written for another URL)
+// keeps its own non-current row; status does not point to an install that would
+// change nothing.
+func TestAgentCmd_StatusNoRecoveryNoticeForSkippedItem(t *testing.T) {
+	root := agentFixture(t)
+	if _, _, err := runAgent(t, "install", "claude", "--url", "http://localhost:1/mcp"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, agentsetup.ManifestPath)); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, err := runAgent(t, "install", "claude"); err != nil || !strings.Contains(out, "skipped") {
+		t.Fatalf("recovery install: err=%v\n%s", err, out)
+	}
+	out, _, err := runAgent(t, "status", "claude")
+	if exitCode(t, err) != 1 || !strings.Contains(out, "unmanaged") || strings.Contains(out, "run: lens agent install claude") {
+		t.Fatalf("status claude: err=%v\n%s", err, out)
+	}
+}
+
+// A config file kept after uninstall (the user added settings to it) holds no
+// lens wiring, so status does not offer to recover it.
+func TestAgentCmd_StatusIgnoresKeptFileWithoutWiring(t *testing.T) {
+	root := agentFixture(t)
+	for _, a := range []string{"claude", "codex"} {
+		if _, _, err := runAgent(t, "install", a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settings := filepath.Join(root, ".claude", "settings.local.json")
+	data, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = []byte(strings.Replace(string(data), "{", `{"permissions":{"allow":["Bash(ls)"]},`, 1))
+	if err := os.WriteFile(settings, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runAgent(t, "uninstall", "claude"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(settings); err != nil {
+		t.Fatalf("settings file not kept: %v", err)
+	}
+	out, _, err := runAgent(t, "status")
+	if err != nil || strings.Contains(out, "run: lens agent install claude") || !strings.Contains(out, "Excluded from git but not managed") {
+		t.Fatalf("status: err=%v\n%s", err, out)
+	}
+	out, _, err = runAgent(t, "status", "claude")
+	if exitCode(t, err) != 1 || strings.Contains(out, "still hides") || !strings.Contains(out, "missing") {
+		t.Fatalf("status claude: err=%v\n%s", err, out)
+	}
 }
 
 func TestAgentCmd_BadURLOrPortIsUsageErrorBeforeWriting(t *testing.T) {
