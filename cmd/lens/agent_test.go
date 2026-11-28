@@ -612,6 +612,76 @@ func TestAgentCmd_StatusAgentFlagsLostManifest(t *testing.T) {
 	}
 }
 
+// Installing one agent after the manifest was deleted recovers only that
+// agent; the other one's wiring stays unowned, and status says so.
+func TestAgentCmd_StatusFlagsWiringLeftAfterPartialRecovery(t *testing.T) {
+	root := agentFixture(t)
+	for _, a := range []string{"claude", "codex"} {
+		if _, _, err := runAgent(t, "install", a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(filepath.Join(root, agentsetup.ManifestPath)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runAgent(t, "install", "codex"); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"status", "claude"}, {"status"}} {
+		out, _, err := runAgent(t, args...)
+		if exitCode(t, err) != 1 || !strings.Contains(out, "  .mcp.json") || !strings.Contains(out, "run: lens agent install claude") {
+			t.Fatalf("%v: err=%v\n%s", args, err, out)
+		}
+		if strings.Contains(out, "Excluded from git but not managed") {
+			t.Errorf("%v reports the paths twice:\n%s", args, out)
+		}
+	}
+	out, errOut, err := runAgent(t, "status", "claude", "--json")
+	if exitCode(t, err) != 1 || strings.TrimSpace(out) != "[]" || !strings.Contains(errOut, "run: lens agent install claude") {
+		t.Fatalf("status claude --json: err=%v stdout:\n%s\nstderr:\n%s", err, out, errOut)
+	}
+	if _, _, err := runAgent(t, "install", "claude"); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, err := runAgent(t, "status"); err != nil {
+		t.Fatalf("status after full recovery: %v\n%s", err, out)
+	}
+}
+
+// A config file kept after uninstall (the user added settings to it) holds no
+// lens wiring, so status does not offer to recover it.
+func TestAgentCmd_StatusIgnoresKeptFileWithoutWiring(t *testing.T) {
+	root := agentFixture(t)
+	for _, a := range []string{"claude", "codex"} {
+		if _, _, err := runAgent(t, "install", a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settings := filepath.Join(root, ".claude", "settings.local.json")
+	data, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = []byte(strings.Replace(string(data), "{", `{"permissions":{"allow":["Bash(ls)"]},`, 1))
+	if err := os.WriteFile(settings, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runAgent(t, "uninstall", "claude"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(settings); err != nil {
+		t.Fatalf("settings file not kept: %v", err)
+	}
+	out, _, err := runAgent(t, "status")
+	if err != nil || strings.Contains(out, "run: lens agent install claude") || !strings.Contains(out, "Excluded from git but not managed") {
+		t.Fatalf("status: err=%v\n%s", err, out)
+	}
+	out, _, err = runAgent(t, "status", "claude")
+	if exitCode(t, err) != 1 || strings.Contains(out, "still hides") || !strings.Contains(out, "missing") {
+		t.Fatalf("status claude: err=%v\n%s", err, out)
+	}
+}
+
 func TestAgentCmd_BadURLOrPortIsUsageErrorBeforeWriting(t *testing.T) {
 	root := agentFixture(t)
 	excl := readExclude(t, root)

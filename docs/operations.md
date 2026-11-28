@@ -208,9 +208,10 @@ present; unset strings are `""`.
 | `doctor` | `name`, `agent` (`""` when not per agent), `result`, `detail`, `next` |
 
 Exit codes: `status` exits 1 when any item is not current, nothing is
-installed, or the manifest is gone while installed wiring remains; `doctor` exits 1 when a check fails or nothing is installed; a
-usage error exits 2; `install` and `uninstall` exit 0 even when items were
-skipped, blocked, or need a manual step, so run `lens agent status` afterward.
+installed, or wiring is still on disk that no manifest owns; `doctor` exits 1
+when a check fails or nothing is installed; a usage error exits 2; `install`
+and `uninstall` exit 0 even when items were skipped, blocked, or need a manual
+step, so run `lens agent status` afterward.
 
 For the walkthrough, item states, worktrees, and limitations, see
 [`AGENT_SETUP.md`](AGENT_SETUP.md).

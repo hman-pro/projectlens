@@ -274,7 +274,7 @@ changes nothing. With no argument it covers every agent you installed.
 
 | Command | Exit |
 |---|---|
-| `status` | 0 when everything is `current`; 1 when anything is not, and also 1 when nothing is installed. |
+| `status` | 0 when everything is `current`; 1 when anything is not, when nothing is installed, and when wiring is still on disk that no manifest owns (see [Limitations](#limitations)). |
 | `doctor` | 0 when no check failed; 1 when a check failed, and also 1 when nothing is installed. |
 | any | 2 for a usage error (unknown subcommand, bad flag, wrong arguments). |
 | `install`, `uninstall` | 0, even when some items were skipped, blocked, or need a manual step. Run `lens agent status` to check the result. |
@@ -318,8 +318,10 @@ file that install created and that is empty after removal is deleted.
   `lens agent uninstall <agent|all>` list the paths the block still hides
   and print the `lens agent install <agent>` command to run, and `status`
   exits 1. With an agent named, `doctor <agent>` instead reports each item
-  `unmanaged` with the same command. Uninstall after recovery may leave
-  empty parent directories (`.claude/`, `.agents/`, `.codex/`).
+  `unmanaged` with the same command. An install recovers only the agent it
+  names: until you install the other one too, `status` keeps listing that
+  agent's paths and exits 1. Uninstall after recovery may leave empty parent
+  directories (`.claude/`, `.agents/`, `.codex/`).
 - If you add your own content to a config file install created (Claude Code
   adds `permissions` to `.claude/settings.local.json` whenever you choose
   "always allow"), uninstall removes only the lens entries and keeps the

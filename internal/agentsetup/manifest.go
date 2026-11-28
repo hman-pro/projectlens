@@ -259,6 +259,23 @@ func RecoverablePaths(t Target) ([]string, error) {
 	return out, nil
 }
 
+// UnownedPaths returns the paths lens excluded from git that exist although no
+// manifest record owns them: RecoverablePaths when the manifest is gone,
+// otherwise the UnreferencedPaths that exist. An install of the agent a path
+// belongs to takes it back.
+func UnownedPaths(t Target, m *Manifest) ([]string, error) {
+	if !t.Exists(ManifestPath) {
+		return RecoverablePaths(t)
+	}
+	var out []string
+	for _, p := range m.UnreferencedPaths() {
+		if t.Exists(p) {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
 // UnreferencedPaths returns the CreatedPaths entries no record refers to: paths
 // install created that stay excluded from git although no agent manages them.
 func (m *Manifest) UnreferencedPaths() []string {
