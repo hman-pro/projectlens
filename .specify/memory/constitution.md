@@ -1,88 +1,122 @@
-<!--
-Sync Impact Report
-- Version: template → 1.0.0 (initial ratification)
-- Principles added: I–VII (all new)
-- Sections added: Quality Gates, Workflow, Governance
-- Templates: plan/spec/tasks templates read this file at runtime; no edits needed
-- Deferred: none
--->
-
 # ProjectLens Constitution
 
-This file states the gates a Spec Kit plan must pass. The rationale and the
-detail behind each one live in [`CLAUDE.md`](../../CLAUDE.md); when the two
-disagree, fix this file to match `CLAUDE.md`.
+These are the gates a Spec Kit plan must pass. The detail and history behind each rule live in
+[`CLAUDE.md`](../../CLAUDE.md); when the two disagree, this file is fixed to match `CLAUDE.md`.
 
 ## Core Principles
 
 ### I. Read-Only Target Repository
 
-Indexers read the target repository and write only to ProjectLens storage.
-A feature that writes into the indexed repo (outside `lens agent`, which writes
-personal, git-invisible agent wiring) violates this principle.
+- Indexers MUST only read the target repository and MUST write only to ProjectLens storage.
+- The one exception is `lens agent`, which MAY write agent wiring into the target repo, and that
+  wiring MUST stay personal and invisible to git (excluded, never tracked).
+
+Rationale: users point ProjectLens at codebases they own; a tool that edits them loses that trust.
 
 ### II. Local-First, Injected Providers
 
-Defaults run locally (Ollama embeddings, summarization off) and ship no remote
-provider integration. Embedding and summarization providers are config-driven
-and constructor-injected so tests can replace them. Any data leaving the
-machine needs an explicit privacy design
-(`docs/2026-05-21-privacy-egress-and-redaction-lessons.md`).
+- Defaults MUST run locally (Ollama embeddings, summarization off), and the public build MUST NOT
+  ship a remote provider integration enabled by default.
+- Embedding and summarization providers MUST be config-driven and constructor-injected, so tests
+  can replace them.
+- A feature that sends data off the machine MUST include a privacy design
+  (`docs/2026-05-21-privacy-egress-and-redaction-lessons.md`).
+- Credentials MUST NOT be stored in plaintext: not in config files, the repo, or settings files.
+  They MUST live in the OS keyring (macOS Keychain; gnome-keyring via `secret-tool` on Linux),
+  be referenced indirectly, and be exposed only to the process that needs them.
+
+Rationale: indexed code and documents are sensitive; leaks happen through defaults and stray
+tokens, not through deliberate choices.
 
 ### III. Typed Graph, Not Flat RAG
 
-Code, history, knowledge, and documents are typed nodes and edges in one
-polymorphic edge graph. Every edge carries `provenance` and `confidence_class`;
-a new producer extends their CHECK constraints in the same migration. New
-sources enrich the graph through typed links; they never replace it with a
-flat text-chunk store.
+- Code, history, knowledge, and documents MUST be typed nodes and edges in the one polymorphic
+  edge graph.
+- Every edge MUST carry `provenance` and `confidence_class`; a new producer MUST extend their CHECK
+  constraints in the same migration.
+- New sources MUST enrich the graph through typed links and MUST NOT replace it with a flat
+  text-chunk store.
+
+Rationale: typed structure is what lets agents answer impact and data-flow questions that
+similarity search cannot.
 
 ### IV. Test-First
 
-Write the failing test, then the code. Integration tests use
-`//go:build integration`; live provider tests skip when their environment is
-unset. A bug fix comes with a test that fails without it.
+- Behavior changes MUST start with a failing test, then the code that makes it pass.
+- A bug fix MUST include a test that fails without the fix.
+- Integration tests MUST use `//go:build integration`; live provider tests MUST skip when their
+  environment variables are unset.
+
+Rationale: a test written after the code tends to confirm the code rather than the requirement.
 
 ### V. Append-Only, Safe Storage
 
-Schema migrations are append-only history. Storage schema names pass
-`projects.ValidateStorageSchema` and are quoted with
-`pgx.Identifier{}.Sanitize()`; no unvetted name is spliced into SQL. Batch
-inserts respect Postgres parameter limits.
+- Schema migrations MUST be append-only history, unless a migration is still local and is being
+  revised on purpose.
+- Storage schema names MUST pass `projects.ValidateStorageSchema` and be quoted with
+  `pgx.Identifier{}.Sanitize()`; an unvetted name MUST NOT be spliced into SQL.
+- Batch inserts MUST respect Postgres parameter limits.
+
+Rationale: rewriting applied migrations breaks existing databases, and schema names are an
+injection surface.
 
 ### VI. One Canonical Home Per Topic
 
-Each user-visible change updates its owning doc (the table in `CLAUDE.md`)
-and links from elsewhere instead of copying. `internal/mcpserver/tools.go` is
-the MCP tool list; a new tool also updates `docs/operations.md` and
-`agent/skills/use-projectlens/SKILL.md`.
+- Each user-visible change MUST update its owning doc (the Documentation Layout table in
+  `CLAUDE.md`) in the same PR.
+- Other docs SHOULD link to the owning doc rather than copy its content.
+
+Rationale: duplicated docs drift apart, and readers cannot tell which copy is right.
 
 ### VII. Simplicity
 
-Internal packages only; no public Go API. No global state: dependencies are
-passed explicitly. Errors are wrapped with context (`fmt.Errorf("...: %w", err)`).
-The TUI launches CLI jobs rather than duplicating indexer behavior. Added
-complexity is justified in the plan's Complexity Tracking table.
+- Code MUST live in internal packages; the repo exposes no public Go API.
+- Code MUST NOT use global state; dependencies MUST be passed explicitly.
+- Errors MUST be wrapped with context (`fmt.Errorf("context: %w", err)`).
+- The TUI MUST launch CLI jobs rather than duplicate indexer behavior.
+- Complexity beyond these rules MUST be justified in the plan's Complexity Tracking table.
+
+Rationale: a small team maintains this; every extra layer costs more than it first appears to.
+
+### VIII. Agent-Facing Contracts
+
+- These are contracts: MCP tool names and payloads (`internal/mcpserver/tools.go`), `lens` CLI
+  `--json` keys and exit codes, and the agent skills under `agent/skills/`.
+- A change to a contract MUST be backward compatible, or be a deliberate break that updates
+  `docs/operations.md`, `agent/skills/use-projectlens/SKILL.md`, and (where it applies)
+  `docs/AGENT_SETUP.md` in the same PR.
+- A contract change SHOULD come with a test that pins the new shape (for example, a key-set test).
+
+Rationale: agents and scripts fail silently when a contract drifts; nobody reads a changelog
+mid-session.
 
 ## Quality Gates
 
-A change is done when `make build`, `make test`, and `make vet` pass, `go vet`
-passes with the `integration` and `smoke` tags, CI is green, and the owning
-docs are updated.
+A change is done only when `make build`, `make test`, and `make vet` pass, `go vet` passes with
+the `integration` and `smoke` tags, CI is green, and the owning docs are updated.
 
 ## Workflow
 
-- `docs/tasks.md` is the cross-feature priority queue. A task worked through
-  Spec Kit links to its `specs/NNN-*/` directory, which owns that feature's
-  spec, plan, and tasks.
-- Each feature runs on its own branch and lands as one squash-merged PR.
-  Commit messages are a single line with no attribution trailer.
+- `docs/tasks.md` is the cross-feature priority queue. A task worked through Spec Kit links to
+  its `specs/NNN-*/` directory, which owns that feature's spec, plan, and tasks.
+- Each feature runs on its own branch (`/speckit-specify` creates `NNN-slug` from the current
+  HEAD) and lands as one squash-merged PR.
+- Commit messages are a single line with no attribution trailer.
 
 ## Governance
 
-This constitution gates `/speckit-plan` (Constitution Check) and
-`/speckit-analyze`. Amend it by PR, together with the matching `CLAUDE.md`
-change. Versioning: MAJOR for removing or redefining a principle, MINOR for
-adding one, PATCH for wording.
+**When a spec is required** (Planning Boundary in `docs/tasks.md`). A change that touches schema,
+auth, API pagination, privacy, storage, retrieval, or an agent-facing contract (principle VIII)
+MUST go through Spec Kit: spec, plan, and tasks. Small follow-ups and fixes MAY use a lighter flow
+(a short design and a plan). Rationale: Spec Kit's overhead pays off where design mistakes are
+expensive to undo.
 
-**Version**: 1.0.0 | **Ratified**: 2026-11-28 | **Last Amended**: 2026-11-28
+**Compliance.** `/speckit-plan` MUST pass the Constitution Check before research and again after
+design; `/speckit-analyze` reports conflicts with this file. A plan that violates a principle MUST
+record the justification in Complexity Tracking, or change the design.
+
+**Amendments.** Amend by PR, together with the matching `CLAUDE.md` change. Versioning: MAJOR for
+removing or redefining a principle, MINOR for adding a principle or materially expanding one,
+PATCH for wording.
+
+**Version**: 1.1.0 | **Ratified**: 2026-11-28 | **Last Amended**: 2026-11-28

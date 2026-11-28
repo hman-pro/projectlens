@@ -136,3 +136,10 @@ them. When changing a skill or hook in a way users need to notice, update
 - Treat schema migrations as append-only history unless a migration is still local and intentionally being revised.
 - Storage schemas are quoted via `pgx.Identifier{}.Sanitize()` after passing
   `projects.ValidateStorageSchema`. Never splice an unvetted schema name into SQL.
+- Never store a credential in plaintext (config, repo, settings). Keep it in the OS keyring
+  (macOS Keychain, `secret-tool` on Linux), referenced indirectly and scoped to the process.
+- Agent-facing contracts (MCP tool names and payloads, `lens` `--json` keys and exit codes,
+  `agent/skills/`) change backward compatibly, or break on purpose with `docs/operations.md`
+  and the use-projectlens skill updated in the same PR.
+- Changes that need a Spec Kit spec first are listed under Planning Boundary in
+  [`docs/tasks.md`](docs/tasks.md); the gates are in the constitution.
