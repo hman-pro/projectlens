@@ -29,6 +29,8 @@ link there.
 | `CLAUDE.md` (this file) | Contributors and maintainers | Maintainer conventions, source-of-truth rules, design rationale |
 | [`docs/plans/`](docs/plans/) | Maintainers | Design and implementation history |
 | [`docs/tasks.md`](docs/tasks.md) | Maintainers | Canonical current task list, priorities, parked work, and next actions |
+| `specs/NNN-*/` | Maintainers | Spec Kit feature spec, plan, and tasks; the `docs/tasks.md` row links here |
+| [`.specify/memory/constitution.md`](.specify/memory/constitution.md) | Maintainers and agents | Spec Kit plan gates, summarizing the rules in this file |
 | `docs/YYYY-MM-DD-*.md` | Maintainers | Dated planning artifacts, comparisons, lessons, and historical priority inputs |
 
 When updating something user-visible, update the owning doc and cross-link
@@ -81,6 +83,15 @@ make vet
 
 Integration tests use `//go:build integration`. Live provider tests skip when
 their required environment variables are not set.
+
+High-priority features run through Spec Kit (`/speckit-specify`, `-plan`,
+`-tasks`, `-implement`). `.specify/` is committed; the `/speckit-*` skills live
+in the gitignored `.claude/skills/`, so on a fresh clone run
+`specify integration upgrade claude` to restore them (then
+`git checkout -- .specify`: only timestamps change). `/speckit-specify` creates
+the feature branch (`NNN-slug`, git extension) from the current HEAD, so start
+from an up-to-date `main`. Its auto-commit hooks stay off
+(`.specify/extensions/git/git-config.yml`); commit by hand, one line.
 
 ## Agent Assets
 
