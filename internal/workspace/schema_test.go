@@ -68,6 +68,7 @@ func TestCheckRepoSlug(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustContain(t, CheckRepoSlug("mcp"), "reserved")
+	mustContain(t, CheckRepoSlug("workspace"), "reserved")
 	mustContain(t, CheckRepoSlug("a__b"), "__")
 	mustContain(t, CheckRepoSlug("Bad"), "slug")
 }

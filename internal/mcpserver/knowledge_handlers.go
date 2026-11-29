@@ -15,6 +15,7 @@ import (
 
 	"github.com/hman-pro/projectlens/internal/retrieval"
 	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/internal/workspace"
 )
 
 // maxKnowledgeBodyChars caps the body length fed to the embedder. Matches the
@@ -188,9 +189,12 @@ func (w *Workspace) saveWorkspaceKnowledge(ctx context.Context, a saveKnowledgeA
 // insertMemberAnchors resolves each anchor in its member (its repo, else
 // defaultRepo) and stores the resolved ones in the catalog's
 // knowledge_member_anchors. An anchor whose member is unknown, unavailable
-// or lacks the target is reported unresolved, with a reason naming it.
+// or lacks the target, or whose write fails, is reported unresolved with a
+// reason naming it; the returned error is always nil, since the entry is
+// already saved.
 func (w *Workspace) insertMemberAnchors(ctx context.Context, knowledgeID int64, anchors []knowledgeAnchor, defaultRepo string) ([]storage.AnchorResolution, error) {
 	out := make([]storage.AnchorResolution, 0, len(anchors))
+	why := map[string]string{} // member slug -> eligibility, computed once per member
 	for _, an := range anchors {
 		res := storage.AnchorResolution{Anchor: an.AnchorRequest}
 		repo := an.Repo
@@ -198,13 +202,18 @@ func (w *Workspace) insertMemberAnchors(ctx context.Context, knowledgeID int64, 
 			repo = defaultRepo
 		}
 		m := w.members[repo]
+		if m != nil {
+			if _, ok := why[repo]; !ok {
+				why[repo] = m.eligibility(ctx, false)
+			}
+		}
 		switch {
 		case repo == "":
 			res.Reason = "no repo: set anchors[].repo or repo"
 		case m == nil:
 			res.Reason = fmt.Sprintf("unknown repo %q", repo)
-		case m.eligibility(ctx, false) != "":
-			res.Reason = fmt.Sprintf("repo %q is %s", repo, m.eligibility(ctx, false))
+		case why[repo] != "":
+			res.Reason = fmt.Sprintf("repo %q is %s", repo, why[repo])
 		default:
 			ref, ok, reason, err := m.db.ResolveAnchorRef(ctx, an.AnchorRequest)
 			switch {
@@ -213,12 +222,15 @@ func (w *Workspace) insertMemberAnchors(ctx context.Context, knowledgeID int64, 
 			case !ok:
 				res.Reason = reason + " in " + repo
 			default:
+				// The entry already exists: a failed anchor write is reported
+				// on that anchor, not as a failed save.
 				if err := w.catalog.InsertMemberAnchor(ctx, storage.MemberAnchor{
 					KnowledgeID: knowledgeID, Repo: repo, AnchorType: an.Type, Ref: ref, RawRef: an.Ref,
 				}); err != nil {
-					return nil, err
+					res.Reason = fmt.Sprintf("error storing anchor for %s: %v", repo, err)
+				} else {
+					res.Resolved = true
 				}
-				res.Resolved = true
 			}
 		}
 		out = append(out, res)
@@ -470,18 +482,26 @@ func (w *Workspace) handleSearchKnowledge(ctx context.Context, req mcp.CallToolR
 			lists = append(lists, memberList[KnowledgeHit]{repo: o.repo, items: o.val})
 		}
 	}
+	skipped := skippedOf(outs)
 	if w.catalog != nil {
 		hits, err := w.workspaceKnowledgeHits(ctx, res.targets, q)
-		if err != nil {
+		switch {
+		case err == nil:
+			lists = append(lists, memberList[KnowledgeHit]{repo: workspaceListKey, items: hits})
+		case len(lists) == 0:
+			// Nothing else answered: the catalog failure is the answer.
 			return mcp.NewToolResultError(fmt.Sprintf("search_knowledge: workspace knowledge: %v", err)), nil
+		default:
+			// Keep the member hits and report the catalog like a skipped
+			// member (FR-020); the label is a reserved slug.
+			skipped = append(skipped, SkippedMember{Repo: workspace.KnowledgeScopeLabel, Reason: "error: " + err.Error()})
 		}
-		lists = append(lists, memberList[KnowledgeHit]{repo: workspaceListKey, items: hits})
 	}
 	hits, counts, truncated := mergeScored(lists, home, func(h KnowledgeHit) float64 { return h.Score }, q.limit)
 	delete(counts, workspaceListKey)
 
 	payload := SearchKnowledgePayload{Query: query, Total: len(hits), Entries: hits,
-		Scope: scopeFor(res, counts, skippedOf(outs), truncated)}
+		Scope: scopeFor(res, counts, skipped, truncated)}
 	if res.single {
 		payload.Repo = res.targets[0].slug
 	}
@@ -498,7 +518,7 @@ func renderKnowledgeHits(hits []KnowledgeHit) string {
 	for _, h := range hits {
 		where := h.Repo
 		if h.KnowledgeScope == scopeWorkspace {
-			where = scopeWorkspace
+			where = workspace.KnowledgeScopeLabel
 		}
 		fmt.Fprintf(&b, "[%s] (#%d, %s, score=%.2f) [%s]\n%s\n%s\n\n",
 			h.MatchedVia, h.ID, h.Category, h.Score, where, h.Title, h.Body)
@@ -540,6 +560,7 @@ func (w *Workspace) workspaceKnowledgeHits(ctx context.Context, targets []*membe
 	var anchored []storage.KnowledgeEntry
 	if q.anchor != nil {
 		seen := map[int64]bool{}
+		var anchoredIDs []int64
 		for _, m := range targets {
 			refs := []string{q.anchor.Ref}
 			if m.eligibility(ctx, false) == "" {
@@ -556,19 +577,16 @@ func (w *Workspace) workspaceKnowledgeHits(ctx context.Context, targets []*membe
 					return nil, fmt.Errorf("anchor: %w", err)
 				}
 				for _, id := range ids {
-					if seen[id] {
-						continue
-					}
-					seen[id] = true
-					e, err := w.catalog.GetKnowledgeEntry(ctx, id)
-					if err != nil {
-						return nil, fmt.Errorf("anchor: %w", err)
-					}
-					if e != nil {
-						anchored = append(anchored, *e)
+					if !seen[id] {
+						seen[id] = true
+						anchoredIDs = append(anchoredIDs, id)
 					}
 				}
 			}
+		}
+		var err error
+		if anchored, err = w.catalog.GetKnowledgeEntries(ctx, anchoredIDs); err != nil {
+			return nil, fmt.Errorf("anchor: %w", err)
 		}
 	}
 	return combineKnowledgeHits(vecHits, anchored, q.limit, "", scopeWorkspace), nil

@@ -316,13 +316,11 @@ func TestIntegration_WorkspaceKnowledge(t *testing.T) {
 		}
 		p, text := wsCall[SearchKnowledgePayload](t, w, "beta", "search_knowledge", map[string]any{"query": "anything", "repo": "*"})
 		// Every embedding is e0, so every score ties at 1: home, then the
-		// other members by slug, then the workspace entries (whose own
-		// order among equal distances is the database's).
-		got := knowledgeTitles(p)
-		want := betaTitle + "@beta," + alphaTitle + "@alpha," + gammaTitle + "@gamma,"
-		if !strings.HasPrefix(got, want) || len(p.Entries) != 5 ||
-			!strings.Contains(got, wsTitle+"@workspace") || !strings.Contains(got, anchTitle+"@workspace") {
-			t.Fatalf("merged = %s\nwant      %s + both workspace entries", got, want)
+		// other members by slug, then the workspace entries, oldest first
+		// (the vector search breaks equal distances by id).
+		want := betaTitle + "@beta," + alphaTitle + "@alpha," + gammaTitle + "@gamma," + wsTitle + "@workspace," + anchTitle + "@workspace"
+		if got := knowledgeTitles(p); got != want {
+			t.Fatalf("merged = %s\nwant      %s", got, want)
 		}
 		if p.Scope.Requested != "*" || len(p.Scope.Skipped) != 1 || p.Scope.Skipped[0] != (SkippedMember{Repo: "omega", Reason: "missing"}) {
 			t.Fatalf("scope = %+v", p.Scope)
@@ -336,6 +334,36 @@ func TestIntegration_WorkspaceKnowledge(t *testing.T) {
 		capped, _ := wsCall[SearchKnowledgePayload](t, w, "", "search_knowledge", map[string]any{"query": "anything", "limit": 2})
 		if len(capped.Entries) != 2 || !capped.Scope.Truncated {
 			t.Fatalf("capped = %s scope %+v", knowledgeTitles(capped), capped.Scope)
+		}
+	})
+
+	t.Run("a catalog failure keeps member hits and is a skip (FR-020)", func(t *testing.T) {
+		broken, err := storage.ConnectScoped(ctx, url, catalogSchema, storage.PoolOptions{MaxConns: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		broken.Close()
+		bw := NewWorkspaceFromParts("acme", broken, []MemberParts{
+			{Slug: "alpha", StorageSchema: memberSchema("alpha"), DB: dbs["alpha"]},
+		}, fixedEmbedder{})
+		p, text := wsCall[SearchKnowledgePayload](t, bw, "alpha", "search_knowledge", map[string]any{"query": "rounding"})
+		if !hasTitle(p, alphaTitle) {
+			t.Fatalf("member hits dropped: %s", knowledgeTitles(p))
+		}
+		if len(p.Scope.Skipped) != 1 || p.Scope.Skipped[0].Repo != "workspace" ||
+			!strings.HasPrefix(p.Scope.Skipped[0].Reason, "error: ") {
+			t.Fatalf("skipped = %+v, want the workspace catalog with an error reason", p.Scope.Skipped)
+		}
+		if !strings.Contains(text, "workspace (error: ") {
+			t.Fatalf("text lacks the catalog skip:\n%s", text)
+		}
+		// Nothing else to return: the catalog failure is the tool error.
+		gone := NewWorkspaceFromParts("acme", broken, []MemberParts{
+			{Slug: "omega", StorageSchema: memberSchema("omega"), NotReady: "missing"},
+		}, fixedEmbedder{})
+		res := wsRaw(t, gone, "omega", "search_knowledge", map[string]any{"query": "x"})
+		if !res.IsError || !strings.Contains(resultText(res), "search_knowledge: workspace knowledge: ") {
+			t.Fatalf("all sources failed: %q", resultText(res))
 		}
 	})
 
@@ -367,6 +395,24 @@ func TestIntegration_WorkspaceKnowledge(t *testing.T) {
 		p := save("", map[string]any{"title": "no-home workspace entry", "scope": "workspace"})
 		if p.KnowledgeScope != "workspace" || p.ID == 0 {
 			t.Fatalf("no-home workspace save = %+v", p)
+		}
+	})
+
+	// Last: it disables the anchor table.
+	t.Run("a failed anchor write is an unresolved anchor, not a failed save", func(t *testing.T) {
+		if _, err := catalog.Pool.Exec(ctx, `ALTER TABLE knowledge_member_anchors RENAME TO knowledge_member_anchors_off`); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			_, _ = catalog.Pool.Exec(ctx, `ALTER TABLE knowledge_member_anchors_off RENAME TO knowledge_member_anchors`)
+		}()
+		p := save("alpha", map[string]any{
+			"title": "anchor write fails", "scope": "workspace",
+			"anchors": []any{map[string]any{"type": "symbol", "ref": "Charge", "repo": "beta"}},
+		})
+		if p.ID == 0 || p.AnchorsResolved != 0 || len(p.AnchorsUnresolved) != 1 ||
+			!strings.Contains(p.AnchorsUnresolved[0], "symbol:Charge (error storing anchor for beta: ") {
+			t.Fatalf("save = %+v", p)
 		}
 	})
 }

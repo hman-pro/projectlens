@@ -188,6 +188,40 @@ func (db *DB) GetKnowledgeEntry(ctx context.Context, id int64) (*KnowledgeEntry,
 	return &e, nil
 }
 
+// GetKnowledgeEntries returns the entries with the given ids, in the order
+// of ids; unknown ids are skipped.
+func (db *DB) GetKnowledgeEntries(ctx context.Context, ids []int64) ([]KnowledgeEntry, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := db.Pool.Query(ctx, `
+        SELECT id, category, title, body, tags, source, session_id
+        FROM knowledge_entries
+        WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("storage: knowledge: get entries: %w", err)
+	}
+	defer rows.Close()
+	byID := make(map[int64]KnowledgeEntry, len(ids))
+	for rows.Next() {
+		var e KnowledgeEntry
+		if err := rows.Scan(&e.ID, &e.Category, &e.Title, &e.Body, &e.Tags, &e.Source, &e.SessionID); err != nil {
+			return nil, fmt.Errorf("storage: knowledge: scan: %w", err)
+		}
+		byID[e.ID] = e
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: knowledge: get entries: %w", err)
+	}
+	out := make([]KnowledgeEntry, 0, len(byID))
+	for _, id := range ids {
+		if e, ok := byID[id]; ok {
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
 // DeleteKnowledgeEntry removes the entry, its chunk, and any anchor edges.
 // Single transaction. Returns the number of entry rows deleted (0 or 1).
 func (db *DB) DeleteKnowledgeEntry(ctx context.Context, id int64) (int, error) {
@@ -325,7 +359,7 @@ type KnowledgeSearchHit struct {
 }
 
 // SearchKnowledgeByVector returns top-k knowledge entries ordered by cosine
-// similarity to queryVec. Optional category filter.
+// similarity to queryVec, ties by id (oldest first). Optional category filter.
 func (db *DB) SearchKnowledgeByVector(
 	ctx context.Context,
 	queryVec []float32,
@@ -353,7 +387,7 @@ func (db *DB) SearchKnowledgeByVector(
         JOIN chunks c             ON c.id = e.chunk_id
         JOIN knowledge_entries k  ON ('knowledge:' || k.id) = c.source_uri
         WHERE %s
-        ORDER BY e.embedding <=> $1
+        ORDER BY e.embedding <=> $1, k.id
         LIMIT $%d`, where, len(args))
 
 	rows, err := db.Pool.Query(ctx, q, args...)

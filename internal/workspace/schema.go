@@ -14,6 +14,11 @@ const MaxSchemaBytes = 63
 // ReservedRepoSlug would collide with the /{ws}/mcp endpoint.
 const ReservedRepoSlug = "mcp"
 
+// KnowledgeScopeLabel names workspace-wide knowledge where a member slug
+// would go (an MCP scope report's skipped entries, hit labels), so it cannot
+// be a member slug.
+const KnowledgeScopeLabel = "workspace"
+
 var unsafeSlugChars = regexp.MustCompile(`[^a-z0-9_-]`)
 
 // schemaPart maps a slug to its schema-name form: "-" becomes "_".
@@ -67,8 +72,11 @@ func CheckRepoSlug(slug string) error {
 	if err := CheckWorkspaceSlug(slug); err != nil {
 		return err
 	}
-	if slug == ReservedRepoSlug {
+	switch slug {
+	case ReservedRepoSlug:
 		return fmt.Errorf("slug %q is reserved (it would collide with the /{workspace}/mcp endpoint)", slug)
+	case KnowledgeScopeLabel:
+		return fmt.Errorf("slug %q is reserved (it labels workspace-wide knowledge)", slug)
 	}
 	return nil
 }

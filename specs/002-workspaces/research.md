@@ -23,7 +23,8 @@ departs from that input, the entry says so.
 
 - **Decision:** the catalog schema is `ws_<w>` and a member schema is `ws_<w>__<r>`, where `<w>`
   and `<r>` are the slugs with `-` mapped to `_`. Neither slug may contain `__`. The slug `mcp` is
-  reserved for repositories because it would collide with the `/{ws}/mcp` endpoint. Every derived
+  reserved for repositories because it would collide with the `/{ws}/mcp` endpoint. The slug
+  `workspace` is reserved too: it labels workspace-wide knowledge in MCP scope reports (R11). Every derived
   name must pass `projects.ValidateStorageSchema` and be at most 63 bytes, and names must be
   unique across the whole registry (so `a-b` and `a_b` collide and are rejected). An entry can set
   `storage_schema` explicitly, which is validated the same way.

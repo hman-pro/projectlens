@@ -7,7 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"testing"
+
+	"github.com/pgvector/pgvector-go"
 
 	"github.com/hman-pro/projectlens/internal/storage"
 )
@@ -278,5 +281,48 @@ func TestResolveAnchorRef(t *testing.T) {
 	var edges int
 	if err := db.Pool.QueryRow(ctx, `SELECT count(*) FROM edges`).Scan(&edges); err != nil || edges != 0 {
 		t.Fatalf("resolver wrote %d edges (%v)", edges, err)
+	}
+}
+
+// TestKnowledgeVectorTiesAndBatchGet: equal distances come back by id, and
+// GetKnowledgeEntries returns entries in the order of the ids asked for,
+// skipping unknown ids.
+func TestKnowledgeVectorTiesAndBatchGet(t *testing.T) {
+	_, db := migrateScratchCatalog(t)
+	ctx := context.Background()
+	vec := make([]float32, 1024)
+	vec[0] = 1
+	var ids []int64
+	for i := 0; i < 6; i++ {
+		id, chunkID, err := db.InsertKnowledgeEntry(ctx, &storage.KnowledgeEntry{Category: "lesson", Title: "t" + strconv.Itoa(i), Body: "b"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.UpsertEmbedding(ctx, &storage.EmbeddingRecord{ChunkID: chunkID, ModelVersion: "m", Embedding: pgvector.NewHalfVector(vec)}); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	hits, err := db.SearchKnowledgeByVector(ctx, vec, "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []int64
+	for _, h := range hits {
+		got = append(got, h.Entry.ID)
+	}
+	if !reflect.DeepEqual(got, ids) {
+		t.Fatalf("tie order = %v, want ids ascending %v", got, ids)
+	}
+
+	entries, err := db.GetKnowledgeEntries(ctx, []int64{ids[3], 999999, ids[1]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 || entries[0].ID != ids[3] || entries[1].ID != ids[1] || entries[0].Title != "t3" {
+		t.Fatalf("batch get = %+v", entries)
+	}
+	if none, err := db.GetKnowledgeEntries(ctx, nil); err != nil || len(none) != 0 {
+		t.Fatalf("empty batch = %v, %v", none, err)
 	}
 }
