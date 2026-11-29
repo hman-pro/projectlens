@@ -113,9 +113,9 @@ indexed in its own schema, and the summary reports each one.
   `cmd/lens/lock.go` wrappers member-aware (with `--repo`: today's behavior, exit 75 when busy).
   T016 passes.
 - [ ] T018 [US1] Rewire `migrate`, `bootstrap`, `reindex`, `index-all`, `index-history`,
-  `index-datastore`, `index-embed`, `index-summarize`, `index-backfill-provenance` and `census`
+  `index-datastore`, `index-embed`, `index-summarize` and `index-backfill-provenance`
   in `cmd/lens/main.go` to `--repo` (one member) or `runMembers` (all members, after an implicit
-  sync, R4). `migrate` uses `workspace.Migrate`. `findMigrationsDir` adds the baked-checkout
+  sync, R4). `census` iterates members without a run record. `migrate` uses `workspace.Migrate`. `findMigrationsDir` adds the baked-checkout
   fallback.
 - [ ] T019 [US1] Rewire the single-member read commands (`inspect-symbol`, `inspect-package`,
   `report`, `export graph`, `knowledge *`, `unlock`) in `cmd/lens/{main,report,export,knowledge,lock}.go`
@@ -307,7 +307,7 @@ indexed in its own schema, and the summary reports each one.
 - [ ] T048 Delete `internal/projects/registry.go`, `runtime.go`, their tests,
   `internal/projects/testdata/` and `configs/projects.example.yaml`. Keep `identifier.go`.
   `grep -rn "projects\.\(LoadRegistry\|Resolve\|Registry\)"` must return nothing.
-- [ ] T049 Run the full gate: `make build test vet`, `go vet -tags integration ./...`,
+- [ ] T049 SC-007 parity: index ProjectLens with a `main` build (single project) and with this branch (the one-member demo workspace) against fresh schemas, and compare the files, symbols, chunks and edges counts from `lens report --format json`; they must be equal. Then run the full gate: `make build test vet`, `go vet -tags integration ./...`,
   `go vet -tags smoke ./...`, `make test-int`, `make smoke`, and `CGO_ENABLED=0 go build
   ./cmd/lens-mcp ./cmd/lens-tui`. Walk through quickstart.md §2–§4 by hand.
 
@@ -317,7 +317,7 @@ indexed in its own schema, and the summary reports each one.
 
 - **Phase 1 → Phase 2** blocks everything. T006 needs T003–T005. T009 needs T001 and T008. T011
   needs T007, T009 and T010. T013 needs T011 and T012.
-- **US1 (T014–T023)** needs Phase 2.
+- **US1 (T014–T023)** needs Phase 2. Test-first: write T022 before T018 and T021; it fails until both land.
 - **US2 (T024–T031)** needs Phase 2. T031 also needs T018, for `lens migrate` in manual testing.
   US2 can run in parallel with US1 except T031.
 - **US3** needs T028 and T015. **US4** needs T028 and T009. **US5** needs T013 and T021. **US6**

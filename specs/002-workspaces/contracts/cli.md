@@ -18,7 +18,8 @@ Source of truth: `cmd/lens/*.go`. The scope rules are in research R14.
 | Command | Without `--repo` | With `--repo` |
 |---|---|---|
 | `migrate` | runs sync, then migrates the catalog and every active member schema | that member only, plus the catalog |
-| `bootstrap`, `reindex`, `index-all`, `index-history`, `index-datastore`, `index-embed`, `index-summarize`, `index-backfill-provenance`, `census` | runs sync, then every active member in slug order. Continues past failures, prints a per-member summary, records a `workspace_runs` row, exits 1 if any member failed. A busy member (lock held) is recorded `failed` with reason `locked by …`. | that member; today's single-repo behavior, exit codes unchanged (75 when locked) |
+| `bootstrap`, `reindex`, `index-all`, `index-history`, `index-datastore`, `index-embed`, `index-summarize`, `index-backfill-provenance` | runs sync, then every active member in slug order. Continues past failures, prints a per-member summary, records a `workspace_runs` row, exits 1 if any member failed. A busy member (lock held) is recorded `failed` with reason `locked by …`. | that member; today's single-repo behavior, exit codes unchanged (75 when locked) |
+| `census` | every active member, one census block each (reads files only; no workspace run row) | that member |
 | `status` | every member: state, last indexed, commit, HEAD, stale, last run, plus the latest workspace run | that member |
 | `inspect-symbol`, `inspect-package`, `report`, `export graph`, `unlock` | the member containing the current directory, else the only member, else an error listing members | that member |
 | `knowledge list/show/delete/search` | as the row above; `--scope workspace` targets the catalog | that member |
