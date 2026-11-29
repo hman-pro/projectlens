@@ -160,7 +160,7 @@ gamma: skipped (missing)
 workspace run 12: failed
 ```
 
-Ctrl+C stops the run, records the remaining members as `skipped (interrupted)`, and exits 1.
+Ctrl+C (or SIGTERM) stops the run, records the remaining members as `skipped (interrupted)`, and exits 1. A second Ctrl+C kills `lens` at once.
 
 Exit codes:
 

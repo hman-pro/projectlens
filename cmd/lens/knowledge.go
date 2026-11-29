@@ -90,7 +90,7 @@ func newKnowledgeListCmd() *cobra.Command {
 			if err := checkKnowledgeScope(cmd, scopeFlag, false); err != nil {
 				return err
 			}
-			ctx := context.Background()
+			ctx := cmdContext(cmd)
 			kt, err := openKnowledge(ctx, cmd, scopeFlag)
 			if err != nil {
 				return err
@@ -136,7 +136,7 @@ func newKnowledgeShowCmd() *cobra.Command {
 				return fmt.Errorf("invalid id: %w", err)
 			}
 
-			ctx := context.Background()
+			ctx := cmdContext(cmd)
 			kt, err := openKnowledge(ctx, cmd, scopeFlag)
 			if err != nil {
 				return err
@@ -174,7 +174,7 @@ func newKnowledgeDeleteCmd() *cobra.Command {
 				return fmt.Errorf("invalid id: %w", err)
 			}
 
-			ctx := context.Background()
+			ctx := cmdContext(cmd)
 			kt, err := openKnowledge(ctx, cmd, scopeFlag)
 			if err != nil {
 				return err
@@ -221,7 +221,7 @@ func newKnowledgeSearchCmd() *cobra.Command {
 			}
 			a := storage.AnchorRequest{Type: parts[0], Ref: parts[1]}
 
-			ctx := context.Background()
+			ctx := cmdContext(cmd)
 			kt, err := openKnowledge(ctx, cmd, scopeFlag)
 			if err != nil {
 				return err

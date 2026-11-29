@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/hman-pro/projectlens/internal/census"
@@ -30,7 +32,10 @@ import (
 )
 
 func main() {
-	if err := newRootCmd().Execute(); err != nil {
+	ctx, stop := interruptContext(context.Background())
+	err := newRootCmd().ExecuteContext(ctx)
+	stop()
+	if err != nil {
 		if msg := err.Error(); msg != "" {
 			fmt.Fprintln(os.Stderr, msg)
 		}
@@ -41,6 +46,29 @@ func main() {
 		}
 		os.Exit(code)
 	}
+}
+
+// interruptContext returns a context cancelled by the first SIGINT or
+// SIGTERM, so a run stops and records itself (an interrupted workspace run
+// ends failed, its remaining members skipped). Once the context is done the
+// default signal handling is restored, so a second Ctrl+C kills the process
+// even if cleanup hangs. Call stop when the command returns.
+func interruptContext(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-ctx.Done()
+		stop()
+	}()
+	return ctx, stop
+}
+
+// cmdContext is the command's context (cancelled on Ctrl+C under main), or
+// Background when the command runs outside Execute.
+func cmdContext(cmd *cobra.Command) context.Context {
+	if ctx := cmd.Context(); ctx != nil {
+		return ctx
+	}
+	return context.Background()
 }
 
 // newRootCmd builds the lens command tree. The root persistent flags are
@@ -252,7 +280,7 @@ func newInspectSymbolCmd() *cobra.Command {
 		Short: "Inspect a symbol in the index",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := context.Background()
+			ctx := cmdContext(cmd)
 			symbolName := args[0]
 
 			cs, err := openMember(ctx, cmd)
@@ -359,7 +387,7 @@ func newInspectPackageCmd() *cobra.Command {
 		Short: "Inspect a package in the index",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := context.Background()
+			ctx := cmdContext(cmd)
 			packageName := args[0]
 
 			cs, err := openMember(ctx, cmd)
