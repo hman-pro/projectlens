@@ -4,7 +4,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -44,16 +43,46 @@ func TestWalk_GoCandidatesUnchangedForThisRepo(t *testing.T) {
 	if len(want) == 0 {
 		t.Fatal("legacy reference found no Go files; wrong repo root?")
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("Go candidate set changed:\n only new: %v\n only legacy: %v", diff(got, want), diff(want, got))
+
+	// The new census never selects a file the old one did not.
+	if onlyNew := diff(got, want); len(onlyNew) > 0 {
+		t.Errorf("Go candidates only in the new census: %v", onlyNew)
+	}
+	// The only files the old census selected and the new one does not are Go
+	// files under hidden directories (tooling state such as
+	// .claude/worktrees checkouts). That is expected and harmless: the Go
+	// toolchain's ./... pattern ignores them too (research R8).
+	onlyLegacy := diff(want, got)
+	var unexpected []string
+	for _, p := range onlyLegacy {
+		if !underHiddenDir(p) {
+			unexpected = append(unexpected, p)
+		}
+	}
+	if len(unexpected) > 0 {
+		t.Errorf("Go candidates dropped outside hidden directories: %v", unexpected)
+	}
+	if len(onlyLegacy) > 0 {
+		t.Logf("%d legacy-only Go files, all under hidden directories", len(onlyLegacy))
 	}
 }
 
-// legacyGoCandidates is a frozen copy of the pre-feature census + classifier
-// rules (substring excludes, path and 512-byte content markers, _test.go).
-// Hidden directories are skipped: they hold tooling state such as
-// .claude/worktrees checkouts, not repository content, and no tracked Go file
-// lives in one (research R8).
+// underHiddenDir reports whether a slash path has a directory segment (not
+// the file name) starting with ".".
+func underHiddenDir(p string) bool {
+	segs := strings.Split(p, "/")
+	for _, s := range segs[:len(segs)-1] {
+		if strings.HasPrefix(s, ".") {
+			return true
+		}
+	}
+	return false
+}
+
+// legacyGoCandidates is a faithful copy of the pre-feature census and
+// classifier (git d54e169^): walk every directory, hidden ones included;
+// substring excludes; path markers matched on the relative path; content
+// markers in the first 512 bytes; _test.go.
 func legacyGoCandidates(t *testing.T, repo string) []string {
 	t.Helper()
 	excludes := []string{"vendor/", "third_party/", "testdata/", "node_modules/"}
@@ -66,9 +95,6 @@ func legacyGoCandidates(t *testing.T, repo string) []string {
 			return err
 		}
 		if d.IsDir() {
-			if p != repo && strings.HasPrefix(d.Name(), ".") {
-				return fs.SkipDir
-			}
 			return nil
 		}
 		if !strings.HasSuffix(p, ".go") {
