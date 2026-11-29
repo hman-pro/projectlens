@@ -252,3 +252,43 @@ func TestUpsertSummaryKeysOnLanguageAndPackage(t *testing.T) {
 		t.Fatalf("summaries: got %v, want %v", got, want)
 	}
 }
+
+// TestGetSummaryByPackagePrefersGo pins GetSummaryByPackage's tie-break: a
+// Go package and a Python module can share a short name, and callers that
+// pass no language get the Go summary, as before this feature (FR-026). The
+// Python row is inserted first so heap order alone would return it.
+func TestGetSummaryByPackagePrefersGo(t *testing.T) {
+	_, db, _ := migrateScratchSchema(t, "ml_sumget", findMigrationsDirForTest(t))
+	ctx := context.Background()
+
+	for _, s := range []storage.SummaryRecord{
+		{Language: "python", PackageName: "util", SummaryText: "py", ModelVersion: "heuristic"},
+		{Language: "csharp", PackageName: "util", SummaryText: "cs", ModelVersion: "heuristic"},
+		{Language: "go", PackageName: "util", SummaryText: "go", ModelVersion: "heuristic"},
+	} {
+		s := s
+		if err := db.UpsertSummary(ctx, &s); err != nil {
+			t.Fatalf("UpsertSummary(%s/%s): %v", s.Language, s.PackageName, err)
+		}
+	}
+
+	got, err := db.GetSummaryByPackage(ctx, "util")
+	if err != nil {
+		t.Fatalf("GetSummaryByPackage: %v", err)
+	}
+	if got == nil || got.Language != "go" || got.SummaryText != "go" {
+		t.Fatalf("GetSummaryByPackage(util) = %+v, want the Go summary", got)
+	}
+
+	// With no Go row, the result is still deterministic (language order).
+	if _, err := db.Pool.Exec(ctx, `DELETE FROM summaries WHERE language = 'go'`); err != nil {
+		t.Fatalf("delete go summary: %v", err)
+	}
+	got, err = db.GetSummaryByPackage(ctx, "util")
+	if err != nil {
+		t.Fatalf("GetSummaryByPackage: %v", err)
+	}
+	if got == nil || got.Language != "csharp" {
+		t.Fatalf("GetSummaryByPackage(util) without Go = %+v, want csharp", got)
+	}
+}
