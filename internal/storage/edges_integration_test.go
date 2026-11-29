@@ -479,7 +479,7 @@ func scratchDB(t *testing.T, prefix string) *DB {
 	if err := root.MigrateInSchema(ctx, "../../migrations", schema); err != nil {
 		t.Fatalf("migrate %s: %v", schema, err)
 	}
-	db, err := ConnectScoped(ctx, url, schema)
+	db, err := ConnectScoped(ctx, url, schema, PoolOptions{})
 	if err != nil {
 		t.Fatalf("connect scoped %s: %v", schema, err)
 	}

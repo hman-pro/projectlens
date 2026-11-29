@@ -42,12 +42,12 @@ func TestAcquire_CrossSchemaProceedsIndependently(t *testing.T) {
 		}
 	}
 
-	dbA, err := storage.ConnectScoped(ctx, url, schemaA)
+	dbA, err := storage.ConnectScoped(ctx, url, schemaA, storage.PoolOptions{})
 	if err != nil {
 		t.Fatalf("connect A: %v", err)
 	}
 	defer dbA.Close()
-	dbB, err := storage.ConnectScoped(ctx, url, schemaB)
+	dbB, err := storage.ConnectScoped(ctx, url, schemaB, storage.PoolOptions{})
 	if err != nil {
 		t.Fatalf("connect B: %v", err)
 	}

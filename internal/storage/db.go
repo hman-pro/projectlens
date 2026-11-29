@@ -3,10 +3,12 @@ package storage
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -26,15 +28,48 @@ func Connect(ctx context.Context, databaseURL string) (*DB, error) {
 	return &DB{Pool: pool}, nil
 }
 
+// PoolOptions tunes a scoped pool. Zero values keep the pgx defaults.
+type PoolOptions struct {
+	// MaxConns caps the pool size. Ignored when the URL sets pool_max_conns.
+	MaxConns int32
+	// MaxConnIdleTime closes connections idle for longer than this.
+	MaxConnIdleTime time.Duration
+}
+
+// applyPoolOptions applies opts to cfg. An explicit pool_max_conns in the
+// database URL takes precedence over opts.MaxConns.
+func applyPoolOptions(cfg *pgxpool.Config, databaseURL string, opts PoolOptions) {
+	if opts.MaxConns > 0 && !urlSetsPoolMaxConns(databaseURL) {
+		cfg.MaxConns = opts.MaxConns
+	}
+	if opts.MaxConnIdleTime > 0 {
+		cfg.MaxConnIdleTime = opts.MaxConnIdleTime
+	}
+}
+
+func urlSetsPoolMaxConns(databaseURL string) bool {
+	if u, err := url.Parse(databaseURL); err == nil && u.Query().Has("pool_max_conns") {
+		return true
+	}
+	// Key/value DSN form: "host=... pool_max_conns=4".
+	for _, f := range strings.Fields(databaseURL) {
+		if strings.HasPrefix(f, "pool_max_conns=") {
+			return true
+		}
+	}
+	return false
+}
+
 // ConnectScoped creates a pgxpool pinned to the given storage schema. Every
 // borrowed connection has search_path = "<schema>",public set in AfterConnect,
 // after asserting the schema exists. Identifier safety relies on the caller
 // passing a value already vetted by projects.ValidateStorageSchema.
-func ConnectScoped(ctx context.Context, databaseURL, storageSchema string) (*DB, error) {
+func ConnectScoped(ctx context.Context, databaseURL, storageSchema string, opts PoolOptions) (*DB, error) {
 	cfg, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("storage: parse config: %w", err)
 	}
+	applyPoolOptions(cfg, databaseURL, opts)
 	// AfterConnect runs once per physical connection (not per checkout), which
 	// is the right hook for pinning search_path: pgxpool caches the resulting
 	// conn so every borrow inherits the scope without re-issuing the SET.

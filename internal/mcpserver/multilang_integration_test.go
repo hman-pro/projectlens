@@ -49,7 +49,7 @@ func multilangServer(t *testing.T) *Server {
 	if err := root.MigrateInSchema(ctx, "../../migrations", schema); err != nil {
 		t.Fatalf("migrate %s: %v", schema, err)
 	}
-	db, err := storage.ConnectScoped(ctx, url, schema)
+	db, err := storage.ConnectScoped(ctx, url, schema, storage.PoolOptions{})
 	if err != nil {
 		t.Fatalf("connect scoped %s: %v", schema, err)
 	}

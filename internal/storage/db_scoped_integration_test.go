@@ -30,7 +30,7 @@ func TestConnectScopedSetsSearchPath(t *testing.T) {
 		_, _ = root.Pool.Exec(context.Background(), `DROP SCHEMA IF EXISTS ri_scopetest CASCADE`)
 	})
 
-	db, err := storage.ConnectScoped(ctx, url, "ri_scopetest")
+	db, err := storage.ConnectScoped(ctx, url, "ri_scopetest", storage.PoolOptions{})
 	if err != nil {
 		t.Fatalf("ConnectScoped: %v", err)
 	}
@@ -60,7 +60,7 @@ func TestConnectScopedFailsOnMissingSchema(t *testing.T) {
 		t.Skip("DATABASE_URL not set")
 	}
 	ctx := context.Background()
-	_, err := storage.ConnectScoped(ctx, url, "ri_does_not_exist_xyz")
+	_, err := storage.ConnectScoped(ctx, url, "ri_does_not_exist_xyz", storage.PoolOptions{})
 	if err == nil {
 		t.Fatal("ConnectScoped did not error on missing schema")
 	}

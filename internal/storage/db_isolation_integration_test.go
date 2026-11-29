@@ -34,12 +34,12 @@ func TestScopedPoolsDoNotSeeAcrossSchemas(t *testing.T) {
 		}
 	}
 
-	dbA, err := storage.ConnectScoped(ctx, url, "ri_iso_a")
+	dbA, err := storage.ConnectScoped(ctx, url, "ri_iso_a", storage.PoolOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer dbA.Close()
-	dbB, err := storage.ConnectScoped(ctx, url, "ri_iso_b")
+	dbB, err := storage.ConnectScoped(ctx, url, "ri_iso_b", storage.PoolOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestConnectionReuseKeepsScope(t *testing.T) {
 	if err := root.MigrateInSchema(ctx, findMigrationsDirForTest(t), "ri_reuse"); err != nil {
 		t.Fatal(err)
 	}
-	db, err := storage.ConnectScoped(ctx, url, "ri_reuse")
+	db, err := storage.ConnectScoped(ctx, url, "ri_reuse", storage.PoolOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,12 +127,12 @@ func TestSymbolsIndexRunsKnowledgeDoNotCrossSchemas(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	dbA, err := storage.ConnectScoped(ctx, url, "ri_iso2_a")
+	dbA, err := storage.ConnectScoped(ctx, url, "ri_iso2_a", storage.PoolOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer dbA.Close()
-	dbB, err := storage.ConnectScoped(ctx, url, "ri_iso2_b")
+	dbB, err := storage.ConnectScoped(ctx, url, "ri_iso2_b", storage.PoolOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

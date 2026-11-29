@@ -57,7 +57,7 @@ func Resolve(ctx context.Context, reg *Registry, slug string) (*Runtime, error) 
 	if err != nil {
 		return nil, err
 	}
-	db, err := storage.ConnectScoped(ctx, reg.DatabaseURL, p.StorageSchema)
+	db, err := storage.ConnectScoped(ctx, reg.DatabaseURL, p.StorageSchema, storage.PoolOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("project %q: %w", slug, err)
 	}
