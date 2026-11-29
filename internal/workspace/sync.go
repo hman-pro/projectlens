@@ -138,3 +138,66 @@ func Migrate(ctx context.Context, root *storage.DB, reg *Registry, ws *Workspace
 	}
 	return rep, nil
 }
+
+// Prune removes a missing member: it drops the member's schema, then deletes
+// its member anchors and its catalog row in one transaction. An active member
+// and an unknown slug are refused. The schema named by the catalog row is
+// re-validated and must belong to this workspace's member prefix before the
+// DROP, so a tampered row cannot drop an unrelated schema (constitution V).
+func Prune(ctx context.Context, root *storage.DB, reg *Registry, ws *Workspace, repo string) error {
+	dbURL, err := reg.ConnectionURL()
+	if err != nil {
+		return fmt.Errorf("prune %s: %w", repo, err)
+	}
+	cat, err := storage.ConnectScoped(ctx, dbURL, ws.CatalogSchema(), storage.PoolOptions{MaxConns: 2})
+	if err != nil {
+		return fmt.Errorf("prune %s: open catalog of workspace %s: %w", repo, ws.Slug, err)
+	}
+	defer cat.Close()
+
+	rows, err := cat.ListRepos(ctx)
+	if err != nil {
+		return fmt.Errorf("prune %s: %w", repo, err)
+	}
+	var row *storage.RepoRecord
+	slugs := make([]string, 0, len(rows))
+	for i := range rows {
+		slugs = append(slugs, rows[i].Slug)
+		if rows[i].Slug == repo {
+			row = &rows[i]
+		}
+	}
+	if row == nil {
+		return fmt.Errorf("prune: %q is not a member of workspace %s (members: %s)", repo, ws.Slug, strings.Join(slugs, ", "))
+	}
+	if row.Status != "missing" {
+		return fmt.Errorf("repo %q is %s; prune only removes missing members (run lens workspace sync first)", repo, row.Status)
+	}
+
+	schema := row.StorageSchema
+	if err := CheckSchemaName(schema); err != nil {
+		return fmt.Errorf("prune %s: catalog schema %q is invalid: %w", repo, schema, err)
+	}
+	if schema != MemberSchemaName(ws.Slug, repo) && !strings.HasPrefix(schema, CatalogSchemaName(ws.Slug)+"__") {
+		return fmt.Errorf("prune %s: schema %q is outside workspace %s's member schemas; refusing to drop it", repo, schema, ws.Slug)
+	}
+
+	if _, err := root.Pool.Exec(ctx, "DROP SCHEMA IF EXISTS "+storage.QuoteSchema(schema)+" CASCADE"); err != nil {
+		return fmt.Errorf("prune %s: drop schema %s: %w", repo, schema, err)
+	}
+	tx, err := cat.Pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("prune %s: begin: %w", repo, err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+	if _, err := tx.Exec(ctx, `DELETE FROM knowledge_member_anchors WHERE repo = $1`, repo); err != nil {
+		return fmt.Errorf("prune %s: delete member anchors: %w", repo, err)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM repos WHERE slug = $1`, repo); err != nil {
+		return fmt.Errorf("prune %s: delete repo row: %w", repo, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("prune %s: commit: %w", repo, err)
+	}
+	return nil
+}

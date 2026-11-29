@@ -236,11 +236,11 @@ indexed in its own schema, and the summary reports each one.
 
 ## Phase 7: User Story 5: keep membership up to date (P3)
 
-- [ ] T038 [P] [US5] Write a failing integration test in
+- [x] T038 [P] [US5] Write a failing integration test in
   `internal/workspace/prune_integration_test.go`. Prune drops a missing member's schema, its
   `repos` row and its member anchors; prune refuses an active member; the schema name is
   re-validated before the DROP (constitution V).
-- [ ] T039 [US5] Implement `workspace.Prune` and `lens workspace prune <repo>`
+- [x] T039 [US5] Implement `workspace.Prune` and `lens workspace prune <repo>`
   (`internal/workspace/sync.go`, `cmd/lens/workspace_cmd.go`). Make `lens workspace sync --json`
   print added, missing, reactivated and unchanged members.
 

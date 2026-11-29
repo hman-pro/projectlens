@@ -31,7 +31,7 @@ func newWorkspaceCmd() *cobra.Command {
 		Use:   "workspace",
 		Short: "Declare, sync and list workspaces",
 	}
-	cmd.AddCommand(newWorkspaceInitCmd(), newWorkspaceSyncCmd(), newWorkspaceListCmd())
+	cmd.AddCommand(newWorkspaceInitCmd(), newWorkspaceSyncCmd(), newWorkspaceListCmd(), newWorkspacePruneCmd())
 	return cmd
 }
 
@@ -475,4 +475,33 @@ func newWorkspaceListCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print as JSON")
 	return cmd
+}
+
+func newWorkspacePruneCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "prune <repo>",
+		Short: "Drop a missing member's schema and catalog rows (refuses active members)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			sc, err := loadScope(cmd)
+			if err != nil {
+				return err
+			}
+			root, err := connectRoot(ctx, sc.Registry)
+			if err != nil {
+				return err
+			}
+			defer root.Close()
+			if err := workspace.Prune(ctx, root, sc.Registry, sc.Workspace, args[0]); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "pruned %s (dropped schema %s)\n",
+				args[0], workspace.MemberSchemaName(sc.Workspace.Slug, args[0]))
+			return nil
+		},
+	}
 }

@@ -203,3 +203,53 @@ func TestWorkspaceIndexEndToEnd(t *testing.T) {
 		t.Fatalf("broken run = %+v, %v", wr3, err)
 	}
 }
+
+// TestWorkspacePruneCLI covers US5: prune refuses an active member and an
+// unknown repo (error, so exit 1), and removes a missing one.
+func TestWorkspacePruneCLI(t *testing.T) {
+	url := os.Getenv("PROJECTLENS_DATABASE_URL")
+	if url == "" {
+		t.Skip("PROJECTLENS_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	root, err := storage.Connect(ctx, url)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer root.Close()
+	b := make([]byte, 4)
+	_, _ = rand.Read(b)
+	slug := "t" + hex.EncodeToString(b)
+	defer dropWorkspaceSchemas(root, slug)
+
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src")
+	for _, r := range []string{"alpha", "beta"} {
+		gitRepo(t, filepath.Join(src, r))
+	}
+	reg := writeRegistry(t, dir, "database_url: "+url+"\nworkspaces:\n  - slug: "+slug+"\n    root: src\n")
+	base := []string{"--registry", reg, "--workspace", slug}
+	if _, err := lensRun(t, append(base, "migrate")...); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if _, err := lensRun(t, append(base, "workspace", "prune", "beta")...); err == nil || !strings.Contains(err.Error(), "is active") {
+		t.Fatalf("prune active: err = %v", err)
+	}
+	if _, err := lensRun(t, append(base, "workspace", "prune", "nope")...); err == nil || !strings.Contains(err.Error(), "alpha, beta") {
+		t.Fatalf("prune unknown: err = %v", err)
+	}
+	if err := os.RemoveAll(filepath.Join(src, "beta")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lensRun(t, append(base, "workspace", "sync")...); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	out, err := lensRun(t, append(base, "workspace", "prune", "beta")...)
+	if err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	want := "pruned beta (dropped schema " + workspace.MemberSchemaName(slug, "beta") + ")"
+	if !strings.Contains(out, want) {
+		t.Fatalf("output %q lacks %q", out, want)
+	}
+}
