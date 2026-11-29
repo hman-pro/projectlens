@@ -12,7 +12,7 @@ structured context to AI coding assistants so they do not rediscover
 architecture on every session. Beyond code symbols, it tracks data flows,
 git history, captured knowledge, and planned business-document context.
 
-**Demo target repo:** ProjectLens itself (`.`). Public docs and examples index this repository as the canonical demo so users can run the tool against the codebase they just cloned.
+**Demo target repo:** ProjectLens itself (`.`), as the one-member `projectlens` workspace in `configs/workspaces.example.yaml`. Public docs and examples index this repository as the canonical demo so users can run the tool against the codebase they just cloned.
 
 ## Documentation Layout
 
@@ -23,7 +23,7 @@ link there.
 |---|---|---|
 | [`README.md`](README.md) | Non-tech / first-time visitors | What, why, quick start, top-level navigation |
 | [`docs/architecture.md`](docs/architecture.md) | First-time maintainers and agents | Runtime components, data layers, component diagrams |
-| [`docs/operations.md`](docs/operations.md) | Operators and contributors | Make targets, CLI, TUI, MCP, Docker, migrations, troubleshooting |
+| [`docs/operations.md`](docs/operations.md) | Operators and contributors | Workspaces and the registry, Make targets, CLI, TUI, MCP, Docker (Postgres only), migrations, troubleshooting |
 | [`docs/internals.md`](docs/internals.md) | Contributors | Indexing pipeline, storage model, MCP query flow, TUI job execution |
 | [`docs/AGENT_SETUP.md`](docs/AGENT_SETUP.md) | End users wiring an agent into their repo | Per-agent MCP config, skills install, hooks install |
 | `CLAUDE.md` (this file) | Contributors and maintainers | Maintainer conventions, source-of-truth rules, design rationale |
@@ -39,6 +39,7 @@ instead of copy-pasting. Examples:
 | Changed surface | Owning doc |
 |---|---|
 | New Make target or CLI subcommand/flag | `docs/operations.md` |
+| Workspace registry key or lookup rule | `docs/operations.md` |
 | New MCP tool | `docs/operations.md` and `agent/skills/use-projectlens/SKILL.md` |
 | New TUI view, key, action, log, or binary behavior | `docs/operations.md` |
 | New schema table or storage relationship | `docs/internals.md` |
@@ -55,13 +56,13 @@ Use these before editing docs or behavior:
 | Make targets | `Makefile` |
 | CLI subcommands and flags | `cmd/lens/*.go` |
 | Edge provenance defaults | `cmd/lens/main.go` and `docs/2026-05-22-confidence-and-provenance-design.md` |
-| MCP tools | `internal/mcpserver/tools.go` |
+| MCP tools | `internal/mcpserver/tools.go` + `internal/mcpserver/knowledge_tools.go` |
 | TUI navigation keys | `internal/tui/app/keys.go` |
 | TUI action keys | `internal/tui/jobs/registry.go` |
-| Schema | `migrations/*.up.sql` |
+| Schema | `migrations/*.up.sql` (every schema) + `migrations/catalog/*.up.sql` (workspace catalogs) |
 | C#/Python extractors and resolver | `internal/syntax/` (resolution rules: `docs/internals.md`) |
 | Provider config defaults | `configs/index.yaml` |
-| Project registry | `configs/projects.yaml` + `internal/projects/` |
+| Workspace registry | `configs/workspaces.yaml` (example: `configs/workspaces.example.yaml`) + `internal/workspace/` |
 | Agent skills | `agent/skills/*/SKILL.md` |
 | Claude/Codex wiring | `agent/claude/`, `agent/codex/` |
 
@@ -114,6 +115,7 @@ them. When changing a skill or hook in a way users need to notice, update
 - **Local-first defaults**: Ollama for embeddings; summarization disabled by default. Public alpha ships no remote provider integrations.
 - **Provider abstraction**: embedding and summarization providers are config-driven and constructor-injected.
 - **Typed graph, not flat RAG**: code, history, knowledge, and documents stay typed nodes and edges; they are never replaced by a flat text-chunk store. Documents enrich the graph through typed links; see `docs/2026-05-21-jira-confluence-ingestion-lessons.md`.
+- **Workspaces, one schema per member**: a workspace groups repositories (`configs/workspaces.yaml`). Each member gets its own schema `ws_<w>__<r>`, and each workspace a catalog schema `ws_<w>` holding membership (`repos`), workspace runs, and workspace-wide knowledge. Each member has its own small pgx pool pinned to its schema, so storage queries stay unchanged; `lens-mcp` mounts `/{ws}/{repo}/mcp` and `/{ws}/mcp` and fans a call out across members through the `repo` argument, merging by score. See `specs/002-workspaces/`.
 - **Polymorphic edge graph**: one table represents calls, implementations, datastore references, coupling, document links, and knowledge anchors.
 - **Two-axis edge trust**: every edge carries `provenance` (parser, callgraph, sql_scanner, history, knowledge, docs, syntax) and `confidence_class` (extracted, inferred, ambiguous), in addition to the numeric `confidence` score. Both are CHECK-constrained — new producers must extend the CHECK in the same migration. Graphify-style vocabulary; see `docs/2026-05-22-confidence-and-provenance-design.md`.
 - **SCIP-style symbol IDs**: debuggable hierarchical text IDs for cross-referencing.
@@ -122,9 +124,9 @@ them. When changing a skill or hook in a way users need to notice, update
 - **CHA call graph**: fast enough for regular indexing with acceptable precision for agent context.
 - **Go stays on `go/packages` + CHA**: multi-language support does not change the Go path; its lookups are only scoped to `language = 'go'`.
 - **C#/Python via tree-sitter, best-effort from syntax**: no build or toolchain on the target. A pure-Go resolver narrows candidates (class, file, module/namespace, imports, project) and stores `inferred` (one candidate) or `ambiguous` (2..cap) edges with `syntax` provenance, never guessing and never crossing a language or project. All C#/Python files are re-parsed each run instead of storing references. See `specs/001-multi-language-indexing/`.
-- **cgo confined to `lens`**: only `internal/indexer` imports the tree-sitter packages (`internal/syntax/{csharp,python}`); `lens-mcp` and `lens-tui` stay `CGO_ENABLED=0`, enforced by `docker/Dockerfile` and a CI build guard. Keep new cgo out of packages those binaries import.
+- **cgo confined to `lens`**: only `internal/indexer` imports the tree-sitter packages (`internal/syntax/{csharp,python}`); `lens-mcp` and `lens-tui` stay `CGO_ENABLED=0`, enforced by the CI step that builds them with `CGO_ENABLED=0` ("Guard: lens-mcp and lens-tui stay pure Go"). Keep new cgo out of packages those binaries import.
 - **Streamable HTTP MCP**: persistent server, no cold start per agent session.
-- **Read-only target repo**: indexers read the target repository and write only to ProjectLens storage.
+- **Read-only member repos**: indexers read the workspace's member repositories and write only to ProjectLens storage.
 - **TUI launches CLI jobs**: the TUI should not duplicate indexer behavior.
 
 ## Code Conventions
@@ -136,7 +138,7 @@ them. When changing a skill or hook in a way users need to notice, update
 - Avoid global state; pass dependencies explicitly.
 - Respect Postgres parameter limits in batch inserts.
 - Keep oversized chunks bounded before embedding.
-- Treat `internal/mcpserver/tools.go` as the authoritative MCP tool list.
+- Treat `internal/mcpserver/tools.go` and `internal/mcpserver/knowledge_tools.go` as the authoritative MCP tool list.
 - Treat schema migrations as append-only history unless a migration is still local and intentionally being revised.
 - Storage schemas are quoted via `pgx.Identifier{}.Sanitize()` after passing
   `projects.ValidateStorageSchema`. Never splice an unvetted schema name into SQL.

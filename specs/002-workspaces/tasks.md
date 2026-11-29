@@ -269,7 +269,7 @@ indexed in its own schema, and the summary reports each one.
 
 ## Phase 9: Polish and cross-cutting
 
-- [ ] T043 Remove the Docker app layer (R17): delete `docker/Dockerfile` and `.dockerignore`;
+- [x] T043 Remove the Docker app layer (R17): delete `docker/Dockerfile` and `.dockerignore`;
   trim `docker/docker-compose.yml` to postgres; delete the Make targets `docker-build`,
   `docker-rebuild` and `docker-index`; make `docker-up` postgres only. Keep the CI cgo guard step.
 - [x] T044 Rewrite `internal/smoketest`. Build three runtime repos (`alpha`, `beta`, `gamma`) under
@@ -286,7 +286,7 @@ indexed in its own schema, and the summary reports each one.
 - [x] T045 Add the SC-008 performance test `internal/mcpserver/workspace_perf_integration_test.go`,
   gated by `PROJECTLENS_PERF=1` (R19): 20 schemas × 500 files, timing `find_symbol` and
   `search_code` with `repo: "*"`. Run it locally and record the numbers for the PR.
-- [ ] T046 Docs (constitution VI/VIII):
+- [x] T046 Docs (constitution VI/VIII):
   - `README.md` quick start;
   - `docs/architecture.md`: a workspace layer replaces Multi-Project Storage Layout;
   - `docs/internals.md`: catalog tables, schema naming, fan-out;
