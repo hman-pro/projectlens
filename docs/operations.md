@@ -13,7 +13,7 @@ Raw `lens` subcommands are the product surface. Use them directly when you alrea
 | Use | Make target | Raw CLI |
 |---|---|---|
 | Build everything | `make build` | `go build ./cmd/...` or targeted `go build` |
-| Run index status | `make status` | `lens status --db "$PROJECTLENS_DATABASE_URL"` |
+| Run index status | `make status` | `lens status [--repo <slug>] [--json]`: per member state, indexed commit vs HEAD, stale, last run, plus the latest workspace run |
 | Incremental reindex | `make reindex REPO=/path/to/repo` | `lens reindex --repo /path/to/repo --db "$PROJECTLENS_DATABASE_URL"` |
 | Free-form command | `make cli ARGS="inspect-symbol Foo"` | `lens inspect-symbol Foo` |
 

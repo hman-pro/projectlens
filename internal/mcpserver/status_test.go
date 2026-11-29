@@ -8,6 +8,8 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/hman-pro/projectlens/internal/indexstate"
+	"github.com/hman-pro/projectlens/internal/storage"
 	"github.com/hman-pro/projectlens/internal/workspace"
 )
 
@@ -92,6 +94,44 @@ func TestRenderIndexStatusLines(t *testing.T) {
 		"c missing\n",
 		"workspace run 3: index-all failed (b=failed)",
 	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text lacks %q:\n%s", want, text)
+		}
+	}
+}
+
+// A status failure in a fan-out keeps the member listed as not_ready and
+// reports it in scope.skipped; a single member makes it a tool error.
+func TestIndexStatusErrorInFanOut(t *testing.T) {
+	// A DB with no pool panics on first use; fanOut records that as the
+	// member's error.
+	broken := &member{slug: "broken", db: &storage.DB{}}
+	w := newWorkspace("w", []*member{broken, {slug: "gone", notReady: "missing"}}, nil)
+	res, p := callIndexStatus(t, w, "", nil)
+	if res.IsError {
+		t.Fatalf("fan-out must not fail: %v", res.Content)
+	}
+	if len(p.Members) != 2 || p.Members[0].Repo != "broken" || p.Members[0].State != "not_ready" {
+		t.Fatalf("members = %+v", p.Members)
+	}
+	if len(p.Scope.Skipped) != 1 || p.Scope.Skipped[0].Repo != "broken" || !strings.HasPrefix(p.Scope.Skipped[0].Reason, "error: ") {
+		t.Fatalf("skipped = %+v", p.Scope.Skipped)
+	}
+	if res, _ := callIndexStatus(t, w, "broken", nil); !res.IsError {
+		t.Fatal("single member failure must be a tool error")
+	}
+}
+
+func TestRenderIndexStatusStages(t *testing.T) {
+	no := false
+	p := IndexStatusPayload{Workspace: "w", Members: []workspace.MemberStatus{{
+		Repo: "a", State: "ready", Stale: &no,
+		Stages: map[string]indexstate.StageFreshness{
+			"code":  {Stage: "code", Status: "completed", CompletedAt: "x", AgeMinutes: 3000},
+			"embed": {Stage: "embed", Status: "failed"},
+		}}}}
+	text := renderIndexStatus(p)
+	for _, want := range []string{"stages: code=completed(3000m ago) embed=failed", "WARNING: code stage is 50h old"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("text lacks %q:\n%s", want, text)
 		}

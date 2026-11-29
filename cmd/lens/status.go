@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"sort"
 
 	"github.com/spf13/cobra"
 
@@ -103,7 +104,7 @@ func renderStatusReport(out io.Writer, r statusReport) {
 			fmt.Fprintf(out, "  last indexed:  %s\n", m.LastIndexedAt)
 			fmt.Fprintf(out, "  indexed commit: %s\n", shortSHA(m.IndexedCommit))
 		} else {
-			fmt.Fprintln(out, "  not indexed yet: run 'lens bootstrap'")
+			fmt.Fprintf(out, "  not indexed yet: run 'lens index-all --repo %s'\n", m.Repo)
 		}
 		fmt.Fprintf(out, "  HEAD:          %s (dirty=%v)\n", shortSHA(m.Head), m.Dirty)
 		if m.Stale != nil {
@@ -119,7 +120,13 @@ func renderStatusReport(out io.Writer, r statusReport) {
 	}
 	if run := r.WorkspaceRun; run != nil {
 		fmt.Fprintf(out, "\nworkspace run %d: %s %s (started %s)\n", run.ID, run.Command, run.Status, run.StartedAt)
-		for slug, o := range run.Members {
+		slugs := make([]string, 0, len(run.Members))
+		for slug := range run.Members {
+			slugs = append(slugs, slug)
+		}
+		sort.Strings(slugs)
+		for _, slug := range slugs {
+			o := run.Members[slug]
 			fmt.Fprintf(out, "  %s: %s", slug, o.Outcome)
 			if o.Reason != "" {
 				fmt.Fprintf(out, " (%s)", o.Reason)

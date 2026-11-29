@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/hman-pro/projectlens/internal/indexstate"
 	"github.com/hman-pro/projectlens/internal/workspace"
 )
 
@@ -47,6 +48,9 @@ func renderIndexStatus(p IndexStatusPayload) string {
 			}
 		}
 		b.WriteString("\n")
+		if m.State == workspace.StateReady {
+			renderStages(&b, m.Stages)
+		}
 		if len(m.Languages) > 0 {
 			renderLanguages(&b, m.Languages)
 		}
@@ -72,4 +76,28 @@ func renderIndexStatus(p IndexStatusPayload) string {
 		b.WriteString(scopeNote(p.Scope))
 	}
 	return b.String()
+}
+
+// renderStages writes a compact per-stage line and an old-stage warning.
+func renderStages(b *strings.Builder, stages map[string]indexstate.StageFreshness) {
+	var parts []string
+	for _, stage := range []string{"code", "summarize", "embed", "history", "datastore"} {
+		st, ok := stages[stage]
+		if !ok {
+			continue
+		}
+		part := fmt.Sprintf("%s=%s", stage, st.Status)
+		if st.CompletedAt != "" {
+			part += fmt.Sprintf("(%.0fm ago)", st.AgeMinutes)
+		}
+		parts = append(parts, part)
+	}
+	if len(parts) > 0 {
+		fmt.Fprintf(b, "  stages: %s\n", strings.Join(parts, " "))
+	}
+	for _, stage := range []string{"code", "summarize", "embed", "history", "datastore"} {
+		if st, ok := stages[stage]; ok && st.Status == "completed" && st.AgeMinutes > 24*60 {
+			fmt.Fprintf(b, "  WARNING: %s stage is %.0fh old — consider reindex.\n", stage, st.AgeMinutes/60)
+		}
+	}
 }

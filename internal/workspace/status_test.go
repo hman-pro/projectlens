@@ -35,6 +35,7 @@ func TestDeriveMemberStatusState(t *testing.T) {
 		{"only a failed run", StatusInputs{Latest: failed, Head: "h"}, "not_indexed", nil, true},
 		{"ready and current", StatusInputs{Indexed: done, Latest: done, Head: "aaa"}, "ready", ptr(false), true},
 		{"ready, HEAD moved", StatusInputs{Indexed: done, Latest: done, Head: "ccc"}, "ready", ptr(true), true},
+		{"ready, unknown head", StatusInputs{Indexed: done, Latest: done}, "ready", ptr(true), true},
 		{"ready, dirty", StatusInputs{Indexed: done, Latest: done, Head: "aaa", Dirty: true}, "ready", ptr(true), true},
 		{"ready, later run failed", StatusInputs{Indexed: done, Latest: failed, Head: "aaa"}, "ready", ptr(false), true},
 	}

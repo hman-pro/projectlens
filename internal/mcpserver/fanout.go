@@ -26,7 +26,14 @@ type outcome[T any] struct {
 // and returns one outcome per member in input order once every call has
 // returned. Ineligible members are skipped without calling fn.
 func fanOut[T any](ctx context.Context, members []*member, fn func(context.Context, *member) (T, error)) []outcome[T] {
-	return fanOutEligible(ctx, members, true, fn)
+	return fanOutEligible(ctx, members, func(ctx context.Context, m *member) string { return m.eligibility(ctx, true) }, fn)
+}
+
+// fanOutAll runs fn on every member, eligible or not, with the same bounded
+// concurrency, panic recovery and input order. index_status uses it so that
+// missing and not-ready members are listed with their state (FR-022).
+func fanOutAll[T any](ctx context.Context, members []*member, fn func(context.Context, *member) (T, error)) []outcome[T] {
+	return fanOutEligible(ctx, members, func(context.Context, *member) string { return "" }, fn)
 }
 
 // fanOutFor fans out over a resolution's targets. A member named directly
@@ -34,10 +41,11 @@ func fanOut[T any](ctx context.Context, members []*member, fn func(context.Conte
 // as a single-project server did; only a cross-member query skips
 // not_indexed members.
 func fanOutFor[T any](ctx context.Context, res resolution, fn func(context.Context, *member) (T, error)) []outcome[T] {
-	return fanOutEligible(ctx, res.targets, !res.single, fn)
+	requireIndexed := !res.single
+	return fanOutEligible(ctx, res.targets, func(ctx context.Context, m *member) string { return m.eligibility(ctx, requireIndexed) }, fn)
 }
 
-func fanOutEligible[T any](ctx context.Context, members []*member, requireIndexed bool, fn func(context.Context, *member) (T, error)) []outcome[T] {
+func fanOutEligible[T any](ctx context.Context, members []*member, eligible func(context.Context, *member) string, fn func(context.Context, *member) (T, error)) []outcome[T] {
 	outs := make([]outcome[T], len(members))
 	sem := make(chan struct{}, fanOutLimit)
 	var wg sync.WaitGroup
@@ -62,7 +70,7 @@ func fanOutEligible[T any](ctx context.Context, members []*member, requireIndexe
 					o.reason = "error: " + o.err.Error()
 				}
 			}()
-			if reason := m.eligibility(ctx, requireIndexed); reason != "" {
+			if reason := eligible(ctx, m); reason != "" {
 				o.reason = reason
 				return
 			}

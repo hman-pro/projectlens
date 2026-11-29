@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"sort"
@@ -559,36 +560,41 @@ func (w *Workspace) handleIndexStatus(ctx context.Context, req mcp.CallToolReque
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 	payload := IndexStatusPayload{Workspace: w.slug, Home: home, Members: []workspace.MemberStatus{}}
+	outs := fanOutAll(ctx, res.targets, func(ctx context.Context, m *member) (workspace.MemberStatus, error) {
+		return m.status(ctx)
+	})
 	var skipped []SkippedMember
 	var prober *member
-	for _, m := range res.targets {
-		st, err := m.status(ctx)
-		if err != nil {
+	for _, o := range outs {
+		st := o.val
+		if o.err != nil {
 			if res.single {
-				return mcp.NewToolResultError("index_status: " + err.Error()), nil
+				return mcp.NewToolResultError("index_status: " + o.err.Error()), nil
 			}
 			// Still listed, so the member is not silently absent.
-			st = workspace.MemberStatus{Repo: m.slug, State: workspace.StateNotReady}
-			skipped = append(skipped, SkippedMember{Repo: m.slug, Reason: "error: " + err.Error()})
+			st = workspace.MemberStatus{Repo: o.repo, State: workspace.StateNotReady}
+			skipped = append(skipped, SkippedMember{Repo: o.repo, Reason: o.reason})
 		}
 		payload.Members = append(payload.Members, st)
 		if prober == nil && st.State != workspace.StateMissing && st.State != workspace.StateNotReady {
-			prober = m
+			prober = o.m
 		}
 	}
 	payload.Providers = []ProviderHealth{}
 	if prober != nil {
 		payload.Providers = prober.probeProviders(ctx)
 	}
+	var runNote string
 	if w.catalog != nil {
 		run, err := workspace.LatestWorkspaceRunView(ctx, w.catalog)
 		if err != nil {
-			skipped = append(skipped, SkippedMember{Repo: "workspace_run", Reason: "error: " + err.Error()})
+			slog.Warn("index_status: workspace run lookup failed", "workspace", w.slug, "error", err)
+			runNote = fmt.Sprintf("\nworkspace run: unavailable (%v)\n", err)
 		}
 		payload.WorkspaceRun = run
 	}
 	payload.Scope = scopeFor(res, nil, skipped, false)
-	return mcp.NewToolResultStructured(payload, renderIndexStatus(payload)), nil
+	return mcp.NewToolResultStructured(payload, renderIndexStatus(payload)+runNote), nil
 }
 
 func (w *Workspace) handleSaveKnowledge(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
