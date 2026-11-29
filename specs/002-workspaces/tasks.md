@@ -147,23 +147,23 @@ indexed in its own schema, and the summary reports each one.
 **Independent Test**: on the indexed fixture, `find_symbol Greeter` with the default scope, with
 `repo: beta` and with `repo: "*"` returns correctly labelled hits.
 
-- [ ] T024 [P] [US2] Write failing key-set tests in `internal/mcpserver/types_test.go` for the new
+- [x] T024 [P] [US2] Write failing key-set tests in `internal/mcpserver/types_test.go` for the new
   shapes in contracts/mcp-tools.md: `SymbolHit.repo`, `ScopeReport`, `FindSymbolPayload`,
   `SearchCodePayload`, `PackageSummaryListPayload`, `AmbiguousMemberPayload`, and `repo` on
   `SymbolContextPayload`, `ChangeHistoryPayload`, `CouplingPayload` and `TableContextPayload`.
-- [ ] T025 [P] [US2] Write failing unit tests in `internal/mcpserver/fanout_test.go`. Cover the
+- [x] T025 [P] [US2] Write failing unit tests in `internal/mcpserver/fanout_test.go`. Cover the
   bounded concurrency (8); skip reasons `missing|not_indexed|not_ready|error: …` (FR-020); scored
   merge with ties going home first, then slug; unscored ordering; the cap, counts and truncated
   flag (R8).
-- [ ] T026 [P] [US2] Write failing unit tests in `internal/mcpserver/memo_embedder_test.go`: one
+- [x] T026 [P] [US2] Write failing unit tests in `internal/mcpserver/memo_embedder_test.go`: one
   inner call for repeated text, and eviction at 256 (R10).
-- [ ] T027 [P] [US2] Write failing unit tests in `internal/mcpserver/workspace_test.go` for `repo`
+- [x] T027 [P] [US2] Write failing unit tests in `internal/mcpserver/workspace_test.go` for `repo`
   resolution:
   - omitted with a home gives home; omitted without a home gives all; a slug gives that member;
     `"*"` gives all;
   - an unknown slug gives an error listing members (FR-019);
   - a slug in the catalog but not served gives "restart lens-mcp" (FR-021).
-- [ ] T028 [US2] Split `internal/mcpserver` (R6):
+- [x] T028 [US2] Split `internal/mcpserver` (R6):
   - `member.go`: the per-member state from today's `Server`.
   - `handlers.go`: refactor each tool into `func (m *member) <tool>(ctx, args) (Payload, string,
     error)` that sets `repo`.
@@ -175,17 +175,17 @@ indexed in its own schema, and the summary reports each one.
   T025–T027 pass. Keep the per-member results identical to today (the existing
   `handlers_integration_test.go` and `multilang_integration_test.go`, ported to a one-member
   `Workspace`).
-- [ ] T029 [US2] Add the `repo` argument to every tool in `internal/mcpserver/tools.go`. Rename
+- [x] T029 [US2] Add the `repo` argument to every tool in `internal/mcpserver/tools.go`. Rename
   `search_go_context` to `search_code` (`SearchCodePayload`). Make `find_symbol`, `search_code`
   and `get_package_summary` fan-out tools. Make `get_symbol_context`, `get_change_history`,
   `get_coupling` and `get_table_context` single-member tools with the R9 probe and
   `AmbiguousMemberPayload`. T024 passes.
-- [ ] T030 [US2] Write a failing integration test in
+- [x] T030 [US2] Write a failing integration test in
   `internal/mcpserver/workspace_integration_test.go`. Set up three member schemas plus a catalog,
   seeded through the storage API with the same symbol name in each and a call graph in `beta`.
   Assert acceptance scenarios 1–6 of US2, plus R9: no home with a symbol in only one member
   answers; a symbol in several members returns candidates. Then make it pass.
-- [ ] T031 [US2] Rewrite `cmd/lens-mcp/main.go`:
+- [x] T031 [US2] Rewrite `cmd/lens-mcp/main.go`:
   - `workspace.FindRegistry`/`LoadRegistry` (an old format or a missing file is an error with
     guidance, and there is no legacy mode);
   - for each workspace, `workspace.Open`, then build `mcpserver.Workspace` (one embedder plus a
