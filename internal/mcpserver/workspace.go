@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -97,7 +98,7 @@ func (w *Workspace) Members() []string { return slices.Clone(w.order) }
 // MCPServer returns an mcp-go server with every tool bound to home. Tests
 // call it in process; Handler wraps it for HTTP.
 func (w *Workspace) MCPServer(home string) *server.MCPServer {
-	s := server.NewMCPServer("projectlens", Version, server.WithHooks(w.loggingHooks(home)))
+	s := server.NewMCPServer("projectlens", Version, server.WithHooks(w.loggingHooks(home)), server.WithRecovery())
 	for _, r := range w.toolRegistry(home) {
 		s.AddTool(r.tool, withTimeout(handlerTimeout, r.handler))
 	}
@@ -156,12 +157,17 @@ func (w *Workspace) resolve(ctx context.Context, home, repo string) (resolution,
 	if m, ok := w.members[repo]; ok {
 		return resolution{requested: repo, targets: []*member{m}, single: true}, nil
 	}
+	unknown := fmt.Sprintf("unknown repo %q; members: %s", repo, strings.Join(w.order, ", "))
 	if w.catalogRepos != nil {
-		if slugs, err := w.catalogRepos(ctx); err == nil && slices.Contains(slugs, repo) {
+		slugs, err := w.catalogRepos(ctx)
+		if err != nil {
+			return resolution{}, fmt.Errorf("%s (catalog check failed: %v)", unknown, err)
+		}
+		if slices.Contains(slugs, repo) {
 			return resolution{}, fmt.Errorf("repo %q was added after the server started; restart lens-mcp", repo)
 		}
 	}
-	return resolution{}, fmt.Errorf("unknown repo %q; members: %s", repo, strings.Join(w.order, ", "))
+	return resolution{}, errors.New(unknown)
 }
 
 // member returns the served member for slug, or nil.
@@ -386,6 +392,7 @@ func (w *Workspace) handleGetPackageSummary(ctx context.Context, req mcp.CallToo
 func singleMemberTool[P any](ctx context.Context, res resolution, query string,
 	fn func(context.Context, *member) (answer[P], error),
 	notFound func(P) bool,
+	withScope func(P, *ScopeReport) P,
 	none func(*ScopeReport) (P, string),
 ) *mcp.CallToolResult {
 	if res.single {
@@ -417,7 +424,13 @@ func singleMemberTool[P any](ctx context.Context, res resolution, query string,
 	scope := scopeFor(res, counts, skippedOf(outs), false)
 	switch len(hits) {
 	case 1:
-		return mcp.NewToolResultStructured(hits[0].val.p, "Repo: "+hits[0].repo+"\n"+hits[0].val.text)
+		p, text := hits[0].val.p, hits[0].val.text
+		if len(scope.Skipped) > 0 {
+			// Some members could not be asked: say so, or the single
+			// answer would look like the only one there is.
+			p, text = withScope(p, scope), text+scopeNote(scope)
+		}
+		return mcp.NewToolResultStructured(p, "Repo: "+hits[0].repo+"\n"+text)
 	case 0:
 		p, text := none(scope)
 		return mcp.NewToolResultStructured(p, text+scopeNote(scope))
@@ -445,6 +458,7 @@ func (w *Workspace) handleGetSymbolContext(ctx context.Context, req mcp.CallTool
 	a := symbolContextArgs{name: name, filePath: req.GetString("file_path", "")}
 	return singleMemberTool(ctx, res, name, bindMethod((*member).symbolContext, a),
 		func(p SymbolContextPayload) bool { return p.NotFound },
+		func(p SymbolContextPayload, sc *ScopeReport) SymbolContextPayload { p.Scope = sc; return p },
 		func(sc *ScopeReport) (SymbolContextPayload, string) {
 			return SymbolContextPayload{Query: name, NotFound: true, Scope: sc},
 				fmt.Sprintf("No symbol found matching %q in any member.", name)
@@ -462,6 +476,7 @@ func (w *Workspace) handleGetTableContext(ctx context.Context, req mcp.CallToolR
 	}
 	return singleMemberTool(ctx, res, tableName, bindMethod((*member).tableContext, tableContextArgs{tableName: tableName}),
 		func(p TableContextPayload) bool { return p.NotFound },
+		func(p TableContextPayload, sc *ScopeReport) TableContextPayload { p.Scope = sc; return p },
 		func(sc *ScopeReport) (TableContextPayload, string) {
 			return TableContextPayload{TableName: tableName, NotFound: true, Scope: sc},
 				fmt.Sprintf("No table found matching %q in any member. Run 'lens index-datastore' to index database schemas.", tableName)
@@ -483,6 +498,7 @@ func (w *Workspace) handleGetChangeHistory(ctx context.Context, req mcp.CallTool
 	}
 	return singleMemberTool(ctx, res, name, bindMethod((*member).changeHistory, changeHistoryArgs{name: name, limit: limit}),
 		func(p ChangeHistoryPayload) bool { return p.NotFound },
+		func(p ChangeHistoryPayload, sc *ScopeReport) ChangeHistoryPayload { p.Scope = sc; return p },
 		func(sc *ScopeReport) (ChangeHistoryPayload, string) {
 			return ChangeHistoryPayload{Target: name, NotFound: true, Records: []ChangeRecord{}, Scope: sc},
 				fmt.Sprintf("No file or symbol found matching %q in any member.", name)
@@ -507,6 +523,7 @@ func (w *Workspace) handleGetCoupling(ctx context.Context, req mcp.CallToolReque
 	}
 	return singleMemberTool(ctx, res, name, bindMethod((*member).coupling, couplingArgs{name: name, minStrength: minStrength}),
 		func(p CouplingPayload) bool { return p.NotFound },
+		func(p CouplingPayload, sc *ScopeReport) CouplingPayload { p.Scope = sc; return p },
 		func(sc *ScopeReport) (CouplingPayload, string) {
 			return CouplingPayload{Target: name, NotFound: true, MinStrength: float64(minStrength), Coupled: []CouplingEntry{}, Scope: sc},
 				fmt.Sprintf("No file found matching %q in any member. Provide the exact indexed file path.", name)

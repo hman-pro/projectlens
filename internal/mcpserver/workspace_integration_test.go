@@ -356,6 +356,9 @@ func TestIntegration_Workspace(t *testing.T) {
 		if one.Repo != "beta" || one.NotFound || len(one.Callees) != 1 {
 			t.Fatalf("Hello without home = %+v", one)
 		}
+		if one.Scope == nil || len(one.Scope.Skipped) != 1 || one.Scope.Skipped[0].Repo != "omega" {
+			t.Errorf("single answer must carry scope when omega was skipped: %+v", one.Scope)
+		}
 		if !strings.HasPrefix(text, "Repo: beta\n") {
 			t.Errorf("text = %q", text)
 		}

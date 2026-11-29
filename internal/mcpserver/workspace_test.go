@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -112,4 +113,48 @@ func resultText(res *mcp.CallToolResult) string {
 		}
 	}
 	return b.String()
+}
+
+func TestResolveUnknownRepoReportsCatalogFailure(t *testing.T) {
+	w := newWorkspace("acme", []*member{stubMember("alpha")},
+		func(context.Context) ([]string, error) { return nil, errors.New("conn refused") })
+	_, err := w.resolve(context.Background(), "", "nope")
+	if err == nil || err.Error() != `unknown repo "nope"; members: alpha (catalog check failed: conn refused)` {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// TestSingleMemberProbeKeepsScopeWhenSkipping: with one member answering
+// and another skipped, the answer carries scope so the skip is visible.
+func TestSingleMemberProbeKeepsScopeWhenSkipping(t *testing.T) {
+	gone := stubMember("gone")
+	gone.notReady = "missing"
+	w := newWorkspace("acme", []*member{stubMember("alpha"), stubMember("beta"), gone}, nil)
+	res, _ := w.resolve(context.Background(), "", "")
+	fn := func(_ context.Context, m *member) (answer[SymbolContextPayload], error) {
+		return answer[SymbolContextPayload]{p: SymbolContextPayload{Repo: m.slug, Query: "X", NotFound: m.slug != "beta"}}, nil
+	}
+	r := singleMemberTool(context.Background(), res, "X", fn,
+		func(p SymbolContextPayload) bool { return p.NotFound },
+		func(p SymbolContextPayload, sc *ScopeReport) SymbolContextPayload { p.Scope = sc; return p },
+		func(sc *ScopeReport) (SymbolContextPayload, string) {
+			return SymbolContextPayload{NotFound: true, Scope: sc}, ""
+		})
+	p, ok := r.StructuredContent.(SymbolContextPayload)
+	if !ok || p.Repo != "beta" || p.Scope == nil || len(p.Scope.Skipped) != 1 || p.Scope.Skipped[0].Repo != "gone" {
+		t.Fatalf("result = %+v", r.StructuredContent)
+	}
+
+	// Nothing skipped: the answer stays exactly the member's payload.
+	w = newWorkspace("acme", []*member{stubMember("alpha"), stubMember("beta")}, nil)
+	res, _ = w.resolve(context.Background(), "", "")
+	r = singleMemberTool(context.Background(), res, "X", fn,
+		func(p SymbolContextPayload) bool { return p.NotFound },
+		func(p SymbolContextPayload, sc *ScopeReport) SymbolContextPayload { p.Scope = sc; return p },
+		func(sc *ScopeReport) (SymbolContextPayload, string) {
+			return SymbolContextPayload{NotFound: true, Scope: sc}, ""
+		})
+	if p := r.StructuredContent.(SymbolContextPayload); p.Scope != nil {
+		t.Fatalf("scope set without skips: %+v", p.Scope)
+	}
 }
