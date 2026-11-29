@@ -69,6 +69,24 @@ func TestCheckRepoSlug(t *testing.T) {
 	}
 	mustContain(t, CheckRepoSlug("mcp"), "reserved")
 	mustContain(t, CheckRepoSlug("workspace"), "reserved")
+	mustContain(t, CheckRepoSlug("home"), "reserved")
 	mustContain(t, CheckRepoSlug("a__b"), "__")
 	mustContain(t, CheckRepoSlug("Bad"), "slug")
+}
+
+// TestSlugSchemaFormRejectsDoubleUnderscore: "-" maps to "_" in the schema
+// name, so "a--b" and "a-_b" would produce the ws_<w>__<r> separator too.
+func TestSlugSchemaFormRejectsDoubleUnderscore(t *testing.T) {
+	for _, slug := range []string{"a--b", "a-_b", "a_-b"} {
+		mustContain(t, CheckWorkspaceSlug(slug), "__")
+		mustContain(t, CheckRepoSlug(slug), "__")
+	}
+	for _, slug := range []string{"a-b", "a_b", "a-b_c"} {
+		if err := CheckRepoSlug(slug); err != nil {
+			t.Errorf("CheckRepoSlug(%q) = %v", slug, err)
+		}
+	}
+	if _, err := SanitizeSlug("my--repo"); err == nil || !strings.Contains(err.Error(), "set `slug:` explicitly") {
+		t.Errorf("SanitizeSlug(my--repo) = %v", err)
+	}
 }

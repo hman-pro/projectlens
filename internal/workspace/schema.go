@@ -14,6 +14,10 @@ const MaxSchemaBytes = 63
 // ReservedRepoSlug would collide with the /{ws}/mcp endpoint.
 const ReservedRepoSlug = "mcp"
 
+// HomeScopeLabel is what an MCP scope report's requested field says for the
+// home member, so it cannot be a member slug.
+const HomeScopeLabel = "home"
+
 // KnowledgeScopeLabel names workspace-wide knowledge where a member slug
 // would go (an MCP scope report's skipped entries, hit labels), so it cannot
 // be a member slug.
@@ -55,19 +59,21 @@ func CheckSchemaName(name string) error {
 	return nil
 }
 
-// CheckWorkspaceSlug validates a workspace slug.
+// CheckWorkspaceSlug validates a workspace slug. The "__" check runs on the
+// schema form, where "-" becomes "_", so "a--b" and "a-_b" are refused too:
+// "__" separates the workspace from the repo in ws_<w>__<r>.
 func CheckWorkspaceSlug(slug string) error {
 	if err := projects.ValidateSlug(slug); err != nil {
 		return err
 	}
-	if strings.Contains(slug, "__") {
-		return fmt.Errorf("invalid slug %q: must not contain \"__\"", slug)
+	if strings.Contains(schemaPart(slug), "__") {
+		return fmt.Errorf("invalid slug %q: must not contain \"__\" (with \"-\" read as \"_\")", slug)
 	}
 	return nil
 }
 
 // CheckRepoSlug validates a repository slug: a workspace slug that is also
-// not the reserved "mcp".
+// not one of the reserved "mcp", "workspace" and "home".
 func CheckRepoSlug(slug string) error {
 	if err := CheckWorkspaceSlug(slug); err != nil {
 		return err
@@ -77,6 +83,8 @@ func CheckRepoSlug(slug string) error {
 		return fmt.Errorf("slug %q is reserved (it would collide with the /{workspace}/mcp endpoint)", slug)
 	case KnowledgeScopeLabel:
 		return fmt.Errorf("slug %q is reserved (it labels workspace-wide knowledge)", slug)
+	case HomeScopeLabel:
+		return fmt.Errorf("slug %q is reserved (it labels the home member in scope reports)", slug)
 	}
 	return nil
 }

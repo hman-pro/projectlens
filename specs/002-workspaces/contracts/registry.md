@@ -45,7 +45,8 @@ otherwise it omits the key and says so.
 | neither `root` nor `repos` | workspace needs `root` or `repos` |
 | two members resolve to the same slug | "duplicate repo slug X in workspace W (paths A, B): set `slug:` on one of them" |
 | one path in two workspaces | "repository P is in workspaces W1 and W2; a repository belongs to one workspace" |
-| slug `mcp` or `workspace`, or a slug containing `__` | reserved or invalid slug (`workspace` labels workspace-wide knowledge in MCP scope reports) |
+| slug `mcp` or `workspace`, or a slug containing `__` (with `-` read as `_`, so `a--b` too) | reserved or invalid slug (`workspace` labels workspace-wide knowledge in MCP scope reports) |
+| repo slug `home` | reserved slug (a scope report's `requested` says `home` for the home member) |
 | derived schema invalid, over 63 bytes, or duplicated | names the schema and suggests `storage_schema:` |
 | member embedding model or size differs from the workspace's | "member X uses embedding M/D; workspace W uses M'/D' (FR-005)" |
 | `default_workspace` names no workspace | names the value |

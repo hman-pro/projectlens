@@ -80,7 +80,7 @@ Rules:
 
 - **Relative paths** (`root`, `path`, `config_path`) resolve against the directory that holds the registry file, not the current directory. That is why the example says `path: ..`.
 - **One workspace per repository.** A path that appears in two workspaces is rejected.
-- **Slugs** are unique within a workspace; two members that resolve to the same slug ask you to set `slug:` on one. The repo slugs `mcp` and `workspace` are reserved.
+- **Slugs** are unique within a workspace; two members that resolve to the same slug ask you to set `slug:` on one. The repo slugs `mcp`, `workspace` and `home` are reserved, and no slug may contain `__`, with `-` read as `_` (so `a--b` is refused).
 - **Schema names** must be valid Postgres identifiers of at most 63 bytes and unique across the registry. When a derived name is too long or collides, set `storage_schema:`.
 - **One embedding model per workspace.** A member `config_path` whose embedding model or size differs from the workspace's is rejected.
 

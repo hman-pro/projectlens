@@ -22,9 +22,11 @@ departs from that input, the entry says so.
 ## R2. Storage schema names
 
 - **Decision:** the catalog schema is `ws_<w>` and a member schema is `ws_<w>__<r>`, where `<w>`
-  and `<r>` are the slugs with `-` mapped to `_`. Neither slug may contain `__`. The slug `mcp` is
+  and `<r>` are the slugs with `-` mapped to `_`. Neither slug may contain `__` in that schema form, so
+  `a--b` and `a-_b` are rejected too. The slug `mcp` is
   reserved for repositories because it would collide with the `/{ws}/mcp` endpoint. The slug
-  `workspace` is reserved too: it labels workspace-wide knowledge in MCP scope reports (R11). Every derived
+  `workspace` is reserved too: it labels workspace-wide knowledge in MCP scope reports (R11).
+  The repo slug `home` is reserved because a scope report's `requested` says `home` for the home member. Every derived
   name must pass `projects.ValidateStorageSchema` and be at most 63 bytes, and names must be
   unique across the whole registry (so `a-b` and `a_b` collide and are rejected). An entry can set
   `storage_schema` explicitly, which is validated the same way.
