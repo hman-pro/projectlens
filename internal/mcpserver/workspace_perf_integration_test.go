@@ -137,7 +137,19 @@ func TestWorkspacePerf(t *testing.T) {
 	b := make([]byte, 4)
 	_, _ = rand.Read(b)
 	prefix := "ws_p" + hex.EncodeToString(b)
+	// Registered before any schema exists, so a Fatal during migrate or seed
+	// still drops every schema created so far. The drops run first, then
+	// the catalog and member pools close (root closes last).
 	schemas := []string{prefix}
+	var pools []*storage.DB
+	defer func() {
+		for _, s := range schemas {
+			_, _ = root.Pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+storage.QuoteSchema(s)+" CASCADE")
+		}
+		for _, p := range pools {
+			p.Close()
+		}
+	}()
 	if err := root.MigrateCatalog(ctx, "../../migrations", prefix); err != nil {
 		t.Fatalf("migrate catalog: %v", err)
 	}
@@ -145,7 +157,7 @@ func TestWorkspacePerf(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer catalog.Close()
+	pools = append(pools, catalog)
 
 	parts := make([]MemberParts, 0, perfMembers)
 	dbs := make([]*storage.DB, 0, perfMembers)
@@ -160,20 +172,13 @@ func TestWorkspacePerf(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer db.Close()
+		pools = append(pools, db)
 		dbs = append(dbs, db)
 		if _, err := catalog.UpsertRepoSeen(ctx, slug, "/perf/"+slug, schema); err != nil {
 			t.Fatal(err)
 		}
 		parts = append(parts, MemberParts{Slug: slug, StorageSchema: schema, DB: db})
 	}
-	// Registered after the pool Close defers, so the drops run first.
-	defer func() {
-		for _, s := range schemas {
-			_, _ = root.Pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+storage.QuoteSchema(s)+" CASCADE")
-		}
-	}()
-
 	seedStart := time.Now()
 	errs := make(chan error, perfMembers)
 	sem := make(chan struct{}, 4)

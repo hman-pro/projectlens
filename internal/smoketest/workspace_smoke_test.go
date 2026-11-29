@@ -328,6 +328,20 @@ func TestSmoke_Workspace(t *testing.T) {
 			t.Errorf("index-all with a broken member: %s %q, want succeeded", slug, lines[slug])
 		}
 	}
+	// The code stage fails before it records a run, so the failure shows in
+	// the workspace run, and broken has no indexed run.
+	bst := lensJSON[cliStatus](t, env, lens("status", "--json")...)
+	bs := map[string]workspace.MemberStatus{}
+	for _, m := range bst.Members {
+		bs[m.Repo] = m
+	}
+	if bs["broken"].State != "not_indexed" || bs["alpha"].State != "ready" {
+		t.Errorf("status after the broken run: broken %q, alpha %q; want not_indexed and ready", bs["broken"].State, bs["alpha"].State)
+	}
+	if wr := bst.WorkspaceRun; wr == nil || wr.Status != "failed" || wr.Members["broken"].Outcome != "failed" ||
+		wr.Members["broken"].Reason == "" || wr.Members["alpha"].Outcome != "succeeded" {
+		t.Errorf("status workspace_run after the broken run = %+v, want failed with broken failed (reason) and alpha succeeded", bst.WorkspaceRun)
+	}
 	if err := os.RemoveAll(broken); err != nil {
 		t.Fatal(err)
 	}
