@@ -287,42 +287,7 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 		}
 		records := make([]storage.SymbolRecord, len(syms))
 		for i, s := range syms {
-			var recv *string
-			if s.Receiver != "" {
-				r := s.Receiver
-				recv = &r
-			}
-			var doc *string
-			if s.DocComment != "" {
-				d := s.DocComment
-				doc = &d
-			}
-
-			// Build SCIP symbol ID
-			dir := filepath.Dir(rp) // e.g., "internal/indexer"
-			var scipSymbol string
-			switch s.Kind {
-			case "method":
-				scipSymbol = fmt.Sprintf("go . %s . %s.%s()", dir, s.Receiver, s.Name)
-			default:
-				scipSymbol = fmt.Sprintf("go . %s . %s", dir, s.Name)
-			}
-			scipStr := scipSymbol
-
-			records[i] = storage.SymbolRecord{
-				FileID:      fid,
-				Name:        s.Name,
-				Kind:        s.Kind,
-				PackageName: s.Package,
-				Receiver:    recv,
-				Signature:   s.Signature,
-				DocComment:  doc,
-				LineStart:   s.LineStart,
-				LineEnd:     s.LineEnd,
-				Checksum:    sha256Hex(s.Body),
-				ScipSymbol:  &scipStr,
-				Roles:       1, // Definition
-			}
+			records[i] = toSymbolRecord(fid, rp, s)
 		}
 		if err := idx.db.InsertSymbols(ctx, records); err != nil {
 			return nil, fmt.Errorf("indexer: insert symbols for %s: %w", rp, err)
@@ -659,6 +624,51 @@ func matchSymbol(candidates []storage.SymbolRecord, pkgPath string) int64 {
 	}
 	// Fallback: return the first match.
 	return candidates[0].ID
+}
+
+// toSymbolRecord maps a parsed symbol in the file at repo-relative path rp
+// to its storage row. Language, Exported and Roles come from the parser.
+// A symbol without a Scip identifier (Go) gets the Go form built from the
+// file's directory: "go . <dir> . <Name>" or "go . <dir> . <Recv>.<Name>()".
+func toSymbolRecord(fileID int64, rp string, s parser.Symbol) storage.SymbolRecord {
+	var recv *string
+	if s.Receiver != "" {
+		r := s.Receiver
+		recv = &r
+	}
+	var doc *string
+	if s.DocComment != "" {
+		d := s.DocComment
+		doc = &d
+	}
+
+	scip := s.Scip
+	if scip == "" {
+		dir := filepath.Dir(rp) // e.g., "internal/indexer"
+		switch s.Kind {
+		case "method":
+			scip = fmt.Sprintf("go . %s . %s.%s()", dir, s.Receiver, s.Name)
+		default:
+			scip = fmt.Sprintf("go . %s . %s", dir, s.Name)
+		}
+	}
+
+	return storage.SymbolRecord{
+		FileID:      fileID,
+		Name:        s.Name,
+		Kind:        s.Kind,
+		PackageName: s.Package,
+		Receiver:    recv,
+		Signature:   s.Signature,
+		DocComment:  doc,
+		LineStart:   s.LineStart,
+		LineEnd:     s.LineEnd,
+		Checksum:    sha256Hex(s.Body),
+		ScipSymbol:  &scip,
+		Roles:       s.Roles,
+		Language:    s.Language,
+		Exported:    s.Exported,
+	}
 }
 
 // sha256Hex returns the hex SHA-256 digest of s.

@@ -15,18 +15,40 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
-// Symbol represents a single Go declaration extracted from source.
+// Symbol is a single declaration extracted from source. The Go parser fills
+// it from go/packages; the C# and Python extractors produce the same record
+// (see specs/001-multi-language-indexing/data-model.md § Symbol).
 type Symbol struct {
 	Name       string // identifier name
-	Kind       string // "func", "method", "struct", "interface", "const", "var"
-	Package    string // package name (e.g., "foo")
-	Receiver   string // for methods only (e.g., "*MyStruct")
+	Kind       string // "func", "method", "struct", "interface", "const", "var" (Go); see data-model for C#/Python kinds
+	Package    string // package name (e.g., "foo"); C# namespace or Python dotted module path
+	Receiver   string // methods: receiver type (e.g., "*MyStruct"); C#/Python: enclosing type chain
 	Signature  string // full signature line
 	DocComment string // doc comment text
 	Body       string // source body text
 	LineStart  int    // first line number
 	LineEnd    int    // last line number
 	FilePath   string // absolute file path
+
+	Language string // "go", "csharp" or "python"
+	Exported bool   // the language's export rule, decided here so readers never re-derive it
+	Scip     string // SCIP identifier; empty for Go, whose identifier the indexer builds from the file's directory
+	Roles    int    // 1 = definition; 0 = non-canonical C# partial-type part
+	Project  string // C#/Python project key (data-model.md § Project); empty for Go
+	Partial  bool   // C# partial type declaration part
+}
+
+// newGoSymbol returns a Symbol with the fields every Go declaration shares.
+func newGoSymbol(name, kind, pkgName, filePath string) Symbol {
+	return Symbol{
+		Name:     name,
+		Kind:     kind,
+		Package:  pkgName,
+		FilePath: filePath,
+		Language: "go",
+		Exported: token.IsExported(name), // first rune is upper case
+		Roles:    1,
+	}
 }
 
 // FileResult holds parsed symbols for a single file.
@@ -134,12 +156,7 @@ func extractSymbols(fset *token.FileSet, file *ast.File, pkgName, filePath strin
 
 // extractFunc extracts a Symbol from a function or method declaration.
 func extractFunc(fset *token.FileSet, decl *ast.FuncDecl, pkgName, filePath string, src []byte) Symbol {
-	sym := Symbol{
-		Name:     decl.Name.Name,
-		Kind:     "func",
-		Package:  pkgName,
-		FilePath: filePath,
-	}
+	sym := newGoSymbol(decl.Name.Name, "func", pkgName, filePath)
 
 	if decl.Recv != nil && len(decl.Recv.List) > 0 {
 		sym.Kind = "method"
@@ -189,11 +206,7 @@ func extractGenDecl(fset *token.FileSet, decl *ast.GenDecl, pkgName, filePath st
 			if !ok {
 				continue
 			}
-			sym := Symbol{
-				Name:     ts.Name.Name,
-				Package:  pkgName,
-				FilePath: filePath,
-			}
+			sym := newGoSymbol(ts.Name.Name, "", pkgName, filePath)
 
 			switch ts.Type.(type) {
 			case *ast.StructType:
@@ -244,12 +257,7 @@ func extractGenDecl(fset *token.FileSet, decl *ast.GenDecl, pkgName, filePath st
 				continue
 			}
 			for i, name := range vs.Names {
-				sym := Symbol{
-					Name:     name.Name,
-					Kind:     kind,
-					Package:  pkgName,
-					FilePath: filePath,
-				}
+				sym := newGoSymbol(name.Name, kind, pkgName, filePath)
 
 				// Doc comment: prefer spec-level, fall back to decl-level.
 				if vs.Doc != nil {

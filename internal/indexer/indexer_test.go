@@ -8,6 +8,7 @@ import (
 
 	"github.com/hman-pro/projectlens/internal/classifier"
 	"github.com/hman-pro/projectlens/internal/gitenv"
+	"github.com/hman-pro/projectlens/internal/parser"
 )
 
 func TestRelativeToRepo(t *testing.T) {
@@ -234,5 +235,44 @@ func writeFile(t *testing.T, path, content string) {
 	}
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+// TestToSymbolRecord checks that the indexer copies the language-neutral
+// fields from parser.Symbol and keeps the Go SCIP string format unchanged.
+func TestToSymbolRecord(t *testing.T) {
+	method := parser.Symbol{
+		Name: "visit", Kind: "method", Package: "indexer", Receiver: "*Indexer",
+		Signature: "func (idx *Indexer) visit()", Body: "func (idx *Indexer) visit() {}",
+		LineStart: 3, LineEnd: 5, Language: "go", Exported: false, Roles: 1,
+	}
+	rec := toSymbolRecord(42, "internal/indexer/indexer.go", method)
+	if rec.FileID != 42 || rec.Name != "visit" || rec.Kind != "method" || rec.PackageName != "indexer" {
+		t.Fatalf("basic fields: %+v", rec)
+	}
+	if rec.Language != "go" || rec.Exported || rec.Roles != 1 {
+		t.Fatalf("language fields: Language=%q Exported=%v Roles=%d", rec.Language, rec.Exported, rec.Roles)
+	}
+	if rec.Receiver == nil || *rec.Receiver != "*Indexer" {
+		t.Fatalf("receiver: %v", rec.Receiver)
+	}
+	if rec.DocComment != nil {
+		t.Fatalf("empty doc should be nil, got %q", *rec.DocComment)
+	}
+	if rec.ScipSymbol == nil || *rec.ScipSymbol != "go . internal/indexer . *Indexer.visit()" {
+		t.Fatalf("method scip: %v", rec.ScipSymbol)
+	}
+	if rec.Checksum != sha256Hex(method.Body) {
+		t.Fatalf("checksum mismatch")
+	}
+
+	fn := parser.Symbol{Name: "Run", Kind: "func", Package: "main", DocComment: "Run runs.",
+		Language: "go", Exported: true, Roles: 1}
+	rec = toSymbolRecord(1, "main.go", fn)
+	if rec.ScipSymbol == nil || *rec.ScipSymbol != "go . . . Run" {
+		t.Fatalf("func scip: %v", rec.ScipSymbol)
+	}
+	if !rec.Exported || rec.DocComment == nil || *rec.DocComment != "Run runs." {
+		t.Fatalf("exported/doc: %+v", rec)
 	}
 }
