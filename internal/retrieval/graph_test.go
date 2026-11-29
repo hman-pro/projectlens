@@ -136,3 +136,10 @@ func TestGetPackageDeps_EmptyPackageName(t *testing.T) {
 		t.Fatal("expected error for empty package name")
 	}
 }
+
+func TestEdgeResultToSearchResult_Language(t *testing.T) {
+	got := edgeResultToSearchResult(storage.EdgeResult{SymbolName: "SqlRepo", Language: "csharp"}, 5, "implements")
+	if got.Language != "csharp" {
+		t.Errorf("Language = %q, want csharp", got.Language)
+	}
+}

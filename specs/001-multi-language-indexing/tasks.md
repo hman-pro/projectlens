@@ -154,7 +154,7 @@ Smoke tests use `//go:build smoke`.
   - a copy with all Go removed still indexes successfully
   - a deliberately broken `.go` file degrades only the Go stage (FR-003)
   - a second full run gives identical `(language, scip_symbol)` sets (SC-004)
-- [ ] T021 [P] [US1] Write key-set tests in `internal/mcpserver/types_test.go`, pinning exact JSON keys for `SymbolHit` (with `language`), `FindSymbolPayload`, `SearchGoContextPayload`, `PackageSummaryPayload` (with `language`), `SymbolContextPayload` (with `bases`, `derived`), and the `LanguageStatus` shape in index status (contracts/mcp-tools.md).
+- [X] T021 [P] [US1] Write key-set tests in `internal/mcpserver/types_test.go`, pinning exact JSON keys for `SymbolHit` (with `language`), `FindSymbolPayload`, `SearchGoContextPayload`, `PackageSummaryPayload` (with `language`), `SymbolContextPayload` (with `bases`, `derived`), and the `LanguageStatus` shape in index status (contracts/mcp-tools.md).
 
 ### Implementation
 
@@ -180,11 +180,11 @@ Smoke tests use `//go:build smoke`.
   - `internal/summaries/prompt.go`: the prompt names the language and its unit (package, namespace or module)
   - `internal/indexer/indexer.go` summarize step: key `pkgSymMap` by `(language, package)` and set `SummaryRecord.Language`
   - write the unit test in `internal/summaries/prompt_test.go` first
-- [ ] T029 [US1] Add a language filter to retrieval:
+- [X] T029 [US1] Add a language filter to retrieval:
   - `internal/retrieval/lexical.go` and `internal/retrieval/semantic.go`: optional language filter, `roles <> 0`, and `SearchResult.Language`
   - `internal/retrieval/router.go`: exact-symbol classification also accepts snake_case and dotted identifiers (contracts/mcp-tools.md § search_go_context)
   - write unit tests first in `internal/retrieval/router_test.go`
-- [ ] T030 [US1] Update the MCP tools and handlers so T021 passes (contracts/mcp-tools.md):
+- [X] T030 [US1] Update the MCP tools and handlers so T021 passes (contracts/mcp-tools.md):
   - `internal/mcpserver/tools.go`: language params on find_symbol, search_go_context and get_package_summary; extended `kind` enum; language-neutral descriptions, including get_table_context
   - `internal/mcpserver/types.go`: `SymbolHit.Language` and the payload `language` fields
   - `internal/mcpserver/handlers.go`: apply the filters; `get_package_summary` resolves namespace/module through `ResolvePackageName(language, …)`; the `get_symbol_context` SCIP lookup passes the target's language; `index_status` returns `languages` from the latest code-run metrics
@@ -239,7 +239,7 @@ Smoke tests use `//go:build smoke`.
 
 - [X] T043 [P] [US3] Add resolver tests for `base` refs (extracted in US2) in `internal/syntax/resolve/resolve_test.go`: a base targeting an interface → `implements`, otherwise → `inherits`; Python bases → `inherits`; candidates are type kinds only (data-model.md § Relationship.edge_type).
 - [X] T044 [US3] Implement `inherits`/`implements` edge emission for `base` refs in `internal/syntax/resolve/resolve.go` so T043 passes (US2 already uses base refs for narrowing step 1).
-- [ ] T045 [US3] Wire hierarchies through storage, retrieval and MCP (test first in `internal/storage/edges_integration_test.go` and `internal/mcpserver/handlers_integration_test.go`):
+- [X] T045 [US3] Wire hierarchies through storage, retrieval and MCP (test first in `internal/storage/edges_integration_test.go` and `internal/mcpserver/handlers_integration_test.go`):
   - `GetBases` (outgoing `inherits` + `implements`) and `GetDerived` (incoming `inherits`)
   - `GetImplementors` for any type kind
   - `internal/mcpserver/handlers.go` `get_symbol_context` fills `bases`, `derived` and `implementors` (no `kind == "interface"` gate); `trust.worst_class` covers them

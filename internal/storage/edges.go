@@ -44,6 +44,7 @@ type EdgeResult struct {
 	LineEnd         int    `json:"line_end"`
 	Provenance      string `json:"provenance,omitempty"`
 	ConfidenceClass string `json:"confidence_class,omitempty"`
+	Language        string `json:"language,omitempty"` // the related symbol's language
 }
 
 // InsertEdges batch-inserts edge records with ON CONFLICT DO NOTHING.
@@ -116,7 +117,8 @@ func (db *DB) GetCallers(ctx context.Context, symbolID int64) ([]EdgeResult, err
 	const query = `
 		SELECT e.id, e.edge_type, s.id, s.name, s.kind, s.package_name,
 		       f.path, s.line_start, s.line_end,
-		       COALESCE(e.provenance, ''), COALESCE(e.confidence_class, '')
+		       COALESCE(e.provenance, ''), COALESCE(e.confidence_class, ''),
+		       s.language
 		FROM edges e
 		JOIN symbols s ON s.id = e.source_id
 		JOIN files f ON f.id = s.file_id
@@ -134,7 +136,8 @@ func (db *DB) GetCallees(ctx context.Context, symbolID int64) ([]EdgeResult, err
 	const query = `
 		SELECT e.id, e.edge_type, s.id, s.name, s.kind, s.package_name,
 		       f.path, s.line_start, s.line_end,
-		       COALESCE(e.provenance, ''), COALESCE(e.confidence_class, '')
+		       COALESCE(e.provenance, ''), COALESCE(e.confidence_class, ''),
+		       s.language
 		FROM edges e
 		JOIN symbols s ON s.id = e.target_id
 		JOIN files f ON f.id = s.file_id
@@ -154,7 +157,8 @@ func (db *DB) GetImplementors(ctx context.Context, symbolID int64) ([]EdgeResult
 	const query = `
 		SELECT e.id, e.edge_type, s.id, s.name, s.kind, s.package_name,
 		       f.path, s.line_start, s.line_end,
-		       COALESCE(e.provenance, ''), COALESCE(e.confidence_class, '')
+		       COALESCE(e.provenance, ''), COALESCE(e.confidence_class, ''),
+		       s.language
 		FROM edges e
 		JOIN symbols s ON s.id = e.source_id
 		JOIN files f ON f.id = s.file_id
@@ -173,7 +177,8 @@ func (db *DB) GetBases(ctx context.Context, symbolID int64) ([]EdgeResult, error
 	const query = `
 		SELECT e.id, e.edge_type, s.id, s.name, s.kind, s.package_name,
 		       f.path, s.line_start, s.line_end,
-		       COALESCE(e.provenance, ''), COALESCE(e.confidence_class, '')
+		       COALESCE(e.provenance, ''), COALESCE(e.confidence_class, ''),
+		       s.language
 		FROM edges e
 		JOIN symbols s ON s.id = e.target_id
 		JOIN files f ON f.id = s.file_id
@@ -192,7 +197,8 @@ func (db *DB) GetDerived(ctx context.Context, symbolID int64) ([]EdgeResult, err
 	const query = `
 		SELECT e.id, e.edge_type, s.id, s.name, s.kind, s.package_name,
 		       f.path, s.line_start, s.line_end,
-		       COALESCE(e.provenance, ''), COALESCE(e.confidence_class, '')
+		       COALESCE(e.provenance, ''), COALESCE(e.confidence_class, ''),
+		       s.language
 		FROM edges e
 		JOIN symbols s ON s.id = e.source_id
 		JOIN files f ON f.id = s.file_id
@@ -209,7 +215,8 @@ func (db *DB) GetEdgesTargetingDatastoreTable(ctx context.Context, tableID int64
 	const query = `
 		SELECT e.id, e.edge_type, s.id, s.name, s.kind, s.package_name,
 		       f.path, s.line_start, s.line_end,
-		       COALESCE(e.provenance, ''), COALESCE(e.confidence_class, '')
+		       COALESCE(e.provenance, ''), COALESCE(e.confidence_class, ''),
+		       s.language
 		FROM edges e
 		JOIN symbols s ON s.id = e.source_id
 		JOIN files f ON f.id = s.file_id
@@ -333,7 +340,7 @@ func (db *DB) scanEdgeResults(ctx context.Context, query string, args ...any) ([
 			&r.EdgeID, &r.EdgeType, &r.SymbolID, &r.SymbolName,
 			&r.SymbolKind, &r.PackageName, &r.FilePath,
 			&r.LineStart, &r.LineEnd,
-			&r.Provenance, &r.ConfidenceClass,
+			&r.Provenance, &r.ConfidenceClass, &r.Language,
 		); err != nil {
 			return nil, fmt.Errorf("storage: scan edge result: %w", err)
 		}

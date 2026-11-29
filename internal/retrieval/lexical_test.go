@@ -129,3 +129,26 @@ func TestDeduplicateBySymbolID_MultipleOverlaps(t *testing.T) {
 		}
 	}
 }
+
+// TestSortLexical orders by score, then puts constructors after the type
+// they share a name with (C# "InvoiceService" class vs its constructor), then
+// by file and line, so equal-score results come back deterministically.
+func TestSortLexical(t *testing.T) {
+	in := []SearchResult{
+		{SymbolID: 1, SymbolName: "InvoiceService", Kind: "constructor", FilePath: "a.cs", LineStart: 12, Score: 10},
+		{SymbolID: 2, SymbolName: "InvoiceServiceTests", Kind: "class", FilePath: "t.cs", LineStart: 1, Score: 5},
+		{SymbolID: 3, SymbolName: "InvoiceService", Kind: "class", FilePath: "b.cs", LineStart: 6, Score: 10},
+		{SymbolID: 4, SymbolName: "InvoiceService", Kind: "class", FilePath: "a.cs", LineStart: 6, Score: 10},
+	}
+	sortLexical(in)
+	var got []int64
+	for _, r := range in {
+		got = append(got, r.SymbolID)
+	}
+	want := []int64{4, 3, 1, 2}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("order = %v, want %v", got, want)
+		}
+	}
+}

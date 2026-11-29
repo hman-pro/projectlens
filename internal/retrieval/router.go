@@ -73,7 +73,9 @@ func rankSearchResults(results []SearchResult, query string, isTestQuery bool) [
 type QueryType string
 
 const (
-	// ExactSymbol indicates the query is a single Go identifier (e.g. "ReserveInventory").
+	// ExactSymbol indicates the query is a single identifier: an exported Go
+	// name ("ReserveInventory"), a snake_case name ("build_rows") or a dotted
+	// name ("Widget.Save", "reports.service.build_rows").
 	ExactSymbol QueryType = "exact_symbol"
 	// ImplementationSearch indicates a general natural-language query.
 	ImplementationSearch QueryType = "implementation_search"
@@ -118,6 +120,56 @@ var dependencyPatterns = []string{
 // with an uppercase letter (exported symbol).
 var goIdentifierPattern = regexp.MustCompile(`^[A-Z][a-zA-Z0-9]*$`)
 
+// identPattern matches one identifier segment in any indexed language:
+// letters, digits and underscores, not starting with a digit, with at least
+// one letter or digit.
+var identPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// isIdentSegment reports whether s is one identifier segment.
+func isIdentSegment(s string) bool {
+	return identPattern.MatchString(s) && strings.Trim(s, "_") != ""
+}
+
+// isSnakeIdentifier reports whether s is a snake_case identifier
+// ("save_widget", "_private_helper", "__init__"). A plain lowercase word
+// ("handler") is not one: it reads as natural language.
+func isSnakeIdentifier(s string) bool {
+	return isIdentSegment(s) && strings.Contains(s, "_")
+}
+
+// isDottedIdentifier reports whether s is two or more identifier segments
+// joined by single dots ("Widget.Save", "reports.service.build_rows").
+func isDottedIdentifier(s string) bool {
+	parts := strings.Split(s, ".")
+	if len(parts) < 2 {
+		return false
+	}
+	for _, p := range parts {
+		if !isIdentSegment(p) {
+			return false
+		}
+	}
+	return true
+}
+
+// isSymbolIdentifier reports whether s looks like a symbol name in any
+// indexed language: an exported Go identifier, a snake_case identifier, or a
+// dotted identifier.
+func isSymbolIdentifier(s string) bool {
+	return isGoIdentifier(s) || isSnakeIdentifier(s) || isDottedIdentifier(s)
+}
+
+// splitQualified splits a dotted identifier into its qualifier and its last
+// segment, which is what the symbols table stores as the name:
+// "Widget.Save" → ("Widget", "Save"). ok is false for anything else.
+func splitQualified(s string) (qualifier, name string, ok bool) {
+	if !isDottedIdentifier(s) {
+		return "", "", false
+	}
+	i := strings.LastIndex(s, ".")
+	return s[:i], s[i+1:], true
+}
+
 // ClassifyQuery determines the QueryType for a given query string using
 // heuristic rules.
 func ClassifyQuery(query string) QueryType {
@@ -145,9 +197,10 @@ func ClassifyQuery(query string) QueryType {
 		}
 	}
 
-	// Exact symbol: single word matching Go exported identifier pattern.
+	// Exact symbol: a single identifier in any indexed language (exported
+	// Go name, snake_case, or dotted).
 	trimmed := strings.TrimSpace(query)
-	if !strings.Contains(trimmed, " ") && isGoIdentifier(trimmed) {
+	if !strings.Contains(trimmed, " ") && isSymbolIdentifier(trimmed) {
 		return ExactSymbol
 	}
 
@@ -166,8 +219,10 @@ func isGoIdentifier(s string) bool {
 	return goIdentifierPattern.MatchString(s)
 }
 
-// Query classifies the query, dispatches retrieval, ranks, and returns top-K results.
-func (r *Router) Query(ctx context.Context, query string, topK int) (*QueryResult, error) {
+// Query classifies the query, dispatches retrieval, ranks, and returns top-K
+// results. language ("go", "csharp", "python") restricts every backend to
+// that language; "" searches all languages.
+func (r *Router) Query(ctx context.Context, query, language string, topK int) (*QueryResult, error) {
 	qtype := ClassifyQuery(query)
 	isTestQuery := strings.Contains(strings.ToLower(query), "test")
 
@@ -177,15 +232,15 @@ func (r *Router) Query(ctx context.Context, query string, topK int) (*QueryResul
 
 	switch qtype {
 	case ExactSymbol:
-		results, err = r.queryExactSymbol(ctx, query, topK)
+		results, err = r.queryExactSymbol(ctx, query, language, topK)
 	case ImplementationSearch:
-		results, warnings, err = r.queryImplementation(ctx, query, topK)
+		results, warnings, err = r.queryImplementation(ctx, query, language, topK)
 	case PackageOverview:
-		results, err = r.queryPackageOverview(ctx, query, topK)
+		results, err = r.queryPackageOverview(ctx, query, language, topK)
 	case DependencyTrace:
-		results, err = r.queryDependencyTrace(ctx, query, topK)
+		results, err = r.queryDependencyTrace(ctx, query, language, topK)
 	default:
-		results, warnings, err = r.queryImplementation(ctx, query, topK)
+		results, warnings, err = r.queryImplementation(ctx, query, language, topK)
 	}
 
 	if err != nil {
@@ -206,8 +261,8 @@ func (r *Router) Query(ctx context.Context, query string, topK int) (*QueryResul
 }
 
 // queryExactSymbol runs lexical search only for exact symbol queries.
-func (r *Router) queryExactSymbol(ctx context.Context, query string, topK int) ([]SearchResult, error) {
-	return LexicalSearch(ctx, r.db, query, topK)
+func (r *Router) queryExactSymbol(ctx context.Context, query, language string, topK int) ([]SearchResult, error) {
+	return LexicalSearch(ctx, r.db, query, language, topK)
 }
 
 // queryImplementation runs lexical and semantic search in parallel and
@@ -221,7 +276,7 @@ func (r *Router) queryExactSymbol(ctx context.Context, query string, topK int) (
 //   - no embedder configured: lexical-only with an explicit
 //     "no embedder configured — semantic search skipped" warning so
 //     callers can flag this in the Degradation block.
-func (r *Router) queryImplementation(ctx context.Context, query string, topK int) ([]SearchResult, []string, error) {
+func (r *Router) queryImplementation(ctx context.Context, query, language string, topK int) ([]SearchResult, []string, error) {
 	type sideResult struct {
 		results []SearchResult
 		err     error
@@ -236,7 +291,7 @@ func (r *Router) queryImplementation(ctx context.Context, query string, topK int
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		res, err := LexicalSearch(ctx, r.db, query, topK)
+		res, err := LexicalSearch(ctx, r.db, query, language, topK)
 		lexCh <- sideResult{results: res, err: err}
 	}()
 
@@ -245,7 +300,7 @@ func (r *Router) queryImplementation(ctx context.Context, query string, topK int
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			res, err := SemanticSearch(ctx, r.db, r.embedder, query, topK)
+			res, err := SemanticSearch(ctx, r.db, r.embedder, query, language, topK)
 			semCh <- sideResult{results: res, err: err}
 		}()
 	}
@@ -290,7 +345,7 @@ func (r *Router) queryImplementation(ctx context.Context, query string, topK int
 
 // queryPackageOverview runs lexical search for the package and includes
 // the package summary if available.
-func (r *Router) queryPackageOverview(ctx context.Context, query string, topK int) ([]SearchResult, error) {
+func (r *Router) queryPackageOverview(ctx context.Context, query, language string, topK int) ([]SearchResult, error) {
 	// Extract the package path from the query.
 	pkg := extractQueryPackage(query)
 	if pkg == "" {
@@ -298,20 +353,21 @@ func (r *Router) queryPackageOverview(ctx context.Context, query string, topK in
 		pkg = query
 	}
 
-	results, err := LexicalSearch(ctx, r.db, pkg, topK)
+	results, err := LexicalSearch(ctx, r.db, pkg, language, topK)
 	if err != nil {
 		return nil, err
 	}
 
 	// Try to get the package summary. This is informational; we don't fail
 	// the whole query if it's not found.
-	summary, _ := r.db.GetSummaryByPackage(ctx, "", pkg)
+	summary, _ := r.db.GetSummaryByPackage(ctx, language, pkg)
 	if summary != nil {
 		// Insert a synthetic result for the summary.
 		results = append(results, SearchResult{
 			SymbolName:  pkg,
 			Kind:        "package_summary",
 			PackageName: pkg,
+			Language:    summary.Language,
 			DocComment:  summary.SummaryText,
 			Score:       8.0,
 			Source:      "summary",
@@ -323,7 +379,7 @@ func (r *Router) queryPackageOverview(ctx context.Context, query string, topK in
 
 // queryDependencyTrace finds the symbol via lexical search, then retrieves
 // callers and callees from the graph.
-func (r *Router) queryDependencyTrace(ctx context.Context, query string, topK int) ([]SearchResult, error) {
+func (r *Router) queryDependencyTrace(ctx context.Context, query, language string, topK int) ([]SearchResult, error) {
 	// Extract the symbol name from the dependency query.
 	symbolName := extractSymbolFromDependencyQuery(query)
 	if symbolName == "" {
@@ -331,7 +387,7 @@ func (r *Router) queryDependencyTrace(ctx context.Context, query string, topK in
 	}
 
 	// Find the symbol via lexical search.
-	lexResults, err := LexicalSearch(ctx, r.db, symbolName, 5)
+	lexResults, err := LexicalSearch(ctx, r.db, symbolName, language, 5)
 	if err != nil {
 		return nil, err
 	}
@@ -448,7 +504,7 @@ func extractSymbolFromDependencyQuery(query string) string {
 	words := strings.Fields(query)
 	if len(words) > 0 {
 		last := words[len(words)-1]
-		if isGoIdentifier(last) {
+		if isSymbolIdentifier(last) {
 			return last
 		}
 	}

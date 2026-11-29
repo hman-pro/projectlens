@@ -31,10 +31,19 @@ func (s *Server) toolRegistry() []toolRegistration {
 	}
 }
 
+// languageParam is the optional language filter shared by find_symbol,
+// search_go_context and get_package_summary (contracts/mcp-tools.md).
+func languageParam(desc string) mcp.ToolOption {
+	return mcp.WithString("language",
+		mcp.Description(desc),
+		mcp.Enum("go", "csharp", "python"),
+	)
+}
+
 // findSymbolTool defines the find_symbol tool.
 func findSymbolTool() mcp.Tool {
 	return mcp.NewTool("find_symbol",
-		mcp.WithDescription("Find a Go symbol by name. Returns matching symbols with file path, line range, signature, and package."),
+		mcp.WithDescription("Find a symbol (Go, C#, or Python) by name. Returns matching symbols with file path, line range, signature, package (Go package, C# namespace, or Python module), and language. A dotted name like 'Widget.Save' matches Save inside Widget."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithString("name",
@@ -43,15 +52,17 @@ func findSymbolTool() mcp.Tool {
 		),
 		mcp.WithString("kind",
 			mcp.Description("Optional symbol kind filter"),
-			mcp.Enum("func", "method", "struct", "interface", "const", "var"),
+			mcp.Enum("func", "method", "struct", "interface", "const", "var",
+				"type", "class", "record", "enum", "delegate", "constructor", "property", "field", "event", "module_var"),
 		),
+		languageParam("Optional language filter"),
 	)
 }
 
 // searchGoContextTool defines the search_go_context tool.
 func searchGoContextTool() mcp.Tool {
 	return mcp.NewTool("search_go_context",
-		mcp.WithDescription("Search for Go code by natural language query. Returns relevant symbols ranked by relevance."),
+		mcp.WithDescription("Search code (Go, C#, Python) by natural language query. Returns relevant symbols ranked by relevance. An identifier-only query (CamelCase, snake_case, or dotted like 'Widget.Save') is an exact-symbol lookup."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithString("query",
@@ -64,13 +75,14 @@ func searchGoContextTool() mcp.Tool {
 		mcp.WithNumber("top_k",
 			mcp.Description("Maximum number of results to return (default 10)"),
 		),
+		languageParam("Optional language filter"),
 	)
 }
 
 // getSymbolContextTool defines the get_symbol_context tool.
 func getSymbolContextTool() mcp.Tool {
 	return mcp.NewTool("get_symbol_context",
-		mcp.WithDescription("Get full context for a symbol including callers, callees, and interface implementations."),
+		mcp.WithDescription("Get full context for a symbol including callers and callees (call edges only), implementors, base types, and derived types."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithString("name",
@@ -86,20 +98,21 @@ func getSymbolContextTool() mcp.Tool {
 // getPackageSummaryTool defines the get_package_summary tool.
 func getPackageSummaryTool() mcp.Tool {
 	return mcp.NewTool("get_package_summary",
-		mcp.WithDescription("Get a summary of a Go package including its purpose, exported symbols, and dependencies."),
+		mcp.WithDescription("Get a summary of a package (Go package, C# namespace, or Python module) including its purpose, exported symbols, and dependencies."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithString("package_name",
 			mcp.Required(),
-			mcp.Description("Fully qualified package name"),
+			mcp.Description("Package name: a Go package or import path, a C# namespace (e.g., 'Acme.Billing'), or a Python dotted module (e.g., 'billing.service')"),
 		),
+		languageParam("Optional language filter; disambiguates a name that exists in more than one language"),
 	)
 }
 
 // getTableContextTool defines the get_table_context tool.
 func getTableContextTool() mcp.Tool {
 	return mcp.NewTool("get_table_context",
-		mcp.WithDescription("Get database table schema, columns, and which Go code reads/writes it. Use with table names like 'rounding.sets' or just 'sets'."),
+		mcp.WithDescription("Get database table schema, columns, and which code reads/writes it. Use with table names like 'rounding.sets' or just 'sets'."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithString("table_name",
@@ -112,7 +125,7 @@ func getTableContextTool() mcp.Tool {
 // indexStatusTool defines the index_status tool.
 func indexStatusTool() mcp.Tool {
 	return mcp.NewTool("index_status",
-		mcp.WithDescription("Check per-stage freshness, current git HEAD/dirty state, and embedder health for the ProjectLens index. Returns a human-readable summary plus a fenced ```json``` block with fields stages.<stage>.{status, age_minutes, completed_at, files_processed}, git.{head, dirty}, embedder_healthy."),
+		mcp.WithDescription("Check per-stage freshness, current git HEAD/dirty state, and embedder health for the ProjectLens index. Returns a human-readable summary plus a fenced ```json``` block with fields stages.<stage>.{status, age_minutes, completed_at, files_processed}, git.{head, dirty}, providers, and languages.<lang>.{files, symbols, edges, status, reason} from the latest code run."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 	)

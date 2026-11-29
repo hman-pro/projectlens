@@ -74,6 +74,9 @@ ProjectLens indexes **Go, C#, and Python**. Every tool works for all three;
   `language`.
 - **"Package" means** a Go package, a C# namespace (`Acme.Billing`), or a
   Python dotted module (`billing.service`).
+- **Qualify a shared member name** with its type or module: `find_symbol`
+  with `Widget.Save` or `reports.service.build_rows` returns that member, not
+  every `Save` or `build_rows`.
 - **C#/Python kinds** include `class`, `record`, `enum`, `delegate`,
   `constructor`, `property`, `field`, `event`, and `module_var`, next to
   Go's `func`, `method`, `struct`, `interface`, `type`, `const`, `var`.

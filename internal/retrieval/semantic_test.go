@@ -80,7 +80,7 @@ func TestSemanticResultToSearchResult_MaxDistance(t *testing.T) {
 
 func TestSemanticSearch_EmptyQuery(t *testing.T) {
 	embedder := &mockEmbedder{}
-	_, err := SemanticSearch(context.Background(), nil, embedder, "", 10)
+	_, err := SemanticSearch(context.Background(), nil, embedder, "", "", 10)
 	if err == nil {
 		t.Fatal("expected error for empty query")
 	}
@@ -90,7 +90,7 @@ func TestSemanticSearch_EmbedderError(t *testing.T) {
 	embedder := &mockEmbedder{
 		err: fmt.Errorf("model unavailable"),
 	}
-	_, err := SemanticSearch(context.Background(), nil, embedder, "test query", 10)
+	_, err := SemanticSearch(context.Background(), nil, embedder, "test query", "", 10)
 	if err == nil {
 		t.Fatal("expected error when embedder fails")
 	}
@@ -100,7 +100,7 @@ func TestSemanticSearch_EmptyVector(t *testing.T) {
 	embedder := &mockEmbedder{
 		vectors: [][]float32{{}},
 	}
-	_, err := SemanticSearch(context.Background(), nil, embedder, "test query", 10)
+	_, err := SemanticSearch(context.Background(), nil, embedder, "test query", "", 10)
 	if err == nil {
 		t.Fatal("expected error for empty embedding vector")
 	}
@@ -110,7 +110,7 @@ func TestSemanticSearch_NilVectors(t *testing.T) {
 	embedder := &mockEmbedder{
 		vectors: nil,
 	}
-	_, err := SemanticSearch(context.Background(), nil, embedder, "test query", 10)
+	_, err := SemanticSearch(context.Background(), nil, embedder, "test query", "", 10)
 	if err == nil {
 		t.Fatal("expected error for nil vectors")
 	}
@@ -118,12 +118,19 @@ func TestSemanticSearch_NilVectors(t *testing.T) {
 
 func TestSemanticSearch_InvalidTopK(t *testing.T) {
 	embedder := &mockEmbedder{}
-	_, err := SemanticSearch(context.Background(), nil, embedder, "test", 0)
+	_, err := SemanticSearch(context.Background(), nil, embedder, "test", "", 0)
 	if err == nil {
 		t.Fatal("expected error for topK=0")
 	}
-	_, err = SemanticSearch(context.Background(), nil, embedder, "test", -1)
+	_, err = SemanticSearch(context.Background(), nil, embedder, "test", "", -1)
 	if err == nil {
 		t.Fatal("expected error for negative topK")
+	}
+}
+
+func TestSemanticResultToSearchResult_Language(t *testing.T) {
+	got := semanticResultToSearchResult(storage.SemanticSearchResult{SymbolName: "build_rows", Language: "python"})
+	if got.Language != "python" {
+		t.Errorf("Language = %q, want python", got.Language)
 	}
 }

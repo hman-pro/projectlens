@@ -46,3 +46,56 @@ func TestProbeRenderer_EnabledSummarizer(t *testing.T) {
 		t.Fatalf("expected %q in probe text, got:\n%s", "summarizer (ollama): reachable", got)
 	}
 }
+
+// TestLanguagesFromMetrics reads index_status.languages from a code run's
+// metrics as stored in JSONB (numbers decode as float64). Languages with
+// zero files and malformed entries are dropped; a missing or empty map
+// yields nil so the payload omits the field.
+func TestLanguagesFromMetrics(t *testing.T) {
+	metrics := map[string]any{
+		"files": float64(5),
+		"languages": map[string]any{
+			"go":     map[string]any{"files": float64(2), "symbols": float64(9), "edges": float64(3), "status": "ok"},
+			"csharp": map[string]any{"files": float64(3), "symbols": float64(20), "edges": float64(7), "status": "degraded", "reason": "parse errors"},
+			"python": map[string]any{"files": float64(0), "symbols": float64(0), "edges": float64(0), "status": "ok"},
+			"bogus":  "not a map",
+		},
+	}
+	got := languagesFromMetrics(metrics)
+	want := map[string]LanguageStatus{
+		"go":     {Files: 2, Symbols: 9, Edges: 3, Status: "ok"},
+		"csharp": {Files: 3, Symbols: 20, Edges: 7, Status: "degraded", Reason: "parse errors"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("languages = %+v, want %+v", got, want)
+	}
+	for lang, w := range want {
+		if got[lang] != w {
+			t.Errorf("languages[%s] = %+v, want %+v", lang, got[lang], w)
+		}
+	}
+
+	for _, m := range []map[string]any{nil, {}, {"languages": map[string]any{}}, {"languages": "x"}} {
+		if got := languagesFromMetrics(m); got != nil {
+			t.Errorf("languagesFromMetrics(%v) = %v, want nil", m, got)
+		}
+	}
+}
+
+// TestRenderLanguages prints one line per language, Go first, then sorted,
+// with the reason for a degraded language.
+func TestRenderLanguages(t *testing.T) {
+	var b strings.Builder
+	renderLanguages(&b, map[string]LanguageStatus{
+		"python": {Files: 1, Symbols: 4, Edges: 0, Status: "ok"},
+		"csharp": {Files: 3, Symbols: 20, Edges: 7, Status: "degraded", Reason: "parse errors"},
+		"go":     {Files: 2, Symbols: 9, Edges: 3, Status: "ok"},
+	})
+	want := "\nLanguages:\n" +
+		"  go: status=ok files=2 symbols=9 edges=3\n" +
+		"  csharp: status=degraded files=3 symbols=20 edges=7 (parse errors)\n" +
+		"  python: status=ok files=1 symbols=4 edges=0\n"
+	if got := b.String(); got != want {
+		t.Errorf("renderLanguages:\n got: %q\nwant: %q", got, want)
+	}
+}

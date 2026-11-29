@@ -76,8 +76,8 @@ func scoreForDepth(depth int) float64 {
 	}
 }
 
-// GetImplementors returns symbols that implement the given interface symbol.
-// All results receive score 5.0.
+// GetImplementors returns symbols that implement the given symbol (incoming
+// implements edges, for any target kind). All results receive score 5.0.
 func GetImplementors(ctx context.Context, db *storage.DB, symbolID int64) ([]SearchResult, error) {
 	edges, err := db.GetImplementors(ctx, symbolID)
 	if err != nil {
@@ -87,6 +87,34 @@ func GetImplementors(ctx context.Context, db *storage.DB, symbolID int64) ([]Sea
 	results := make([]SearchResult, 0, len(edges))
 	for _, e := range edges {
 		results = append(results, edgeResultToSearchResult(e, 5.0, "implements"))
+	}
+	return results, nil
+}
+
+// GetBases returns the symbol's direct base types: targets of its outgoing
+// inherits and implements edges. Relationship is the edge type. Score 5.0.
+func GetBases(ctx context.Context, db *storage.DB, symbolID int64) ([]SearchResult, error) {
+	edges, err := db.GetBases(ctx, symbolID)
+	if err != nil {
+		return nil, fmt.Errorf("retrieval: get bases: %w", err)
+	}
+	results := make([]SearchResult, 0, len(edges))
+	for _, e := range edges {
+		results = append(results, edgeResultToSearchResult(e, 5.0, e.EdgeType))
+	}
+	return results, nil
+}
+
+// GetDerived returns the types that directly inherit from the symbol:
+// sources of its incoming inherits edges. Score 5.0.
+func GetDerived(ctx context.Context, db *storage.DB, symbolID int64) ([]SearchResult, error) {
+	edges, err := db.GetDerived(ctx, symbolID)
+	if err != nil {
+		return nil, fmt.Errorf("retrieval: get derived: %w", err)
+	}
+	results := make([]SearchResult, 0, len(edges))
+	for _, e := range edges {
+		results = append(results, edgeResultToSearchResult(e, 5.0, "inherits"))
 	}
 	return results, nil
 }
@@ -129,6 +157,7 @@ func edgeResultToSearchResult(e storage.EdgeResult, score float64, relationship 
 		SymbolName:      e.SymbolName,
 		Kind:            e.SymbolKind,
 		PackageName:     e.PackageName,
+		Language:        e.Language,
 		FilePath:        e.FilePath,
 		LineStart:       e.LineStart,
 		LineEnd:         e.LineEnd,

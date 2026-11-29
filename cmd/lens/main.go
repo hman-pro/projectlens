@@ -296,7 +296,7 @@ func newInspectSymbolCmd() *cobra.Command {
 			defer cs.Close()
 			db := cs.DB()
 
-			results, err := retrieval.LexicalSearch(ctx, db, symbolName, 10)
+			results, err := retrieval.LexicalSearch(ctx, db, symbolName, "", 10)
 			if err != nil {
 				return fmt.Errorf("searching for symbol: %w", err)
 			}
@@ -318,7 +318,7 @@ func newInspectSymbolCmd() *cobra.Command {
 			}
 
 			// Look up SCIP symbol.
-			symRecords, _ := db.GetSymbolByName(ctx, "", top.SymbolName)
+			symRecords, _ := db.GetSymbolByName(ctx, top.Language, top.SymbolName)
 			for _, sr := range symRecords {
 				if sr.ID == top.SymbolID {
 					if sr.ScipSymbol != nil {

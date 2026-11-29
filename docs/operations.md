@@ -367,7 +367,7 @@ Multi-language changes (all additive; contract: [`contracts/mcp-tools.md`](../sp
 | `find_symbol`, `search_go_context`, `get_package_summary` | New optional `language` parameter: `go`, `csharp`, or `python`. The payload echoes it as `language`. |
 | `find_symbol` `kind` | Adds `type`, `class`, `record`, `enum`, `delegate`, `constructor`, `property`, `field`, `event`, `module_var`. |
 | `SymbolHit` (`find_symbol`, `search_go_context`) | New `language` field. |
-| `search_go_context` routing | snake_case and dotted identifiers (`save_widget`, `Widget.Save`) route to exact-symbol lookup, like Go identifiers. |
+| `search_go_context` routing | snake_case and dotted identifiers (`save_widget`, `Widget.Save`) route to exact-symbol lookup, like Go identifiers. In that lookup and in `find_symbol`, a dotted name matches its last segment inside the named type, namespace, or module (`Widget.Save` finds `Save` in `Widget`; `reports.service.build_rows` finds `build_rows` in `reports.service`). |
 | `get_symbol_context` `callers`, `callees` | **Behavior correction:** now `calls` edges only. Before, any symbol-to-symbol edge leaked in, including `implements` and `imports`. Same shape. |
 | `get_symbol_context` `implementors` | Returned for any type with incoming `implements` edges, not only interfaces. |
 | `get_symbol_context` `bases`, `derived` | New: `bases` are targets of outgoing `inherits`/`implements` edges, `derived` are sources of incoming `inherits` edges. `trust.worst_class` covers them. |

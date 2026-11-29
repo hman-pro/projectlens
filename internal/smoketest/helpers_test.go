@@ -28,6 +28,7 @@ import (
 
 	"github.com/hman-pro/projectlens/internal/gitenv"
 	"github.com/hman-pro/projectlens/internal/indexstate"
+	"github.com/hman-pro/projectlens/internal/mcpserver"
 )
 
 // repoRoot returns the directory containing go.mod, walking up from the cwd.
@@ -272,7 +273,8 @@ type statusPayload struct {
 		Head  string `json:"head,omitempty"`
 		Dirty bool   `json:"dirty"`
 	} `json:"git"`
-	Providers []indexstate.ProviderHealth `json:"providers"`
+	Providers []indexstate.ProviderHealth         `json:"providers"`
+	Languages map[string]mcpserver.LanguageStatus `json:"languages,omitempty"`
 }
 
 // startMCP runs bin/lens-mcp in single-project mode on a free port and returns

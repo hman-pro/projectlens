@@ -219,3 +219,61 @@ func TestClassifyQuery_EdgeCases(t *testing.T) {
 		}
 	}
 }
+
+// TestClassifyQuery_MultiLanguageIdentifiers: snake_case and dotted
+// identifiers route to exact-symbol lookup like Go identifiers
+// (contracts/mcp-tools.md § search_go_context).
+func TestClassifyQuery_MultiLanguageIdentifiers(t *testing.T) {
+	tests := []struct {
+		query string
+		want  QueryType
+	}{
+		{"save_widget", ExactSymbol},
+		{"build_rows", ExactSymbol},
+		{"_private_helper", ExactSymbol},
+		{"__init__", ExactSymbol},
+		{"tax_due2", ExactSymbol},
+		{"Widget.Save", ExactSymbol},
+		{"reports.service.build_rows", ExactSymbol},
+		{"InvoiceService.Charge", ExactSymbol},
+		{"self.rows", ExactSymbol},
+		// Still natural language or not an identifier.
+		{"save widget", ImplementationSearch},
+		{"build_rows for reports", ImplementationSearch},
+		{"Widget.", ImplementationSearch},
+		{".Save", ImplementationSearch},
+		{"Widget..Save", ImplementationSearch},
+		{"9lives", ImplementationSearch},
+		{"_", ImplementationSearch},
+		{"save-widget", ImplementationSearch},
+		// Path-like stays a package overview.
+		{"core/funding_store", PackageOverview},
+	}
+	for _, tt := range tests {
+		if got := ClassifyQuery(tt.query); got != tt.want {
+			t.Errorf("ClassifyQuery(%q) = %q, want %q", tt.query, got, tt.want)
+		}
+	}
+}
+
+// TestSplitQualified splits a dotted identifier into its qualifier and the
+// final name segment, which is what the symbols table stores as name.
+func TestSplitQualified(t *testing.T) {
+	tests := []struct {
+		in, qual, name string
+		ok             bool
+	}{
+		{"Widget.Save", "Widget", "Save", true},
+		{"reports.service.build_rows", "reports.service", "build_rows", true},
+		{"Save", "", "", false},
+		{"save_widget", "", "", false},
+		{"Widget.", "", "", false},
+		{"a b.c", "", "", false},
+	}
+	for _, tt := range tests {
+		qual, name, ok := splitQualified(tt.in)
+		if qual != tt.qual || name != tt.name || ok != tt.ok {
+			t.Errorf("splitQualified(%q) = (%q, %q, %v), want (%q, %q, %v)", tt.in, qual, name, ok, tt.qual, tt.name, tt.ok)
+		}
+	}
+}

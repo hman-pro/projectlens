@@ -1,7 +1,9 @@
 package mcpserver
 
 import (
+	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -83,4 +85,126 @@ func TestProviderHealthTristate(t *testing.T) {
 			}
 		})
 	}
+}
+
+// jsonKeys returns v's top-level JSON object keys in encoding order, so a
+// test can pin the exact field set and placement of a payload (T021).
+func jsonKeys(t *testing.T, v any) []string {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		t.Fatalf("expected a JSON object, got %s", raw)
+	}
+	var keys []string
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			t.Fatalf("decode key: %v", err)
+		}
+		keys = append(keys, tok.(string))
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			t.Fatalf("decode value: %v", err)
+		}
+	}
+	return keys
+}
+
+func assertKeys(t *testing.T, name string, v any, want ...string) {
+	t.Helper()
+	got := jsonKeys(t, v)
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("%s JSON keys:\n  got:  %v\n  want: %v", name, got, want)
+	}
+}
+
+func fullHit() SymbolHit {
+	return SymbolHit{
+		Kind: "class", Name: "InvoiceService", Signature: "public class InvoiceService : ServiceBase",
+		PackageName: "Acme.Billing", Language: "csharp", Score: 10, DocComment: "Charges invoices.",
+		Evidence:   EvidenceSpan{FilePath: "services/billing/InvoiceService.cs", LineStart: 6, LineEnd: 48},
+		Provenance: "syntax", ConfidenceClass: "inferred",
+	}
+}
+
+func TestSymbolHitJSONKeys(t *testing.T) {
+	assertKeys(t, "populated SymbolHit", fullHit(),
+		"kind", "name", "signature", "package_name", "language", "score", "doc_comment", "evidence", "provenance", "confidence_class")
+	assertKeys(t, "zero SymbolHit", SymbolHit{}, "kind", "name", "score", "evidence")
+}
+
+func TestFindSymbolPayloadJSONKeys(t *testing.T) {
+	assertKeys(t, "populated FindSymbolPayload",
+		FindSymbolPayload{Query: "Save", Kind: "method", Language: "python", Hits: []SymbolHit{fullHit()}, Total: 1},
+		"query", "kind", "language", "hits", "total")
+	assertKeys(t, "unfiltered FindSymbolPayload", FindSymbolPayload{Query: "Save"}, "query", "hits", "total")
+}
+
+func TestSearchGoContextPayloadJSONKeys(t *testing.T) {
+	assertKeys(t, "populated SearchGoContextPayload",
+		SearchGoContextPayload{Query: "build rows", QueryType: "implementation_search", Language: "python", Total: 0},
+		"query", "query_type", "language", "hits", "total", "degradation")
+	assertKeys(t, "unfiltered SearchGoContextPayload", SearchGoContextPayload{Query: "x"},
+		"query", "query_type", "hits", "total", "degradation")
+}
+
+func TestPackageSummaryPayloadJSONKeys(t *testing.T) {
+	assertKeys(t, "populated PackageSummaryPayload",
+		PackageSummaryPayload{
+			PackageName: "Acme.Billing", Language: "csharp", Summary: "s", ModelVersion: "llm",
+			GeneratedAt: "2026-11-29T10:00:00Z", AgeMinutes: 1, Stale: false, ExportedSymbols: []string{"public class X"},
+		},
+		"package_name", "language", "summary", "model_version", "generated_at", "age_minutes", "stale", "exported_symbols")
+	assertKeys(t, "unfiltered PackageSummaryPayload", PackageSummaryPayload{PackageName: "widget"}, "package_name", "stale")
+}
+
+func TestSymbolContextPayloadJSONKeys(t *testing.T) {
+	h := []SymbolHit{fullHit()}
+	assertKeys(t, "populated SymbolContextPayload",
+		SymbolContextPayload{
+			Query: "InvoiceService", Target: fullHit(), ScipSymbol: "csharp . Acme.Billing . InvoiceService#",
+			Callers: h, Callees: h, Implementors: h, Bases: h, Derived: h, Trust: &Trust{WorstClass: "inferred"},
+		},
+		"query", "target", "scip_symbol", "callers", "callees", "implementors", "bases", "derived", "trust")
+	assertKeys(t, "not-found SymbolContextPayload", SymbolContextPayload{Query: "Nope", NotFound: true},
+		"query", "not_found", "target")
+}
+
+func TestLanguageStatusJSONShape(t *testing.T) {
+	cases := []struct {
+		name string
+		v    LanguageStatus
+		want string
+	}{
+		{"ok omits reason", LanguageStatus{Files: 3, Symbols: 12, Edges: 4, Status: "ok"},
+			`{"files":3,"symbols":12,"edges":4,"status":"ok"}`},
+		{"degraded carries reason", LanguageStatus{Files: 1, Status: "degraded", Reason: "go/packages: broken.go"},
+			`{"files":1,"symbols":0,"edges":0,"status":"degraded","reason":"go/packages: broken.go"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := json.Marshal(tc.v)
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			if string(got) != tc.want {
+				t.Fatalf("LanguageStatus JSON:\n  got:  %s\n  want: %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestIndexStatusPayloadJSONKeys(t *testing.T) {
+	p := indexStatusPayload{
+		ProjectSlug: "demo", StorageSchema: "demo", Stages: map[string]StageFreshness{},
+		Languages: map[string]LanguageStatus{"go": {Files: 1, Status: "ok"}},
+	}
+	assertKeys(t, "populated indexStatusPayload", p,
+		"project_slug", "storage_schema", "stages", "git", "providers", "languages")
+	assertKeys(t, "indexStatusPayload without languages", indexStatusPayload{Stages: map[string]StageFreshness{}},
+		"stages", "git", "providers")
 }
