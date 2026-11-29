@@ -76,7 +76,7 @@ Smoke tests use `//go:build smoke`.
   - `GetExportedSymbolsByPackageLimited` and `CountSymbolsByPackage` use `exported`, not the name's case
   - `UpsertSummary` keys on `(language, package_name)`
 - [X] T007 Implement the storage changes so T006 passes:
-  - `internal/storage/symbols.go`: `SymbolRecord.Language` and `Exported`, insert columns, the language-scoped `GetSymbolByName`, `roles <> 0` filters, exported via the column, and `ResolvePackageName(ctx, language, input)` with last-segment fallback on `/` or `.`
+  - `internal/storage/symbols.go`: `SymbolRecord.Language` and `Exported`, insert columns, the language-scoped `GetSymbolByName`, `roles <> 0` filters, exported via the column, and `ResolvePackageName(ctx, language, input)` with last-segment fallback on `/` (Go rows only) or `.` (C#/Python rows only)
   - `internal/storage/summaries.go`: `SummaryRecord.Language`
   - Update every `GetSymbolByName` caller:
     - `internal/indexer/indexer.go` (`matchSymbol` path) and `internal/datastore/indexer.go` pass `"go"` (research R5)

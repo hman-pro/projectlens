@@ -157,9 +157,15 @@ func (db *DB) CountSymbolsByPackage(ctx context.Context, packageName string) (in
 // deterministic:
 //
 //  1. Exact match against `package_name`.
-//  2. Last segment of the input, split on '/' or '.' (e.g.
-//     "core/supplierfunding" → "supplierfunding", "reports.util" → "util")
-//     — handles agents that pass import-path or dotted-module style.
+//  2. Last segment of the input, split on that language's separator and
+//     looked up only among that language's rows:
+//     - '/' for Go import paths ("core/supplierfunding" → Go
+//     "supplierfunding");
+//     - '.' for C# namespaces and Python modules ("reports.util" →
+//     C#/Python "util"), only when the input has no '/'.
+//     With language "" both apply, each to its own languages, so a dotted
+//     name never resolves to a Go package and a slashed one never to a
+//     Python module.
 //
 // No fuzzy / suffix matching: ambiguous resolutions ("funding" vs
 // "supplierfunding") are an MCP correctness hazard. Returns ("", nil)
@@ -168,26 +174,48 @@ func (db *DB) ResolvePackageName(ctx context.Context, language, input string) (s
 	if input == "" {
 		return "", nil
 	}
-	found, err := db.lookupPackageName(ctx, language, input)
-	if err != nil {
-		return "", err
+	var exactLangs []string
+	if language != "" {
+		exactLangs = []string{language}
 	}
-	if found != "" {
-		return found, nil
+	found, err := db.lookupPackageName(ctx, exactLangs, input)
+	if err != nil || found != "" {
+		return found, err
 	}
-	if i := strings.LastIndexAny(input, "/."); i >= 0 && i < len(input)-1 {
-		return db.lookupPackageName(ctx, language, input[i+1:])
+
+	if language == "" || language == "go" {
+		if i := strings.LastIndex(input, "/"); i >= 0 && i < len(input)-1 {
+			return db.lookupPackageName(ctx, []string{"go"}, input[i+1:])
+		}
+	}
+	if language == "" || language == "csharp" || language == "python" {
+		if strings.Contains(input, "/") {
+			return "", nil
+		}
+		if i := strings.LastIndex(input, "."); i >= 0 && i < len(input)-1 {
+			dotLangs := []string{"csharp", "python"}
+			if language != "" {
+				dotLangs = []string{language}
+			}
+			return db.lookupPackageName(ctx, dotLangs, input[i+1:])
+		}
 	}
 	return "", nil
 }
 
-func (db *DB) lookupPackageName(ctx context.Context, language, name string) (string, error) {
+// lookupPackageName finds a definition symbol's package_name equal to name
+// among the given languages (empty = any language).
+func (db *DB) lookupPackageName(ctx context.Context, languages []string, name string) (string, error) {
+	if languages == nil {
+		languages = []string{}
+	}
 	var found string
 	err := db.Pool.QueryRow(ctx,
 		`SELECT package_name FROM symbols
-		 WHERE package_name = $1 AND roles <> 0 AND ($2 = '' OR language = $2)
+		 WHERE package_name = $1 AND roles <> 0
+		   AND (cardinality($2::text[]) = 0 OR language = ANY($2::text[]))
 		 LIMIT 1`,
-		name, language).Scan(&found)
+		name, languages).Scan(&found)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", nil

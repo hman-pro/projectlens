@@ -195,15 +195,29 @@ func TestResolvePackageNameLanguageAndLastSegment(t *testing.T) {
 	seedLanguageSymbols(t, db, []storage.SymbolRecord{
 		{Name: "Charge", PackageName: "billing", Language: "go", Exported: true, Roles: 1},
 		{Name: "save", PackageName: "util", Language: "python", Exported: true, Roles: 1},
+		{Name: "Pay", PackageName: "Payments", Language: "csharp", Exported: true, Roles: 1},
 	})
 
+	// The last-segment fallback uses each language's own separator: '/' for
+	// Go import paths, '.' for C# namespaces and Python modules. It never
+	// crosses languages (a dotted name must not resolve to a Go package).
 	cases := []struct {
 		lang, input, want string
 	}{
 		{"", "billing", "billing"},
 		{"go", "core/billing", "billing"},
-		{"", "acme.billing", "billing"},
+		{"", "core/billing", "billing"},
+		{"", "github.com/acme/billing", "billing"},
+		{"", "acme.billing", ""},   // '.' is not a Go separator
+		{"go", "acme.billing", ""}, // ditto with the language given
 		{"python", "reports.util", "util"},
+		{"", "reports.util", "util"},
+		{"", "core/util", ""},       // '/' is not a Python separator
+		{"python", "core/util", ""}, // ditto with the language given
+		{"", "Acme.Payments", "Payments"},
+		{"csharp", "Acme.Payments", "Payments"},
+		{"python", "Acme.Payments", ""}, // separator right, language wrong
+		{"", "acme/Payments", ""},
 		{"python", "billing", ""}, // only Go has it
 		{"go", "util", ""},
 		{"", "nope", ""},
