@@ -38,7 +38,7 @@ A workspace needs at least one of `Root` or `Repos`.
 
 | Field | Type | Rules |
 |---|---|---|
-| `DatabaseURL` | string | required; overridden by `--db` or `PROJECTLENS_DATABASE_URL` |
+| `DatabaseURL` | string, optional | the effective URL is `--db`, else `PROJECTLENS_DATABASE_URL`, else this; none of the three is an error naming all three, raised when a command connects. A URL with a password belongs in the environment (OS keyring), not here |
 | `DefaultWorkspace` | string, optional | must name a workspace |
 | `Workspaces` | []Workspace | at least one |
 | `Path` | string, runtime | the file the registry was loaded from; relative paths resolve against its directory |

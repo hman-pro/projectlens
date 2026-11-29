@@ -44,7 +44,8 @@ const (
 )
 
 // runMembers runs body for every target in slug order, sequentially. A
-// failing member is recorded and the run continues. It records one
+// failing member is recorded and the run continues; once ctx is cancelled the
+// loop stops and the remaining members are recorded skipped (interrupted). It records one
 // workspace_runs row, prints `<repo>: succeeded|failed (<reason>)|skipped
 // (<reason>)` per member and then `workspace run <id>: completed|failed`,
 // and returns an exit-1 error when any member failed.
@@ -59,9 +60,16 @@ func runMembers(ctx context.Context, out io.Writer, rec runRecorder, command str
 	}
 	outcomes := make(map[string]storage.MemberOutcome, len(sorted))
 	failed := 0
+	interrupted := false
 	for _, t := range sorted {
 		if t.Skip != "" {
 			outcomes[t.Slug] = storage.MemberOutcome{Outcome: outcomeSkipped, Reason: t.Skip}
+			continue
+		}
+		if interrupted || ctx.Err() != nil {
+			// Cancelled (Ctrl+C): record the rest without running them.
+			interrupted = true
+			outcomes[t.Slug] = storage.MemberOutcome{Outcome: outcomeSkipped, Reason: "interrupted"}
 			continue
 		}
 		start := time.Now()
@@ -87,7 +95,7 @@ func runMembers(ctx context.Context, out io.Writer, rec runRecorder, command str
 	}
 
 	status := "completed"
-	if failed > 0 {
+	if failed > 0 || interrupted {
 		status = "failed"
 	}
 	// Record with a fresh context: an interrupted run must still be closed.
@@ -107,6 +115,9 @@ func runMembers(ctx context.Context, out io.Writer, rec runRecorder, command str
 
 	if recErr != nil {
 		return fmt.Errorf("workspace run %d: %w", id, recErr)
+	}
+	if interrupted {
+		return &exitError{code: 1, err: fmt.Errorf("workspace run %d: interrupted (%d member(s) failed)", id, failed)}
 	}
 	if failed > 0 {
 		return &exitError{code: 1, err: fmt.Errorf("workspace run %d: %d of %d member(s) failed", id, failed, len(sorted))}

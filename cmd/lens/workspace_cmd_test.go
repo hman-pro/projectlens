@@ -266,3 +266,104 @@ func TestSyncReportJSONHasEmptyArrays(t *testing.T) {
 		}
 	}
 }
+
+func TestRegistryURLWritable(t *testing.T) {
+	cases := map[string]bool{
+		"postgres://u@h/db":                      true,
+		"postgres://h/db":                        true,
+		"postgres://u:secret@h/db":               false,
+		"postgres://u:@h/db":                     true, // empty password
+		composeDatabaseURL:                       true, // the shipped local dev credential
+		"postgres://projectlens:other@h:1/x":     false,
+		"host=h user=u password=secret dbname=x": false,
+	}
+	for u, want := range cases {
+		if got := registryURLWritable(u); got != want {
+			t.Errorf("registryURLWritable(%q) = %v, want %v", u, got, want)
+		}
+	}
+}
+
+func runInit(t *testing.T, dbURL string) (path, stdout string) {
+	t.Helper()
+	t.Setenv("PROJECTLENS_DATABASE_URL", "")
+	t.Setenv("PROJECTLENS_REGISTRY", "")
+	dir := t.TempDir()
+	mkGitDir(t, filepath.Join(dir, "src", "a"))
+	path = filepath.Join(dir, "configs", "workspaces.yaml")
+	root := newRootCmd()
+	var out, errb bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&errb)
+	root.SetArgs([]string{"--registry", path, "--db", dbURL, "workspace", "init", "w", "--root", filepath.Join(dir, "src")})
+	_ = root.Execute() // the migrate step fails: nothing listens on port 1
+	return path, out.String() + errb.String()
+}
+
+func TestWorkspaceInitOmitsURLWithPassword(t *testing.T) {
+	path, out := runInit(t, "postgres://u:secret@127.0.0.1:1/x?connect_timeout=1")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "database_url") || strings.Contains(string(data), "secret") {
+		t.Fatalf("password URL written to the registry:\n%s", data)
+	}
+	if !strings.Contains(out, "database_url not written (it contains a password); set PROJECTLENS_DATABASE_URL, e.g. from your OS keyring") {
+		t.Fatalf("missing notice:\n%s", out)
+	}
+	if _, err := workspace.LoadRegistry(path); err != nil {
+		t.Fatalf("registry without database_url does not load: %v", err)
+	}
+}
+
+func TestWorkspaceInitWritesPasswordlessURL(t *testing.T) {
+	path, out := runInit(t, "postgres://u@127.0.0.1:1/x?connect_timeout=1")
+	data, _ := os.ReadFile(path)
+	if !strings.Contains(string(data), "database_url: postgres://u@127.0.0.1:1/x?connect_timeout=1") {
+		t.Fatalf("database_url not written:\n%s", data)
+	}
+	if strings.Contains(out, "not written") {
+		t.Fatalf("unexpected notice:\n%s", out)
+	}
+}
+
+func TestStatusWithoutDatabaseURLNamesSources(t *testing.T) {
+	t.Setenv("PROJECTLENS_DATABASE_URL", "")
+	dir := t.TempDir()
+	mkGitDir(t, filepath.Join(dir, "src", "a"))
+	path := writeRegistry(t, dir, "workspaces:\n  - slug: w\n    root: src\n")
+	err := executeRoot(t, "--registry", path, "status")
+	if err == nil || !errors.Is(err, workspace.ErrNoDatabaseURL) {
+		t.Fatalf("want ErrNoDatabaseURL, got %v", err)
+	}
+	for _, s := range []string{"--db", "PROJECTLENS_DATABASE_URL", "database_url"} {
+		if !strings.Contains(err.Error(), s) {
+			t.Fatalf("error %q does not name %s", err, s)
+		}
+	}
+}
+
+func TestCensusSkipsMemberWithMissingPath(t *testing.T) {
+	dir := t.TempDir()
+	a := mkGitDir(t, filepath.Join(dir, "a"))
+	b := mkGitDir(t, filepath.Join(dir, "b"))
+	path := writeRegistry(t, dir, "workspaces:\n  - slug: w\n    repos:\n      - path: "+a+"\n      - path: "+b+"\n")
+	if err := os.RemoveAll(b); err != nil {
+		t.Fatal(err)
+	}
+	root := newRootCmd()
+	var out, errb bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&errb)
+	root.SetArgs([]string{"--registry", path, "census"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("census: %v", err)
+	}
+	if !strings.Contains(out.String(), "repo: a") {
+		t.Fatalf("no census for a:\n%s", out.String())
+	}
+	if !strings.Contains(errb.String(), "b: skipped (") {
+		t.Fatalf("no warning line for b; stderr:\n%s", errb.String())
+	}
+}

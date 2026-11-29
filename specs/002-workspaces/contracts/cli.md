@@ -9,7 +9,7 @@ Source of truth: `cmd/lens/*.go`. The scope rules are in research R14.
 | `--registry <path>` | `--projects` | registry file; lookup order in research R1 |
 | `--workspace <slug>` | `--project` | defaults to `default_workspace`, or the only workspace |
 | `--repo <slug>` | `--repo <path>` | a member slug; the default depends on the command |
-| `--db <url>` | (same) | database URL override |
+| `--db <url>` | (same) | database URL; the effective URL is `--db`, else `PROJECTLENS_DATABASE_URL`, else the registry's optional `database_url` |
 
 `--config` and `--project` are removed. Passing a removed flag is a cobra "unknown flag" error.
 
@@ -23,7 +23,7 @@ Source of truth: `cmd/lens/*.go`. The scope rules are in research R14.
 | `status` | every member: state, last indexed, commit, HEAD, stale, last run, plus the latest workspace run | that member |
 | `inspect-symbol`, `inspect-package`, `report`, `export graph`, `unlock` | the member containing the current directory, else the only member, else an error listing members | that member |
 | `knowledge list/show/delete/search` | as the row above; `--scope workspace` targets the catalog | that member |
-| `workspace init <slug> [--root DIR] [--path DIR …]` | creates or appends the registry entry (the file is created with `database_url` from `--db` or the env/default), then migrate and sync | n/a |
+| `workspace init <slug> [--root DIR] [--path DIR …]` | creates or appends the registry entry (a new file gets `database_url` from `--db`, the env, or the compose default, but only when that URL has no password or is the compose default; otherwise the key is omitted with a notice), then migrate and sync | n/a |
 | `workspace sync` | discovery, then upserts `repos`; prints added, missing and reactivated members; migrates new members | n/a |
 | `workspace list` | the registry's workspaces with members, each member's catalog status, and its schema | n/a |
 | `workspace prune <repo>` | drops a **missing** member's schema and catalog rows; refuses active members | n/a |
@@ -47,9 +47,17 @@ Source of truth: `cmd/lens/*.go`. The scope rules are in research R14.
 
 `lens workspace sync --json`: `{"workspace": "w", "added": ["d"], "missing": ["c"], "reactivated": [], "unchanged": ["a", "b"]}`
 
-`lens workspace list --json`: `{"workspaces": [{"slug": "w", "catalog_schema": "ws_w", "members": [{"repo": "a", "path": "…", "storage_schema": "ws_w__a", "status": "active|missing|undeclared"}]}]}`
+`lens workspace list --json`: `{"workspaces": [{"slug": "w", "catalog_schema": "ws_w", "members": [{"repo": "a", "path": "…", "storage_schema": "ws_w__a", "status": "active|missing|undeclared|not_synced|unknown"}]}]}`
 
-Workspace-wide index runs print, last, one line per member, `<repo>: succeeded|failed (<reason>)|skipped (<reason>)`, followed by `workspace run <id>: completed|failed`.
+| `status` | Meaning |
+|---|---|
+| `active` | declared, and the catalog row is active |
+| `missing` | the catalog row is missing (its directory is gone); kept until `workspace prune` |
+| `undeclared` | an active catalog row that is no longer declared or discovered (sync has not run since) |
+| `not_synced` | declared, but no catalog row yet (or the catalog is not migrated): run `lens workspace sync` or `lens migrate` |
+| `unknown` | the catalog could not be read (database unreachable or no database URL) |
+
+Workspace-wide index runs print, last, one line per member, `<repo>: succeeded|failed (<reason>)|skipped (<reason>)`, followed by `workspace run <id>: completed|failed`. An interrupted run (Ctrl+C) stops, records the remaining members as `skipped (interrupted)`, and ends `failed` (exit 1).
 
 ## Exit codes
 

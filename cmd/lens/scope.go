@@ -24,18 +24,6 @@ type scope struct {
 	Repo      string // --repo member slug; empty when not passed
 }
 
-// resolveDatabaseURL applies the database URL precedence: --db, then
-// $PROJECTLENS_DATABASE_URL, then the registry's database_url.
-func resolveDatabaseURL(flag string, getenv func(string) string, registry string) string {
-	if flag != "" {
-		return flag
-	}
-	if v := getenv("PROJECTLENS_DATABASE_URL"); v != "" {
-		return v
-	}
-	return registry
-}
-
 // flagString reads a string flag, returning "" when the command lacks it.
 func flagString(cmd *cobra.Command, name string) string {
 	if f := cmd.Flags().Lookup(name); f != nil {
@@ -45,7 +33,9 @@ func flagString(cmd *cobra.Command, name string) string {
 }
 
 // loadRegistry finds and loads the registry (research R1) and applies the
-// database URL precedence.
+// database URL precedence (workspace.ResolveDatabaseURL). A missing URL is
+// reported only where a command connects, so census and the like work
+// without one.
 func loadRegistry(cmd *cobra.Command) (*workspace.Registry, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -59,7 +49,7 @@ func loadRegistry(cmd *cobra.Command) (*workspace.Registry, error) {
 	if err != nil {
 		return nil, err
 	}
-	reg.DatabaseURL = resolveDatabaseURL(flagString(cmd, "db"), os.Getenv, reg.DatabaseURL)
+	reg.ApplyDatabaseURL(flagString(cmd, "db"), os.Getenv)
 	return reg, nil
 }
 
@@ -142,7 +132,11 @@ func pickMember(members []workspace.Member, repo, cwd string) (string, error) {
 
 // connectRoot opens an unscoped pool for migrations and sync.
 func connectRoot(ctx context.Context, reg *workspace.Registry) (*storage.DB, error) {
-	db, err := storage.Connect(ctx, reg.DatabaseURL)
+	url, err := reg.ConnectionURL()
+	if err != nil {
+		return nil, err
+	}
+	db, err := storage.Connect(ctx, url)
 	if err != nil {
 		return nil, fmt.Errorf("connecting to database: %w", err)
 	}

@@ -132,29 +132,6 @@ func TestScopeRepoFlag(t *testing.T) {
 	}
 }
 
-func TestResolveDatabaseURL(t *testing.T) {
-	env := func(v string) func(string) string {
-		return func(k string) string {
-			if k == "PROJECTLENS_DATABASE_URL" {
-				return v
-			}
-			return ""
-		}
-	}
-	cases := []struct {
-		flag, env, reg, want string
-	}{
-		{"flag", "env", "reg", "flag"},
-		{"", "env", "reg", "env"},
-		{"", "", "reg", "reg"},
-	}
-	for _, c := range cases {
-		if got := resolveDatabaseURL(c.flag, env(c.env), c.reg); got != c.want {
-			t.Errorf("resolveDatabaseURL(%q, %q, %q) = %q, want %q", c.flag, c.env, c.reg, got, c.want)
-		}
-	}
-}
-
 func TestScopeDBPrecedence(t *testing.T) {
 	reg := twoWorkspaceRegistry(t, "one")
 	t.Setenv("PROJECTLENS_DATABASE_URL", "postgres://env@localhost/x")

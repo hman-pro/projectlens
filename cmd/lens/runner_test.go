@@ -133,3 +133,52 @@ func TestRunMembersFailedBodyKeepsReasonOnOneLine(t *testing.T) {
 		t.Fatalf("output:\n%s", out.String())
 	}
 }
+
+func TestRunMembersStopsWhenInterrupted(t *testing.T) {
+	rec := &fakeRecorder{}
+	var out bytes.Buffer
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var ran []string
+	err := runMembers(ctx, &out, rec, "index-all",
+		[]memberTarget{{Slug: "a"}, {Slug: "b"}, {Slug: "c"}, {Slug: "d", Skip: "missing"}},
+		func(ctx context.Context, slug string) error {
+			ran = append(ran, slug)
+			if slug == "b" {
+				cancel()
+				return ctx.Err()
+			}
+			return nil
+		})
+	if !reflect.DeepEqual(ran, []string{"a", "b"}) {
+		t.Fatalf("ran %v, want the loop to stop after the interrupt", ran)
+	}
+	want := "a: succeeded\nb: failed (context canceled)\nc: skipped (interrupted)\nd: skipped (missing)\nworkspace run 42: failed\n"
+	if out.String() != want {
+		t.Fatalf("output:\n%s\nwant:\n%s", out.String(), want)
+	}
+	if rec.status != "failed" || rec.members["c"].Outcome != "skipped" || rec.members["c"].Reason != "interrupted" {
+		t.Fatalf("recorder: %+v", rec)
+	}
+	var ee *exitError
+	if !errors.As(err, &ee) || ee.code != 1 {
+		t.Fatalf("want an exit-1 error, got %v", err)
+	}
+}
+
+func TestRunMembersInterruptedWithoutFailureStillFails(t *testing.T) {
+	rec := &fakeRecorder{}
+	var out bytes.Buffer
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	err := runMembers(ctx, &out, rec, "index-all",
+		[]memberTarget{{Slug: "a"}, {Slug: "b"}},
+		func(context.Context, string) error { cancel(); return nil })
+	if rec.status != "failed" || rec.members["b"].Reason != "interrupted" {
+		t.Fatalf("recorder: %+v", rec)
+	}
+	var ee *exitError
+	if !errors.As(err, &ee) || ee.code != 1 {
+		t.Fatalf("want an exit-1 error for an interrupted run, got %v", err)
+	}
+}

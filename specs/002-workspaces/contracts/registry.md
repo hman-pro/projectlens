@@ -4,7 +4,7 @@ This file replaces `configs/projects.yaml`, which is now rejected (research R15)
 path rules are in research R1.
 
 ```yaml
-database_url: postgres://projectlens:projectlens@localhost:5433/projectlens?sslmode=disable
+database_url: postgres://projectlens:projectlens@localhost:5433/projectlens?sslmode=disable  # optional
 default_workspace: projectlens        # optional
 
 workspaces:
@@ -26,6 +26,15 @@ workspaces:
         slug: billing                 # defaults to the sanitized directory name
         config_path: billing.yaml     # may change include/exclude, not the embedding model or size
 ```
+
+## Database URL
+
+`database_url` is optional. The effective URL is `--db`, else `PROJECTLENS_DATABASE_URL`, else
+`database_url`. When none is set, a command that connects fails with an error naming the three
+sources. Never put a URL with a password in this file (constitution II): set
+`PROJECTLENS_DATABASE_URL` from the OS keyring instead. `lens workspace init` writes `database_url`
+only for a URL without a password, or for the compose default above (the local dev credential);
+otherwise it omits the key and says so.
 
 ## Validation errors (exact wording is not a contract; the conditions are)
 

@@ -94,7 +94,11 @@ func runIndexAll(ctx context.Context, cmd *cobra.Command, sc *scope, cmdName str
 	if err := implicitSync(ctx, cmd, sc, ""); err != nil {
 		return err
 	}
-	cat, err := storage.ConnectScoped(ctx, sc.Registry.DatabaseURL, sc.Workspace.CatalogSchema(),
+	dbURL, err := sc.Registry.ConnectionURL()
+	if err != nil {
+		return err
+	}
+	cat, err := storage.ConnectScoped(ctx, dbURL, sc.Workspace.CatalogSchema(),
 		storage.PoolOptions{MaxConns: 2})
 	if err != nil {
 		return fmt.Errorf("open workspace %s catalog: %w", sc.Workspace.Slug, err)

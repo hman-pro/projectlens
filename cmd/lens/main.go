@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -116,19 +117,31 @@ func newCensusCmd() *cobra.Command {
 					}
 				}
 			}
-			out := cmd.OutOrStdout()
-			for i, m := range members {
-				if i > 0 {
-					fmt.Fprintln(out)
+			out, warn := cmd.OutOrStdout(), cmd.ErrOrStderr()
+			if sc.Repo == "" {
+				// Declared members whose directory is gone (FR-006).
+				for _, slug := range sc.Workspace.AbsentDeclared() {
+					fmt.Fprintf(warn, "%s: skipped (directory does not exist)\n", slug)
 				}
+			}
+			printed := 0
+			for _, m := range members {
 				cfg, err := workspace.LoadMemberConfig(sc.Workspace, m, sc.Registry.DatabaseURL)
 				if err != nil {
 					return err
+				}
+				if _, err := os.Stat(m.Path); errors.Is(err, fs.ErrNotExist) && sc.Repo == "" {
+					fmt.Fprintf(warn, "%s: skipped (directory does not exist)\n", m.Slug)
+					continue
 				}
 				result, err := census.Walk(m.Path, classifier.FromIndexConfig(cfg.Index))
 				if err != nil {
 					return fmt.Errorf("census of %s: %w", m.Slug, err)
 				}
+				if printed > 0 {
+					fmt.Fprintln(out)
+				}
+				printed++
 				for _, s := range result.Skipped {
 					logger.Warn("skipping source file", "repo", m.Slug, "path", s.RelPath, "reason", s.Reason)
 				}

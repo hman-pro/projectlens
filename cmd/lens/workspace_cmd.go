@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -21,7 +22,8 @@ import (
 )
 
 // composeDatabaseURL is the database docker/docker-compose.yml starts; a new
-// registry falls back to it when neither --db nor the env names one.
+// registry falls back to it when neither --db nor the env names one. Its
+// password is the shipped local dev credential, so it may be written.
 const composeDatabaseURL = "postgres://projectlens:projectlens@localhost:5433/projectlens?sslmode=disable"
 
 func newWorkspaceCmd() *cobra.Command {
@@ -65,18 +67,30 @@ func newWorkspaceInitCmd() *cobra.Command {
 			}
 
 			regPath := initRegistryPath(cmd)
-			dbURL := resolveDatabaseURL(flagString(cmd, "db"), os.Getenv, composeDatabaseURL)
-			if err := addWorkspaceEntry(regPath, entry, dbURL); err != nil {
+			dbURL, err := workspace.ResolveDatabaseURL(flagString(cmd, "db"), os.Getenv, composeDatabaseURL)
+			if err != nil {
 				return err
 			}
 			out := cmd.OutOrStdout()
+			fileURL := dbURL
+			if !registryURLWritable(dbURL) {
+				fileURL = ""
+			}
+			if err := addWorkspaceEntry(regPath, entry, fileURL); err != nil {
+				return err
+			}
 			fmt.Fprintf(out, "added workspace %s to %s\n", slug, regPath)
+			if fileURL == "" {
+				if data, err := os.ReadFile(regPath); err == nil && !strings.Contains(string(data), "database_url") {
+					fmt.Fprintln(cmd.ErrOrStderr(), "database_url not written (it contains a password); set PROJECTLENS_DATABASE_URL, e.g. from your OS keyring")
+				}
+			}
 
 			reg, err := workspace.LoadRegistry(regPath)
 			if err != nil {
 				return err
 			}
-			reg.DatabaseURL = resolveDatabaseURL(flagString(cmd, "db"), os.Getenv, reg.DatabaseURL)
+			reg.ApplyDatabaseURL(flagString(cmd, "db"), os.Getenv)
 			ws, err := reg.Workspace(slug)
 			if err != nil {
 				return err
@@ -99,6 +113,25 @@ func newWorkspaceInitCmd() *cobra.Command {
 	return cmd
 }
 
+// registryURLWritable says whether a database URL may be stored in the
+// registry file: only when it carries no password, or is the compose
+// default's local dev credential (constitution II: no plaintext secrets).
+func registryURLWritable(u string) bool {
+	if u == composeDatabaseURL {
+		return true
+	}
+	parsed, err := url.Parse(u)
+	if err != nil || parsed.Scheme == "" {
+		// A key=value DSN: writable only without a password field.
+		return !strings.Contains(strings.ToLower(u), "password=")
+	}
+	if parsed.Query().Get("password") != "" {
+		return false
+	}
+	pw, set := parsed.User.Password()
+	return !set || pw == ""
+}
+
 // initRegistryPath is the file `workspace init` writes: --registry, else
 // $PROJECTLENS_REGISTRY, else ./configs/workspaces.yaml.
 func initRegistryPath(cmd *cobra.Command) string {
@@ -112,7 +145,7 @@ func initRegistryPath(cmd *cobra.Command) string {
 }
 
 // addWorkspaceEntry appends ws to the registry at path, creating the file
-// with database_url dbURL when it is absent. It edits the YAML node tree so
+// with database_url dbURL when it is absent (no key when dbURL is empty). It edits the YAML node tree so
 // the other entries and comments survive, rejects a duplicate slug, and
 // validates the result as a registry before replacing the file atomically.
 func addWorkspaceEntry(path string, ws workspace.Workspace, dbURL string) error {
@@ -129,8 +162,10 @@ func addWorkspaceEntry(path string, ws workspace.Workspace, dbURL string) error 
 	}
 	if len(doc.Content) == 0 {
 		doc = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}
-		top := doc.Content[0]
-		top.Content = append(top.Content, scalar("database_url"), scalar(dbURL))
+		if dbURL != "" {
+			top := doc.Content[0]
+			top.Content = append(top.Content, scalar("database_url"), scalar(dbURL))
+		}
 	}
 	top := doc.Content[0]
 	if top.Kind != yaml.MappingNode {
@@ -378,11 +413,15 @@ func buildWorkspaceList(ctx context.Context, reg *workspace.Registry, rows catal
 }
 
 // catalogRows reads a workspace's catalog rows from the database.
-func catalogRows(databaseURL string) catalogRowsFunc {
+func catalogRows(reg *workspace.Registry) catalogRowsFunc {
 	return func(ctx context.Context, ws *workspace.Workspace) ([]storage.RepoRecord, error) {
-		cat, err := storage.ConnectScoped(ctx, databaseURL, ws.CatalogSchema(), storage.PoolOptions{MaxConns: 1})
+		dbURL, err := reg.ConnectionURL()
 		if err != nil {
-			if strings.Contains(err.Error(), "does not exist; run") {
+			return nil, err
+		}
+		cat, err := storage.ConnectScoped(ctx, dbURL, ws.CatalogSchema(), storage.PoolOptions{MaxConns: 1})
+		if err != nil {
+			if errors.Is(err, storage.ErrSchemaMissing) {
 				return nil, errNoCatalog
 			}
 			return nil, err
@@ -407,7 +446,7 @@ func newWorkspaceListCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			list := buildWorkspaceList(ctx, reg, catalogRows(reg.DatabaseURL))
+			list := buildWorkspaceList(ctx, reg, catalogRows(reg))
 			out := cmd.OutOrStdout()
 			if asJSON {
 				for _, w := range list.Workspaces {
