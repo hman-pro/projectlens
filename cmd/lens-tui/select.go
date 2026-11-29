@@ -42,3 +42,21 @@ func pickMember(members []workspace.Member, envRepo, cwd string) (workspace.Memb
 	}
 	return members[0], nil
 }
+
+// loadRegistry finds and loads the registry ($PROJECTLENS_REGISTRY, then
+// ./configs/workspaces.yaml, then the build checkout's) and applies the
+// database URL precedence of contracts/registry.md:
+// $PROJECTLENS_DATABASE_URL, then the registry's database_url (lens-tui has
+// no --db).
+func loadRegistry(getenv func(string) string, cwd string) (*workspace.Registry, error) {
+	path, err := workspace.FindRegistry("", getenv, cwd, bakedCheckout)
+	if err != nil {
+		return nil, fmt.Errorf("%w\n(lens-tui needs a workspace registry: run from the checkout, or set PROJECTLENS_REGISTRY)", err)
+	}
+	reg, err := workspace.LoadRegistry(path)
+	if err != nil {
+		return nil, fmt.Errorf("load registry: %w", err)
+	}
+	reg.ApplyDatabaseURL("", getenv)
+	return reg, nil
+}

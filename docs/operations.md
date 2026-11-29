@@ -88,7 +88,7 @@ The registry is validated on every load, including discovery, so these errors su
 
 ### Database URL
 
-`database_url` is optional. `lens` uses, in order: `--db`, then `$PROJECTLENS_DATABASE_URL`, then the registry's `database_url`. When none is set, a command that connects fails with an error naming the three sources. `lens-mcp` and `lens-tui` take no `--db`; they use the registry's `database_url` when set, else `$PROJECTLENS_DATABASE_URL`.
+`database_url` is optional. `lens` uses, in order: `--db`, then `$PROJECTLENS_DATABASE_URL`, then the registry's `database_url`. When none is set, a command that connects fails with an error naming the three sources. `lens-mcp` and `lens-tui` take no `--db`; they use `$PROJECTLENS_DATABASE_URL`, else the registry's `database_url`.
 
 > **Secrets:** never put a URL with a real password in `workspaces.yaml`. Keep the URL in the OS keyring and export it only into the process that needs it, for example `export PROJECTLENS_DATABASE_URL="$(security find-generic-password -s projectlens-db -w)"` on macOS or `"$(secret-tool lookup service projectlens-db)"` on Linux. The compose default (`projectlens:projectlens@localhost:5433`) is a local dev credential and is fine in the file. `lens workspace init` writes `database_url` only for a URL without a password, or for that compose default; otherwise it leaves the key out and says so.
 

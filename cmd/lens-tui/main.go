@@ -43,14 +43,11 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("get working directory: %w", err)
 	}
-	regPath, err := workspace.FindRegistry("", os.Getenv, cwd, bakedCheckout)
+	reg, err := loadRegistry(os.Getenv, cwd)
 	if err != nil {
-		return fmt.Errorf("%w\n(lens-tui needs a workspace registry: run from the checkout, or set PROJECTLENS_REGISTRY)", err)
+		return err
 	}
-	reg, err := workspace.LoadRegistry(regPath)
-	if err != nil {
-		return fmt.Errorf("load registry: %w", err)
-	}
+	regPath := reg.Path
 	ws, err := reg.Workspace(os.Getenv("WORKSPACE"))
 	if err != nil {
 		return fmt.Errorf("select workspace (set WORKSPACE): %w", err)

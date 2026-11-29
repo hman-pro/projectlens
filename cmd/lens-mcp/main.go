@@ -47,11 +47,7 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("working directory: %w", err)
 	}
-	path, err := workspace.FindRegistry(*registry, os.Getenv, cwd, bakedCheckout)
-	if err != nil {
-		return err
-	}
-	reg, err := workspace.LoadRegistry(path)
+	reg, err := loadRegistry(*registry, os.Getenv, cwd)
 	if err != nil {
 		return err
 	}
@@ -103,6 +99,24 @@ func run() error {
 		}
 		return err
 	}
+}
+
+// loadRegistry finds and loads the registry (explicit --registry, then
+// $PROJECTLENS_REGISTRY, ./configs/workspaces.yaml, the build checkout's)
+// and applies the database URL precedence of contracts/registry.md:
+// $PROJECTLENS_DATABASE_URL, then the registry's database_url (lens-mcp has
+// no --db).
+func loadRegistry(explicit string, getenv func(string) string, cwd string) (*workspace.Registry, error) {
+	path, err := workspace.FindRegistry(explicit, getenv, cwd, bakedCheckout)
+	if err != nil {
+		return nil, err
+	}
+	reg, err := workspace.LoadRegistry(path)
+	if err != nil {
+		return nil, err
+	}
+	reg.ApplyDatabaseURL("", getenv)
+	return reg, nil
 }
 
 // buildWorkspace wires an opened workspace: one embedder for the workspace
