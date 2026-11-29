@@ -266,16 +266,16 @@ Smoke tests use `//go:build smoke`.
 
 ## Phase 7: Polish & Cross-Cutting Concerns
 
-- [ ] T048 [P] Update the docs (constitution VI):
+- [X] T048 [P] Update the docs (constitution VI):
   - `docs/internals.md`: migration 010 tables and columns, the syntax pipeline, the resolution rules and the trust labels
   - `docs/architecture.md`: the parser seam and the cgo boundary
   - `docs/operations.md`: the `index` and `resolution` config, the MCP param and field changes (including callers/callees now `calls`-only), the C compiler prerequisite for building `lens`, and that a project config listing only `**/*.go` in `index.include_patterns` must add `**/*.cs`/`**/*.py` (patterns now take effect)
-- [ ] T049 [P] Update the agent assets (constitution VIII):
+- [X] T049 [P] Update the agent assets (constitution VIII):
   - `agent/skills/use-projectlens/SKILL.md`: supported languages, the language filter, and how to read `provenance: syntax` / `ambiguous`; drop "non-Go out of scope"
   - `agent/claude/settings-snippet.json`: hook text, drop "ignore if non-Go"
   - `docs/AGENT_SETUP.md`: note the hook and skill change
   - run `go test ./internal/agentsetup/...` and `./cmd/lens/...` to confirm the canonical-asset tests still pass
-- [ ] T050 [P] Update the maintainer docs:
+- [X] T050 [P] Update the maintainer docs:
   - `CLAUDE.md` Design Decisions: C#/Python syntax best-effort via tree-sitter; Go stays on go/packages + CHA; chunks follow symbols in all languages; the cgo boundary
   - `docs/2026-05-21-graphify-comparison.md`: dated reversal note
   - `docs/tasks.md`: rows for Active 001 → `specs/001-multi-language-indexing/`; Planned cross-service dependency edges (spec 2); P0 Go `matchSymbol` first-candidate fallback; P2 Go import edges dropped; P3 index test code
