@@ -189,7 +189,7 @@ Smoke tests use `//go:build smoke`.
   - `internal/mcpserver/types.go`: `SymbolHit.Language` and the payload `language` fields
   - `internal/mcpserver/handlers.go`: apply the filters; `get_package_summary` resolves namespace/module through `ResolvePackageName(language, …)`; the `get_symbol_context` SCIP lookup passes the target's language; `index_status` returns `languages` from the latest code-run metrics
 - [X] T031 [US1] Add a per-language line under the code stage in `internal/report/markdown.go` (JSON already carries `metrics.languages`); write the test first in `internal/report/markdown_test.go`.
-- [ ] T032 [US1] Extend `internal/smoketest/smoke_test.go` and `helpers_test.go` with the US1 checks from quickstart §3:
+- [X] T032 [US1] Extend `internal/smoketest/smoke_test.go` and `helpers_test.go` with the US1 checks from quickstart §3:
   - index_status `languages`
   - find_symbol for C#/Python with the language filter
   - search_go_context with the language filter
@@ -221,7 +221,7 @@ Smoke tests use `//go:build smoke`.
 - [X] T039 [US2] Implement the resolver in `internal/syntax/resolve/resolve.go` (pure Go) so T035 passes. API: `Resolve(files []syntax.FileResult, cap int) []Edge`, where `Edge` holds source and target SCIP, language, `edge_type`, class, confidence and properties.
 - [X] T040 [US2] Implement the storage changes so T036 passes: the `calls`-only filter in `GetCallers`/`GetCallees` and `GetSymbolIDsByLanguage(ctx, language)` in `internal/storage/edges.go` and `internal/storage/symbols.go`.
 - [X] T041 [US2] Add the resolve step to `internal/indexer/indexer.go`: delete `provenance='syntax'` edges, map SCIP → id per language, call `resolve.Resolve` with the configured cap, and `InsertEdges` with `provenance='syntax'`. Fold the counts into the per-language metrics. Test first: extend T020's integration test with inferred, ambiguous and over-cap assertions on the fixture, plus an incremental scenario (FR-027): add a second `build_rows` inside `reports`, delete one `.cs` file, run `Run(full=false)`, then assert the previously inferred edge becomes ambiguous, edges of deleted symbols are gone, and unchanged files' edges are re-resolved.
-- [ ] T042 [US2] Extend the smoke test (`internal/smoketest/smoke_test.go`) with the US2 checks:
+- [X] T042 [US2] Extend the smoke test (`internal/smoketest/smoke_test.go`) with the US2 checks:
   - the `ComputeTax` caller is `inferred`/`syntax`
   - `Render` yields 2 `ambiguous` callees
   - `Notify` (6 > cap 5) yields no edge
@@ -243,7 +243,7 @@ Smoke tests use `//go:build smoke`.
   - `GetBases` (outgoing `inherits` + `implements`) and `GetDerived` (incoming `inherits`)
   - `GetImplementors` for any type kind
   - `internal/mcpserver/handlers.go` `get_symbol_context` fills `bases`, `derived` and `implementors` (no `kind == "interface"` gate); `trust.worst_class` covers them
-- [ ] T046 [US3] Extend the smoke test with the US3 checks: `IRepo` implementors = `SqlRepo` and `MemRepo`; `ServiceBase` derived = `InvoiceService`; `InvoiceService` bases include `ServiceBase`; `BaseReport` derived = `SalesReport` and `TaxReport`.
+- [X] T046 [US3] Extend the smoke test with the US3 checks: `IRepo` implementors = `SqlRepo` and `MemRepo`; `ServiceBase` derived = `InvoiceService`; `InvoiceService` bases include `ServiceBase`; `BaseReport` derived = `SalesReport` and `TaxReport`.
 
 **Checkpoint**: hierarchies are available.
 
@@ -255,7 +255,7 @@ Smoke tests use `//go:build smoke`.
 
 **Independent Test**: smoke US4 checks.
 
-- [ ] T047 [US4] In `internal/smoketest/helpers_test.go` `buildFixtureRepo`, also append a revision comment to `services/billing/InvoiceService.cs` and `services/reports/reports/service.py` in commits 2 and 3 (`// rev N` for C#, `# rev N` for Python). Then extend `internal/smoketest/smoke_test.go`:
+- [X] T047 [US4] In `internal/smoketest/helpers_test.go` `buildFixtureRepo`, also append a revision comment to `services/billing/InvoiceService.cs` and `services/reports/reports/service.py` in commits 2 and 3 (`// rev N` for C#, `# rev N` for Python). Then extend `internal/smoketest/smoke_test.go`:
   - get_change_history returns 3 commits for each of those files
   - get_coupling links them with their co-changed files
   - save_knowledge anchored to the `InvoiceService#Charge(Invoice).` SCIP id and to a Python function round-trips through search_knowledge, and the anchor resolves
