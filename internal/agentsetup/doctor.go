@@ -45,7 +45,6 @@ const (
 	nextAssets            = "pass --assets <path-to-projectlens>/agent"
 	nextStartServer       = "start the server: make mcp (or make docker-up)"
 	nextToolsMismatch     = "rebuild and restart the server, or check the URL points at ProjectLens"
-	defaultMCPPath        = "/mcp"
 	nextDuplicateHooks    = "delete the ProjectLens hook entries from " + claudeSharedSettings + " (they are installed in .claude/settings.local.json)"
 	claudeSharedSettings  = ".claude/settings.json"
 	codexTrustedLevel     = "trusted"
@@ -266,9 +265,8 @@ func serverReachable(ctx context.Context, d DoctorDeps, u string) Check {
 		c.Result, c.Detail, c.Next = CheckFail, u+": "+err.Error(), nextStartServer
 		return c
 	}
-	p, _ := url.Parse(u)
 	switch {
-	case status == http.StatusNotFound && (p == nil || strings.TrimRight(p.Path, "/") != defaultMCPPath):
+	case status == http.StatusNotFound:
 		c.Result, c.Detail = CheckFail, fmt.Sprintf("%s: HTTP 404", u)
 		if ws, repo := urlMember(u); ws != "" {
 			c.Next = ws + "/" + repo + " is not in the workspace registry; run: lens workspace sync --workspace " + ws

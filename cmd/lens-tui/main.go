@@ -24,6 +24,10 @@ import (
 	"github.com/hman-pro/projectlens/internal/workspace"
 )
 
+// bakedCheckout is the projectlens checkout the binary was built from (set by
+// the Makefile with -X main.bakedCheckout); empty for any other build.
+var bakedCheckout string
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
@@ -39,7 +43,7 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("get working directory: %w", err)
 	}
-	regPath, err := workspace.FindRegistry("", os.Getenv, cwd, "")
+	regPath, err := workspace.FindRegistry("", os.Getenv, cwd, bakedCheckout)
 	if err != nil {
 		return fmt.Errorf("%w\n(lens-tui needs a workspace registry: run from the checkout, or set PROJECTLENS_REGISTRY)", err)
 	}

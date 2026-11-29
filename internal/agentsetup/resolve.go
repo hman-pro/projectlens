@@ -185,11 +185,21 @@ func ResolveURL(env Env, o ResolveOpts, t Target) (string, error) {
 		}
 		return memberURL(wsSlug, m.Slug), nil
 	}
+	ws, repo, err := matchMember(reg, o.Workspace, t.Root)
+	if err != nil {
+		return "", err
+	}
+	return memberURL(ws, repo), nil
+}
+
+// matchMember finds the one workspace member whose path is root, across all
+// workspaces or only within workspace when given.
+func matchMember(reg *workspace.Registry, workspaceSlug, root string) (wsSlug, repoSlug string, err error) {
 	var scope []workspace.Workspace
-	if o.Workspace != "" {
-		ws, err := reg.Workspace(o.Workspace)
+	if workspaceSlug != "" {
+		ws, err := reg.Workspace(workspaceSlug)
 		if err != nil {
-			return "", fmt.Errorf("registry %s: %w", reg.Path, err)
+			return "", "", fmt.Errorf("registry %s: %w", reg.Path, err)
 		}
 		scope = []workspace.Workspace{*ws}
 	} else {
@@ -199,13 +209,13 @@ func ResolveURL(env Env, o ResolveOpts, t Target) (string, error) {
 	for i := range scope {
 		members, err := scope[i].Members()
 		if err != nil {
-			if o.Workspace != "" {
-				return "", fmt.Errorf("registry %s: %w", reg.Path, err)
+			if workspaceSlug != "" {
+				return "", "", fmt.Errorf("registry %s: %w", reg.Path, err)
 			}
 			continue // an unreadable workspace cannot match; the others still can
 		}
 		for _, m := range members {
-			if samePath(m.Path, t.Root) {
+			if samePath(m.Path, root) {
 				matches = append(matches, scope[i].Slug+"/"+m.Slug)
 			}
 		}
@@ -213,13 +223,13 @@ func ResolveURL(env Env, o ResolveOpts, t Target) (string, error) {
 	switch len(matches) {
 	case 1:
 		ws, repo, _ := strings.Cut(matches[0], "/")
-		return memberURL(ws, repo), nil
+		return ws, repo, nil
 	case 0:
-		return "", fmt.Errorf("repository %s is not a member of any workspace in %s; add it to a workspace (root: or repos:) and run lens workspace sync, or pass --url",
-			t.Root, reg.Path)
+		return "", "", fmt.Errorf("repository %s is not a member of any workspace in %s; add it to a workspace (root: or repos:) and run lens workspace sync, or pass --url",
+			root, reg.Path)
 	}
-	return "", fmt.Errorf("registry %s has several members for %s (%s): pass --workspace <slug> and --repo <slug>, or --url <url>",
-		reg.Path, t.Root, strings.Join(matches, ", "))
+	return "", "", fmt.Errorf("registry %s has several members for %s (%s): pass --workspace <slug> and --repo <slug>, or --url <url>",
+		reg.Path, root, strings.Join(matches, ", "))
 }
 
 // ResolveAssets locates the canonical agent assets directory.

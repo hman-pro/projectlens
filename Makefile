@@ -54,7 +54,7 @@ build-lens-mcp: ## Build the MCP server (./bin/lens-mcp)
 
 build-lens-tui: ## Build the TUI (./bin/lens-tui)
 	@mkdir -p $(BIN_DIR)
-	go build $(GOFLAGS) -ldflags '$(LDFLAGS)' -o $(TUI) ./cmd/lens-tui/
+	go build $(GOFLAGS) -ldflags "-X 'main.bakedCheckout=$(CURDIR)' $(LDFLAGS)" -o $(TUI) ./cmd/lens-tui/
 
 install: ## go install all commands into $$GOBIN
 	go install $(GOFLAGS) -ldflags "-X 'main.bakedCheckout=$(CURDIR)' $(LDFLAGS)" ./cmd/...

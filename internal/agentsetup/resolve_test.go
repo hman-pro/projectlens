@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/hman-pro/projectlens/internal/workspace"
 )
 
 // writeRegistry writes <dir>/configs/workspaces.yaml with body.
@@ -242,5 +244,21 @@ func TestResolveURL_RejectsBadFlagsAndEnv(t *testing.T) {
 		if err == nil || err.Error() != `invalid PROJECTLENS_MCP_PORT "`+v+`"` {
 			t.Errorf("PROJECTLENS_MCP_PORT=%s: %v", v, err)
 		}
+	}
+}
+
+func TestMatchMember_SeveralMatchesIsAnError(t *testing.T) {
+	repo := newRepo(t)
+	reg := &workspace.Registry{Path: "/r/workspaces.yaml", Workspaces: []workspace.Workspace{
+		{Slug: "a", Repos: []workspace.RepoDecl{{Slug: "shop", Path: repo}}},
+		{Slug: "b", Repos: []workspace.RepoDecl{{Slug: "store", Path: repo}}},
+	}}
+	_, _, err := matchMember(reg, "", repo)
+	if err == nil || !strings.Contains(err.Error(), "several members") || !strings.Contains(err.Error(), "a/shop, b/store") {
+		t.Fatalf("got %v", err)
+	}
+	ws, r, err := matchMember(reg, "b", repo)
+	if err != nil || ws != "b" || r != "store" {
+		t.Fatalf("--workspace narrows: %q %q %v", ws, r, err)
 	}
 }
