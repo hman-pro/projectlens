@@ -82,6 +82,18 @@ func (w *Workspace) Members() ([]Member, error) {
 		}
 		bySlug[m.Slug] = m.Path
 	}
+	absentSeen := map[string]bool{}
+	for _, slug := range w.AbsentDeclared() {
+		if other, dup := bySlug[slug]; dup {
+			return nil, fmt.Errorf("duplicate repo slug %q in workspace %s (absent repos entry and %s): set `slug:` on one of them",
+				slug, w.Slug, other)
+		}
+		if absentSeen[slug] {
+			return nil, fmt.Errorf("duplicate repo slug %q in workspace %s (two absent repos entries): set `slug:` on one of them",
+				slug, w.Slug)
+		}
+		absentSeen[slug] = true
+	}
 	return out, nil
 }
 
@@ -111,14 +123,27 @@ func absentDecl(d RepoDecl) (string, bool) {
 	if _, err := filepath.EvalSymlinks(p); err == nil || !errors.Is(err, fs.ErrNotExist) {
 		return "", false
 	}
-	slug := d.Slug
-	if slug == "" {
-		var serr error
-		if slug, serr = SanitizeSlug(filepath.Base(p)); serr != nil {
-			return "", false
-		}
+	slug, err := effectiveSlug(d)
+	if err != nil {
+		return "", false
 	}
 	return slug, true
+}
+
+// effectiveSlug is the entry's slug: d.Slug, else the sanitized base name of
+// its resolved path.
+func effectiveSlug(d RepoDecl) (string, error) {
+	if d.Slug != "" {
+		return d.Slug, nil
+	}
+	p, err := filepath.Abs(d.Path)
+	if err != nil {
+		return "", fmt.Errorf("path %s: %w", d.Path, err)
+	}
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		p = r
+	}
+	return SanitizeSlug(filepath.Base(p))
 }
 
 func (w *Workspace) explicitMember(d RepoDecl) (Member, error) {
@@ -136,11 +161,9 @@ func (w *Workspace) explicitMember(d RepoDecl) (Member, error) {
 	if !hasGit(p) {
 		return Member{}, fmt.Errorf("path %s is not a git repository (no .git)", p)
 	}
-	slug := d.Slug
-	if slug == "" {
-		if slug, err = SanitizeSlug(filepath.Base(p)); err != nil {
-			return Member{}, err
-		}
+	slug, err := effectiveSlug(d)
+	if err != nil {
+		return Member{}, err
 	}
 	return w.newMember(slug, p, d.ConfigPath, d.StorageSchema, SourceExplicit)
 }

@@ -26,13 +26,19 @@ type SyncReport struct {
 // declared as missing, and migrates the schemas of added and reactivated
 // members. It never deletes anything. The catalog must already be migrated.
 func Sync(ctx context.Context, root *storage.DB, reg *Registry, ws *Workspace, migrationsDir string) (*SyncReport, error) {
+	rep, _, err := syncMembers(ctx, root, reg, ws, migrationsDir)
+	return rep, err
+}
+
+// syncMembers is Sync that also returns the member list it discovered.
+func syncMembers(ctx context.Context, root *storage.DB, reg *Registry, ws *Workspace, migrationsDir string) (*SyncReport, []Member, error) {
 	members, err := ws.Members()
 	if err != nil {
-		return nil, fmt.Errorf("sync workspace %s: discover: %w", ws.Slug, err)
+		return nil, nil, fmt.Errorf("sync workspace %s: discover: %w", ws.Slug, err)
 	}
 	cat, err := storage.ConnectScoped(ctx, reg.DatabaseURL, ws.CatalogSchema(), storage.PoolOptions{MaxConns: 2})
 	if err != nil {
-		return nil, fmt.Errorf("sync workspace %s: open catalog (run `lens migrate --workspace %s` first): %w", ws.Slug, ws.Slug, err)
+		return nil, nil, fmt.Errorf("sync workspace %s: open catalog (run `lens migrate --workspace %s` first): %w", ws.Slug, ws.Slug, err)
 	}
 	defer cat.Close()
 
@@ -42,7 +48,7 @@ func Sync(ctx context.Context, root *storage.DB, reg *Registry, ws *Workspace, m
 		seen[m.Slug] = true
 		change, err := cat.UpsertRepoSeen(ctx, m.Slug, m.Path, m.StorageSchema)
 		if err != nil {
-			return nil, fmt.Errorf("sync workspace %s: %w", ws.Slug, err)
+			return nil, nil, fmt.Errorf("sync workspace %s: %w", ws.Slug, err)
 		}
 		switch change {
 		case storage.RepoAdded:
@@ -54,21 +60,21 @@ func Sync(ctx context.Context, root *storage.DB, reg *Registry, ws *Workspace, m
 		}
 		if change == storage.RepoAdded || change == storage.RepoReactivated {
 			if err := root.MigrateInSchema(ctx, migrationsDir, m.StorageSchema); err != nil {
-				return nil, fmt.Errorf("sync workspace %s: migrate member %s: %w", ws.Slug, m.Slug, err)
+				return nil, nil, fmt.Errorf("sync workspace %s: migrate member %s: %w", ws.Slug, m.Slug, err)
 			}
 		}
 	}
 
 	rows, err := cat.ListRepos(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("sync workspace %s: %w", ws.Slug, err)
+		return nil, nil, fmt.Errorf("sync workspace %s: %w", ws.Slug, err)
 	}
 	for _, r := range rows {
 		if seen[r.Slug] {
 			continue
 		}
 		if err := cat.MarkRepoMissing(ctx, r.Slug); err != nil {
-			return nil, fmt.Errorf("sync workspace %s: %w", ws.Slug, err)
+			return nil, nil, fmt.Errorf("sync workspace %s: %w", ws.Slug, err)
 		}
 		rep.Missing = append(rep.Missing, r.Slug)
 	}
@@ -76,7 +82,7 @@ func Sync(ctx context.Context, root *storage.DB, reg *Registry, ws *Workspace, m
 	sort.Strings(rep.Reactivated)
 	sort.Strings(rep.Unchanged)
 	sort.Strings(rep.Missing)
-	return rep, nil
+	return rep, members, nil
 }
 
 // Migrate migrates the workspace catalog, runs Sync, then migrates every
@@ -102,12 +108,23 @@ func Migrate(ctx context.Context, root *storage.DB, reg *Registry, ws *Workspace
 	if err := root.MigrateCatalog(ctx, migrationsDir, ws.CatalogSchema()); err != nil {
 		return nil, fmt.Errorf("migrate workspace %s: %w", ws.Slug, err)
 	}
-	rep, err := Sync(ctx, root, reg, ws, migrationsDir)
+	rep, synced, err := syncMembers(ctx, root, reg, ws, migrationsDir)
 	if err != nil {
 		return nil, err
 	}
+	// Migrate from the list Sync used, not a second discovery.
+	bySlug = make(map[string]Member, len(synced))
+	slugs = slugs[:0]
+	for _, m := range synced {
+		bySlug[m.Slug] = m
+		slugs = append(slugs, m.Slug)
+	}
+	fresh := map[string]bool{} // Sync just migrated these
+	for _, slug := range append(append([]string{}, rep.Added...), rep.Reactivated...) {
+		fresh[slug] = true
+	}
 	for _, slug := range slugs {
-		if onlyRepo != "" && slug != onlyRepo {
+		if (onlyRepo != "" && slug != onlyRepo) || fresh[slug] {
 			continue
 		}
 		m := bySlug[slug]

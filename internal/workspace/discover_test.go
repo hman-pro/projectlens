@@ -252,3 +252,16 @@ func TestAbsentExplicitRepoIsNotAnError(t *testing.T) {
 	_, err = (&Workspace{Slug: "w", Repos: []RepoDecl{{Path: nogit}}}).Members()
 	mustContain(t, err, "not a git repository")
 }
+
+func TestAbsentDeclaredSlugCollisionsAreErrors(t *testing.T) {
+	base := t.TempDir()
+	live := mkRepo(t, filepath.Join(base, "dup"))
+	// Absent entry colliding with a present member.
+	ws := &Workspace{Slug: "w", Repos: []RepoDecl{{Path: live}, {Slug: "dup", Path: filepath.Join(base, "gone")}}}
+	_, err := ws.Members()
+	mustContain(t, err, "duplicate repo slug", "dup")
+	// Two absent entries with the same slug.
+	ws = &Workspace{Slug: "w", Repos: []RepoDecl{{Path: live}, {Slug: "a", Path: filepath.Join(base, "g1")}, {Slug: "a", Path: filepath.Join(base, "g2")}}}
+	_, err = ws.Members()
+	mustContain(t, err, "duplicate repo slug", "a")
+}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -102,4 +103,59 @@ func TestOpenMemberOpensOnlyOnePool(t *testing.T) {
 	}
 	_, err = OpenMember(ctx, f.reg, f.ws, "zzz")
 	mustContain(t, err, "zzz", "alpha", "beta")
+}
+
+func TestOpenKeepsConfigForSluglessDecl(t *testing.T) {
+	f := newWSFixture(t)
+	ctx := context.Background()
+	repo := mkRepo(t, filepath.Join(t.TempDir(), "svc"))
+	cfgPath := writeFile(t, filepath.Join(t.TempDir(), "m.yaml"), "history:\n  window_months: 7\n")
+	f.ws.Root = ""
+	f.ws.Repos = []RepoDecl{{Path: repo, ConfigPath: cfgPath}}
+	if _, err := Migrate(ctx, f.root, f.reg, f.ws, f.migDir, ""); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := Open(ctx, f.reg, f.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	want, err := LoadMemberConfig(f.ws, Member{Slug: "svc", Path: repo, ConfigPath: cfgPath}, f.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rt.Members["svc"].Config; got == nil || got.History.WindowMonths != 7 || !reflect.DeepEqual(got.History, want.History) {
+		t.Fatalf("config not taken from config_path: %+v", got)
+	}
+}
+
+func TestOpenBadMemberConfigDoesNotFailOpen(t *testing.T) {
+	f := newWSFixture(t, "alpha", "beta")
+	ctx := context.Background()
+	cfgPath := writeFile(t, filepath.Join(t.TempDir(), "m.yaml"), "history: [unclosed\n")
+	if _, err := Migrate(ctx, f.root, f.reg, f.ws, f.migDir, ""); err != nil {
+		t.Fatal(err)
+	}
+	f.ws.Repos = []RepoDecl{{Path: filepath.Join(f.dir, "beta"), ConfigPath: cfgPath}}
+	rt, err := Open(ctx, f.reg, f.ws)
+	if err != nil {
+		t.Fatalf("Open must tolerate a bad member config: %v", err)
+	}
+	defer rt.Close()
+	b := rt.Members["beta"]
+	if b.DB != nil || !strings.HasPrefix(b.NotReady, "not_ready:") {
+		t.Fatalf("beta: %+v", b)
+	}
+	if rt.Members["alpha"].DB == nil {
+		t.Fatal("alpha should still be ready")
+	}
+}
+
+func TestOpenHintOnlyForMissingCatalog(t *testing.T) {
+	f := newWSFixture(t, "alpha")
+	f.reg.DatabaseURL = "postgres://projectlens:projectlens@localhost:1/none?sslmode=disable&connect_timeout=1"
+	_, err := Open(context.Background(), f.reg, f.ws)
+	if err == nil || strings.Contains(err.Error(), "lens migrate") {
+		t.Fatalf("unexpected hint on a connect error: %v", err)
+	}
 }

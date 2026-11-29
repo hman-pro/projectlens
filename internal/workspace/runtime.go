@@ -57,8 +57,10 @@ func open(ctx context.Context, reg *Registry, ws *Workspace, only string, single
 	cat, err := storage.ConnectScoped(ctx, reg.DatabaseURL, ws.CatalogSchema(),
 		storage.PoolOptions{MaxConns: catalogMaxConns, MaxConnIdleTime: memberIdleTime})
 	if err != nil {
-		return nil, fmt.Errorf("open workspace %s catalog (has it been migrated? run `lens migrate --workspace %s`): %w",
-			ws.Slug, ws.Slug, err)
+		if strings.Contains(err.Error(), "does not exist; run") {
+			return nil, fmt.Errorf("open workspace %s catalog: run `lens migrate --workspace %s` first: %w", ws.Slug, ws.Slug, err)
+		}
+		return nil, fmt.Errorf("open workspace %s catalog: %w", ws.Slug, err)
 	}
 	rt := &Runtime{Registry: reg, Workspace: ws, Catalog: cat, Members: map[string]*MemberRuntime{}}
 	fail := func(err error) (*Runtime, error) {
@@ -72,8 +74,8 @@ func open(ctx context.Context, reg *Registry, ws *Workspace, only string, single
 	}
 	decls := map[string]RepoDecl{}
 	for _, d := range ws.Repos {
-		if d.Slug != "" {
-			decls[d.Slug] = d
+		if slug, err := effectiveSlug(d); err == nil {
+			decls[slug] = d
 		}
 	}
 	for _, r := range rows {
@@ -90,16 +92,20 @@ func open(ctx context.Context, reg *Registry, ws *Workspace, only string, single
 		mr := &MemberRuntime{Slug: r.Slug, Path: r.Path, StorageSchema: r.StorageSchema, Status: r.Status}
 		rt.Members[r.Slug] = mr
 		m := Member{Slug: r.Slug, Path: r.Path, StorageSchema: r.StorageSchema, ConfigPath: decls[r.Slug].ConfigPath}
-		cfg, err := LoadMemberConfig(ws, m, reg.DatabaseURL)
-		if err != nil {
-			return fail(fmt.Errorf("open workspace %s: %w", ws.Slug, err))
-		}
-		mr.Config = cfg
-
 		if r.Status != "active" {
 			mr.NotReady = "missing"
+			// A missing member's config is best effort: its files may be gone.
+			if cfg, err := LoadMemberConfig(ws, m, reg.DatabaseURL); err == nil {
+				mr.Config = cfg
+			}
 			continue
 		}
+		cfg, err := LoadMemberConfig(ws, m, reg.DatabaseURL)
+		if err != nil {
+			mr.NotReady = "not_ready: " + err.Error()
+			continue
+		}
+		mr.Config = cfg
 		if single && r.Slug != only {
 			continue
 		}
