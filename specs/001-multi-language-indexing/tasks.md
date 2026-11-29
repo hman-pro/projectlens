@@ -62,13 +62,13 @@ Smoke tests use `//go:build smoke`.
 
 **⚠️ No user-story work starts until this phase is complete.**
 
-- [ ] T004 Write a failing integration test for migration 010 in `internal/storage/db_migrate_integration_test.go`. Check:
+- [X] T004 Write a failing integration test for migration 010 in `internal/storage/db_migrate_integration_test.go`. Check:
   - columns `symbols.language` and `symbols.exported` exist, with the Go backfill (`exported = name ~ '^[A-Z]'`)
   - `summaries` is unique on `(language, package_name)`
   - the provenance CHECK accepts `syntax` and still rejects `bogus`
   - the down migration restores the 009 shape
   - reference: data-model.md § Migration 010
-- [ ] T005 Write `migrations/010_multi_language.up.sql` and `.down.sql` exactly as specified in data-model.md § Migration 010 (`symbols.language`, `symbols.exported`, `idx_symbols_language_name`, `summaries.language` + unique key, provenance CHECK + `syntax`). The down migration first deletes non-Go and `syntax` rows. T004 passes.
+- [X] T005 Write `migrations/010_multi_language.up.sql` and `.down.sql` exactly as specified in data-model.md § Migration 010 (`symbols.language`, `symbols.exported`, `idx_symbols_language_name`, `summaries.language` + unique key, provenance CHECK + `syntax`). The down migration first deletes non-Go and `syntax` rows. T004 passes.
 - [ ] T006 Write failing integration tests in `internal/storage/symbols_language_integration_test.go`:
   - `InsertSymbols` persists `Language`, `Exported` and `Roles` (data-model.md Symbol.language, Symbol.exported, Symbol.roles)
   - `GetSymbolByName(ctx, language, name)` returns only that language's rows (`""` = any language)
