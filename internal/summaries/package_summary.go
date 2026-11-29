@@ -9,10 +9,12 @@ import (
 	"github.com/hman-pro/projectlens/internal/providers/identity"
 )
 
-// PackageSummarizer generates a summary for a single package given its name
-// and exported symbol signatures. This interface allows mocking in tests.
+// PackageSummarizer generates a summary for a single package given its
+// language ("go", "csharp" or "python"; "" means Go), its name (a Go package,
+// C# namespace or Python module) and its exported symbol signatures. This
+// interface allows mocking in tests.
 type PackageSummarizer interface {
-	GeneratePackageSummary(ctx context.Context, packageName string, exportedSymbols []string) (string, error)
+	GeneratePackageSummary(ctx context.Context, language, packageName string, exportedSymbols []string) (string, error)
 	SummaryIdentity() identity.ProviderIdentity
 }
 
@@ -43,7 +45,7 @@ func generatePackageSummariesWith(ctx context.Context, summarizer PackageSummari
 			continue
 		}
 
-		summary, err := summarizer.GeneratePackageSummary(ctx, pkgName, sigs)
+		summary, err := summarizer.GeneratePackageSummary(ctx, packageLanguage(symbols), pkgName, sigs)
 		if err != nil {
 			return nil, fmt.Errorf("generating summary for package %q: %w", pkgName, err)
 		}
@@ -68,4 +70,16 @@ func exportedSignatures(symbols []parser.Symbol) []string {
 		}
 	}
 	return sigs
+}
+
+// packageLanguage returns the language of a package's symbols. A package map
+// entry holds one language's symbols (the indexer keys packages by language);
+// Go symbols may leave Language empty.
+func packageLanguage(symbols []parser.Symbol) string {
+	for _, s := range symbols {
+		if s.Language != "" {
+			return s.Language
+		}
+	}
+	return ""
 }

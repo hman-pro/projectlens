@@ -68,7 +68,7 @@ func SummarizeMissing(ctx context.Context, db *storage.DB, summarizer summaries.
 			continue
 		}
 
-		summary, err := summarizer.GeneratePackageSummary(ctx, pkgName, sigs)
+		summary, err := summarizer.GeneratePackageSummary(ctx, key.Language, pkgName, sigs)
 		if err != nil {
 			logger.Warn("could not summarize package", "package", pkgName, "err", err)
 			continue

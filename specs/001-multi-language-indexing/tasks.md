@@ -176,7 +176,7 @@ Smoke tests use `//go:build smoke`.
   - code-stage metrics get `languages.{lang}.{files,symbols,edges,status,reason}`
   - a repo with zero supported files completes with an explicit "no supported source files found" message and status
   - add unit tests for the metrics builder in `internal/indexer/indexer_test.go`
-- [ ] T028 [US1] Make summaries language-aware:
+- [X] T028 [US1] Make summaries language-aware:
   - `internal/summaries/prompt.go`: the prompt names the language and its unit (package, namespace or module)
   - `internal/indexer/indexer.go` summarize step: key `pkgSymMap` by `(language, package)` and set `SummaryRecord.Language`
   - write the unit test in `internal/summaries/prompt_test.go` first

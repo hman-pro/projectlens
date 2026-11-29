@@ -36,8 +36,8 @@ type generateResponse struct {
 	Response string `json:"response"`
 }
 
-func (s *Summarizer) GeneratePackageSummary(ctx context.Context, packageName string, exportedSymbols []string) (string, error) {
-	prompt := summaries.BuildPackageSummaryPrompt(packageName, exportedSymbols)
+func (s *Summarizer) GeneratePackageSummary(ctx context.Context, language, packageName string, exportedSymbols []string) (string, error) {
+	prompt := summaries.BuildPackageSummaryPrompt(language, packageName, exportedSymbols)
 	body, err := json.Marshal(generateRequest{Model: s.model, Prompt: prompt, Stream: false})
 	if err != nil {
 		return "", fmt.Errorf("ollama summarize: marshal: %w", err)

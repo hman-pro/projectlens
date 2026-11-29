@@ -16,12 +16,14 @@ type mockSummarizer struct {
 }
 
 type mockCall struct {
+	Language        string
 	PackageName     string
 	ExportedSymbols []string
 }
 
-func (m *mockSummarizer) GeneratePackageSummary(_ context.Context, packageName string, exportedSymbols []string) (string, error) {
+func (m *mockSummarizer) GeneratePackageSummary(_ context.Context, language, packageName string, exportedSymbols []string) (string, error) {
 	m.calls = append(m.calls, mockCall{
+		Language:        language,
 		PackageName:     packageName,
 		ExportedSymbols: exportedSymbols,
 	})
@@ -187,7 +189,7 @@ func TestGeneratePackageSummaries_UsesSignatureField(t *testing.T) {
 // errorSummarizer always returns an error.
 type errorSummarizer struct{}
 
-func (e *errorSummarizer) GeneratePackageSummary(_ context.Context, packageName string, _ []string) (string, error) {
+func (e *errorSummarizer) GeneratePackageSummary(_ context.Context, _, packageName string, _ []string) (string, error) {
 	return "", fmt.Errorf("API error for %s", packageName)
 }
 
@@ -236,5 +238,20 @@ func TestExportedSignatures_FiltersCorrectly(t *testing.T) {
 	}
 	if sigs[1] != "type Another struct{}" {
 		t.Errorf("expected 'type Another struct{}', got %q", sigs[1])
+	}
+}
+
+// TestGeneratePackageSummaries_PassesLanguage: the summarizer learns the
+// package's language from its symbols, so the prompt can name the unit.
+func TestGeneratePackageSummaries_PassesLanguage(t *testing.T) {
+	mock := &mockSummarizer{}
+	packages := map[string][]parser.Symbol{
+		"Acme.Billing": {{Name: "Invoice", Exported: true, Kind: "class", Signature: "public class Invoice", Language: "csharp"}},
+	}
+	if _, err := generatePackageSummariesWith(context.Background(), mock, packages); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(mock.calls) != 1 || mock.calls[0].Language != "csharp" {
+		t.Fatalf("calls = %+v, want one call with language csharp", mock.calls)
 	}
 }
