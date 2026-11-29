@@ -248,7 +248,7 @@ make status REPO=billing
 make migrate WORKSPACE=shop
 ```
 
-Empty `WORKSPACE` uses `default_workspace` (or the only workspace); empty `REPO` means every member for index commands. Every target passes `--db "$PROJECTLENS_DATABASE_URL"`, which defaults to the compose URL.
+Empty `WORKSPACE` uses `default_workspace` (or the only workspace); empty `REPO` means every member for index commands. Every target passes `--db "$(PROJECTLENS_DATABASE_URL)"`, which defaults to the compose URL, so under `make` the registry's `database_url` is ignored. Set `PROJECTLENS_DATABASE_URL` in `.env` (or the environment) to point `make` at another database.
 
 ## Everyday Commands
 
@@ -644,7 +644,7 @@ MCP tools, from `internal/mcpserver/tools.go` and `internal/mcpserver/knowledge_
 | `get_symbol_context` | Symbol, callers, callees, implementors, bases, and derived types. |
 | `get_package_summary` | Purpose, exports, and dependencies of a Go package, C# namespace, or Python module. |
 | `get_table_context` | Table schema plus code readers/writers found by the SQL scanner (`datastore.sql_scan_paths`; C#/Python ORM access is not detected). |
-| `index_status` | Per-member state, indexed commit vs HEAD, `stale`, last run, per-stage freshness and per-language results, the latest workspace run, and provider health. The home member by default; `repo: "*"` (or no home) lists every member, including missing and not-indexed ones. |
+| `index_status` | Index freshness per member, the latest workspace run, and provider health. The home member by default; `repo: "*"` (or no home) lists every member. Fields: the workspace changes table below, or [`contracts/mcp-tools.md`](../specs/002-workspaces/contracts/mcp-tools.md). |
 | `get_change_history` | Recent commits for a file or symbol. |
 | `get_coupling` | Files that frequently change with a target file. |
 | `save_knowledge` | Persist durable lessons, conventions, decisions, and similar entries, for one member (`scope: "repo"`, default) or the whole workspace (`scope: "workspace"`). |
@@ -679,7 +679,7 @@ Multi-language changes (all additive; tool names as of 0.1; contract: [`contract
 | `get_symbol_context` `bases`, `derived` | New: `bases` are targets of outgoing `inherits`/`implements` edges, `derived` are sources of incoming `inherits` edges. `trust.worst_class` covers them. |
 | Relationship hits | C#/Python edges carry `provenance: syntax` and `confidence_class` `inferred` (one candidate) or `ambiguous` (one of 2..cap candidates). |
 | `get_package_summary` `package_name` | Accepts a C# namespace (`Acme.Billing`) or Python dotted module (`billing.service`). Exact match first, then last-segment match. |
-| `index_status` | New top-level `languages` map: `{files, symbols, edges, status, reason?, dropped_edges?}` per language with files, `status` one of `ok`, `degraded`, `failed`; `dropped_edges` (only when nonzero) counts C#/Python edges skipped because two files declare the same SCIP id. |
+| `index_status` | New `languages` map (per member since 0.1: `members[].languages`): `{files, symbols, edges, status, reason?, dropped_edges?}` per language with files, `status` one of `ok`, `degraded`, `failed`; `dropped_edges` (only when nonzero) counts C#/Python edges skipped because two files declare the same SCIP id. |
 | `lens report` | The code stage `metrics` (JSON) include `languages`; Markdown adds a per-language line. `lens status` JSON is unchanged. |
 
 `get_change_history`, `get_coupling`, `save_knowledge`, and `search_knowledge` are unchanged and work for C# and Python paths and SCIP ids (`csharp services/billing/Billing.csproj Acme.Billing . InvoiceService#Charge(Invoice).`).
