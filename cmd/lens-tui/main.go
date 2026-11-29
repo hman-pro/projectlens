@@ -78,7 +78,7 @@ func run() error {
 	}
 	cfg := mr.Config
 
-	s := store.NewPG(mr.DB.Pool, cfg, member.Path)
+	s := store.NewPG(mr.DB.Pool, cfg, member.Path, ws.Slug, member.Slug)
 
 	secs := []sections.Section{
 		health.New(ctx, s),

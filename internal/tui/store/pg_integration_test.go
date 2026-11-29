@@ -35,7 +35,7 @@ func TestPGStore_AllSnapshots(t *testing.T) {
 		},
 		Summarization: config.SummarizationConfig{Provider: "anthropic", Model: "claude-sonnet-4-6"},
 	}
-	s := store.NewPG(pool, cfg, "")
+	s := store.NewPG(pool, cfg, "", "projectlens", "projectlens")
 
 	if _, err := s.Health(ctx); err != nil {
 		t.Fatalf("health: %v", err)
