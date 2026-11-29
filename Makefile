@@ -169,9 +169,9 @@ understand-dashboard: ## Serve the Understand-Anything knowledge-graph dashboard
 # ────────────────────────────────────────────────────────────────────
 # Docker
 # ────────────────────────────────────────────────────────────────────
-.PHONY: docker-up docker-down docker-logs docker-build docker-rebuild docker-clean docker-index
+.PHONY: docker-up docker-down docker-logs docker-clean
 
-docker-up: ## docker compose up -d (postgres + mcp)
+docker-up: ## docker compose up -d (postgres only; ProjectLens runs on the host)
 	cd docker && docker compose up -d
 
 docker-down: ## docker compose down
@@ -180,16 +180,8 @@ docker-down: ## docker compose down
 docker-logs: ## Tail docker logs
 	cd docker && docker compose logs -f
 
-docker-build: ## Build docker images
-	cd docker && docker compose build
-
-docker-rebuild: docker-down docker-build docker-up ## Rebuild + restart containers
-
 docker-clean: ## Stop and delete volumes (DESTRUCTIVE)
 	cd docker && docker compose down -v
-
-docker-index: ## Run indexer profile container on demand
-	cd docker && docker compose --profile index run --rm projectlens-indexer
 
 # ────────────────────────────────────────────────────────────────────
 # Migrations (manual; bootstrap applies them automatically)
