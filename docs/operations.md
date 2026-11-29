@@ -59,9 +59,12 @@ make clean
 **C compiler prerequisite.** `lens` links the tree-sitter C# and Python grammars through cgo, so building it (`make build`, `make build-lens`, `make install`, or `go install ./cmd/lens`) needs a C compiler: Xcode Command Line Tools on macOS (`xcode-select --install`), `build-essential` or `gcc` on Debian/Ubuntu, `gcc musl-dev` on Alpine. `make build-lens` checks for one first and prints this hint if it is missing. `lens-mcp` and `lens-tui` stay pure Go (`CGO_ENABLED=0`) and need no compiler; the reason is in [`architecture.md`](architecture.md#parser-seam-and-cgo-boundary). Indexing a C#/Python repository needs no .NET or Python toolchain, and the target is never built or restored.
 
 `make smoke` is the end-to-end check: it builds `bin/lens` and `bin/lens-mcp`,
-creates a throwaway database, runs migrations, indexes the fixture repo in
-`testdata/smoke-repo/` against a deterministic fake Ollama, and calls every MCP
-tool. It needs a reachable Postgres (`make docker-up` locally) and takes a few
+creates a throwaway database, and runs two scenarios against a deterministic
+fake Ollama. The first indexes the fixture repo in `testdata/smoke-repo/` as a
+one-member workspace and calls every MCP tool. The second builds a workspace of
+three git repositories under one root and covers `index-all`, `status`, a
+broken member, `repo` scoping, non-home member queries, workspace knowledge, and
+`workspace sync`/`prune`. It needs a reachable Postgres (`make docker-up` locally) and takes a few
 seconds. The database comes from `PROJECTLENS_SMOKE_DATABASE_URL`, falling back
 to `PROJECTLENS_DATABASE_URL`; the test fails (not skips) if neither is set. CI
 runs it as the `smoke` job. An interrupted run (Ctrl-C or timeout) can leave a

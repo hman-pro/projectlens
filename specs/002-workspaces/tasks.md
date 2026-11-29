@@ -272,7 +272,7 @@ indexed in its own schema, and the summary reports each one.
 - [ ] T043 Remove the Docker app layer (R17): delete `docker/Dockerfile` and `.dockerignore`;
   trim `docker/docker-compose.yml` to postgres; delete the Make targets `docker-build`,
   `docker-rebuild` and `docker-index`; make `docker-up` postgres only. Keep the CI cgo guard step.
-- [ ] T044 Rewrite `internal/smoketest`. Build three runtime repos (`alpha`, `beta`, `gamma`) under
+- [x] T044 Rewrite `internal/smoketest`. Build three runtime repos (`alpha`, `beta`, `gamma`) under
   one root, with the `Greeter` symbol in each, Go/C#/Python content reused from today's fixture,
   and a history in `beta`. Write `workspaces.yaml`. Then cover:
   - `lens migrate` and `lens index-all`;

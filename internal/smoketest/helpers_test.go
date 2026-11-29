@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net"
@@ -17,6 +18,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -27,8 +29,6 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/hman-pro/projectlens/internal/gitenv"
-	"github.com/hman-pro/projectlens/internal/indexstate"
-	"github.com/hman-pro/projectlens/internal/mcpserver"
 )
 
 // repoRoot returns the directory containing go.mod, walking up from the cwd.
@@ -129,14 +129,24 @@ func subprocEnv(extra ...string) []string {
 	return append(env, extra...)
 }
 
-// smokeEnv is the child environment with the three variables that godotenv
-// would otherwise fill in from <repo>/.env pinned explicitly: godotenv never
+// smokeEnv is the child environment with the variables that godotenv would
+// otherwise fill in from <repo>/.env pinned explicitly: godotenv never
 // overrides a variable that is already set.
-func smokeEnv(ollamaURL, dbURL, repoPath string) []string {
+func smokeEnv(ollamaURL, dbURL, registry string) []string {
 	return subprocEnv(
 		"PROJECTLENS_OLLAMA_ENDPOINT="+ollamaURL,
 		"PROJECTLENS_DATABASE_URL="+dbURL,
-		"PROJECTLENS_REPO_PATH="+repoPath,
+		"PROJECTLENS_REGISTRY="+registry,
+	)
+}
+
+// fixtureGitEnv is the environment for git commands that build fixture
+// repositories: no user or system config, a fixed author.
+func fixtureGitEnv() []string {
+	return subprocEnv(
+		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=smoke", "GIT_AUTHOR_EMAIL=smoke@example.com",
+		"GIT_COMMITTER_NAME=smoke", "GIT_COMMITTER_EMAIL=smoke@example.com",
 	)
 }
 
@@ -199,11 +209,7 @@ func buildFixtureRepo(t *testing.T) string {
 		}
 	}
 
-	env := subprocEnv(
-		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
-		"GIT_AUTHOR_NAME=smoke", "GIT_AUTHOR_EMAIL=smoke@example.com",
-		"GIT_COMMITTER_NAME=smoke", "GIT_COMMITTER_EMAIL=smoke@example.com",
-	)
+	env := fixtureGitEnv()
 	git(t, dst, env, "init", "-b", "main")
 	// -f: commit the junk files even if a user-level excludes file ignores them.
 	git(t, dst, env, "add", "-f", ".")
@@ -234,8 +240,9 @@ func buildFixtureRepo(t *testing.T) string {
 	return dst
 }
 
-// writeConfig writes a smoke index.yaml derived from configs/index.yaml.
-func writeConfig(t *testing.T, ollamaURL, repoPath string) string {
+// writeConfig writes a smoke index.yaml derived from configs/index.yaml. It
+// has no repo_path: the registry supplies each member's path.
+func writeConfig(t *testing.T, ollamaURL string) string {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "configs", "index.yaml"))
 	if err != nil {
@@ -252,7 +259,7 @@ func writeConfig(t *testing.T, ollamaURL, repoPath string) string {
 		}
 		return m
 	}
-	cfg["repo_path"] = repoPath
+	delete(cfg, "repo_path")
 	section("embeddings")["endpoint"] = ollamaURL
 	section("summarization")["enabled"] = false
 	hist := section("history")
@@ -282,35 +289,73 @@ func writeConfig(t *testing.T, ollamaURL, repoPath string) string {
 	return p
 }
 
-// runLens runs bin/lens from the repo root and returns combined output.
+// writeRegistry marshals reg into <dir>/workspaces.yaml and returns its path.
+func writeRegistry(t *testing.T, dir string, reg map[string]any) string {
+	t.Helper()
+	out, err := yaml.Marshal(reg)
+	if err != nil {
+		t.Fatalf("marshal registry: %v", err)
+	}
+	p := filepath.Join(dir, "workspaces.yaml")
+	if err := os.WriteFile(p, out, 0o644); err != nil {
+		t.Fatalf("write registry: %v", err)
+	}
+	return p
+}
+
+// runLens runs bin/lens from the repo root and returns combined output,
+// failing the test on a non-zero exit.
 func runLens(t *testing.T, env []string, args ...string) string {
+	t.Helper()
+	stdout, stderr, code := runLensCode(t, env, args...)
+	if code != 0 {
+		t.Fatalf("lens %s: exit %d\nstdout:\n%s\nstderr:\n%s", strings.Join(args, " "), code, stdout, stderr)
+	}
+	return stdout + stderr
+}
+
+// runLensCode runs bin/lens from the repo root and returns its stdout,
+// stderr and exit code. Logs go to stderr, so stdout is parseable --json.
+func runLensCode(t *testing.T, env []string, args ...string) (stdout, stderr string, code int) {
 	t.Helper()
 	cmd := exec.Command(binPath(t, "lens"), args...)
 	cmd.Dir = repoRoot(t)
 	cmd.Env = env
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("lens %s: %v\n%s", strings.Join(args, " "), err, out)
+	var out, errOut bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errOut
+	err := cmd.Run()
+	var exitErr *exec.ExitError
+	switch {
+	case err == nil:
+	case errors.As(err, &exitErr):
+		code = exitErr.ExitCode()
+	default:
+		t.Fatalf("lens %s: %v", strings.Join(args, " "), err)
 	}
-	return string(out)
+	return out.String(), errOut.String(), code
 }
 
-// statusPayload mirrors the unexported mcpserver.indexStatusPayload.
-type statusPayload struct {
-	ProjectSlug   string                               `json:"project_slug,omitempty"`
-	StorageSchema string                               `json:"storage_schema,omitempty"`
-	Stages        map[string]indexstate.StageFreshness `json:"stages"`
-	Git           struct {
-		Head  string `json:"head,omitempty"`
-		Dirty bool   `json:"dirty"`
-	} `json:"git"`
-	Providers []indexstate.ProviderHealth         `json:"providers"`
-	Languages map[string]mcpserver.LanguageStatus `json:"languages,omitempty"`
+// lensJSON runs bin/lens, requires exit 0, and strictly decodes stdout into T.
+func lensJSON[T any](t *testing.T, env []string, args ...string) T {
+	t.Helper()
+	stdout, stderr, code := runLensCode(t, env, args...)
+	if code != 0 {
+		t.Fatalf("lens %s: exit %d\nstdout:\n%s\nstderr:\n%s", strings.Join(args, " "), code, stdout, stderr)
+	}
+	var out T
+	dec := json.NewDecoder(strings.NewReader(stdout))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&out); err != nil {
+		t.Fatalf("lens %s: decode stdout: %v\n%s", strings.Join(args, " "), err, stdout)
+	}
+	return out
 }
 
-// startMCP runs bin/lens-mcp in single-project mode on a free port and returns
-// its /mcp URL once the port accepts connections.
-func startMCP(t *testing.T, cfgPath string, env []string) string {
+// startMCP runs bin/lens-mcp over the registry on a free port and returns its
+// base URL (http://127.0.0.1:<port>) once the port accepts connections.
+// Endpoints are <base>/<ws>/<repo>/mcp and <base>/<ws>/mcp.
+func startMCP(t *testing.T, registry string, env []string) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -320,14 +365,13 @@ func startMCP(t *testing.T, cfgPath string, env []string) string {
 	ln.Close()
 
 	cmd := exec.Command(binPath(t, "lens-mcp"))
-	// Run from an empty dir so godotenv finds no .env; config paths are absolute.
+	// Run from an empty dir so godotenv finds no .env; registry paths are absolute.
 	cmd.Dir = t.TempDir()
 	cmd.Env = append(append([]string{}, env...),
-		"PROJECTLENS_CONFIG="+cfgPath,
+		"PROJECTLENS_REGISTRY="+registry,
 		"PROJECTLENS_MCP_PORT="+port,
-		"PROJECTLENS_PROJECTS="+filepath.Join(t.TempDir(), "absent.yaml"),
 	)
-	var logs bytes.Buffer
+	var logs syncBuffer
 	cmd.Stdout = &logs
 	cmd.Stderr = &logs
 	if err := cmd.Start(); err != nil {
@@ -361,12 +405,75 @@ func startMCP(t *testing.T, cfgPath string, env []string) string {
 		}
 		if conn, err := net.DialTimeout("tcp", addr, 200*time.Millisecond); err == nil {
 			conn.Close()
-			return "http://" + addr + "/mcp"
+			return "http://" + addr
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatalf("lens-mcp did not accept connections on %s within 15s", addr)
 	return ""
+}
+
+// syncBuffer is a bytes.Buffer safe for the child's concurrent writes and
+// the test's reads.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// mcpClient connects an initialized MCP client to endpoint and closes it on
+// cleanup.
+func mcpClient(t *testing.T, endpoint string) *client.Client {
+	t.Helper()
+	ctx := context.Background()
+	c, err := client.NewStreamableHttpClient(endpoint)
+	if err != nil {
+		t.Fatalf("new mcp client %s: %v", endpoint, err)
+	}
+	t.Cleanup(func() { c.Close() })
+	if err := c.Start(ctx); err != nil {
+		t.Fatalf("start mcp client %s: %v", endpoint, err)
+	}
+	var initReq mcp.InitializeRequest
+	initReq.Params.ProtocolVersion = mcp.LATEST_PROTOCOL_VERSION
+	initReq.Params.ClientInfo = mcp.Implementation{Name: "smoke-test", Version: "0"}
+	if _, err := c.Initialize(ctx, initReq); err != nil {
+		t.Fatalf("initialize %s: %v", endpoint, err)
+	}
+	return c
+}
+
+// callToolError calls an MCP tool that must fail and returns its error text.
+func callToolError(t *testing.T, c *client.Client, name string, args map[string]any) string {
+	t.Helper()
+	var req mcp.CallToolRequest
+	req.Params.Name = name
+	req.Params.Arguments = args
+	res, err := c.CallTool(context.Background(), req)
+	if err != nil {
+		t.Fatalf("call %s: %v", name, err)
+	}
+	if !res.IsError {
+		t.Fatalf("tool %s %v succeeded, want a tool error: %+v", name, args, res.StructuredContent)
+	}
+	var texts []string
+	for _, content := range res.Content {
+		if tc, ok := content.(mcp.TextContent); ok {
+			texts = append(texts, tc.Text)
+		}
+	}
+	return strings.Join(texts, "\n")
 }
 
 // callTool calls an MCP tool and strictly decodes its structured content into T.
@@ -422,4 +529,9 @@ func queryStrings(t *testing.T, dbURL, sql string, args ...any) []string {
 		t.Fatalf("collect %q: %v", sql, err)
 	}
 	return out
+}
+
+// table returns schema.name, both quoted, for SQL against a member schema.
+func table(schema, name string) string {
+	return pgx.Identifier{schema, name}.Sanitize()
 }
