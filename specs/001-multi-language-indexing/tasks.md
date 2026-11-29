@@ -283,7 +283,7 @@ Smoke tests use `//go:build smoke`.
   - index ProjectLens with `main` and with this branch into two scratch schemas
   - diff the Go-only rows (files, symbols by `scip_symbol`, edges by endpoint SCIP + type + provenance)
   - expect zero differences; record the result in the PR description
-- [ ] T052 [P] SC-006 benchmark in `internal/syntax/bench_test.go`: generate about 3,000 C#/Python files (synthetic, scaled from the fixture), then run extraction and resolution; record the time in the PR description.
+- [X] T052 [P] SC-006 benchmark in `internal/syntax/bench_test.go`: generate about 3,000 C#/Python files (synthetic, scaled from the fixture), then run extraction and resolution; record the time in the PR description.
 - [ ] T053 Final quality gate:
   - `gofmt -l .` is empty
   - `make build test vet`
