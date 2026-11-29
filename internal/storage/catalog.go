@@ -122,14 +122,6 @@ func (db *DB) MarkRepoMissing(ctx context.Context, slug string) error {
 	return nil
 }
 
-// DeleteRepo removes a repo row. Callers prune only missing repos.
-func (db *DB) DeleteRepo(ctx context.Context, slug string) error {
-	if _, err := db.Pool.Exec(ctx, `DELETE FROM repos WHERE slug = $1`, slug); err != nil {
-		return fmt.Errorf("storage: delete repo %s: %w", slug, err)
-	}
-	return nil
-}
-
 // MemberOutcome is one member's result inside a workspace run.
 type MemberOutcome struct {
 	Outcome    string `json:"outcome"` // succeeded, failed or skipped
@@ -266,13 +258,4 @@ func (db *DB) KnowledgeIDsForMemberAnchor(ctx context.Context, repo, anchorType,
 		return nil, fmt.Errorf("storage: member anchor lookup: %w", err)
 	}
 	return ids, nil
-}
-
-// DeleteMemberAnchorsForRepo removes every anchor for a member slug.
-func (db *DB) DeleteMemberAnchorsForRepo(ctx context.Context, repo string) error {
-	if _, err := db.Pool.Exec(ctx,
-		`DELETE FROM knowledge_member_anchors WHERE repo = $1`, repo); err != nil {
-		return fmt.Errorf("storage: delete member anchors for %s: %w", repo, err)
-	}
-	return nil
 }

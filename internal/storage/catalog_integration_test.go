@@ -114,14 +114,6 @@ func TestCatalogRepos(t *testing.T) {
 	if repos[0].Status != "active" || repos[0].MissingSince != nil || repos[0].Path != "/src/api2" {
 		t.Fatalf("api not reactivated: %+v", repos[0])
 	}
-
-	if err := db.DeleteRepo(ctx, "api"); err != nil {
-		t.Fatal(err)
-	}
-	repos, _ = db.ListRepos(ctx)
-	if len(repos) != 1 || repos[0].Slug != "web" {
-		t.Fatalf("after delete: %+v", repos)
-	}
 }
 
 func TestCatalogWorkspaceRuns(t *testing.T) {
@@ -212,16 +204,6 @@ func TestCatalogMemberAnchors(t *testing.T) {
 	ids, _ = db.KnowledgeIDsForMemberAnchor(ctx, "api", "symbol", "go . pkg . Foo()", 1)
 	if len(ids) != 1 {
 		t.Fatalf("limit ignored: %v", ids)
-	}
-
-	if err := db.DeleteMemberAnchorsForRepo(ctx, "api"); err != nil {
-		t.Fatal(err)
-	}
-	if ids, _ := db.KnowledgeIDsForMemberAnchor(ctx, "api", "symbol", "go . pkg . Foo()", 10); len(ids) != 0 {
-		t.Fatalf("api anchors remain: %v", ids)
-	}
-	if ids, _ := db.KnowledgeIDsForMemberAnchor(ctx, "web", "file", "src/a.ts", 10); len(ids) != 1 {
-		t.Fatalf("web anchors should survive: %v", ids)
 	}
 }
 
