@@ -30,7 +30,7 @@ func newKnowledgeListCmd() *cobra.Command {
 		Short: "List knowledge entries (most recent first)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
-			cs, err := openCmdStorage(ctx, cmd)
+			cs, err := openMember(ctx, cmd)
 			if err != nil {
 				return err
 			}
@@ -71,7 +71,7 @@ func newKnowledgeShowCmd() *cobra.Command {
 			}
 
 			ctx := context.Background()
-			cs, err := openCmdStorage(ctx, cmd)
+			cs, err := openMember(ctx, cmd)
 			if err != nil {
 				return err
 			}
@@ -104,7 +104,7 @@ func newKnowledgeDeleteCmd() *cobra.Command {
 			}
 
 			ctx := context.Background()
-			cs, err := openCmdStorage(ctx, cmd)
+			cs, err := openMember(ctx, cmd)
 			if err != nil {
 				return err
 			}
@@ -138,7 +138,7 @@ func newKnowledgeSearchCmd() *cobra.Command {
 			}
 
 			ctx := context.Background()
-			cs, err := openCmdStorage(ctx, cmd)
+			cs, err := openMember(ctx, cmd)
 			if err != nil {
 				return err
 			}

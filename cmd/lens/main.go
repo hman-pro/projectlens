@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,21 +25,43 @@ import (
 	"github.com/hman-pro/projectlens/internal/storage"
 	"github.com/hman-pro/projectlens/internal/summaries"
 	"github.com/hman-pro/projectlens/internal/summarize"
+	"github.com/hman-pro/projectlens/internal/workspace"
 	_ "github.com/joho/godotenv/autoload"
 	"github.com/spf13/cobra"
 )
 
 func main() {
+	if err := newRootCmd().Execute(); err != nil {
+		if msg := err.Error(); msg != "" {
+			fmt.Fprintln(os.Stderr, msg)
+		}
+		code := 1
+		var ee *exitError
+		if errors.As(err, &ee) {
+			code = ee.code
+		}
+		os.Exit(code)
+	}
+}
+
+// newRootCmd builds the lens command tree. The root persistent flags are
+// exactly --registry, --workspace, --repo and --db (contracts/cli.md).
+func newRootCmd() *cobra.Command {
 	rootCmd := &cobra.Command{
 		Use:   "lens",
-		Short: "Repository intelligence layer for Go codebases",
+		Short: "Codebase intelligence for a workspace of repositories",
+		// main prints the error once; usage is for flag and argument errors
+		// only, not for a failed run.
+		SilenceErrors: true,
+		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
+			cmd.SilenceUsage = true
+		},
 	}
 
-	rootCmd.PersistentFlags().String("config", "configs/index.yaml", "path to config file")
-	rootCmd.PersistentFlags().String("db", "", "database URL override")
-	rootCmd.PersistentFlags().String("repo", "", "repository path override")
-	rootCmd.PersistentFlags().String("project", "", "project slug from the registry")
-	rootCmd.PersistentFlags().String("projects", "configs/projects.yaml", "path to project registry YAML")
+	rootCmd.PersistentFlags().String("registry", "", "workspace registry file (default: $PROJECTLENS_REGISTRY, ./configs/workspaces.yaml, then the build checkout's)")
+	rootCmd.PersistentFlags().String("workspace", "", "workspace slug (default: default_workspace, or the only workspace)")
+	rootCmd.PersistentFlags().String("repo", "", "member repository slug (default depends on the command)")
+	rootCmd.PersistentFlags().String("db", "", "database URL override (else $PROJECTLENS_DATABASE_URL, else the registry's database_url)")
 
 	rootCmd.AddCommand(
 		newCensusCmd(),
@@ -59,67 +81,67 @@ func main() {
 		newIndexBackfillProvenanceCmd(),
 		newUnlockCmd(),
 		newMigrateCmd(),
-		newProjectsCmd(),
+		newWorkspaceCmd(),
 		newAgentCmd(),
 	)
 
 	if os.Getenv("PROJECTLENS_DEBUG_HOLD_LOCK") == "1" {
 		rootCmd.AddCommand(newDebugHoldLockCmd())
 	}
-
-	if err := rootCmd.Execute(); err != nil {
-		if msg := err.Error(); msg != "" {
-			fmt.Fprintln(os.Stderr, msg)
-		}
-		code := 1
-		var ee *exitError
-		if errors.As(err, &ee) {
-			code = ee.code
-		}
-		os.Exit(code)
-	}
+	return rootCmd
 }
 
 func newCensusCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "census",
-		Short: "Run a census of the repository",
+		Short: "Run a census of every member repository (or --repo)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			repoPath, _ := cmd.Flags().GetString("repo")
-
-			// The index block decides what the census counts. With --repo
-			// and no config file, fall back to the built-in defaults.
-			cfgPath, _ := cmd.Flags().GetString("config")
-			cfg, err := config.Load(cfgPath)
-			if err != nil {
-				if repoPath == "" || !errors.Is(err, fs.ErrNotExist) {
-					return fmt.Errorf("loading config: %w", err)
-				}
-				cfg = config.NewWithDefaults()
-			}
-			if repoPath == "" {
-				repoPath = cfg.RepoPath
-			}
-
-			if repoPath == "" {
-				return fmt.Errorf("repository path required: use --repo flag or set repo_path in config")
-			}
-
-			result, err := census.Walk(repoPath, classifier.FromIndexConfig(cfg.Index))
+			sc, err := loadScope(cmd)
 			if err != nil {
 				return err
 			}
-			for _, s := range result.Skipped {
-				logger.Warn("skipping source file", "path", s.RelPath, "reason", s.Reason)
+			members, err := sc.Workspace.Members()
+			if err != nil {
+				return err
 			}
+			if sc.Repo != "" {
+				slug, err := pickMember(members, sc.Repo, "")
+				if err != nil {
+					return fmt.Errorf("workspace %s: %w", sc.Workspace.Slug, err)
+				}
+				for _, m := range members {
+					if m.Slug == slug {
+						members = []workspace.Member{m}
+						break
+					}
+				}
+			}
+			out := cmd.OutOrStdout()
+			for i, m := range members {
+				if i > 0 {
+					fmt.Fprintln(out)
+				}
+				cfg, err := workspace.LoadMemberConfig(sc.Workspace, m, sc.Registry.DatabaseURL)
+				if err != nil {
+					return err
+				}
+				result, err := census.Walk(m.Path, classifier.FromIndexConfig(cfg.Index))
+				if err != nil {
+					return fmt.Errorf("census of %s: %w", m.Slug, err)
+				}
+				for _, s := range result.Skipped {
+					logger.Warn("skipping source file", "repo", m.Slug, "path", s.RelPath, "reason", s.Reason)
+				}
 
-			fmt.Printf("Repository Census: %s\n", repoPath)
-			fmt.Println("─────────────────────────────────")
-			fmt.Printf("Total source files: %4d\n", result.Total)
-			fmt.Printf("Handwritten:      %6d\n", result.Handwritten)
-			fmt.Printf("Test:             %6d\n", result.Test)
-			fmt.Printf("Generated:        %6d\n", result.Generated)
-			fmt.Printf("Excluded:         %6d\n", result.Excluded)
+				fmt.Fprintf(out, "repo: %s\n", m.Slug)
+				fmt.Fprintf(out, "Repository Census: %s\n", m.Path)
+				fmt.Fprintln(out, "─────────────────────────────────")
+				fmt.Fprintf(out, "Total source files: %4d\n", result.Total)
+				fmt.Fprintf(out, "Handwritten:      %6d\n", result.Handwritten)
+				fmt.Fprintf(out, "Test:             %6d\n", result.Test)
+				fmt.Fprintf(out, "Generated:        %6d\n", result.Generated)
+				fmt.Fprintf(out, "Excluded:         %6d\n", result.Excluded)
+			}
 			return nil
 		},
 	}
@@ -184,44 +206,30 @@ func newReindexCmd() *cobra.Command {
 	return cmd
 }
 
-// newMigrateCmd applies any unapplied SQL migrations against the
-// configured database. Bootstrap also auto-migrates; this lets you
-// catch up an existing DB without re-indexing.
+// newMigrateCmd runs the workspace sync and applies pending migrations to
+// the catalog and every active member schema (only --repo's when set).
+// Bootstrap and the other index commands migrate implicitly; this catches
+// up a database without indexing.
 func newMigrateCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "migrate",
-		Short: "Apply pending SQL migrations (per project schema when --project is set)",
+		Short: "Sync the workspace and apply pending SQL migrations (catalog and member schemas)",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
 			if ctx == nil {
 				ctx = context.Background()
 			}
-			projectMode, err := validateMutex(cmd)
+			sc, err := loadScope(cmd)
 			if err != nil {
 				return err
 			}
-			if projectMode {
-				if err := migrateProjectSchemaFromFlags(ctx, cmd); err != nil {
-					return err
-				}
-				slug, _ := cmd.Flags().GetString("project")
-				fmt.Printf("migrations up to date (project %s)\n", slug)
-				return nil
-			}
-			// Legacy path.
-			cfg, _, err := loadCmdConfig(cmd)
+			rep, err := migrateWorkspace(ctx, sc, sc.Repo)
 			if err != nil {
 				return err
 			}
-			db, err := storage.Connect(ctx, cfg.DatabaseURL)
-			if err != nil {
-				return fmt.Errorf("connecting to database: %w", err)
-			}
-			defer db.Close()
-			if err := db.Migrate(ctx, findMigrationsDir()); err != nil {
-				return fmt.Errorf("running migrations: %w", err)
-			}
-			fmt.Println("migrations up to date (public schema)")
+			out := cmd.OutOrStdout()
+			printSyncReport(out, rep)
+			fmt.Fprintf(out, "migrations up to date (workspace %s)\n", sc.Workspace.Slug)
 			return nil
 		},
 	}
@@ -230,54 +238,80 @@ func newMigrateCmd() *cobra.Command {
 func newStatusCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "status",
-		Short: "Show index status",
+		Short: "Show index status for every member (or --repo)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := context.Background()
-
-			cs, err := openCmdStorage(ctx, cmd)
+			ctx := cmd.Context()
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			out := cmd.OutOrStdout()
+			sc, err := loadScope(cmd)
 			if err != nil {
 				return err
 			}
-			defer cs.Close()
-			db := cs.DB()
-
-			run, err := db.GetLatestRun(ctx)
-			if err != nil {
-				return fmt.Errorf("getting latest run: %w", err)
-			}
-
-			if run == nil {
-				if slug := cs.Slug(); slug != "" {
-					fmt.Printf("project: %s (storage_schema=%s)\n", slug, cs.StorageSchema())
+			if sc.Repo != "" {
+				slug, err := sc.memberSlug()
+				if err != nil {
+					return err
 				}
-				fmt.Println("No index runs found. Run 'lens bootstrap' first.")
-				return nil
+				cs, err := openNamedMember(ctx, sc, slug)
+				if err != nil {
+					return err
+				}
+				defer cs.Close()
+				return printMemberStatus(ctx, out, cs.Slug(), cs.StorageSchema(), cs.DB(), "")
 			}
-
-			ts := run.StartedAt.UTC().Format("2006-01-02 15:04:05 UTC")
-			commit := run.CommitSHA
-			if len(commit) > 7 {
-				commit = commit[:7]
+			rt, err := workspace.Open(ctx, sc.Registry, sc.Workspace)
+			if err != nil {
+				return err
 			}
-
-			staleness := formatStaleness(run.StartedAt)
-
-			if slug := cs.Slug(); slug != "" {
-				fmt.Printf("project: %s (storage_schema=%s)\n", slug, cs.StorageSchema())
+			defer rt.Close()
+			fmt.Fprintf(out, "workspace: %s\n", sc.Workspace.Slug)
+			for _, slug := range rt.Order {
+				m := rt.Members[slug]
+				fmt.Fprintln(out)
+				if err := printMemberStatus(ctx, out, slug, m.StorageSchema, m.DB, m.NotReady); err != nil {
+					return err
+				}
 			}
-			fmt.Println("ProjectLens Status")
-			fmt.Println("─────────────────")
-			fmt.Printf("Last indexed:     %s\n", ts)
-			fmt.Printf("Commit:           %s\n", commit)
-			fmt.Printf("Stage:            %s\n", run.Stage)
-			fmt.Printf("Files processed:  %d\n", run.FilesProcessed)
-			fmt.Printf("Symbols:          %d\n", run.SymbolsExtracted)
-			fmt.Printf("Edges:            %d\n", run.EdgesCreated)
-			fmt.Printf("Status:           %s\n", run.Status)
-			fmt.Printf("Staleness:        %s\n", staleness)
 			return nil
 		},
 	}
+}
+
+// printMemberStatus prints one member's status block, headed `repo: <slug>`.
+// A nil db prints notReady instead.
+func printMemberStatus(ctx context.Context, out io.Writer, slug, schema string, db *storage.DB, notReady string) error {
+	fmt.Fprintf(out, "repo: %s (storage_schema=%s)\n", slug, schema)
+	if db == nil {
+		fmt.Fprintf(out, "Not ready: %s\n", notReady)
+		return nil
+	}
+	run, err := db.GetLatestRun(ctx)
+	if err != nil {
+		return fmt.Errorf("getting latest run for %s: %w", slug, err)
+	}
+	if run == nil {
+		fmt.Fprintln(out, "No index runs found. Run 'lens bootstrap' first.")
+		return nil
+	}
+
+	ts := run.StartedAt.UTC().Format("2006-01-02 15:04:05 UTC")
+	commit := run.CommitSHA
+	if len(commit) > 7 {
+		commit = commit[:7]
+	}
+	fmt.Fprintln(out, "ProjectLens Status")
+	fmt.Fprintln(out, "─────────────────")
+	fmt.Fprintf(out, "Last indexed:     %s\n", ts)
+	fmt.Fprintf(out, "Commit:           %s\n", commit)
+	fmt.Fprintf(out, "Stage:            %s\n", run.Stage)
+	fmt.Fprintf(out, "Files processed:  %d\n", run.FilesProcessed)
+	fmt.Fprintf(out, "Symbols:          %d\n", run.SymbolsExtracted)
+	fmt.Fprintf(out, "Edges:            %d\n", run.EdgesCreated)
+	fmt.Fprintf(out, "Status:           %s\n", run.Status)
+	fmt.Fprintf(out, "Staleness:        %s\n", formatStaleness(run.StartedAt))
+	return nil
 }
 
 func newInspectSymbolCmd() *cobra.Command {
@@ -289,7 +323,7 @@ func newInspectSymbolCmd() *cobra.Command {
 			ctx := context.Background()
 			symbolName := args[0]
 
-			cs, err := openCmdStorage(ctx, cmd)
+			cs, err := openMember(ctx, cmd)
 			if err != nil {
 				return err
 			}
@@ -396,7 +430,7 @@ func newInspectPackageCmd() *cobra.Command {
 			ctx := context.Background()
 			packageName := args[0]
 
-			cs, err := openCmdStorage(ctx, cmd)
+			cs, err := openMember(ctx, cmd)
 			if err != nil {
 				return err
 			}
@@ -803,38 +837,17 @@ func indexerOptions(cfg *config.Config) indexer.Options {
 	return indexer.Options{AmbiguityCap: cfg.Resolution.AmbiguityCap}
 }
 
-// loadCmdConfig loads configuration and resolves the repo path from flags.
-func loadCmdConfig(cmd *cobra.Command) (*config.Config, string, error) {
-	cfgPath, _ := cmd.Flags().GetString("config")
-	cfg, err := config.Load(cfgPath)
-	if err != nil {
-		return nil, "", fmt.Errorf("loading config: %w", err)
-	}
-
-	// Override database URL if --db flag was given.
-	if dbURL, _ := cmd.Flags().GetString("db"); dbURL != "" {
-		cfg.DatabaseURL = dbURL
-	}
-
-	repoPath, _ := cmd.Flags().GetString("repo")
-	if repoPath == "" {
-		repoPath = cfg.RepoPath
-	}
-	if repoPath == "" {
-		return nil, "", fmt.Errorf("repository path required: use --repo flag or set repo_path in config")
-	}
-
-	return cfg, repoPath, nil
-}
-
 // findMigrationsDir resolves the migrations directory relative to the
-// current working directory or the binary location.
+// current working directory, then the checkout the binary was built from.
 func findMigrationsDir() string {
 	// Try common locations.
 	candidates := []string{
 		"migrations",
 		"../migrations",
 		"../../migrations",
+	}
+	if bakedCheckout != "" {
+		candidates = append(candidates, filepath.Join(bakedCheckout, "migrations"))
 	}
 	for _, c := range candidates {
 		abs, err := filepath.Abs(c)

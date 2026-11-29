@@ -56,6 +56,12 @@ func newAgentCmd() *cobra.Command {
 	}
 	root.RunE = func(cmd *cobra.Command, _ []string) error { return cmd.Help() }
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageErr(err) })
+	// The old project flags left the root in the workspaces change; agent
+	// keeps them, hidden, until it moves to workspaces (unit U7).
+	root.PersistentFlags().String("project", "", "project slug from the old registry")
+	root.PersistentFlags().String("projects", "configs/projects.yaml", "path to the old project registry")
+	_ = root.PersistentFlags().MarkHidden("project")
+	_ = root.PersistentFlags().MarkHidden("projects")
 	root.AddCommand(
 		newAgentInstallCmd(),
 		newAgentUninstallCmd(),
@@ -101,8 +107,8 @@ func agentEnv() (agentsetup.Env, error) {
 	return agentsetup.Env{Cwd: cwd, Home: home, BakedCheckout: bakedCheckout, Getenv: os.Getenv}, nil
 }
 
-// resolveOpts reads the shared flags. --project and --projects are root
-// persistent flags; when the command runs without them, they read as unset.
+// resolveOpts reads the shared flags. --project and --projects are hidden
+// persistent flags on `lens agent`; when unset they read as their defaults.
 func resolveOpts(cmd *cobra.Command) agentsetup.ResolveOpts {
 	o := agentsetup.ResolveOpts{ProjectsPath: "configs/projects.yaml"}
 	if f := cmd.Flags().Lookup("project"); f != nil {
