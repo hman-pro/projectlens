@@ -89,13 +89,13 @@ Smoke tests use `//go:build smoke`.
   - `internal/mcpserver/handlers.go` `isExported` (from the record)
   - `cmd/lens/main.go` inspect-package
   - Update the existing unit tests first, so they fail on the old rule for a lowercase-but-exported fixture symbol.
-- [ ] T011 [P] Write failing unit tests in `internal/syntax/projects_test.go` for project and module-root detection (research R9, R10; data-model.md § Project). Cover:
+- [X] T011 [P] Write failing unit tests in `internal/syntax/projects_test.go` for project and module-root detection (research R9, R10; data-model.md § Project). Cover:
   - nearest `.csproj` wins
   - a `.csproj` named `*.Tests`, or one referencing xunit/nunit/MSTest/`Microsoft.NET.Test.Sdk`, is a test project
   - the Python root comes from `pyproject.toml`/`setup.py`/`setup.cfg`, and `src/` layout is respected in the module path
   - `__init__.py` maps to the package path
   - files with no marker go to the implicit root project
-- [ ] T012 Implement `internal/syntax/projects.go` (pure Go) so T011 passes. API: `BuildProjectIndex(markers []string, readFile func(string) ([]byte, error)) *ProjectIndex`, plus `ProjectFor(lang, relPath) Project` and `PythonModulePath(relPath) string`.
+- [X] T012 Implement `internal/syntax/projects.go` (pure Go) so T011 passes. API: `BuildProjectIndex(markers []string, readFile func(string) ([]byte, error)) *ProjectIndex`, plus `ProjectFor(lang, relPath) Project` and `PythonModulePath(relPath) string`.
 - [ ] T013 [P] Write failing unit tests in `internal/classifier/classifier_test.go`:
   - extensions map to `go`/`csharp`/`python`
   - glob include/exclude with `**`

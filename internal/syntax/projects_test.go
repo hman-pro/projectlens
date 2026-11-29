@@ -1,0 +1,248 @@
+package syntax
+
+import (
+	"errors"
+	"testing"
+)
+
+// fakeFS returns a readFile func backed by a map of repo-relative paths.
+func fakeFS(files map[string]string) func(string) ([]byte, error) {
+	return func(p string) ([]byte, error) {
+		c, ok := files[p]
+		if !ok {
+			return nil, errors.New("not found: " + p)
+		}
+		return []byte(c), nil
+	}
+}
+
+const plainCsproj = `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>`
+
+func TestProjectFor_CSharpNearestCsprojWins(t *testing.T) {
+	files := map[string]string{
+		"src/App/App.csproj":            plainCsproj,
+		"src/App/Plugins/Plugin.csproj": plainCsproj,
+	}
+	markers := []string{"src/App/App.csproj", "src/App/Plugins/Plugin.csproj"}
+	idx := BuildProjectIndex(markers, fakeFS(files))
+
+	tests := []struct {
+		path    string
+		wantKey string
+		wantDir string
+	}{
+		{"src/App/Program.cs", "src/App/App.csproj", "src/App"},
+		{"src/App/Models/User.cs", "src/App/App.csproj", "src/App"},
+		{"src/App/Plugins/Hook.cs", "src/App/Plugins/Plugin.csproj", "src/App/Plugins"},
+		{"src/App/Plugins/Deep/More.cs", "src/App/Plugins/Plugin.csproj", "src/App/Plugins"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			p := idx.ProjectFor("csharp", tt.path)
+			if p.Language != "csharp" {
+				t.Errorf("Language = %q, want csharp", p.Language)
+			}
+			if p.Key != tt.wantKey {
+				t.Errorf("Key = %q, want %q", p.Key, tt.wantKey)
+			}
+			if p.Root != tt.wantDir {
+				t.Errorf("Root = %q, want %q", p.Root, tt.wantDir)
+			}
+		})
+	}
+}
+
+func TestProjectFor_CSharpTwoCsprojInOneDirIsDeterministic(t *testing.T) {
+	files := map[string]string{
+		"lib/B.csproj": plainCsproj,
+		"lib/A.csproj": plainCsproj,
+	}
+	idx := BuildProjectIndex([]string{"lib/B.csproj", "lib/A.csproj"}, fakeFS(files))
+	if got := idx.ProjectFor("csharp", "lib/X.cs").Key; got != "lib/A.csproj" {
+		t.Errorf("Key = %q, want lib/A.csproj (first by sort order)", got)
+	}
+}
+
+func TestProjectFor_CSharpTestProjectDetection(t *testing.T) {
+	files := map[string]string{
+		"app/App.csproj":                   plainCsproj,
+		"app.Tests/App.Tests.csproj":       plainCsproj,
+		"app.Test/App.Test.csproj":         plainCsproj,
+		"specs/Specs.csproj":               `<Project><ItemGroup><PackageReference Include="xunit" Version="2.6.0" /></ItemGroup></Project>`,
+		"nspecs/NSpecs.csproj":             `<Project><ItemGroup><PackageReference Include="NUnit" Version="4.0.0" /></ItemGroup></Project>`,
+		"mspecs/MSpecs.csproj":             `<Project><ItemGroup><PackageReference Include="MSTest.TestFramework" /></ItemGroup></Project>`,
+		"sdkspecs/SdkSpecs.csproj":         `<Project><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" /></ItemGroup></Project>`,
+		"contest/Contest.csproj":           plainCsproj, // "Contest" must not count as a test name
+		"unreadable/Unreadable.csproj":     "",
+		"apptests/AppTestsHelper.csproj":   plainCsproj, // name does not end in .Tests/.Test
+		"weird/Lower.tests.csproj":         plainCsproj,
+		"another/Another.UnitTests.csproj": plainCsproj,
+	}
+	markers := make([]string, 0, len(files))
+	for p := range files {
+		markers = append(markers, p)
+	}
+	read := fakeFS(files)
+	readWithErr := func(p string) ([]byte, error) {
+		if p == "unreadable/Unreadable.csproj" {
+			return nil, errors.New("permission denied")
+		}
+		return read(p)
+	}
+	idx := BuildProjectIndex(markers, readWithErr)
+
+	tests := []struct {
+		path string
+		want bool
+	}{
+		{"app/X.cs", false},
+		{"app.Tests/XTests.cs", true},
+		{"app.Test/XTest.cs", true},
+		{"specs/S.cs", true},
+		{"nspecs/S.cs", true},
+		{"mspecs/S.cs", true},
+		{"sdkspecs/S.cs", true},
+		{"contest/C.cs", false},
+		{"unreadable/U.cs", false},
+		{"apptests/A.cs", false},
+		{"weird/W.cs", true},
+		{"another/A.cs", false}, // ".UnitTests" is not ".Tests"; content rules cover real test projects
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			if got := idx.ProjectFor("csharp", tt.path).IsTest; got != tt.want {
+				t.Errorf("IsTest = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestProjectFor_PythonRoots(t *testing.T) {
+	markers := []string{
+		"services/reports/pyproject.toml",
+		"services/notify/setup.py",
+		"libs/legacy/setup.cfg",
+	}
+	idx := BuildProjectIndex(markers, fakeFS(nil))
+
+	tests := []struct {
+		path    string
+		wantKey string
+	}{
+		{"services/reports/reports/service.py", "services/reports"},
+		{"services/reports/src/reports/util.py", "services/reports"},
+		{"services/notify/notify/send.py", "services/notify"},
+		{"libs/legacy/legacy/core.py", "libs/legacy"},
+		{"scripts/tool.py", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			p := idx.ProjectFor("python", tt.path)
+			if p.Language != "python" {
+				t.Errorf("Language = %q, want python", p.Language)
+			}
+			if p.Key != tt.wantKey {
+				t.Errorf("Key = %q, want %q", p.Key, tt.wantKey)
+			}
+			if p.Root != tt.wantKey {
+				t.Errorf("Root = %q, want %q", p.Root, tt.wantKey)
+			}
+			if p.IsTest {
+				t.Error("IsTest = true; Python projects are never test projects")
+			}
+		})
+	}
+}
+
+func TestProjectFor_NestedPythonRootWins(t *testing.T) {
+	idx := BuildProjectIndex([]string{"pyproject.toml", "tools/gen/pyproject.toml"}, fakeFS(nil))
+	if got := idx.ProjectFor("python", "tools/gen/gen/main.py").Key; got != "tools/gen" {
+		t.Errorf("Key = %q, want tools/gen", got)
+	}
+	if got := idx.ProjectFor("python", "app/main.py").Key; got != "" {
+		t.Errorf("Key = %q, want \"\" (repo-root pyproject)", got)
+	}
+}
+
+func TestProjectFor_NoMarkerIsImplicitRoot(t *testing.T) {
+	idx := BuildProjectIndex(nil, fakeFS(nil))
+	for _, lang := range []string{"csharp", "python", "go"} {
+		p := idx.ProjectFor(lang, "a/b/c.x")
+		if p.Key != "" || p.Root != "" || p.IsTest {
+			t.Errorf("%s: got %+v, want implicit root project", lang, p)
+		}
+		if p.Language != lang {
+			t.Errorf("%s: Language = %q", lang, p.Language)
+		}
+	}
+}
+
+func TestProjectFor_MarkersDoNotCrossLanguages(t *testing.T) {
+	files := map[string]string{"svc/Svc.csproj": plainCsproj}
+	idx := BuildProjectIndex([]string{"svc/Svc.csproj", "svc/pyproject.toml"}, fakeFS(files))
+	if got := idx.ProjectFor("python", "svc/x.py").Key; got != "svc" {
+		t.Errorf("python Key = %q, want svc", got)
+	}
+	if got := idx.ProjectFor("csharp", "svc/x.cs").Key; got != "svc/Svc.csproj" {
+		t.Errorf("csharp Key = %q, want svc/Svc.csproj", got)
+	}
+	if got := idx.ProjectFor("go", "svc/x.go").Key; got != "" {
+		t.Errorf("go Key = %q, want \"\" (Go is one repo-wide project)", got)
+	}
+}
+
+func TestProjectFor_IgnoresNonMarkers(t *testing.T) {
+	idx := BuildProjectIndex([]string{"a/README.md", "b/pyproject.toml.bak", "c/notcsproj"}, fakeFS(nil))
+	if got := idx.ProjectFor("python", "b/x.py").Key; got != "" {
+		t.Errorf("Key = %q, want \"\"", got)
+	}
+}
+
+func TestPythonModulePath(t *testing.T) {
+	idx := BuildProjectIndex([]string{
+		"services/reports/pyproject.toml",
+		"libs/srclayout/setup.py",
+	}, fakeFS(nil))
+
+	tests := []struct {
+		path string
+		want string
+	}{
+		{"services/reports/reports/service.py", "reports.service"},
+		{"services/reports/reports/__init__.py", "reports"},
+		{"services/reports/reports/sub/__init__.py", "reports.sub"},
+		{"services/reports/manage.py", "manage"},
+		{"libs/srclayout/src/pkg/mod.py", "pkg.mod"},
+		{"libs/srclayout/src/pkg/__init__.py", "pkg"},
+		{"libs/srclayout/other/mod.py", "other.mod"},
+		{"scripts/tool.py", "scripts.tool"},
+		{"src/app/main.py", "app.main"},
+		{"top.py", "top"},
+		{"services/reports/__init__.py", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			if got := idx.PythonModulePath(tt.path); got != tt.want {
+				t.Errorf("PythonModulePath(%q) = %q, want %q", tt.path, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestIsProjectMarker(t *testing.T) {
+	tests := map[string]bool{
+		"svc/Svc.csproj":          true,
+		"pyproject.toml":          true,
+		"a/setup.py":              true,
+		"a/b/setup.cfg":           true,
+		"a/setup.py.orig":         false,
+		"a/csproj.txt":            false,
+		"a/Directory.Build.props": false,
+		"a/main.py":               false,
+	}
+	for p, want := range tests {
+		if got := IsProjectMarker(p); got != want {
+			t.Errorf("IsProjectMarker(%q) = %v, want %v", p, got, want)
+		}
+	}
+}
