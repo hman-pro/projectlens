@@ -279,12 +279,12 @@ Smoke tests use `//go:build smoke`.
   - `CLAUDE.md` Design Decisions: C#/Python syntax best-effort via tree-sitter; Go stays on go/packages + CHA; chunks follow symbols in all languages; the cgo boundary
   - `docs/2026-05-21-graphify-comparison.md`: dated reversal note
   - `docs/tasks.md`: rows for Active 001 → `specs/001-multi-language-indexing/`; Planned cross-service dependency edges (spec 2); P0 Go `matchSymbol` first-candidate fallback; P2 Go import edges dropped; P3 index test code
-- [ ] T051 SC-005 Go regression check:
+- [X] T051 SC-005 Go regression check:
   - index ProjectLens with `main` and with this branch into two scratch schemas
   - diff the Go-only rows (files, symbols by `scip_symbol`, edges by endpoint SCIP + type + provenance)
   - expect zero differences; record the result in the PR description
 - [X] T052 [P] SC-006 benchmark in `internal/syntax/bench_test.go`: generate about 3,000 C#/Python files (synthetic, scaled from the fixture), then run extraction and resolution; record the time in the PR description.
-- [ ] T053 Final quality gate:
+- [X] T053 Final quality gate:
   - `gofmt -l .` is empty
   - `make build test vet`
   - `go vet -tags integration ./...` and `go vet -tags smoke ./...`
