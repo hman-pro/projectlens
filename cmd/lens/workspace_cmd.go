@@ -388,14 +388,20 @@ func buildWorkspaceList(ctx context.Context, reg *workspace.Registry, rows catal
 			it := &workspaceListItem{Repo: m.Slug, Path: m.Path, StorageSchema: m.StorageSchema, Status: declStatus}
 			bySlug[m.Slug] = it
 		}
+		// An explicit repo whose directory is gone is still declared: it
+		// shows its catalog status, not undeclared.
+		absent := map[string]bool{}
+		for _, slug := range ws.AbsentDeclared() {
+			absent[slug] = true
+		}
 		for _, r := range catRows {
 			if it, ok := bySlug[r.Slug]; ok {
 				it.Status = r.Status
 				continue
 			}
 			st := listUndeclared
-			if r.Status == listMissing {
-				st = listMissing
+			if r.Status == listMissing || absent[r.Slug] {
+				st = r.Status
 			}
 			bySlug[r.Slug] = &workspaceListItem{Repo: r.Slug, Path: r.Path, StorageSchema: r.StorageSchema, Status: st}
 		}

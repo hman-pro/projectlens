@@ -144,7 +144,8 @@ func TestBuildWorkspaceListStatuses(t *testing.T) {
 	mkGitDir(t, filepath.Join(dir, "two", "d"))
 	mkGitDir(t, filepath.Join(dir, "three", "e"))
 	path := writeRegistry(t, dir, "database_url: postgres://u@h/db\nworkspaces:\n"+
-		"  - slug: one\n    root: one\n  - slug: two\n    root: two\n  - slug: three\n    root: three\n")
+		"  - slug: one\n    root: one\n  - slug: two\n    root: two\n  - slug: three\n    root: three\n"+
+		"  - slug: four\n    repos:\n      - path: vanished\n      - path: gone-too\n")
 	reg, err := workspace.LoadRegistry(path)
 	if err != nil {
 		t.Fatal(err)
@@ -160,6 +161,13 @@ func TestBuildWorkspaceListStatuses(t *testing.T) {
 			}, nil
 		case "two":
 			return nil, errNoCatalog
+		case "four":
+			// Declared explicitly, directories gone: the catalog status
+			// shows, not undeclared.
+			return []storage.RepoRecord{
+				{Slug: "vanished", Path: "/p/vanished", StorageSchema: "ws_four__vanished", Status: "active"},
+				{Slug: "gone-too", Path: "/p/gone-too", StorageSchema: "ws_four__gone_too", Status: "missing"},
+			}, nil
 		}
 		return nil, errors.New("connection refused")
 	}
@@ -171,13 +179,15 @@ func TestBuildWorkspaceListStatuses(t *testing.T) {
 		}
 	}
 	want := map[string]string{
-		"one/a":   "active",
-		"one/b":   "missing",
-		"one/c":   "not_synced",
-		"one/x":   "undeclared",
-		"one/y":   "missing",
-		"two/d":   "not_synced",
-		"three/e": "unknown",
+		"one/a":         "active",
+		"one/b":         "missing",
+		"one/c":         "not_synced",
+		"one/x":         "undeclared",
+		"one/y":         "missing",
+		"two/d":         "not_synced",
+		"three/e":       "unknown",
+		"four/vanished": "active",
+		"four/gone-too": "missing",
 	}
 	if !reflect.DeepEqual(status, want) {
 		t.Fatalf("statuses = %v, want %v", status, want)
