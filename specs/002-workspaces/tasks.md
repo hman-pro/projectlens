@@ -91,47 +91,47 @@ isolated.
 **Independent Test**: run the three-repository fixture through `lens index-all`; each member is
 indexed in its own schema, and the summary reports each one.
 
-- [ ] T014 [P] [US1] Write failing tests in `cmd/lens/scope_test.go`. Cover:
+- [x] T014 [P] [US1] Write failing tests in `cmd/lens/scope_test.go`. Cover:
   - workspace selection (`--workspace`, then the default, then the only workspace, else an error
     listing workspaces);
   - member selection for read commands (`--repo`, then the member containing the current
     directory, then the only member, else an error listing members) (R14);
   - unknown `--repo` gives an error listing members;
   - `--project`, `--projects` and `--config` are unknown flags.
-- [ ] T015 [US1] Implement `cmd/lens/scope.go`. Add root flags `--registry`, `--workspace`,
+- [x] T015 [US1] Implement `cmd/lens/scope.go`. Add root flags `--registry`, `--workspace`,
   `--repo` and `--db` in `cmd/lens/main.go`. Provide `openWorkspace` and `openMember` (which
   returns a single-member `CmdStorage` with the same accessors as today). Remove
   `cmd/lens/projectctx.go` and its tests, and the legacy `loadCmdConfig` and public paths, so that
   T014 passes.
-- [ ] T016 [P] [US1] Write a failing test in `cmd/lens/runner_test.go` for `runMembers` (stubbed
+- [x] T016 [P] [US1] Write a failing test in `cmd/lens/runner_test.go` for `runMembers` (stubbed
   members). It runs in slug order and continues past a failure. It prints `<repo>:
   succeeded|failed (<reason>)|skipped (<reason>)` lines and `workspace run <id>: …`. It returns an
   exit-1 error when any member failed. A busy lock gives `failed (locked by …)`. Outcomes follow
   data-model.md `workspace_runs.members`.
-- [ ] T017 [US1] Implement `runMembers` in `cmd/lens/runner.go`. It records a `workspace_runs` row
+- [x] T017 [US1] Implement `runMembers` in `cmd/lens/runner.go`. It records a `workspace_runs` row
   only for workspace-wide runs (R12), takes the per-member write lock inside the loop, and makes
   `cmd/lens/lock.go` wrappers member-aware (with `--repo`: today's behavior, exit 75 when busy).
   T016 passes.
-- [ ] T018 [US1] Rewire `migrate`, `bootstrap`, `reindex`, `index-all`, `index-history`,
+- [x] T018 [US1] Rewire `migrate`, `bootstrap`, `reindex`, `index-all`, `index-history`,
   `index-datastore`, `index-embed`, `index-summarize` and `index-backfill-provenance`
   in `cmd/lens/main.go` to `--repo` (one member) or `runMembers` (all members, after an implicit
   sync, R4). `census` iterates members without a run record. `migrate` uses `workspace.Migrate`. `findMigrationsDir` adds the baked-checkout
   fallback.
-- [ ] T019 [US1] Rewire the single-member read commands (`inspect-symbol`, `inspect-package`,
+- [x] T019 [US1] Rewire the single-member read commands (`inspect-symbol`, `inspect-package`,
   `report`, `export graph`, `knowledge *`, `unlock`) in `cmd/lens/{main,report,export,knowledge,lock}.go`
   to `openMember`. Update `cmd/lens/cli_mutex_test.go` (replace the mutex test with flag-removal
   tests) and `report_test.go`/`export_test.go` as needed.
-- [ ] T020 [P] [US1] Write failing tests in `cmd/lens/workspace_cmd_test.go` for `workspace init`
+- [x] T020 [P] [US1] Write failing tests in `cmd/lens/workspace_cmd_test.go` for `workspace init`
   (creates the registry with `database_url`; appends to an existing file while keeping the other
   entries; rejects a duplicate slug) and `workspace list --json` keys per contracts/cli.md.
-- [ ] T021 [US1] Implement `cmd/lens/workspace_cmd.go` (`init`, `sync`, `list`; `prune` follows in
+- [x] T021 [US1] Implement `cmd/lens/workspace_cmd.go` (`init`, `sync`, `list`; `prune` follows in
   US5). Remove `cmd/lens/projects_cmd.go`. Register the command in `main.go`.
-- [ ] T022 [US1] Write an integration test in `cmd/lens/workspace_index_integration_test.go`. It
+- [x] T022 [US1] Write an integration test in `cmd/lens/workspace_index_integration_test.go`. It
   builds a three-repository temp root, runs `lens migrate` and `lens index-datastore` (no Ollama
   needed) across the workspace, and asserts separate schemas plus a recorded workspace run. It
   then re-indexes one member and asserts the other members' `index_runs` are unchanged (FR-010,
   SC-002). A broken member (a corrupt `.git`) fails alone (FR-011).
-- [ ] T023 [US1] Update the `Makefile` indexer targets to `WORKSPACE=`/`REPO=` (`--workspace
+- [x] T023 [US1] Update the `Makefile` indexer targets to `WORKSPACE=`/`REPO=` (`--workspace
   $(WORKSPACE) $(if $(REPO),--repo $(REPO))`), and the `migrate` and `status` targets, per
   contracts/cli.md § Makefile.
 
