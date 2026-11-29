@@ -409,7 +409,7 @@ func (m *member) tableContext(ctx context.Context, a tableContextArgs) (TableCon
 	}
 	if table == nil {
 		return TableContextPayload{Repo: m.slug, TableName: tableName, NotFound: true},
-			fmt.Sprintf("No table found matching %q. Run 'lens index-datastore' to index database schemas.", tableName), nil
+			fmt.Sprintf("No table found matching %q. Run 'lens index-datastore --repo %s' to index database schemas.", tableName, m.slug), nil
 	}
 
 	payload := TableContextPayload{Repo: m.slug, TableName: table.Name, Engine: table.Engine}
@@ -475,7 +475,7 @@ func (m *member) tableContext(ctx context.Context, a tableContextArgs) (TableCon
 		}
 	}
 	if len(readEdges) == 0 && len(writeEdges) == 0 {
-		b.WriteString("\nNo code references discovered. Run 'lens index-datastore' to scan for SQL usage.\n")
+		fmt.Fprintf(&b, "\nNo code references discovered. Run 'lens index-datastore --repo %s' to scan for SQL usage.\n", m.slug)
 	}
 
 	if wc := worstClassOf(edgeClasses); wc != "" {
@@ -565,7 +565,7 @@ func (m *member) changeHistory(ctx context.Context, a changeHistoryArgs) (Change
 		payload.Records = make([]ChangeRecord, 0, len(records))
 		var b strings.Builder
 		if len(records) == 0 {
-			fmt.Fprintf(&b, "No change history found for %s. Run 'lens index-history' to index git history.", name)
+			fmt.Fprintf(&b, "No change history found for %s. Run 'lens index-history --repo %s' to index git history.", name, m.slug)
 			return payload, b.String(), nil
 		}
 
@@ -725,7 +725,7 @@ func (m *member) coupling(ctx context.Context, a couplingArgs) (CouplingPayload,
 
 	var b strings.Builder
 	if len(couplings) == 0 {
-		fmt.Fprintf(&b, "No co-change coupling found for %s (min strength: %.1f). Run 'lens index-history' to build coupling data.", name, minStrength)
+		fmt.Fprintf(&b, "No co-change coupling found for %s (min strength: %.1f). Run 'lens index-history --repo %s' to build coupling data.", name, minStrength, m.slug)
 		return payload, b.String(), nil
 	}
 
