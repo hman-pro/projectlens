@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -153,7 +154,6 @@ func TestRegistryValidation(t *testing.T) {
 		body string
 		want []string
 	}{
-		{"database_url required", "workspaces:\n  - slug: w\n    repos: [{path: " + r1 + "}]\n", []string{"database_url"}},
 		{"no workspaces", dbLine + "workspaces: []\n", []string{"at least one workspace"}},
 		{"neither root nor repos", dbLine + "workspaces:\n  - slug: w\n", []string{"root", "repos", "w"}},
 		{"bad workspace slug", dbLine + "workspaces:\n  - slug: Bad\n    repos: [{path: " + r1 + "}]\n", []string{"slug"}},
@@ -307,5 +307,66 @@ func TestShippedExampleLoads(t *testing.T) {
 	ms, err := ws.Members()
 	if err != nil || len(ms) != 1 || ms[0].Slug != "projectlens" || ms[0].StorageSchema != "ws_projectlens__projectlens" {
 		t.Fatalf("members = %+v, %v", ms, err)
+	}
+}
+
+func TestRegistryDatabaseURLOptional(t *testing.T) {
+	r := mkRepo(t, filepath.Join(resolved(t, t.TempDir()), "r"))
+	reg, err := loadYAML(t, t.TempDir(), "workspaces:\n  - slug: w\n    repos: [{path: "+r+"}]\n")
+	if err != nil {
+		t.Fatalf("a registry without database_url must load: %v", err)
+	}
+	if reg.DatabaseURL != "" {
+		t.Fatalf("DatabaseURL = %q", reg.DatabaseURL)
+	}
+}
+
+func envOf(v string) func(string) string {
+	return func(k string) string {
+		if k == "PROJECTLENS_DATABASE_URL" {
+			return v
+		}
+		return ""
+	}
+}
+
+func TestResolveDatabaseURL(t *testing.T) {
+	cases := []struct{ flag, env, reg, want string }{
+		{"flag", "env", "reg", "flag"},
+		{"", "env", "reg", "env"},
+		{"", "", "reg", "reg"},
+	}
+	for _, c := range cases {
+		got, err := ResolveDatabaseURL(c.flag, envOf(c.env), c.reg)
+		if err != nil || got != c.want {
+			t.Errorf("ResolveDatabaseURL(%q, %q, %q) = %q, %v; want %q", c.flag, c.env, c.reg, got, err, c.want)
+		}
+	}
+	_, err := ResolveDatabaseURL("", envOf(""), "")
+	if !errors.Is(err, ErrNoDatabaseURL) {
+		t.Fatalf("want ErrNoDatabaseURL, got %v", err)
+	}
+	mustContain(t, err, "--db", "PROJECTLENS_DATABASE_URL", "database_url")
+}
+
+func TestApplyDatabaseURLAndConnectionURL(t *testing.T) {
+	reg := &Registry{DatabaseURL: "reg", Path: "/x/workspaces.yaml"}
+	reg.ApplyDatabaseURL("flag", envOf("env"))
+	if u, err := reg.ConnectionURL(); err != nil || u != "flag" {
+		t.Fatalf("after --db: %q, %v", u, err)
+	}
+
+	reg = &Registry{Path: "/x/workspaces.yaml"}
+	reg.ApplyDatabaseURL("", envOf(""))
+	t.Setenv("PROJECTLENS_DATABASE_URL", "")
+	_, err := reg.ConnectionURL()
+	if !errors.Is(err, ErrNoDatabaseURL) {
+		t.Fatalf("want ErrNoDatabaseURL, got %v", err)
+	}
+	mustContain(t, err, "/x/workspaces.yaml")
+
+	t.Setenv("PROJECTLENS_DATABASE_URL", "env-late")
+	if u, err := reg.ConnectionURL(); err != nil || u != "env-late" {
+		t.Fatalf("unapplied registry should fall back to the env: %q, %v", u, err)
 	}
 }

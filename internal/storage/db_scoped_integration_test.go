@@ -4,7 +4,9 @@ package storage_test
 
 import (
 	"context"
+	"errors"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/hman-pro/projectlens/internal/storage"
@@ -63,5 +65,11 @@ func TestConnectScopedFailsOnMissingSchema(t *testing.T) {
 	_, err := storage.ConnectScoped(ctx, url, "ri_does_not_exist_xyz", storage.PoolOptions{})
 	if err == nil {
 		t.Fatal("ConnectScoped did not error on missing schema")
+	}
+	if !errors.Is(err, storage.ErrSchemaMissing) {
+		t.Fatalf("want ErrSchemaMissing, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "lens migrate") || strings.Contains(err.Error(), "--project") {
+		t.Fatalf("hint should name lens migrate without --project: %v", err)
 	}
 }

@@ -36,7 +36,11 @@ func syncMembers(ctx context.Context, root *storage.DB, reg *Registry, ws *Works
 	if err != nil {
 		return nil, nil, fmt.Errorf("sync workspace %s: discover: %w", ws.Slug, err)
 	}
-	cat, err := storage.ConnectScoped(ctx, reg.DatabaseURL, ws.CatalogSchema(), storage.PoolOptions{MaxConns: 2})
+	dbURL, err := reg.ConnectionURL()
+	if err != nil {
+		return nil, nil, fmt.Errorf("sync workspace %s: %w", ws.Slug, err)
+	}
+	cat, err := storage.ConnectScoped(ctx, dbURL, ws.CatalogSchema(), storage.PoolOptions{MaxConns: 2})
 	if err != nil {
 		return nil, nil, fmt.Errorf("sync workspace %s: open catalog (run `lens migrate --workspace %s` first): %w", ws.Slug, ws.Slug, err)
 	}

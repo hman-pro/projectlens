@@ -23,7 +23,10 @@ const RegistryFileName = "workspaces.yaml"
 
 // Registry is the parsed workspaces.yaml.
 type Registry struct {
-	DatabaseURL      string      `yaml:"database_url"`
+	// DatabaseURL is optional; the effective URL is --db, else
+	// $PROJECTLENS_DATABASE_URL, else this (ResolveDatabaseURL). Keep a URL
+	// with a password out of the file and in the environment instead.
+	DatabaseURL      string      `yaml:"database_url,omitempty"`
 	DefaultWorkspace string      `yaml:"default_workspace,omitempty"`
 	Workspaces       []Workspace `yaml:"workspaces"`
 
@@ -112,9 +115,6 @@ func (r *Registry) resolvePaths() {
 
 // Validate runs the registry-wide invariants, including discovery.
 func (r *Registry) Validate() error {
-	if r.DatabaseURL == "" {
-		return fmt.Errorf("database_url is required")
-	}
 	if len(r.Workspaces) == 0 {
 		return fmt.Errorf("at least one workspace is required")
 	}
@@ -193,6 +193,51 @@ func loadWorkspaceConfig(w *Workspace) (*config.Config, error) {
 	return cfg, nil
 }
 
+// ErrNoDatabaseURL says none of the database URL sources is set.
+var ErrNoDatabaseURL = errors.New("no database URL: pass --db, set PROJECTLENS_DATABASE_URL, or set database_url in the registry")
+
+// ResolveDatabaseURL returns the effective database URL: flag (--db), else
+// $PROJECTLENS_DATABASE_URL, else the registry's database_url. It returns
+// ErrNoDatabaseURL when all three are empty.
+func ResolveDatabaseURL(flag string, getenv func(string) string, registry string) (string, error) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	switch {
+	case flag != "":
+		return flag, nil
+	case getenv("PROJECTLENS_DATABASE_URL") != "":
+		return getenv("PROJECTLENS_DATABASE_URL"), nil
+	case registry != "":
+		return registry, nil
+	}
+	return "", ErrNoDatabaseURL
+}
+
+// ApplyDatabaseURL replaces DatabaseURL with the effective URL for flag and
+// the environment. It leaves DatabaseURL empty when no source is set;
+// ConnectionURL then reports that.
+func (r *Registry) ApplyDatabaseURL(flag string, getenv func(string) string) {
+	if u, err := ResolveDatabaseURL(flag, getenv, r.DatabaseURL); err == nil {
+		r.DatabaseURL = u
+	}
+}
+
+// ConnectionURL is the URL to connect with: DatabaseURL (already resolved by
+// ApplyDatabaseURL, or as read from the file), else
+// $PROJECTLENS_DATABASE_URL. Without either it returns ErrNoDatabaseURL,
+// naming the registry file.
+func (r *Registry) ConnectionURL() (string, error) {
+	if r.DatabaseURL != "" {
+		return r.DatabaseURL, nil
+	}
+	u, err := ResolveDatabaseURL("", os.Getenv, "")
+	if err != nil {
+		return "", fmt.Errorf("%w (registry %s)", err, r.Path)
+	}
+	return u, nil
+}
+
 // Workspace selects a workspace: slug when given; else default_workspace;
 // else the only workspace; else an error listing the slugs.
 func (r *Registry) Workspace(slug string) (*Workspace, error) {
@@ -224,7 +269,7 @@ func (r *Registry) slugs() []string {
 
 // LoadMemberConfig returns the index config for a member: its own config_path
 // if set, else the workspace's, else the built-in defaults. RepoPath and
-// DatabaseURL are always set from the member and the registry.
+// DatabaseURL are always set from the member and databaseURL.
 func LoadMemberConfig(ws *Workspace, m Member, databaseURL string) (*config.Config, error) {
 	var (
 		cfg *config.Config

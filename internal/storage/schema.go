@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -13,6 +14,10 @@ import (
 func QuoteSchema(name string) string {
 	return pgx.Identifier{name}.Sanitize()
 }
+
+// ErrSchemaMissing says a storage schema does not exist yet (it has not been
+// migrated). AssertSchemaExists, and so ConnectScoped, wrap it.
+var ErrSchemaMissing = errors.New("schema does not exist")
 
 // AssertSchemaExists returns an error if the given schema is not present in
 // information_schema.schemata. The error message points users at the migrate
@@ -27,7 +32,7 @@ func AssertSchemaExists(ctx context.Context, conn *pgx.Conn, schema string) erro
 		return fmt.Errorf("storage: check schema %q: %w", schema, err)
 	}
 	if !exists {
-		return fmt.Errorf("storage: schema %q does not exist; run `lens migrate --project <slug>` first", schema)
+		return fmt.Errorf("storage: %w: %q (run `lens migrate` first)", ErrSchemaMissing, schema)
 	}
 	return nil
 }

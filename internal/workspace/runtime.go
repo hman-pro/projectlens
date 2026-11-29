@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -54,10 +55,14 @@ func OpenMember(ctx context.Context, reg *Registry, ws *Workspace, slug string) 
 }
 
 func open(ctx context.Context, reg *Registry, ws *Workspace, only string, single bool) (*Runtime, error) {
-	cat, err := storage.ConnectScoped(ctx, reg.DatabaseURL, ws.CatalogSchema(),
+	dbURL, err := reg.ConnectionURL()
+	if err != nil {
+		return nil, fmt.Errorf("open workspace %s: %w", ws.Slug, err)
+	}
+	cat, err := storage.ConnectScoped(ctx, dbURL, ws.CatalogSchema(),
 		storage.PoolOptions{MaxConns: catalogMaxConns, MaxConnIdleTime: memberIdleTime})
 	if err != nil {
-		if strings.Contains(err.Error(), "does not exist; run") {
+		if errors.Is(err, storage.ErrSchemaMissing) {
 			return nil, fmt.Errorf("open workspace %s catalog: run `lens migrate --workspace %s` first: %w", ws.Slug, ws.Slug, err)
 		}
 		return nil, fmt.Errorf("open workspace %s catalog: %w", ws.Slug, err)
@@ -95,12 +100,12 @@ func open(ctx context.Context, reg *Registry, ws *Workspace, only string, single
 		if r.Status != "active" {
 			mr.NotReady = "missing"
 			// A missing member's config is best effort: its files may be gone.
-			if cfg, err := LoadMemberConfig(ws, m, reg.DatabaseURL); err == nil {
+			if cfg, err := LoadMemberConfig(ws, m, dbURL); err == nil {
 				mr.Config = cfg
 			}
 			continue
 		}
-		cfg, err := LoadMemberConfig(ws, m, reg.DatabaseURL)
+		cfg, err := LoadMemberConfig(ws, m, dbURL)
 		if err != nil {
 			mr.NotReady = "not_ready: " + err.Error()
 			continue
@@ -119,7 +124,7 @@ func open(ctx context.Context, reg *Registry, ws *Workspace, only string, single
 			mr.NotReady = fmt.Sprintf("not_ready: schema %s does not exist (run `lens migrate --workspace %s`)", r.StorageSchema, ws.Slug)
 			continue
 		}
-		db, err := storage.ConnectScoped(ctx, reg.DatabaseURL, r.StorageSchema,
+		db, err := storage.ConnectScoped(ctx, dbURL, r.StorageSchema,
 			storage.PoolOptions{MaxConns: memberMaxConns, MaxConnIdleTime: memberIdleTime})
 		if err != nil {
 			mr.NotReady = "not_ready: " + err.Error()
