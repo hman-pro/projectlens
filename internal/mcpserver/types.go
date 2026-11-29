@@ -337,8 +337,12 @@ type CouplingPayload struct {
 // reason is the resolver's diagnostic ("not found", "ambiguous: N matches
 // — use SCIP id") so the agent can pick a canonical ref instead of retrying
 // with the same short name.
+//
+// KnowledgeScope is "repo" for an entry owned by one member (Repo names it)
+// or "workspace" for a catalog entry (Repo omitted), per FR-023/FR-024.
 type SaveKnowledgePayload struct {
 	Repo              string   `json:"repo,omitempty"`
+	KnowledgeScope    string   `json:"knowledge_scope"`
 	ID                int64    `json:"id"`
 	Embedded          bool     `json:"embedded"`
 	Deduped           bool     `json:"deduped,omitempty"`
@@ -347,23 +351,30 @@ type SaveKnowledgePayload struct {
 }
 
 // KnowledgeHit is one structured row used by search_knowledge.
+// KnowledgeScope is "repo" (Repo names the member) or "workspace" (Repo
+// omitted). IDs are unique per scope: a member entry and a workspace entry
+// can share an id.
 type KnowledgeHit struct {
-	Repo       string   `json:"repo,omitempty"`
-	ID         int64    `json:"id"`
-	Category   string   `json:"category"`
-	Title      string   `json:"title"`
-	Body       string   `json:"body"`
-	Tags       []string `json:"tags,omitempty"`
-	Score      float64  `json:"score,omitempty"`
-	MatchedVia string   `json:"matched_via"` // "vector" | "anchor" | "both"
+	Repo           string   `json:"repo,omitempty"`
+	KnowledgeScope string   `json:"knowledge_scope"`
+	ID             int64    `json:"id"`
+	Category       string   `json:"category"`
+	Title          string   `json:"title"`
+	Body           string   `json:"body"`
+	Tags           []string `json:"tags,omitempty"`
+	Score          float64  `json:"score,omitempty"`
+	MatchedVia     string   `json:"matched_via"` // "vector" | "anchor" | "both"
 }
 
 // SearchKnowledgePayload is the structured response for search_knowledge.
+// Repo names the searched member when the scope resolved to one; Scope lists
+// the members searched (workspace entries are always included, FR-025).
 type SearchKnowledgePayload struct {
 	Repo    string         `json:"repo,omitempty"`
 	Query   string         `json:"query,omitempty"`
 	Total   int            `json:"total"`
 	Entries []KnowledgeHit `json:"entries"`
+	Scope   *ScopeReport   `json:"scope,omitempty"`
 }
 
 // IndexStatusPayload is the index_status result: every resolved member's

@@ -158,3 +158,62 @@ func TestSingleMemberProbeKeepsScopeWhenSkipping(t *testing.T) {
 		t.Fatalf("scope set without skips: %+v", p.Scope)
 	}
 }
+
+// TestSaveKnowledgeArgumentErrors covers the save_knowledge rules that need
+// no database (FR-024, contracts/mcp-tools.md § save_knowledge).
+func TestSaveKnowledgeArgumentErrors(t *testing.T) {
+	w := stubWorkspace()
+	for _, c := range []struct {
+		home string
+		args map[string]any
+		want string
+	}{
+		{"beta", map[string]any{"anchors": []any{
+			map[string]any{"type": "symbol", "ref": "A", "repo": "gamma"},
+			map[string]any{"type": "symbol", "ref": "B"},
+		}}, "save_knowledge: anchors span repos beta, gamma: save with scope workspace"},
+		{"beta", map[string]any{"repo": "alpha", "anchors": []any{
+			map[string]any{"type": "symbol", "ref": "A", "repo": "alpha"},
+		}}, `repo "alpha" is not available`}, // no span: only alpha, so the member check runs
+		{"", map[string]any{}, "save_knowledge: name the owning member with repo (members: alpha, beta, gamma)"},
+		{"beta", map[string]any{"repo": "*"}, `save_knowledge: repo "*" is not allowed; name one member`},
+		{"beta", map[string]any{"scope": "team"}, `save_knowledge: scope must be "repo" or "workspace", got "team"`},
+		{"beta", map[string]any{"scope": "workspace"}, "save_knowledge: scope workspace needs the workspace catalog"},
+		{"beta", map[string]any{"scope": "workspace", "repo": "nope"}, `save_knowledge: scope workspace needs the workspace catalog`},
+	} {
+		args := map[string]any{"category": "lesson", "title": "t", "body": "b"}
+		for k, v := range c.args {
+			args[k] = v
+		}
+		res, err := w.handleSaveKnowledge(context.Background(), mcp.CallToolRequest{Params: mcp.CallToolParams{Arguments: args}}, c.home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !res.IsError || !strings.Contains(resultText(res), c.want) {
+			t.Errorf("home %q args %v: got %q, want %q", c.home, c.args, resultText(res), c.want)
+		}
+	}
+}
+
+// TestSearchKnowledgeSkipsUnavailableMembers: knowledge search fans out
+// without the indexed check, and an unavailable member is a skip, not a
+// tool error.
+func TestSearchKnowledgeSkipsUnavailableMembers(t *testing.T) {
+	gone := stubMember("gone")
+	gone.notReady = "missing"
+	w := newWorkspace("acme", []*member{gone}, nil)
+	res, err := w.handleSearchKnowledge(context.Background(),
+		mcp.CallToolRequest{Params: mcp.CallToolParams{Arguments: map[string]any{"anchor_type": "symbol", "anchor_ref": "X"}}}, "gone")
+	if err != nil || res.IsError {
+		t.Fatalf("err %v, result %q", err, resultText(res))
+	}
+	p := res.StructuredContent.(SearchKnowledgePayload)
+	if p.Total != 0 || p.Repo != "gone" || len(p.Scope.Skipped) != 1 || p.Scope.Skipped[0].Reason != "missing" {
+		t.Fatalf("payload = %+v scope %+v", p, p.Scope)
+	}
+	res, _ = w.handleSearchKnowledge(context.Background(),
+		mcp.CallToolRequest{Params: mcp.CallToolParams{Arguments: map[string]any{"query": "x"}}}, "gone")
+	if !res.IsError || resultText(res) != "search_knowledge: embed: retrieval: no embedder configured" {
+		t.Fatalf("no embedder: %q", resultText(res))
+	}
+}

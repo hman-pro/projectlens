@@ -29,8 +29,11 @@ type Workspace struct {
 	// catalogRepos lists the catalog's member slugs now, to tell an unknown
 	// slug from one added after start-up (FR-021). nil skips the check.
 	catalogRepos func(context.Context) ([]string, error)
-	// catalog serves the latest workspace run; nil omits it.
+	// catalog serves the latest workspace run and holds workspace knowledge
+	// (research R11); nil omits both.
 	catalog *storage.DB
+	// embedder is the shared memoized query embedder, or nil.
+	embedder retrieval.QueryEmbedder
 }
 
 // newWorkspace assembles a Workspace from built members.
@@ -73,6 +76,7 @@ func NewWorkspaceFromParts(slug string, catalog *storage.DB, parts []MemberParts
 	}
 	w := newWorkspace(slug, members, repos)
 	w.catalog = catalog
+	w.embedder = emb
 	return w
 }
 
@@ -535,24 +539,7 @@ func (w *Workspace) handleGetCoupling(ctx context.Context, req mcp.CallToolReque
 		}), nil
 }
 
-// --- tools that act on one member until their workspace forms land -------
-
-// oneMember resolves repo for a tool that needs exactly one member
-// (save_knowledge and search_knowledge until U5).
-func (w *Workspace) oneMember(ctx context.Context, req mcp.CallToolRequest, home, tool string) (*member, *mcp.CallToolResult) {
-	res, err := w.resolve(ctx, home, req.GetString("repo", ""))
-	if err != nil {
-		return nil, mcp.NewToolResultError(err.Error())
-	}
-	if !res.single {
-		return nil, mcp.NewToolResultError(fmt.Sprintf("%s: name one member with repo (members: %s)", tool, strings.Join(w.order, ", ")))
-	}
-	m := res.targets[0]
-	if why := unavailable(m); why != "" {
-		return nil, mcp.NewToolResultError(why)
-	}
-	return m, nil
-}
+// --- index_status --------------------------------------------------------
 
 func (w *Workspace) handleIndexStatus(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
 	res, err := w.resolve(ctx, home, req.GetString("repo", ""))
@@ -595,26 +582,4 @@ func (w *Workspace) handleIndexStatus(ctx context.Context, req mcp.CallToolReque
 	}
 	payload.Scope = scopeFor(res, nil, skipped, false)
 	return mcp.NewToolResultStructured(payload, renderIndexStatus(payload)+runNote), nil
-}
-
-func (w *Workspace) handleSaveKnowledge(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
-	// Validate required arguments before the repo, as before.
-	for _, arg := range []string{"category", "title", "body"} {
-		if _, err := req.RequireString(arg); err != nil {
-			return mcp.NewToolResultError("save_knowledge: " + arg + " required"), nil
-		}
-	}
-	m, errResult := w.oneMember(ctx, req, home, "save_knowledge")
-	if errResult != nil {
-		return errResult, nil
-	}
-	return m.saveKnowledge(ctx, req)
-}
-
-func (w *Workspace) handleSearchKnowledge(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
-	m, errResult := w.oneMember(ctx, req, home, "search_knowledge")
-	if errResult != nil {
-		return errResult, nil
-	}
-	return m.searchKnowledge(ctx, req)
 }

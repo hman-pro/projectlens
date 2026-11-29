@@ -221,3 +221,62 @@ func TestCatalogMemberAnchors(t *testing.T) {
 		t.Fatalf("web anchors should survive: %v", ids)
 	}
 }
+
+// TestResolveAnchorRef covers the read-only anchor resolver used for
+// workspace knowledge (research R11): it returns the canonical ref per type
+// and writes nothing.
+func TestResolveAnchorRef(t *testing.T) {
+	_, db, _ := migrateScratchSchema(t, "ws_anchor", findMigrationsDirForTest(t))
+	ctx := context.Background()
+
+	fileID, err := db.UpsertFile(ctx, &storage.FileRecord{
+		Path: "billing/charge.go", PackageName: "billing", Checksum: "c", Language: "go", CommitSHA: "s",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scip := "go billing . Charge()."
+	if err := db.InsertSymbols(ctx, []storage.SymbolRecord{
+		{FileID: fileID, Name: "Charge", Kind: "func", PackageName: "billing", Signature: "func Charge()",
+			LineStart: 1, LineEnd: 2, Checksum: "a", Roles: 1, Language: "go", ScipSymbol: &scip},
+		{FileID: fileID, Name: "Plain", Kind: "func", PackageName: "billing", Signature: "func Plain()",
+			LineStart: 3, LineEnd: 4, Checksum: "b", Roles: 1, Language: "go"},
+		{FileID: fileID, Name: "Dup", Kind: "func", PackageName: "billing", Signature: "func Dup()",
+			LineStart: 5, LineEnd: 6, Checksum: "c", Roles: 1, Language: "go"},
+		{FileID: fileID, Name: "Dup", Kind: "method", PackageName: "billing", Signature: "func (T) Dup()",
+			LineStart: 7, LineEnd: 8, Checksum: "d", Roles: 1, Language: "go"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertDatastoreTable(ctx, &storage.DatastoreTableRecord{Name: "invoices", Engine: "postgres"}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, c := range []struct {
+		typ, ref, want, reason string
+		ok                     bool
+	}{
+		{"symbol", "Charge", scip, "", true},
+		{"symbol", scip, scip, "", true},
+		{"symbol", "Plain", "Plain", "", true}, // no SCIP id: the name
+		{"symbol", "Dup", "", "ambiguous: 2 matches — use SCIP id", false},
+		{"symbol", "Nope", "", "not found", false},
+		{"file", "billing/charge.go", "billing/charge.go", "", true},
+		{"file", "nope.go", "", "not found", false},
+		{"package", "billing", "billing", "", true},
+		{"package", "acme/core/billing", "billing", "", true},
+		{"table", "invoices", "invoices", "", true},
+	} {
+		got, ok, reason, err := db.ResolveAnchorRef(ctx, storage.AnchorRequest{Type: c.typ, Ref: c.ref})
+		if err != nil {
+			t.Fatalf("%s:%s: %v", c.typ, c.ref, err)
+		}
+		if got != c.want || ok != c.ok || reason != c.reason {
+			t.Errorf("%s:%s = (%q, %v, %q), want (%q, %v, %q)", c.typ, c.ref, got, ok, reason, c.want, c.ok, c.reason)
+		}
+	}
+	var edges int
+	if err := db.Pool.QueryRow(ctx, `SELECT count(*) FROM edges`).Scan(&edges); err != nil || edges != 0 {
+		t.Fatalf("resolver wrote %d edges (%v)", edges, err)
+	}
+}

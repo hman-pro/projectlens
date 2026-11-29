@@ -276,3 +276,27 @@ func TestIndexStatusPayloadJSONKeys(t *testing.T) {
 	assertKeys(t, "IndexStatusPayload without home and run", IndexStatusPayload{},
 		"workspace", "members", "providers", "scope")
 }
+
+func TestSaveKnowledgePayloadJSONKeys(t *testing.T) {
+	assertKeys(t, "repo SaveKnowledgePayload",
+		SaveKnowledgePayload{Repo: "alpha", KnowledgeScope: "repo", ID: 1, Embedded: true, Deduped: true, AnchorsResolved: 1, AnchorsUnresolved: []string{"symbol:X (not found)"}},
+		"repo", "knowledge_scope", "id", "embedded", "deduped", "anchors_resolved", "anchors_unresolved")
+	assertKeys(t, "workspace SaveKnowledgePayload", SaveKnowledgePayload{KnowledgeScope: "workspace", ID: 1},
+		"knowledge_scope", "id", "embedded", "anchors_resolved")
+}
+
+func TestKnowledgeHitJSONKeys(t *testing.T) {
+	assertKeys(t, "repo KnowledgeHit",
+		KnowledgeHit{Repo: "alpha", KnowledgeScope: "repo", ID: 1, Category: "lesson", Title: "t", Body: "b", Tags: []string{"x"}, Score: 1, MatchedVia: "vector"},
+		"repo", "knowledge_scope", "id", "category", "title", "body", "tags", "score", "matched_via")
+	assertKeys(t, "workspace KnowledgeHit", KnowledgeHit{KnowledgeScope: "workspace", ID: 1, MatchedVia: "anchor"},
+		"knowledge_scope", "id", "category", "title", "body", "matched_via")
+}
+
+func TestSearchKnowledgePayloadJSONKeys(t *testing.T) {
+	assertKeys(t, "single-member SearchKnowledgePayload",
+		SearchKnowledgePayload{Repo: "alpha", Query: "q", Total: 0, Entries: []KnowledgeHit{}, Scope: fullScope()},
+		"repo", "query", "total", "entries", "scope")
+	assertKeys(t, "all-members SearchKnowledgePayload", SearchKnowledgePayload{Entries: []KnowledgeHit{}, Scope: fullScope()},
+		"total", "entries", "scope")
+}

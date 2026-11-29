@@ -533,6 +533,39 @@ func (db *DB) resolveAnchor(ctx context.Context, a AnchorRequest) (int64, bool, 
 	}
 }
 
+// ResolveAnchorRef resolves a in this schema with resolveAnchor's matching
+// rules and returns its canonical ref, writing nothing: the scip_symbol for a
+// symbol (its name when it has none), the path for a file, the package name
+// for a package (after the last-segment fallback), the table name for a
+// table. Workspace knowledge stores this ref in the catalog's
+// knowledge_member_anchors (research R11). reason is resolveAnchor's
+// diagnostic when ok is false.
+func (db *DB) ResolveAnchorRef(ctx context.Context, a AnchorRequest) (string, bool, string, error) {
+	id, ok, reason, err := db.resolveAnchor(ctx, a)
+	if err != nil {
+		return "", false, "", fmt.Errorf("storage: knowledge: resolve anchor %s:%s: %w", a.Type, a.Ref, err)
+	}
+	if !ok {
+		return "", false, reason, nil
+	}
+	var q string
+	switch a.Type {
+	case "symbol":
+		q = `SELECT COALESCE(NULLIF(scip_symbol, ''), name) FROM symbols WHERE id = $1`
+	case "file":
+		q = `SELECT path FROM files WHERE id = $1`
+	case "package":
+		q = `SELECT package_name FROM files WHERE id = $1`
+	case "table":
+		q = `SELECT name FROM datastore_tables WHERE id = $1`
+	}
+	var ref string
+	if err := db.Pool.QueryRow(ctx, q, id).Scan(&ref); err != nil {
+		return "", false, "", fmt.Errorf("storage: knowledge: canonical ref %s:%s: %w", a.Type, a.Ref, err)
+	}
+	return ref, true, "", nil
+}
+
 // resolveSymbolAnchor resolves a symbol anchor among definition rows
 // (roles <> 0), so a non-canonical C# partial part is never an anchor
 // target. An exact scip_symbol match wins in any language; otherwise the
