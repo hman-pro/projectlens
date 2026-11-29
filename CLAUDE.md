@@ -1,16 +1,16 @@
 # ProjectLens
 
-A codebase intelligence platform that indexes Go code, database schemas,
-change history, and business documentation into a unified searchable graph.
-It serves any MCP-capable agent (Claude, Cursor, Codex, ...) over
-Streamable HTTP MCP.
+A codebase intelligence platform that indexes Go, C#, and Python code,
+database schemas, change history, and business documentation into a unified
+searchable graph. It serves any MCP-capable agent (Claude, Cursor, Codex,
+...) over Streamable HTTP MCP.
 
 ## Project Overview
 
-ProjectLens indexes a Go monorepo and serves structured context to AI coding
-assistants so they do not rediscover architecture on every session. Beyond
-code symbols, it tracks data flows, git history, captured knowledge, and
-planned business-document context.
+ProjectLens indexes a monorepo of Go, C#, and Python code and serves
+structured context to AI coding assistants so they do not rediscover
+architecture on every session. Beyond code symbols, it tracks data flows,
+git history, captured knowledge, and planned business-document context.
 
 **Demo target repo:** ProjectLens itself (`.`). Public docs and examples index this repository as the canonical demo so users can run the tool against the codebase they just cloned.
 
@@ -59,6 +59,7 @@ Use these before editing docs or behavior:
 | TUI navigation keys | `internal/tui/app/keys.go` |
 | TUI action keys | `internal/tui/jobs/registry.go` |
 | Schema | `migrations/*.up.sql` |
+| C#/Python extractors and resolver | `internal/syntax/` (resolution rules: `docs/internals.md`) |
 | Provider config defaults | `configs/index.yaml` |
 | Project registry | `configs/projects.yaml` + `internal/projects/` |
 | Agent skills | `agent/skills/*/SKILL.md` |
@@ -114,11 +115,14 @@ them. When changing a skill or hook in a way users need to notice, update
 - **Provider abstraction**: embedding and summarization providers are config-driven and constructor-injected.
 - **Typed graph, not flat RAG**: code, history, knowledge, and documents stay typed nodes and edges; they are never replaced by a flat text-chunk store. Documents enrich the graph through typed links; see `docs/2026-05-21-jira-confluence-ingestion-lessons.md`.
 - **Polymorphic edge graph**: one table represents calls, implementations, datastore references, coupling, document links, and knowledge anchors.
-- **Two-axis edge trust**: every edge carries `provenance` (parser, callgraph, sql_scanner, history, knowledge, docs) and `confidence_class` (extracted, inferred, ambiguous), in addition to the numeric `confidence` score. Both are CHECK-constrained — new producers must extend the CHECK in the same migration. Graphify-style vocabulary; see `docs/2026-05-22-confidence-and-provenance-design.md`.
+- **Two-axis edge trust**: every edge carries `provenance` (parser, callgraph, sql_scanner, history, knowledge, docs, syntax) and `confidence_class` (extracted, inferred, ambiguous), in addition to the numeric `confidence` score. Both are CHECK-constrained — new producers must extend the CHECK in the same migration. Graphify-style vocabulary; see `docs/2026-05-22-confidence-and-provenance-design.md`.
 - **SCIP-style symbol IDs**: debuggable hierarchical text IDs for cross-referencing.
-- **Symbol-based chunking**: chunks follow Go symbols instead of arbitrary token windows.
+- **Symbol-based chunking**: chunks follow symbols in every language instead of arbitrary token windows.
 - **halfvec(1024)**: smaller/faster vector index for the current embedding model.
 - **CHA call graph**: fast enough for regular indexing with acceptable precision for agent context.
+- **Go stays on `go/packages` + CHA**: multi-language support does not change the Go path; its lookups are only scoped to `language = 'go'`.
+- **C#/Python via tree-sitter, best-effort from syntax**: no build or toolchain on the target. A pure-Go resolver narrows candidates (class, file, module/namespace, imports, project) and stores `inferred` (one candidate) or `ambiguous` (2..cap) edges with `syntax` provenance, never guessing and never crossing a language or project. All C#/Python files are re-parsed each run instead of storing references. See `specs/001-multi-language-indexing/`.
+- **cgo confined to `lens`**: only `internal/indexer` imports the tree-sitter packages (`internal/syntax/{csharp,python}`); `lens-mcp` and `lens-tui` stay `CGO_ENABLED=0`, enforced by `docker/Dockerfile` and a CI build guard. Keep new cgo out of packages those binaries import.
 - **Streamable HTTP MCP**: persistent server, no cold start per agent session.
 - **Read-only target repo**: indexers read the target repository and write only to ProjectLens storage.
 - **TUI launches CLI jobs**: the TUI should not duplicate indexer behavior.

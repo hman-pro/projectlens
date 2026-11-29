@@ -15,7 +15,10 @@ type QueryEmbedder interface {
 // SemanticSearch embeds the query text and performs a cosine-similarity search
 // via pgvector. Results are returned as SearchResult with Source = "semantic"
 // and Score = 1 - distance (converting cosine distance to similarity).
-func SemanticSearch(ctx context.Context, db *storage.DB, embedder QueryEmbedder, query string, topK int) ([]SearchResult, error) {
+// language ("go", "csharp", "python") restricts results to that language's
+// symbols; "" matches everything. Non-canonical partial parts (roles = 0)
+// are never returned.
+func SemanticSearch(ctx context.Context, db *storage.DB, embedder QueryEmbedder, query, language string, topK int) ([]SearchResult, error) {
 	if query == "" {
 		return nil, fmt.Errorf("retrieval: semantic search: query must not be empty")
 	}
@@ -31,7 +34,7 @@ func SemanticSearch(ctx context.Context, db *storage.DB, embedder QueryEmbedder,
 		return nil, fmt.Errorf("retrieval: semantic search: embedder returned empty vector")
 	}
 
-	ssResults, err := db.SemanticSearch(ctx, vectors[0], topK)
+	ssResults, err := db.SemanticSearch(ctx, vectors[0], language, topK)
 	if err != nil {
 		return nil, fmt.Errorf("retrieval: semantic search: %w", err)
 	}
@@ -51,9 +54,11 @@ func semanticResultToSearchResult(r storage.SemanticSearchResult) SearchResult {
 		sourceURI = *r.SourceURI
 	}
 	return SearchResult{
+		SymbolID:    r.SymbolID,
 		SymbolName:  r.SymbolName,
 		Kind:        r.SymbolKind,
 		PackageName: r.PackageName,
+		Language:    r.Language,
 		FilePath:    r.FilePath,
 		LineStart:   r.LineStart,
 		LineEnd:     r.LineEnd,

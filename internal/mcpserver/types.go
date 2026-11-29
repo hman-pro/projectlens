@@ -41,31 +41,36 @@ type SymbolHit struct {
 	Name        string       `json:"name"`
 	Signature   string       `json:"signature,omitempty"`
 	PackageName string       `json:"package_name,omitempty"`
+	Language    string       `json:"language,omitempty"` // go, csharp or python; set for every indexed symbol
 	Score       float64      `json:"score"`
 	DocComment  string       `json:"doc_comment,omitempty"`
 	Evidence    EvidenceSpan `json:"evidence"`
 	// Provenance + ConfidenceClass are set on graph-derived hits
-	// (callers/callees/implementors) and identify the trust class of the
-	// edge that produced the hit. Empty on the Target hit and on
+	// (callers/callees/implementors/bases/derived) and identify the trust
+	// class of the edge that produced the hit. Empty on the Target hit and on
 	// lexical/semantic results.
 	Provenance      string `json:"provenance,omitempty"`
 	ConfidenceClass string `json:"confidence_class,omitempty"`
 }
 
 // FindSymbolPayload is the structured response for find_symbol.
+// Kind and Language echo the request's filters.
 type FindSymbolPayload struct {
-	Query string      `json:"query"`
-	Kind  string      `json:"kind,omitempty"`
-	Hits  []SymbolHit `json:"hits"`
-	Total int         `json:"total"`
+	Query    string      `json:"query"`
+	Kind     string      `json:"kind,omitempty"`
+	Language string      `json:"language,omitempty"`
+	Hits     []SymbolHit `json:"hits"`
+	Total    int         `json:"total"`
 }
 
 // SearchGoContextPayload is the structured response for
 // search_go_context. Degradation is non-zero when a backend was
-// unavailable — agents should treat Hits as best-effort then.
+// unavailable — agents should treat Hits as best-effort then. Language
+// echoes the request's language filter.
 type SearchGoContextPayload struct {
 	Query       string      `json:"query"`
 	QueryType   string      `json:"query_type"`
+	Language    string      `json:"language,omitempty"`
 	Hits        []SymbolHit `json:"hits"`
 	Total       int         `json:"total"`
 	Degradation Degradation `json:"degradation"`
@@ -80,6 +85,7 @@ func toSymbolHit(r retrieval.SearchResult) SymbolHit {
 		Name:            r.SymbolName,
 		Signature:       formatSignature(r),
 		PackageName:     r.PackageName,
+		Language:        r.Language,
 		Score:           r.Score,
 		DocComment:      r.DocComment,
 		Evidence:        EvidenceSpan{FilePath: r.FilePath, LineStart: r.LineStart, LineEnd: r.LineEnd},
@@ -90,9 +96,12 @@ func toSymbolHit(r retrieval.SearchResult) SymbolHit {
 
 // SymbolContextPayload is the structured response for get_symbol_context.
 // Target carries the matched symbol (Evidence.FilePath:LineStart-LineEnd
-// is where it lives). Callers, Callees, and Implementors are slices of
-// SymbolHit so each carries its own evidence span. NotFound is set when
-// the lookup matched no symbol — Target and the slices are then zero.
+// is where it lives). Callers and Callees carry only calls edges.
+// Implementors are sources of incoming implements edges (any target kind),
+// Bases are targets of outgoing inherits + implements edges, and Derived are
+// sources of incoming inherits edges. Each slice is SymbolHit so each hit
+// carries its own evidence span. NotFound is set when the lookup matched no
+// symbol — Target and the slices are then zero.
 type SymbolContextPayload struct {
 	Query        string      `json:"query,omitempty"`
 	NotFound     bool        `json:"not_found,omitempty"`
@@ -101,6 +110,8 @@ type SymbolContextPayload struct {
 	Callers      []SymbolHit `json:"callers,omitempty"`
 	Callees      []SymbolHit `json:"callees,omitempty"`
 	Implementors []SymbolHit `json:"implementors,omitempty"`
+	Bases        []SymbolHit `json:"bases,omitempty"`
+	Derived      []SymbolHit `json:"derived,omitempty"`
 	Trust        *Trust      `json:"trust,omitempty"`
 }
 
@@ -148,15 +159,31 @@ func worstClass(hits ...[]SymbolHit) string {
 // get_package_summary. GeneratedAt + AgeMinutes + Stale are derived
 // from the summaries row at response time. Stale is set when the
 // summary is older than 7 days; agents can use it to decide whether
-// to ask for a re-summarize before quoting.
+// to ask for a re-summarize before quoting. PackageName is a Go package,
+// C# namespace or Python module; Language echoes the request's filter.
 type PackageSummaryPayload struct {
 	PackageName     string   `json:"package_name"`
+	Language        string   `json:"language,omitempty"`
 	Summary         string   `json:"summary,omitempty"`
 	ModelVersion    string   `json:"model_version,omitempty"`
 	GeneratedAt     string   `json:"generated_at,omitempty"`
 	AgeMinutes      float64  `json:"age_minutes,omitempty"`
 	Stale           bool     `json:"stale"`
 	ExportedSymbols []string `json:"exported_symbols,omitempty"`
+}
+
+// LanguageStatus is one language's result in the latest code run, as
+// exposed by index_status.languages (contracts/mcp-tools.md § index_status).
+// Status is "ok", "degraded" or "failed"; Reason explains a non-ok status.
+// DroppedEdges counts resolved C#/Python edges skipped because an endpoint's
+// identifier is declared by more than one file; omitted when zero.
+type LanguageStatus struct {
+	Files        int    `json:"files"`
+	Symbols      int    `json:"symbols"`
+	Edges        int    `json:"edges"`
+	Status       string `json:"status"`
+	Reason       string `json:"reason,omitempty"`
+	DroppedEdges int    `json:"dropped_edges,omitempty"`
 }
 
 // TableColumn is one column from a datastore_tables.columns JSON blob.

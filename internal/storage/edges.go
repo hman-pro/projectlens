@@ -44,6 +44,7 @@ type EdgeResult struct {
 	LineEnd         int    `json:"line_end"`
 	Provenance      string `json:"provenance,omitempty"`
 	ConfidenceClass string `json:"confidence_class,omitempty"`
+	Language        string `json:"language,omitempty"` // the related symbol's language
 }
 
 // InsertEdges batch-inserts edge records with ON CONFLICT DO NOTHING.
@@ -109,48 +110,55 @@ func (db *DB) InsertEdges(ctx context.Context, edges []EdgeRecord) error {
 	return nil
 }
 
-// GetCallers returns symbols that call the given symbol (incoming edges where
-// the target is symbolID).
+// GetCallers returns symbols that call the given symbol: incoming
+// edge_type = 'calls' edges. Hierarchy and import edges are not calls
+// (research R7); GetBases, GetDerived and GetImplementors report those.
 func (db *DB) GetCallers(ctx context.Context, symbolID int64) ([]EdgeResult, error) {
 	const query = `
 		SELECT e.id, e.edge_type, s.id, s.name, s.kind, s.package_name,
 		       f.path, s.line_start, s.line_end,
-		       COALESCE(e.provenance, ''), COALESCE(e.confidence_class, '')
+		       COALESCE(e.provenance, ''), COALESCE(e.confidence_class, ''),
+		       s.language
 		FROM edges e
 		JOIN symbols s ON s.id = e.source_id
 		JOIN files f ON f.id = s.file_id
 		WHERE e.target_type = 'symbol' AND e.target_id = $1
 		  AND e.source_type = 'symbol'
+		  AND e.edge_type = 'calls'
 		ORDER BY s.name
 	`
 	return db.scanEdgeResults(ctx, query, symbolID)
 }
 
-// GetCallees returns symbols that the given symbol calls (outgoing edges where
-// the source is symbolID).
+// GetCallees returns symbols that the given symbol calls: outgoing
+// edge_type = 'calls' edges (research R7).
 func (db *DB) GetCallees(ctx context.Context, symbolID int64) ([]EdgeResult, error) {
 	const query = `
 		SELECT e.id, e.edge_type, s.id, s.name, s.kind, s.package_name,
 		       f.path, s.line_start, s.line_end,
-		       COALESCE(e.provenance, ''), COALESCE(e.confidence_class, '')
+		       COALESCE(e.provenance, ''), COALESCE(e.confidence_class, ''),
+		       s.language
 		FROM edges e
 		JOIN symbols s ON s.id = e.target_id
 		JOIN files f ON f.id = s.file_id
 		WHERE e.source_type = 'symbol' AND e.source_id = $1
 		  AND e.target_type = 'symbol'
+		  AND e.edge_type = 'calls'
 		ORDER BY s.name
 	`
 	return db.scanEdgeResults(ctx, query, symbolID)
 }
 
-// GetImplementors returns symbols that implement the given interface symbol.
-// It looks for edges with edge_type = 'implements' where the target is the
-// interface symbol.
+// GetImplementors returns symbols that implement the given symbol: the
+// sources of incoming edge_type = 'implements' edges. It makes no
+// assumption about the target's kind (a Go or C# interface, or any other
+// symbol an implements edge points at).
 func (db *DB) GetImplementors(ctx context.Context, symbolID int64) ([]EdgeResult, error) {
 	const query = `
 		SELECT e.id, e.edge_type, s.id, s.name, s.kind, s.package_name,
 		       f.path, s.line_start, s.line_end,
-		       COALESCE(e.provenance, ''), COALESCE(e.confidence_class, '')
+		       COALESCE(e.provenance, ''), COALESCE(e.confidence_class, ''),
+		       s.language
 		FROM edges e
 		JOIN symbols s ON s.id = e.source_id
 		JOIN files f ON f.id = s.file_id
@@ -162,12 +170,53 @@ func (db *DB) GetImplementors(ctx context.Context, symbolID int64) ([]EdgeResult
 	return db.scanEdgeResults(ctx, query, symbolID)
 }
 
+// GetBases returns the symbol's direct base types: the targets of its
+// outgoing 'inherits' and 'implements' edges (US3). Each row carries the
+// edge type, so callers can tell a base class from an interface.
+func (db *DB) GetBases(ctx context.Context, symbolID int64) ([]EdgeResult, error) {
+	const query = `
+		SELECT e.id, e.edge_type, s.id, s.name, s.kind, s.package_name,
+		       f.path, s.line_start, s.line_end,
+		       COALESCE(e.provenance, ''), COALESCE(e.confidence_class, ''),
+		       s.language
+		FROM edges e
+		JOIN symbols s ON s.id = e.target_id
+		JOIN files f ON f.id = s.file_id
+		WHERE e.source_type = 'symbol' AND e.source_id = $1
+		  AND e.target_type = 'symbol'
+		  AND e.edge_type IN ('inherits', 'implements')
+		ORDER BY s.name, e.edge_type
+	`
+	return db.scanEdgeResults(ctx, query, symbolID)
+}
+
+// GetDerived returns the types that directly inherit from the given symbol:
+// the sources of its incoming 'inherits' edges (US3). Implementations of an
+// interface are reported by GetImplementors instead.
+func (db *DB) GetDerived(ctx context.Context, symbolID int64) ([]EdgeResult, error) {
+	const query = `
+		SELECT e.id, e.edge_type, s.id, s.name, s.kind, s.package_name,
+		       f.path, s.line_start, s.line_end,
+		       COALESCE(e.provenance, ''), COALESCE(e.confidence_class, ''),
+		       s.language
+		FROM edges e
+		JOIN symbols s ON s.id = e.source_id
+		JOIN files f ON f.id = s.file_id
+		WHERE e.target_type = 'symbol' AND e.target_id = $1
+		  AND e.source_type = 'symbol'
+		  AND e.edge_type = 'inherits'
+		ORDER BY s.name
+	`
+	return db.scanEdgeResults(ctx, query, symbolID)
+}
+
 // GetEdgesTargetingDatastoreTable returns symbols that read or write a given datastore table.
 func (db *DB) GetEdgesTargetingDatastoreTable(ctx context.Context, tableID int64, edgeType string) ([]EdgeResult, error) {
 	const query = `
 		SELECT e.id, e.edge_type, s.id, s.name, s.kind, s.package_name,
 		       f.path, s.line_start, s.line_end,
-		       COALESCE(e.provenance, ''), COALESCE(e.confidence_class, '')
+		       COALESCE(e.provenance, ''), COALESCE(e.confidence_class, ''),
+		       s.language
 		FROM edges e
 		JOIN symbols s ON s.id = e.source_id
 		JOIN files f ON f.id = s.file_id
@@ -291,11 +340,100 @@ func (db *DB) scanEdgeResults(ctx context.Context, query string, args ...any) ([
 			&r.EdgeID, &r.EdgeType, &r.SymbolID, &r.SymbolName,
 			&r.SymbolKind, &r.PackageName, &r.FilePath,
 			&r.LineStart, &r.LineEnd,
-			&r.Provenance, &r.ConfidenceClass,
+			&r.Provenance, &r.ConfidenceClass, &r.Language,
 		); err != nil {
 			return nil, fmt.Errorf("storage: scan edge result: %w", err)
 		}
 		results = append(results, r)
 	}
 	return results, rows.Err()
+}
+
+// DeleteOrphanSymbolEdges deletes every edge whose symbol-typed source or
+// target id no longer exists in symbols. The edges table is polymorphic (no
+// FKs), so deleting a file's symbols leaves such rows behind; this also cleans
+// orphans left by older databases (data-model.md § Lifecycle step 3).
+//
+// Knowledge anchors (provenance 'knowledge' or edge type 'knowledge_about')
+// are never deleted: saved knowledge keeps its dangling anchor, as before,
+// until a re-anchoring feature exists. Returns the number of edges deleted.
+func (db *DB) DeleteOrphanSymbolEdges(ctx context.Context) (int64, error) {
+	const query = `
+		DELETE FROM edges e
+		WHERE e.provenance IS DISTINCT FROM 'knowledge'
+		  AND e.edge_type <> 'knowledge_about'
+		  AND ((e.source_type = 'symbol'
+		        AND NOT EXISTS (SELECT 1 FROM symbols s WHERE s.id = e.source_id))
+		    OR (e.target_type = 'symbol'
+		        AND NOT EXISTS (SELECT 1 FROM symbols s WHERE s.id = e.target_id)))
+	`
+	tag, err := db.Pool.Exec(ctx, query)
+	if err != nil {
+		return 0, fmt.Errorf("storage: delete orphan symbol edges: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// DeleteEdgesByProvenance deletes every edge with the given provenance and
+// returns the number deleted. The code stage replaces all 'syntax' edges on
+// each run (data-model.md § Lifecycle step 4). An empty provenance is
+// rejected so a caller bug cannot wipe NULL-provenance rows.
+func (db *DB) DeleteEdgesByProvenance(ctx context.Context, provenance string) (int64, error) {
+	if provenance == "" {
+		return 0, fmt.Errorf("storage: delete edges by provenance: empty provenance")
+	}
+	tag, err := db.Pool.Exec(ctx, `DELETE FROM edges WHERE provenance = $1`, provenance)
+	if err != nil {
+		return 0, fmt.Errorf("storage: delete edges by provenance: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// LanguageCount is one language's stored totals: definition symbols
+// (roles <> 0) and symbol→symbol edges whose source symbol is in that
+// language.
+type LanguageCount struct {
+	Symbols int `json:"symbols"`
+	Edges   int `json:"edges"`
+}
+
+// CountByLanguage returns the stored totals per language, for the code
+// stage's metrics.languages (FR-028). Languages with neither symbols nor
+// edges are absent.
+func (db *DB) CountByLanguage(ctx context.Context) (map[string]LanguageCount, error) {
+	out := make(map[string]LanguageCount)
+	queries := []struct {
+		sql string
+		set func(c *LanguageCount, n int)
+	}{
+		{`SELECT language, COUNT(*) FROM symbols WHERE roles <> 0 GROUP BY language`,
+			func(c *LanguageCount, n int) { c.Symbols = n }},
+		{`SELECT s.language, COUNT(*) FROM edges e
+		  JOIN symbols s ON s.id = e.source_id
+		  WHERE e.source_type = 'symbol' AND e.target_type = 'symbol'
+		  GROUP BY s.language`,
+			func(c *LanguageCount, n int) { c.Edges = n }},
+	}
+	for _, q := range queries {
+		rows, err := db.Pool.Query(ctx, q.sql)
+		if err != nil {
+			return nil, fmt.Errorf("storage: count by language: %w", err)
+		}
+		for rows.Next() {
+			var lang string
+			var n int
+			if err := rows.Scan(&lang, &n); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("storage: count by language: scan: %w", err)
+			}
+			c := out[lang]
+			q.set(&c, n)
+			out[lang] = c
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("storage: count by language: %w", err)
+		}
+	}
+	return out, nil
 }

@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": ": projectlens-hook=pre-edit-impact; echo '<system-reminder>Pre-edit impact check (use-projectlens skill). If this edit touches an exported Go symbol, interface, or a file under migrations/, you MUST have already called the matching projectlens MCP tool: get_symbol_context for symbols/interfaces, get_table_context for migrations, plus get_coupling on the target file. If you have not, STOP, run those calls now, then proceed. If the edit is local/private/non-Go/test-only, ignore this reminder. Do not narrate this check.</system-reminder>'"
+            "command": ": projectlens-hook=pre-edit-impact; echo '<system-reminder>Pre-edit impact check (use-projectlens skill). If this edit touches an exported symbol in Go, C#, or Python (including an interface or base class), or a file under migrations/, you MUST have already called the matching projectlens MCP tool: get_symbol_context for symbols/interfaces/base classes, get_table_context for migrations, plus get_coupling on the target file. If you have not, STOP, run those calls now, then proceed. If the edit is local/private/test-only, or in a language ProjectLens does not index (anything other than Go, C#, Python), ignore this reminder. Do not narrate this check.</system-reminder>'"
           }
         ]
       }

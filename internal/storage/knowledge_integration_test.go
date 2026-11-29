@@ -47,7 +47,7 @@ func TestKnowledgeRoundtrip(t *testing.T) {
 	if err := db.InsertSymbols(ctx, []SymbolRecord{{
 		FileID: fileID, Name: "Foo", Kind: "func", PackageName: marker + "_pkg",
 		Signature: "func Foo()", LineStart: 1, LineEnd: 1, Checksum: "y",
-		IndexedAt: time.Now(), ScipSymbol: &scip,
+		IndexedAt: time.Now(), ScipSymbol: &scip, Roles: 1,
 	}}); err != nil {
 		t.Fatalf("insert symbol: %v", err)
 	}
@@ -170,7 +170,7 @@ func TestKnowledgeSymbolWithPackageAndNotFound(t *testing.T) {
 	if err := db.InsertSymbols(ctx, []SymbolRecord{{
 		FileID: fileID, Name: "Bar", Kind: "func", PackageName: pkg,
 		Signature: "func Bar()", LineStart: 1, LineEnd: 1, Checksum: "y",
-		IndexedAt: time.Now(), ScipSymbol: &scip,
+		IndexedAt: time.Now(), ScipSymbol: &scip, Roles: 1,
 	}}); err != nil {
 		t.Fatalf("insert symbol: %v", err)
 	}
@@ -301,15 +301,15 @@ func TestKnowledgeAnchorResolution(t *testing.T) {
 	if err := db.InsertSymbols(ctx, []SymbolRecord{{
 		FileID: uniqueFileID, Name: uniqueName, Kind: "func", PackageName: uniquePkg,
 		Signature: "func()", LineStart: 1, LineEnd: 1, Checksum: "y",
-		IndexedAt: time.Now(), ScipSymbol: &uniqueScip,
+		IndexedAt: time.Now(), ScipSymbol: &uniqueScip, Roles: 1,
 	}, {
 		FileID: dupFileA, Name: dupName, Kind: "func", PackageName: dupPkg,
 		Signature: "func()", LineStart: 1, LineEnd: 1, Checksum: "y",
-		IndexedAt: time.Now(), ScipSymbol: &dupScipA,
+		IndexedAt: time.Now(), ScipSymbol: &dupScipA, Roles: 1,
 	}, {
 		FileID: dupFileB, Name: dupName, Kind: "func", PackageName: dupPkg,
 		Signature: "func()", LineStart: 1, LineEnd: 1, Checksum: "y",
-		IndexedAt: time.Now(), ScipSymbol: &dupScipB,
+		IndexedAt: time.Now(), ScipSymbol: &dupScipB, Roles: 1,
 	}}); err != nil {
 		t.Fatalf("insert symbols: %v", err)
 	}
@@ -497,5 +497,59 @@ func TestIsKnowledgeEntryEmbedded(t *testing.T) {
 	}
 	if !embedded {
 		t.Fatalf("expected true after embedding")
+	}
+}
+
+// TestKnowledgeAnchorRolesAndScip checks symbol-anchor resolution for the
+// multi-language index: an exact SCIP id resolves in any language, to the
+// canonical (roles <> 0) row when a non-canonical C# partial part shares
+// it; the name fallback stays language-agnostic but never counts or
+// returns a roles = 0 part.
+func TestKnowledgeAnchorRolesAndScip(t *testing.T) {
+	db := scratchDB(t, "ml_anchor")
+	ctx := context.Background()
+	ids := seedGraphSymbols(t, db, []graphSym{
+		// The roles = 0 part is inserted first, so a lookup without the
+		// roles filter would return it.
+		{"Ledger.cs", "csharp", "class", "Ledger", "csharp . N . Ledger#", 0},
+		{"Ledger.Posting.cs", "csharp", "class", "Ledger", "csharp . N . Ledger#", 1},
+		{"InvoiceService.cs", "csharp", "method", "Charge", "csharp . N . InvoiceService#Charge(Invoice).", 1},
+		{"r.py", "python", "func", "make_report", "python . reports.service . make_report().", 1},
+		{"w.go", "go", "func", "save", "go . w . save", 1},
+		{"u.py", "python", "func", "save", "python . reports.util . save().", 1},
+		{"Only.cs", "csharp", "class", "OnlyPart", "csharp . N . OnlyPart#", 0},
+	})
+
+	resolve := func(ref string) (int64, bool, string) {
+		t.Helper()
+		id, ok, reason, err := db.resolveAnchor(ctx, AnchorRequest{Type: "symbol", Ref: ref})
+		if err != nil {
+			t.Fatalf("resolve %q: %v", ref, err)
+		}
+		return id, ok, reason
+	}
+
+	for ref, want := range map[string]int64{
+		"csharp . N . Ledger#":                         ids["Ledger"],
+		"csharp . N . InvoiceService#Charge(Invoice).": ids["Charge"],
+		"python . reports.service . make_report().":    ids["make_report"],
+		"Ledger":      ids["Ledger"], // name fallback skips the part
+		"make_report": ids["make_report"],
+	} {
+		// ids["Ledger"] is the last inserted row named Ledger: the roles = 1 one.
+		if id, ok, reason := resolve(ref); !ok || id != want {
+			t.Errorf("resolve %q = (%d, %v, %q), want id %d", ref, id, ok, reason, want)
+		}
+	}
+
+	// Name fallback is language-agnostic: Go save and Python save collide.
+	if _, ok, reason := resolve("save"); ok || !strings.Contains(reason, "ambiguous: 2") {
+		t.Errorf("resolve save: ok=%v reason=%q, want ambiguous: 2", ok, reason)
+	}
+	// A symbol that exists only as a roles = 0 part is not an anchor target.
+	for _, ref := range []string{"csharp . N . OnlyPart#", "OnlyPart"} {
+		if _, ok, reason := resolve(ref); ok || reason != "not found" {
+			t.Errorf("resolve %q: ok=%v reason=%q, want not found", ref, ok, reason)
+		}
 	}
 }

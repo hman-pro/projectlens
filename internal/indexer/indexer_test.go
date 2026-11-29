@@ -4,10 +4,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"testing"
 
+	"github.com/hman-pro/projectlens/internal/census"
 	"github.com/hman-pro/projectlens/internal/classifier"
 	"github.com/hman-pro/projectlens/internal/gitenv"
+	"github.com/hman-pro/projectlens/internal/parser"
+	"github.com/hman-pro/projectlens/internal/syntax"
 )
 
 func TestRelativeToRepo(t *testing.T) {
@@ -156,12 +160,21 @@ func TestGitOutputOnNonGitDir(t *testing.T) {
 }
 
 func TestNewIndexer(t *testing.T) {
-	idx := New(nil, nil, nil, "/tmp/repo", defaultTestConfig())
+	idx := New(nil, nil, nil, "/tmp/repo", defaultTestConfig(), Options{})
 	if idx.repo != "/tmp/repo" {
 		t.Errorf("repo = %q, want /tmp/repo", idx.repo)
 	}
 	if idx.db != nil {
 		t.Error("expected nil db")
+	}
+}
+
+func TestNewIndexer_AmbiguityCap(t *testing.T) {
+	if got := New(nil, nil, nil, "/tmp/repo", defaultTestConfig(), Options{AmbiguityCap: 3}).ambiguityCap; got != 3 {
+		t.Errorf("ambiguityCap = %d, want 3", got)
+	}
+	if got := New(nil, nil, nil, "/tmp/repo", defaultTestConfig(), Options{}).ambiguityCap; got != 5 {
+		t.Errorf("ambiguityCap = %d, want 5 (default when unset)", got)
 	}
 }
 
@@ -179,7 +192,7 @@ func TestEmptyRepoProducesZeroStats(t *testing.T) {
 	// + work-list portion by checking that Run returns an error about the DB
 	// being nil — that's expected. Instead, just verify that creating an
 	// Indexer and running DryRun on an empty repo works.
-	idx := New(nil, nil, nil, tmp, defaultTestConfig())
+	idx := New(nil, nil, nil, tmp, defaultTestConfig(), Options{})
 
 	// Census should work fine on an empty repo with no .go files.
 	// We can't call Run because it needs a real DB, but we can at least
@@ -234,5 +247,121 @@ func writeFile(t *testing.T, path, content string) {
 	}
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+// TestToSymbolRecord checks that the indexer copies the language-neutral
+// fields from parser.Symbol and keeps the Go SCIP string format unchanged.
+func TestToSymbolRecord(t *testing.T) {
+	method := parser.Symbol{
+		Name: "visit", Kind: "method", Package: "indexer", Receiver: "*Indexer",
+		Signature: "func (idx *Indexer) visit()", Body: "func (idx *Indexer) visit() {}",
+		LineStart: 3, LineEnd: 5, Language: "go", Exported: false, Roles: 1,
+	}
+	rec := toSymbolRecord(42, "internal/indexer/indexer.go", method)
+	if rec.FileID != 42 || rec.Name != "visit" || rec.Kind != "method" || rec.PackageName != "indexer" {
+		t.Fatalf("basic fields: %+v", rec)
+	}
+	if rec.Language != "go" || rec.Exported || rec.Roles != 1 {
+		t.Fatalf("language fields: Language=%q Exported=%v Roles=%d", rec.Language, rec.Exported, rec.Roles)
+	}
+	if rec.Receiver == nil || *rec.Receiver != "*Indexer" {
+		t.Fatalf("receiver: %v", rec.Receiver)
+	}
+	if rec.DocComment != nil {
+		t.Fatalf("empty doc should be nil, got %q", *rec.DocComment)
+	}
+	if rec.ScipSymbol == nil || *rec.ScipSymbol != "go . internal/indexer . *Indexer.visit()" {
+		t.Fatalf("method scip: %v", rec.ScipSymbol)
+	}
+	if rec.Checksum != sha256Hex(method.Body) {
+		t.Fatalf("checksum mismatch")
+	}
+
+	fn := parser.Symbol{Name: "Run", Kind: "func", Package: "main", DocComment: "Run runs.",
+		Language: "go", Exported: true, Roles: 1}
+	rec = toSymbolRecord(1, "main.go", fn)
+	if rec.ScipSymbol == nil || *rec.ScipSymbol != "go . . . Run" {
+		t.Fatalf("func scip: %v", rec.ScipSymbol)
+	}
+	if !rec.Exported || rec.DocComment == nil || *rec.DocComment != "Run runs." {
+		t.Fatalf("exported/doc: %+v", rec)
+	}
+}
+
+// TestLanguageMetrics checks the code-stage metrics.languages shape (T027,
+// contracts/mcp-tools.md § index_status): one entry per language with
+// files, symbols, edges and status; reason only when set; languages with no
+// files omitted.
+func TestLanguageMetrics(t *testing.T) {
+	got := languageMetrics(map[string]*languageResult{
+		"go":     {Files: 2, Symbols: 7, Edges: 3, Status: statusDegraded, Reason: "parse: broken.go"},
+		"csharp": {Files: 10, Symbols: 40, Edges: 12},
+		"python": {Files: 3, Symbols: 5, Edges: 1, DroppedEdges: 2},
+		"other":  {Files: 0, Symbols: 0, Edges: 0},
+	})
+	want := map[string]any{
+		"go": map[string]any{
+			"files": 2, "symbols": 7, "edges": 3, "status": "degraded", "reason": "parse: broken.go",
+		},
+		"csharp": map[string]any{
+			"files": 10, "symbols": 40, "edges": 12, "status": "ok",
+		},
+		// dropped_edges appears only when nonzero.
+		"python": map[string]any{
+			"files": 3, "symbols": 5, "edges": 1, "status": "ok", "dropped_edges": 2,
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("languageMetrics = %#v, want %#v", got, want)
+	}
+	if got := languageMetrics(nil); len(got) != 0 {
+		t.Errorf("languageMetrics(nil) = %v, want empty", got)
+	}
+}
+
+// TestSupportedCandidates checks the multi-language work-list filter:
+// handwritten Go, C# and Python files, never tests, generated files or
+// unknown languages.
+func TestSupportedCandidates(t *testing.T) {
+	entry := func(rel, lang string, isTest, isGen bool) census.FileEntry {
+		return census.FileEntry{RelPath: rel, Language: lang,
+			Classification: classifier.Classification{Language: lang, IsTest: isTest, IsGenerated: isGen}}
+	}
+	files := []census.FileEntry{
+		entry("main.go", "go", false, false),
+		entry("main_test.go", "go", true, false),
+		entry("svc/Invoice.cs", "csharp", false, false),
+		entry("svc/Api.g.cs", "csharp", false, true),
+		entry("svc/reports/service.py", "python", false, false),
+		entry("svc/tests/test_x.py", "python", true, false),
+		entry("README.md", "", false, false),
+	}
+	var paths []string
+	for _, f := range supportedCandidates(files) {
+		paths = append(paths, f.RelPath)
+	}
+	want := []string{"main.go", "svc/Invoice.cs", "svc/reports/service.py"}
+	if !reflect.DeepEqual(paths, want) {
+		t.Errorf("supportedCandidates = %v, want %v", paths, want)
+	}
+}
+
+// TestDropUnusedBodies: C#/Python files outside the work list lose their
+// symbol bodies (resolution never reads them); work files keep theirs.
+func TestDropUnusedBodies(t *testing.T) {
+	files := []syntax.FileResult{
+		{Path: "svc/a.py", Symbols: []parser.Symbol{{Name: "a", Body: "def a(): pass"}}},
+		{Path: "svc/b.py", Symbols: []parser.Symbol{{Name: "b", Body: "def b(): pass"}, {Name: "c", Body: "def c(): pass"}}},
+	}
+	work := []workItem{{entry: census.FileEntry{RelPath: filepath.FromSlash("svc/a.py")}}}
+	dropUnusedBodies(files, work)
+	if files[0].Symbols[0].Body == "" {
+		t.Error("work file lost its body")
+	}
+	for _, s := range files[1].Symbols {
+		if s.Body != "" {
+			t.Errorf("non-work symbol %s kept its body", s.Name)
+		}
 	}
 }

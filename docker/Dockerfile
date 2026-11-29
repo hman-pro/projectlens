@@ -1,7 +1,8 @@
 # ── Builder stage ─────────────────────────────────────────────
 FROM golang:1.26-alpine AS builder
 
-RUN apk add --no-cache git
+# gcc + musl-dev: lens links the tree-sitter grammars through cgo.
+RUN apk add --no-cache git gcc musl-dev
 
 WORKDIR /src
 
@@ -10,7 +11,8 @@ RUN go mod download
 
 COPY . .
 
-RUN CGO_ENABLED=0 go build -o /bin/lens       ./cmd/lens
+RUN CGO_ENABLED=1 go build -o /bin/lens       ./cmd/lens
+# lens-mcp must stay pure Go: this build fails if cgo leaks into it.
 RUN CGO_ENABLED=0 go build -o /bin/lens-mcp   ./cmd/lens-mcp
 
 # ── Runtime stage ─────────────────────────────────────────────

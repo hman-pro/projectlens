@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/hman-pro/projectlens/internal/census"
 	"github.com/hman-pro/projectlens/internal/classifier"
@@ -87,13 +87,17 @@ func newCensusCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			repoPath, _ := cmd.Flags().GetString("repo")
 
-			// Fall back to config's RepoPath if --repo not provided.
-			if repoPath == "" {
-				cfgPath, _ := cmd.Flags().GetString("config")
-				cfg, err := config.Load(cfgPath)
-				if err != nil {
+			// The index block decides what the census counts. With --repo
+			// and no config file, fall back to the built-in defaults.
+			cfgPath, _ := cmd.Flags().GetString("config")
+			cfg, err := config.Load(cfgPath)
+			if err != nil {
+				if repoPath == "" || !errors.Is(err, fs.ErrNotExist) {
 					return fmt.Errorf("loading config: %w", err)
 				}
+				cfg = config.NewWithDefaults()
+			}
+			if repoPath == "" {
 				repoPath = cfg.RepoPath
 			}
 
@@ -101,14 +105,17 @@ func newCensusCmd() *cobra.Command {
 				return fmt.Errorf("repository path required: use --repo flag or set repo_path in config")
 			}
 
-			result, err := census.Walk(repoPath, classifier.DefaultConfig())
+			result, err := census.Walk(repoPath, classifier.FromIndexConfig(cfg.Index))
 			if err != nil {
 				return err
+			}
+			for _, s := range result.Skipped {
+				logger.Warn("skipping source file", "path", s.RelPath, "reason", s.Reason)
 			}
 
 			fmt.Printf("Repository Census: %s\n", repoPath)
 			fmt.Println("─────────────────────────────────")
-			fmt.Printf("Total .go files:  %6d\n", result.Total)
+			fmt.Printf("Total source files: %4d\n", result.Total)
 			fmt.Printf("Handwritten:      %6d\n", result.Handwritten)
 			fmt.Printf("Test:             %6d\n", result.Test)
 			fmt.Printf("Generated:        %6d\n", result.Generated)
@@ -132,7 +139,7 @@ func newBootstrapCmd() *cobra.Command {
 				return fmt.Errorf("initializing providers: %w", err)
 			}
 
-			idx := indexer.New(db, embedder, summarizer, repoPath, classifier.DefaultConfig())
+			idx := indexer.New(db, embedder, summarizer, repoPath, classifier.FromIndexConfig(cfg.Index), indexerOptions(cfg))
 			stats, err := idx.Run(ctx, true)
 			if err != nil {
 				return fmt.Errorf("bootstrap indexing: %w", err)
@@ -158,7 +165,7 @@ func newReindexCmd() *cobra.Command {
 				return fmt.Errorf("initializing providers: %w", err)
 			}
 
-			idx := indexer.New(db, embedder, summarizer, repoPath, classifier.DefaultConfig())
+			idx := indexer.New(db, embedder, summarizer, repoPath, classifier.FromIndexConfig(cfg.Index), indexerOptions(cfg))
 
 			dryRun, _ := c.Flags().GetBool("dry-run")
 			if dryRun {
@@ -289,7 +296,7 @@ func newInspectSymbolCmd() *cobra.Command {
 			defer cs.Close()
 			db := cs.DB()
 
-			results, err := retrieval.LexicalSearch(ctx, db, symbolName, 10)
+			results, err := retrieval.LexicalSearch(ctx, db, symbolName, "", 10)
 			if err != nil {
 				return fmt.Errorf("searching for symbol: %w", err)
 			}
@@ -311,7 +318,7 @@ func newInspectSymbolCmd() *cobra.Command {
 			}
 
 			// Look up SCIP symbol.
-			symRecords, _ := db.GetSymbolByName(ctx, top.SymbolName)
+			symRecords, _ := db.GetSymbolByName(ctx, top.Language, top.SymbolName)
 			for _, sr := range symRecords {
 				if sr.ID == top.SymbolID {
 					if sr.ScipSymbol != nil {
@@ -369,6 +376,17 @@ func newInspectSymbolCmd() *cobra.Command {
 	}
 }
 
+// exportedSymbolRecords keeps the symbols stored as exported.
+func exportedSymbolRecords(symbols []storage.SymbolRecord) []storage.SymbolRecord {
+	var exported []storage.SymbolRecord
+	for _, s := range symbols {
+		if s.Exported {
+			exported = append(exported, s)
+		}
+	}
+	return exported
+}
+
 func newInspectPackageCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "inspect-package [package]",
@@ -385,12 +403,12 @@ func newInspectPackageCmd() *cobra.Command {
 			defer cs.Close()
 			db := cs.DB()
 
-			summary, err := db.GetSummaryByPackage(ctx, packageName)
+			summary, err := db.GetSummaryByPackage(ctx, "", packageName)
 			if err != nil {
 				return fmt.Errorf("getting package summary: %w", err)
 			}
 
-			symbols, err := db.GetSymbolsByPackage(ctx, packageName)
+			symbols, err := db.GetSymbolsByPackage(ctx, "", packageName)
 			if err != nil {
 				return fmt.Errorf("getting package symbols: %w", err)
 			}
@@ -402,13 +420,7 @@ func newInspectPackageCmd() *cobra.Command {
 				fmt.Println("Summary: (no summary available)")
 			}
 
-			// Filter to exported symbols (name starts with uppercase).
-			var exported []storage.SymbolRecord
-			for _, s := range symbols {
-				if len(s.Name) > 0 && unicode.IsUpper(rune(s.Name[0])) {
-					exported = append(exported, s)
-				}
-			}
+			exported := exportedSymbolRecords(symbols)
 
 			fmt.Printf("\nExported Symbols (%d):\n", len(exported))
 			if len(exported) == 0 {
@@ -679,7 +691,7 @@ func newIndexAllCmd() *cobra.Command {
 			// Stage 1: Code
 			logger.Stage("Stage 1: Code")
 			full, _ := c.Flags().GetBool("full")
-			idx := indexer.New(db, nil, nil, repoPath, classifier.DefaultConfig())
+			idx := indexer.New(db, nil, nil, repoPath, classifier.FromIndexConfig(cfg.Index), indexerOptions(cfg))
 			if _, err := idx.Run(ctx, full); err != nil {
 				return fmt.Errorf("code indexing: %w", err)
 			}
@@ -786,6 +798,11 @@ func buildProviders(cfg *config.Config) (embeddings.Embedder, summaries.PackageS
 	return embedder, ollama.NewSummarizer(cfg.Summarization.Endpoint, cfg.Summarization.Model), nil
 }
 
+// indexerOptions maps config settings the indexer consumes.
+func indexerOptions(cfg *config.Config) indexer.Options {
+	return indexer.Options{AmbiguityCap: cfg.Resolution.AmbiguityCap}
+}
+
 // loadCmdConfig loads configuration and resolves the repo path from flags.
 func loadCmdConfig(cmd *cobra.Command) (*config.Config, string, error) {
 	cfgPath, _ := cmd.Flags().GetString("config")
@@ -870,4 +887,7 @@ func printStats(s *indexer.Stats) {
 	fmt.Printf("Edges created:        %d\n", s.EdgesCreated)
 	fmt.Printf("Packages summarized:  %d\n", s.PackagesSummarized)
 	fmt.Printf("Chunks embedded:      %d\n", s.ChunksEmbedded)
+	if s.Outcome != "" {
+		fmt.Printf("Outcome:              %s\n", s.Outcome)
+	}
 }

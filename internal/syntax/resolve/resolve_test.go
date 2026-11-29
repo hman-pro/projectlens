@@ -1,0 +1,850 @@
+package resolve
+
+import (
+	"math"
+	"reflect"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/hman-pro/projectlens/internal/parser"
+	"github.com/hman-pro/projectlens/internal/syntax"
+)
+
+// ---- fixture builder -------------------------------------------------------
+
+// fb builds one FileResult by hand. pkg is the C# namespace or Python module
+// that subsequent definitions are declared in.
+type fb struct {
+	r       syntax.FileResult
+	pkg     string
+	project string
+}
+
+func cs(path, ns, project string) *fb {
+	return &fb{r: syntax.FileResult{Path: path, Language: "csharp", Package: ns}, pkg: ns, project: project}
+}
+
+func py(path, module, project string) *fb {
+	return &fb{r: syntax.FileResult{Path: path, Language: "python", Package: module}, pkg: module, project: project}
+}
+
+var testTypeKinds = map[string]bool{"class": true, "struct": true, "record": true, "interface": true, "enum": true, "delegate": true}
+
+// scipFor mirrors contracts/scip-ids.md closely enough for tests.
+func scipFor(lang, pkg, recv, name, kind, params string) string {
+	if pkg == "" {
+		pkg = "_"
+	}
+	var d strings.Builder
+	if recv != "" {
+		for _, p := range strings.Split(recv, ".") {
+			d.WriteString(p + "#")
+		}
+	}
+	switch {
+	case testTypeKinds[kind]:
+		d.WriteString(name + "#")
+	case kind == "constructor":
+		d.WriteString(".ctor(" + params + ").")
+	case kind == "method" || kind == "func":
+		if lang == "python" {
+			params = ""
+		}
+		d.WriteString(name + "(" + params + ").")
+	default:
+		d.WriteString(name + ".")
+	}
+	return lang + " . " + pkg + " . " + d.String()
+}
+
+// def declares a symbol (Roles=1) and returns its index. params, when given,
+// disambiguates C# overloads in the SCIP id.
+func (b *fb) def(kind, recv, name string, params ...string) int {
+	p := strings.Join(params, ",")
+	s := parser.Symbol{
+		Name: name, Kind: kind, Package: b.pkg, Receiver: recv,
+		Language: b.r.Language, Project: b.project, Roles: 1,
+		Scip: scipFor(b.r.Language, b.pkg, recv, name, kind, p),
+	}
+	b.r.Symbols = append(b.r.Symbols, s)
+	return len(b.r.Symbols) - 1
+}
+
+// partialPart declares a non-canonical C# partial type part (Roles=0).
+func (b *fb) partialPart(kind, recv, name string) int {
+	i := b.def(kind, recv, name)
+	b.r.Symbols[i].Roles = 0
+	b.r.Symbols[i].Partial = true
+	return i
+}
+
+func (b *fb) ref(r syntax.Reference) *fb { b.r.Refs = append(b.r.Refs, r); return b }
+
+func (b *fb) call(from int, qual, name string) *fb {
+	return b.ref(syntax.Reference{Kind: syntax.RefCall, FromSymbol: from, Qualifier: qual, Name: name})
+}
+
+func (b *fb) newc(from int, qual, name string) *fb {
+	return b.ref(syntax.Reference{Kind: syntax.RefCall, FromSymbol: from, Qualifier: qual, Name: name, IsConstructor: true})
+}
+
+func (b *fb) base(from int, qual, name string) *fb {
+	return b.ref(syntax.Reference{Kind: syntax.RefBase, FromSymbol: from, Qualifier: qual, Name: name})
+}
+
+func (b *fb) imp(name, imported, member string) *fb {
+	return b.ref(syntax.Reference{Kind: syntax.RefImport, FromSymbol: -1, Name: name, Imported: imported, Member: member})
+}
+
+func (b *fb) scip(i int) string { return b.r.Symbols[i].Scip }
+
+func files(bs ...*fb) []syntax.FileResult {
+	out := make([]syntax.FileResult, len(bs))
+	for i, b := range bs {
+		out[i] = b.r
+	}
+	return out
+}
+
+// from returns the edges whose source is src (and, if edgeType != "", whose
+// type matches).
+func from(edges []Edge, src, edgeType string) []Edge {
+	var out []Edge
+	for _, e := range edges {
+		if e.SourceScip == src && (edgeType == "" || e.EdgeType == edgeType) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func targets(es []Edge) []string {
+	out := make([]string, len(es))
+	for i, e := range es {
+		out[i] = e.TargetScip
+	}
+	sort.Strings(out)
+	return out
+}
+
+func approx(a, b float32) bool { return math.Abs(float64(a-b)) < 1e-6 }
+
+// wantInferred asserts exactly one edge from src of edgeType, to target,
+// narrowed by step.
+func wantInferred(t *testing.T, edges []Edge, src, edgeType, target, step string) {
+	t.Helper()
+	got := from(edges, src, edgeType)
+	if len(got) != 1 {
+		t.Fatalf("edges from %s (%s): got %d %v, want 1 to %s", src, edgeType, len(got), targets(got), target)
+	}
+	e := got[0]
+	if e.TargetScip != target {
+		t.Errorf("target = %s, want %s", e.TargetScip, target)
+	}
+	if e.ConfidenceClass != "inferred" || !approx(e.Confidence, 0.8) || e.Candidates != 1 {
+		t.Errorf("class/conf/n = %s/%v/%d, want inferred/0.8/1", e.ConfidenceClass, e.Confidence, e.Candidates)
+	}
+	if e.NarrowedBy != step {
+		t.Errorf("narrowed_by = %q, want %q", e.NarrowedBy, step)
+	}
+}
+
+func wantAmbiguous(t *testing.T, edges []Edge, src, edgeType string, want []string, step string) {
+	t.Helper()
+	got := from(edges, src, edgeType)
+	sort.Strings(want)
+	if !reflect.DeepEqual(targets(got), want) {
+		t.Fatalf("targets from %s = %v, want %v", src, targets(got), want)
+	}
+	n := len(want)
+	for _, e := range got {
+		if e.ConfidenceClass != "ambiguous" || !approx(e.Confidence, float32(0.8/float64(n))) || e.Candidates != n {
+			t.Errorf("edge %s: class/conf/n = %s/%v/%d, want ambiguous/%v/%d", e.TargetScip, e.ConfidenceClass, e.Confidence, e.Candidates, 0.8/float64(n), n)
+		}
+		if e.NarrowedBy != step {
+			t.Errorf("edge %s: narrowed_by = %q, want %q", e.TargetScip, e.NarrowedBy, step)
+		}
+	}
+}
+
+func wantNone(t *testing.T, edges []Edge, src, edgeType string) {
+	t.Helper()
+	if got := from(edges, src, edgeType); len(got) != 0 {
+		t.Fatalf("edges from %s: got %v, want none", src, targets(got))
+	}
+}
+
+// ---- step 1: class and its bases -----------------------------------------
+
+func TestClassStepBeatsFile(t *testing.T) {
+	f := cs("Svc.cs", "Acme", "app.csproj")
+	f.def("class", "", "Svc")
+	run := f.def("method", "Svc", "Run")
+	save := f.def("method", "Svc", "Save")
+	f.def("class", "", "Other")
+	f.def("method", "Other", "Save")
+	runThis := f.def("method", "Svc", "RunThis")
+	f.call(run, "", "Save").call(runThis, "this", "Save")
+
+	edges := Resolve(files(f), 5)
+	wantInferred(t, edges, f.scip(run), "calls", f.scip(save), "class")
+	wantInferred(t, edges, f.scip(runThis), "calls", f.scip(save), "class")
+}
+
+func TestClassStepWalksBasesTransitively(t *testing.T) {
+	a := cs("A.cs", "Acme.Core", "app.csproj")
+	a.def("class", "", "A")
+	helper := a.def("method", "A", "Helper")
+
+	b := cs("B.cs", "Acme.Core", "app.csproj")
+	bt := b.def("class", "", "B")
+	b.base(bt, "", "A")
+
+	c := cs("C.cs", "Acme.Web", "app.csproj")
+	c.imp("", "Acme.Core", "")
+	ct := c.def("class", "", "C")
+	c.base(ct, "", "B")
+	run := c.def("method", "C", "Run")
+	c.call(run, "", "Helper")
+	// A same-file unrelated Helper must lose to the inherited one.
+	c.def("class", "", "Unrelated")
+	c.def("method", "Unrelated", "Helper")
+
+	edges := Resolve(files(a, b, c), 5)
+	wantInferred(t, edges, c.scip(run), "calls", a.scip(helper), "class")
+}
+
+func TestClassStepNearestDefinitionShadowsBase(t *testing.T) {
+	f := cs("Shapes.cs", "Acme", "app.csproj")
+	f.def("class", "", "Base")
+	baseSave := f.def("method", "Base", "Save")
+	d := f.def("class", "", "Derived")
+	f.base(d, "", "Base")
+	derivedSave := f.def("method", "Derived", "Save")
+	run := f.def("method", "Derived", "Run")
+	viaBase := f.def("method", "Derived", "ViaBase")
+	f.call(run, "this", "Save").call(viaBase, "base", "Save")
+
+	edges := Resolve(files(f), 5)
+	wantInferred(t, edges, f.scip(run), "calls", f.scip(derivedSave), "class")
+	wantInferred(t, edges, f.scip(viaBase), "calls", f.scip(baseSave), "class")
+}
+
+func TestPythonSuperAndSelfUseBases(t *testing.T) {
+	base := py("app/base.py", "app.base", "app")
+	base.def("class", "", "Parent")
+	pinit := base.def("method", "Parent", "__init__")
+	phelp := base.def("method", "Parent", "helper")
+
+	child := py("app/child.py", "app.child", "app")
+	child.imp("Parent", "app.base", "Parent")
+	ct := child.def("class", "", "Child")
+	child.base(ct, "", "Parent")
+	cinit := child.def("method", "Child", "__init__")
+	work := child.def("method", "Child", "work")
+	child.call(cinit, "super()", "__init__").call(work, "self", "helper")
+
+	edges := Resolve(files(base, child), 5)
+	wantInferred(t, edges, child.scip(cinit), "calls", base.scip(pinit), "class")
+	wantInferred(t, edges, child.scip(work), "calls", base.scip(phelp), "class")
+}
+
+func TestClassStepSurvivesInheritanceCycle(t *testing.T) {
+	f := cs("Cycle.cs", "Acme", "app.csproj")
+	a := f.def("class", "", "A")
+	b := f.def("class", "", "B")
+	f.base(a, "", "B").base(b, "", "A")
+	run := f.def("method", "A", "Run")
+	bOnly := f.def("method", "B", "OnlyInB")
+	f.call(run, "this", "OnlyInB").call(run, "this", "Nowhere")
+
+	edges := Resolve(files(f), 5)
+	wantInferred(t, edges, f.scip(run), "calls", f.scip(bOnly), "class")
+}
+
+// ---- step 2: file ----------------------------------------------------------
+
+func TestFileStepBeatsModule(t *testing.T) {
+	f1 := cs("One.cs", "Acme", "app.csproj")
+	f1.def("class", "", "X")
+	near := f1.def("method", "X", "Helper")
+	f1.def("class", "", "Z")
+	run := f1.def("method", "Z", "Run")
+	f1.call(run, "", "Helper")
+
+	f2 := cs("Two.cs", "Acme", "app.csproj")
+	f2.def("class", "", "Y")
+	f2.def("method", "Y", "Helper")
+
+	edges := Resolve(files(f1, f2), 5)
+	wantInferred(t, edges, f1.scip(run), "calls", f1.scip(near), "file")
+}
+
+// ---- step 3: module / namespace -------------------------------------------
+
+func TestModuleStepBeatsImport(t *testing.T) {
+	core := cs("Core.cs", "Acme.Core", "app.csproj")
+	core.def("class", "", "Gateway")
+	core.def("method", "Gateway", "Charge")
+
+	same := cs("Billing2.cs", "Acme.Billing", "app.csproj")
+	same.def("class", "", "Ledger")
+	sameCharge := same.def("method", "Ledger", "Charge")
+
+	f := cs("Billing.cs", "Acme.Billing", "app.csproj")
+	f.imp("", "Acme.Core", "")
+	f.def("class", "", "Invoice")
+	pay := f.def("method", "Invoice", "Pay")
+	f.call(pay, "svc", "Charge")
+
+	edges := Resolve(files(core, same, f), 5)
+	wantInferred(t, edges, f.scip(pay), "calls", same.scip(sameCharge), "module")
+}
+
+// ---- step 4: import --------------------------------------------------------
+
+func TestImportStepBeatsProjectCSharp(t *testing.T) {
+	core := cs("Core.cs", "Acme.Core", "app.csproj")
+	core.def("class", "", "Logger")
+	log := core.def("method", "Logger", "Log")
+
+	other := cs("Other.cs", "Acme.Other", "app.csproj")
+	other.def("class", "", "Audit")
+	other.def("method", "Audit", "Log")
+
+	f := cs("Web.cs", "Acme.Web", "app.csproj")
+	f.imp("", "Acme.Core", "")
+	f.def("class", "", "Page")
+	render := f.def("method", "Page", "Render")
+	f.call(render, "logger", "Log")
+
+	edges := Resolve(files(core, other, f), 5)
+	wantInferred(t, edges, f.scip(render), "calls", core.scip(log), "import")
+}
+
+func TestImportStepCSharpAlias(t *testing.T) {
+	core := cs("Core.cs", "Acme.Core", "app.csproj")
+	core.def("class", "", "Util")
+	stamp := core.def("method", "Util", "Stamp")
+
+	other := cs("Other.cs", "Acme.Other", "app.csproj")
+	other.def("class", "", "Util")
+	other.def("method", "Util", "Stamp")
+
+	f := cs("Web.cs", "Acme.Web", "app.csproj")
+	f.imp("U", "Acme.Core.Util", "")
+	f.def("class", "", "Page")
+	render := f.def("method", "Page", "Render")
+	f.call(render, "U", "Stamp")
+
+	edges := Resolve(files(core, other, f), 5)
+	wantInferred(t, edges, f.scip(render), "calls", core.scip(stamp), "import")
+}
+
+func TestImportStepPython(t *testing.T) {
+	util := py("reports/util.py", "reports.util", "app")
+	build := util.def("func", "", "build")
+	helper := util.def("func", "", "helper")
+	starOnly := util.def("func", "", "star_only")
+
+	other := py("misc/other.py", "misc.other", "app")
+	other.def("func", "", "build")
+	other.def("func", "", "helper")
+	other.def("func", "", "star_only")
+	other.def("func", "", "renamed")
+
+	f := py("main.py", "main", "app")
+	f.imp("h", "reports.util", "helper")
+	f.imp("ru", "reports.util", "")
+	f.imp("reports", "reports.util", "")
+	f.imp("*", "reports.util", "")
+	viaFrom := f.def("func", "", "via_from")
+	viaAlias := f.def("func", "", "via_alias")
+	viaDotted := f.def("func", "", "via_dotted")
+	viaStar := f.def("func", "", "via_star")
+	f.call(viaFrom, "", "h").
+		call(viaAlias, "ru", "build").
+		call(viaDotted, "reports.util", "build").
+		call(viaStar, "", "star_only")
+
+	edges := Resolve(files(util, other, f), 5)
+	wantInferred(t, edges, f.scip(viaFrom), "calls", util.scip(helper), "import")
+	wantInferred(t, edges, f.scip(viaAlias), "calls", util.scip(build), "import")
+	wantInferred(t, edges, f.scip(viaDotted), "calls", util.scip(build), "import")
+	wantInferred(t, edges, f.scip(viaStar), "calls", util.scip(starOnly), "import")
+}
+
+func TestImportBoundQualifierNeverFallsBackToBareName(t *testing.T) {
+	// `import os; os.getcwd()` must not attach to a project getcwd.
+	lib := py("lib.py", "lib", "app")
+	lib.def("func", "", "getcwd")
+
+	f := py("main.py", "main", "app")
+	f.imp("os", "os", "")
+	run := f.def("func", "", "run")
+	f.call(run, "os", "getcwd")
+
+	wantNone(t, Resolve(files(lib, f), 5), f.scip(run), "calls")
+}
+
+// ---- step 5: project -------------------------------------------------------
+
+func TestProjectStep(t *testing.T) {
+	lib := py("pkg/lib.py", "pkg.lib", "app")
+	target := lib.def("func", "", "compute")
+
+	f := py("main.py", "main", "app")
+	run := f.def("func", "", "run")
+	f.call(run, "", "compute")
+
+	edges := Resolve(files(lib, f), 5)
+	wantInferred(t, edges, f.scip(run), "calls", lib.scip(target), "project")
+}
+
+// ---- outcomes --------------------------------------------------------------
+
+func renderProject(n int) (*fb, []*fb, int) {
+	var defs []*fb
+	for i := 0; i < n; i++ {
+		d := cs("W"+string(rune('A'+i))+".cs", "Acme.W"+string(rune('A'+i)), "app.csproj")
+		d.def("class", "", "Widget")
+		d.def("method", "Widget", "Render")
+		defs = append(defs, d)
+	}
+	f := cs("Page.cs", "Acme.Pages", "app.csproj")
+	f.def("class", "", "Page")
+	show := f.def("method", "Page", "Show")
+	f.call(show, "x", "Render")
+	return f, defs, show
+}
+
+func TestCapBoundary(t *testing.T) {
+	f, defs, show := renderProject(5)
+	var want []string
+	for _, d := range defs {
+		want = append(want, d.scip(1))
+	}
+	edges := Resolve(files(append(defs, f)...), 5)
+	wantAmbiguous(t, edges, f.scip(show), "calls", want, "project")
+
+	f6, defs6, show6 := renderProject(6)
+	wantNone(t, Resolve(files(append(defs6, f6)...), 5), f6.scip(show6), "calls")
+}
+
+func TestTwoCandidatesAmbiguous(t *testing.T) {
+	f, defs, show := renderProject(2)
+	edges := Resolve(files(append(defs, f)...), 5)
+	wantAmbiguous(t, edges, f.scip(show), "calls", []string{defs[0].scip(1), defs[1].scip(1)}, "project")
+	for _, e := range edges {
+		if !approx(e.Confidence, 0.4) {
+			t.Errorf("confidence = %v, want 0.4", e.Confidence)
+		}
+	}
+}
+
+func TestCapIsConfigurable(t *testing.T) {
+	f, defs, show := renderProject(3)
+	wantNone(t, Resolve(files(append(defs, f)...), 2), f.scip(show), "calls")
+	if got := from(Resolve(files(append(defs, f)...), 0), f.scip(show), "calls"); len(got) != 3 {
+		t.Fatalf("cap 0 must fall back to DefaultCap (%d): got %d edges", DefaultCap, len(got))
+	}
+}
+
+func TestZeroCandidates(t *testing.T) {
+	f := py("main.py", "main", "app")
+	run := f.def("func", "", "run")
+	f.call(run, "", "missing").call(run, "x", "missing")
+	if edges := Resolve(files(f), 5); len(edges) != 0 {
+		t.Fatalf("got %v, want none", edges)
+	}
+}
+
+func TestFileLevelRefsProduceNoEdge(t *testing.T) {
+	f := py("main.py", "main", "app")
+	f.def("func", "", "run")
+	f.call(-1, "", "run")
+	if edges := Resolve(files(f), 5); len(edges) != 0 {
+		t.Fatalf("got %v, want none (no source symbol)", edges)
+	}
+}
+
+// ---- isolation -------------------------------------------------------------
+
+func TestCrossProjectIsolation(t *testing.T) {
+	a := py("svc_a/store.py", "store_a", "svc_a")
+	run := a.def("func", "", "run")
+	a.call(run, "", "save")
+
+	b := py("svc_b/store.py", "store_b", "svc_b")
+	b.def("func", "", "save")
+
+	wantNone(t, Resolve(files(a, b), 5), a.scip(run), "calls")
+
+	// With a local definition in its own project it resolves there only.
+	a2 := py("svc_a/db.py", "db_a", "svc_a")
+	own := a2.def("func", "", "save")
+	edges := Resolve(files(a, b, a2), 5)
+	wantInferred(t, edges, a.scip(run), "calls", a2.scip(own), "project")
+}
+
+func TestCrossLanguageIsolation(t *testing.T) {
+	c := cs("Repo.cs", "Acme", "app.csproj")
+	c.def("class", "", "Repo")
+	csRun := c.def("method", "Repo", "Run")
+	c.call(csRun, "x", "save")
+
+	p := py("repo.py", "repo", "app.csproj") // same project key on purpose
+	pRun := p.def("func", "", "run")
+	p.def("func", "", "save")
+	p.call(pRun, "x", "Save")
+	p.def("class", "", "Repo")
+	p.def("method", "Repo", "save")
+
+	c2 := cs("Other.cs", "Acme", "app.csproj")
+	c2.def("class", "", "Other")
+	c2.def("method", "Other", "Save")
+
+	edges := Resolve(files(c, p, c2), 5)
+	for _, e := range edges {
+		srcLang := strings.SplitN(e.SourceScip, " ", 2)[0]
+		dstLang := strings.SplitN(e.TargetScip, " ", 2)[0]
+		if srcLang != dstLang || e.Language != srcLang {
+			t.Errorf("cross-language edge %+v", e)
+		}
+	}
+	wantNone(t, edges, c.scip(csRun), "calls")
+	wantNone(t, edges, p.scip(pRun), "calls")
+}
+
+// ---- kind filtering --------------------------------------------------------
+
+func TestCallsOnlyResolveToCallableKinds(t *testing.T) {
+	f := cs("Order.cs", "Acme", "app.csproj")
+	f.def("class", "", "Order")
+	f.def("property", "Order", "Total")
+	f.def("field", "Order", "Count")
+	f.def("class", "", "Count2")
+	run := f.def("method", "Order", "Run")
+	f.call(run, "", "Total").call(run, "", "Count").call(run, "", "Count2")
+
+	edges := Resolve(files(f), 5)
+	wantNone(t, edges, f.scip(run), "calls")
+
+	// A method elsewhere in the project is still reachable by the same name.
+	g := cs("Calc.cs", "Acme.Calc", "app.csproj")
+	g.def("class", "", "Calc")
+	total := g.def("method", "Calc", "Total")
+	edges = Resolve(files(f, g), 5)
+	wantInferred(t, edges, f.scip(run), "calls", g.scip(total), "project")
+}
+
+func TestPythonUnqualifiedCallSkipsMethods(t *testing.T) {
+	f := py("svc.py", "svc", "app")
+	f.def("class", "", "Service")
+	f.def("method", "Service", "save")
+	fn := f.def("func", "", "save")
+	run := f.def("method", "Service", "run")
+	f.call(run, "", "save")
+
+	edges := Resolve(files(f), 5)
+	wantInferred(t, edges, f.scip(run), "calls", f.scip(fn), "file")
+}
+
+func TestDelegateIsCallable(t *testing.T) {
+	f := cs("Events.cs", "Acme", "app.csproj")
+	d := f.def("delegate", "", "Handler")
+	f.def("class", "", "Bus")
+	fire := f.def("method", "Bus", "Fire")
+	f.call(fire, "", "Handler")
+	wantInferred(t, Resolve(files(f), 5), f.scip(fire), "calls", f.scip(d), "file")
+}
+
+// ---- constructors ----------------------------------------------------------
+
+func TestConstructorCalls(t *testing.T) {
+	w := cs("Widget.cs", "Acme", "app.csproj")
+	w.def("class", "", "Widget")
+	c1 := w.def("constructor", "Widget", "Widget")
+	c2 := w.def("constructor", "Widget", "Widget", "int")
+	plain := w.def("class", "", "Plain")
+
+	f := cs("Factory.cs", "Acme", "app.csproj")
+	f.def("class", "", "Factory")
+	mk := f.def("method", "Factory", "Make")
+	mkPlain := f.def("method", "Factory", "MakePlain")
+	f.newc(mk, "", "Widget").newc(mkPlain, "", "Plain")
+
+	edges := Resolve(files(w, f), 5)
+	wantAmbiguous(t, edges, f.scip(mk), "calls", []string{w.scip(c1), w.scip(c2)}, "module")
+	wantInferred(t, edges, f.scip(mkPlain), "calls", w.scip(plain), "module")
+}
+
+func TestPythonConstructorCalls(t *testing.T) {
+	p := py("shop/models.py", "shop.models", "app")
+	p.def("class", "", "Cart")
+	cinit := p.def("method", "Cart", "__init__")
+	bare := p.def("class", "", "Bare")
+	mkCart := p.def("func", "", "make_cart")
+	mkBare := p.def("func", "", "make_bare")
+	p.newc(mkCart, "", "Cart").newc(mkBare, "", "Bare")
+
+	edges := Resolve(files(p), 5)
+	wantInferred(t, edges, p.scip(mkCart), "calls", p.scip(cinit), "file")
+	wantInferred(t, edges, p.scip(mkBare), "calls", p.scip(bare), "file")
+}
+
+func TestNestedTypeConstructorViaClassStep(t *testing.T) {
+	f := cs("Outer.cs", "Acme", "app.csproj")
+	f.def("class", "", "Outer")
+	inner := f.def("class", "Outer", "Inner")
+	mk := f.def("method", "Outer", "Make")
+	f.newc(mk, "", "Inner")
+	g := cs("Elsewhere.cs", "Acme.Else", "app.csproj")
+	g.def("class", "", "Inner")
+
+	wantInferred(t, Resolve(files(f, g), 5), f.scip(mk), "calls", f.scip(inner), "class")
+}
+
+// ---- qualifier naming a type ----------------------------------------------
+
+func TestQualifierNamingATypeNarrowsToItsMembers(t *testing.T) {
+	repo := cs("Repo.cs", "Acme.Data", "app.csproj")
+	repo.def("class", "", "Repo")
+	create := repo.def("method", "Repo", "Create")
+
+	other := cs("Other.cs", "Acme.Data", "app.csproj")
+	other.def("class", "", "Cache")
+	other.def("method", "Cache", "Create")
+
+	f := cs("Svc.cs", "Acme.Web", "app.csproj")
+	f.imp("", "Acme.Data", "")
+	f.def("class", "", "Svc")
+	run := f.def("method", "Svc", "Run")
+	missing := f.def("method", "Svc", "Missing")
+	f.call(run, "Repo", "Create").call(missing, "Repo", "Destroy")
+	f.def("class", "", "Zap")
+	f.def("method", "Zap", "Destroy")
+
+	edges := Resolve(files(repo, other, f), 5)
+	wantInferred(t, edges, f.scip(run), "calls", repo.scip(create), "import")
+	// The type is known but has no such member: no fallback to a bare-name match.
+	wantNone(t, edges, f.scip(missing), "calls")
+}
+
+func TestUnknownQualifierResolvesByBareName(t *testing.T) {
+	f, defs, show := renderProject(2)
+	edges := Resolve(files(append(defs, f)...), 5)
+	if got := from(edges, f.scip(show), "calls"); len(got) != 2 {
+		t.Fatalf("x.Render() on unknown x: got %d edges, want 2", len(got))
+	}
+}
+
+// ---- base references (T043) -----------------------------------------------
+
+func TestBasesImplementsVersusInherits(t *testing.T) {
+	core := cs("Core.cs", "Acme.Core", "app.csproj")
+	iface := core.def("interface", "", "IHandler")
+	baseCls := core.def("class", "", "BaseHandler")
+	core.def("method", "", "BaseHandler2") // not a type: never a base candidate
+
+	f := cs("Handler.cs", "Acme.Web", "app.csproj")
+	f.imp("", "Acme.Core", "")
+	h := f.def("class", "", "Handler")
+	f.base(h, "", "BaseHandler").base(h, "", "IHandler")
+	s := f.def("struct", "", "Point")
+	f.base(s, "", "IHandler")
+	f.base(h, "", "BaseHandler2")
+
+	edges := Resolve(files(core, f), 5)
+	wantInferred(t, edges, f.scip(h), "inherits", core.scip(baseCls), "import")
+	wantInferred(t, edges, f.scip(h), "implements", core.scip(iface), "import")
+	wantInferred(t, edges, f.scip(s), "implements", core.scip(iface), "import")
+	if n := len(from(edges, f.scip(h), "")); n != 2 {
+		t.Errorf("Handler: %d edges, want 2 (BaseHandler2 is a method)", n)
+	}
+}
+
+func TestBasesNamespaceQualified(t *testing.T) {
+	core := cs("Core.cs", "Acme.Core", "app.csproj")
+	baseCls := core.def("class", "", "BaseHandler")
+	alt := cs("Alt.cs", "Acme.Alt", "app.csproj")
+	alt.def("class", "", "BaseHandler")
+
+	f := cs("Handler.cs", "Acme.Web", "app.csproj")
+	h := f.def("class", "", "Handler")
+	f.base(h, "Acme.Core", "BaseHandler")
+
+	wantInferred(t, Resolve(files(core, alt, f), 5), f.scip(h), "inherits", core.scip(baseCls), "project")
+}
+
+func TestPythonBasesAlwaysInherit(t *testing.T) {
+	b := py("app/proto.py", "app.proto", "app")
+	proto := b.def("class", "", "Proto")
+
+	f := py("app/impl.py", "app.impl", "app")
+	f.imp("Proto", "app.proto", "Proto")
+	f.imp("abc", "abc", "")
+	impl := f.def("class", "", "Impl")
+	f.base(impl, "", "Proto").base(impl, "abc", "ABC")
+
+	edges := Resolve(files(b, f), 5)
+	wantInferred(t, edges, f.scip(impl), "inherits", b.scip(proto), "import")
+	if n := len(from(edges, f.scip(impl), "")); n != 1 {
+		t.Errorf("Impl: %d edges, want 1 (abc.ABC is external)", n)
+	}
+}
+
+func TestBaseNeverTargetsItself(t *testing.T) {
+	b := py("app/base.py", "app.base", "app")
+	orig := b.def("class", "", "Foo")
+
+	f := py("app/ext.py", "app.ext", "app")
+	f.imp("Foo", "app.base", "Foo")
+	foo := f.def("class", "", "Foo")
+	f.base(foo, "", "Foo")
+
+	wantInferred(t, Resolve(files(b, f), 5), f.scip(foo), "inherits", b.scip(orig), "import")
+}
+
+func TestBaseOnPartialPartAndRolesZeroIgnored(t *testing.T) {
+	// IRepo canonical in A.cs; a Roles=0 duplicate part in B.cs must not
+	// make the base ambiguous.
+	a := cs("A.cs", "Acme", "app.csproj")
+	irepo := a.def("interface", "", "IRepo")
+	widget := a.def("class", "", "Widget")
+	b := cs("B.cs", "Acme", "app.csproj")
+	b.partialPart("interface", "", "IRepo")
+	part := b.partialPart("class", "", "Widget")
+	b.base(part, "", "IRepo") // base list on the non-canonical part
+
+	edges := Resolve(files(a, b), 5)
+	wantInferred(t, edges, a.scip(widget), "implements", a.scip(irepo), "module")
+
+	// Constructor call with a Roles=0 duplicate type part: still one candidate.
+	c := cs("C.cs", "Acme", "app.csproj")
+	c.def("class", "", "Maker")
+	mk := c.def("method", "Maker", "Make")
+	c.newc(mk, "", "Widget")
+	edges = Resolve(files(a, b, c), 5)
+	wantInferred(t, edges, c.scip(mk), "calls", a.scip(widget), "module")
+}
+
+func TestPartialMembersReachableThroughClassStep(t *testing.T) {
+	a := cs("A.cs", "Acme", "app.csproj")
+	a.def("class", "", "Svc")
+	run := a.def("method", "Svc", "Run")
+	a.call(run, "this", "Flush")
+	b := cs("B.cs", "Acme", "app.csproj")
+	b.partialPart("class", "", "Svc")
+	flush := b.def("method", "Svc", "Flush")
+
+	wantInferred(t, Resolve(files(a, b), 5), a.scip(run), "calls", b.scip(flush), "class")
+}
+
+// ---- dedup and order -------------------------------------------------------
+
+func TestDeduplicatesIdenticalEdges(t *testing.T) {
+	f := py("m.py", "m", "app")
+	tgt := f.def("func", "", "helper")
+	run := f.def("func", "", "run")
+	f.call(run, "", "helper").call(run, "", "helper")
+	edges := Resolve(files(f), 5)
+	wantInferred(t, edges, f.scip(run), "calls", f.scip(tgt), "file")
+}
+
+func TestDeterministicOrder(t *testing.T) {
+	f, defs, _ := renderProject(3)
+	extra := py("x.py", "x", "app")
+	xr := extra.def("func", "", "run")
+	extra.def("func", "", "go_")
+	extra.call(xr, "", "go_")
+	all := append(defs, f, extra)
+
+	first := Resolve(files(all...), 5)
+	rev := make([]*fb, len(all))
+	for i := range all {
+		rev[i] = all[len(all)-1-i]
+	}
+	second := Resolve(files(rev...), 5)
+	if !reflect.DeepEqual(first, second) {
+		t.Fatalf("output depends on input order:\n%v\n%v", first, second)
+	}
+	if !sort.SliceIsSorted(first, func(i, j int) bool { return edgeLess(first[i], first[j]) }) {
+		t.Fatalf("output not sorted: %v", first)
+	}
+	if len(first) != 4 {
+		t.Fatalf("got %d edges, want 4", len(first))
+	}
+}
+
+func edgeLess(a, b Edge) bool {
+	if a.Language != b.Language {
+		return a.Language < b.Language
+	}
+	if a.SourceScip != b.SourceScip {
+		return a.SourceScip < b.SourceScip
+	}
+	if a.EdgeType != b.EdgeType {
+		return a.EdgeType < b.EdgeType
+	}
+	return a.TargetScip < b.TargetScip
+}
+
+// ---- C# extractor qualifier conventions ------------------------------------
+
+func TestConstructorQualifierIsANamespaceHint(t *testing.T) {
+	// `new Widgets.Gen<int>()`: Qualifier "Widgets" is a namespace, even
+	// though a type named Widgets exists elsewhere.
+	ns := cs("Gen.cs", "Acme.Widgets", "app.csproj")
+	gen := ns.def("class", "", "Gen")
+	decoy := cs("Decoy.cs", "Acme.Other", "app.csproj")
+	decoy.def("class", "", "Widgets")
+	decoy.def("class", "Widgets", "Gen")
+	decoy.def("class", "", "Gen")
+
+	f := cs("Use.cs", "Acme.App", "app.csproj")
+	f.def("class", "", "Use")
+	mk := f.def("method", "Use", "Make")
+	ext := f.def("method", "Use", "External")
+	f.newc(mk, "Acme.Widgets", "Gen").newc(ext, "System.Text", "Gen")
+
+	edges := Resolve(files(ns, decoy, f), 5)
+	wantInferred(t, edges, f.scip(mk), "calls", ns.scip(gen), "project")
+	// An explicit namespace that matches nothing in the project is external.
+	wantNone(t, edges, f.scip(ext), "calls")
+}
+
+func TestConstructorQualifierNestedType(t *testing.T) {
+	f := cs("Outer.cs", "Acme", "app.csproj")
+	f.def("class", "", "Outer")
+	inner := f.def("class", "Outer", "Inner")
+	f.def("class", "", "Inner")
+	f.def("class", "", "User")
+	mk := f.def("method", "User", "Make")
+	f.newc(mk, "Outer", "Inner")
+	wantInferred(t, Resolve(files(f), 5), f.scip(mk), "calls", f.scip(inner), "file")
+}
+
+func TestBuiltinTypeQualifierIsExternal(t *testing.T) {
+	f := cs("Text.cs", "Acme", "app.csproj")
+	f.def("class", "", "Text")
+	f.def("method", "Text", "Join")
+	run := f.def("method", "Text", "Run")
+	f.call(run, "string", "Join").call(run, "int", "Parse")
+	f.def("method", "Text", "Parse")
+	wantNone(t, Resolve(files(f), 5), f.scip(run), "calls")
+}
+
+func TestFieldQualifierResolvesByMemberName(t *testing.T) {
+	// `_ledger.Post()`: a field receiver gives no type, so the bare member
+	// name decides.
+	l := cs("Ledger.cs", "Acme", "app.csproj")
+	l.def("class", "", "Ledger")
+	post := l.def("method", "Ledger", "Post")
+	f := cs("Svc.cs", "Acme.Svc", "app.csproj")
+	f.def("class", "", "Svc")
+	run := f.def("method", "Svc", "Run")
+	f.call(run, "_ledger", "Post")
+	wantInferred(t, Resolve(files(l, f), 5), f.scip(run), "calls", l.scip(post), "project")
+}

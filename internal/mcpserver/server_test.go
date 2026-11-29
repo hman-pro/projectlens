@@ -3,7 +3,10 @@ package mcpserver
 import (
 	"context"
 	"sort"
+	"strings"
 	"testing"
+
+	"github.com/mark3labs/mcp-go/mcp"
 )
 
 // registryTools returns the canonical tool list via the live registry —
@@ -311,18 +314,6 @@ func TestFormatHelpers(t *testing.T) {
 			t.Errorf("expected only first line, got: %q", got)
 		}
 	})
-
-	t.Run("isExported", func(t *testing.T) {
-		if !isExported("Hello") {
-			t.Error("expected Hello to be exported")
-		}
-		if isExported("hello") {
-			t.Error("expected hello to not be exported")
-		}
-		if isExported("") {
-			t.Error("expected empty string to not be exported")
-		}
-	})
 }
 
 func TestNew_NoSummarizer_ProbeProvidersSafe(t *testing.T) {
@@ -333,4 +324,67 @@ func TestNew_NoSummarizer_ProbeProvidersSafe(t *testing.T) {
 		}
 	}()
 	_ = srv.probeProviders(context.Background())
+}
+
+// enumOf returns the enum values of a tool's string property, or nil.
+func enumOf(t *testing.T, tool mcp.Tool, prop string) []string {
+	t.Helper()
+	raw, ok := tool.InputSchema.Properties[prop]
+	if !ok {
+		t.Fatalf("tool %q: missing %q property", tool.Name, prop)
+	}
+	m, ok := raw.(map[string]any)
+	if !ok {
+		t.Fatalf("tool %q: property %q is %T, want map", tool.Name, prop, raw)
+	}
+	var out []string
+	switch e := m["enum"].(type) {
+	case []string:
+		out = e
+	case []any:
+		for _, v := range e {
+			out = append(out, v.(string))
+		}
+	}
+	return out
+}
+
+// TestLanguageParams pins the optional language enum on the three tools that
+// take it (contracts/mcp-tools.md); none of them makes it required.
+func TestLanguageParams(t *testing.T) {
+	for _, tool := range []mcp.Tool{findSymbolTool(), searchGoContextTool(), getPackageSummaryTool()} {
+		got := enumOf(t, tool, "language")
+		if strings.Join(got, ",") != "go,csharp,python" {
+			t.Errorf("%s language enum = %v, want [go csharp python]", tool.Name, got)
+		}
+		for _, r := range tool.InputSchema.Required {
+			if r == "language" {
+				t.Errorf("%s: language must stay optional", tool.Name)
+			}
+		}
+	}
+}
+
+func TestFindSymbolKindEnum(t *testing.T) {
+	want := "func,method,struct,interface,const,var,type,class,record,enum,delegate,constructor,property,field,event,module_var"
+	if got := strings.Join(enumOf(t, findSymbolTool(), "kind"), ","); got != want {
+		t.Errorf("find_symbol kind enum:\n  got:  %s\n  want: %s", got, want)
+	}
+}
+
+// TestDescriptionsLanguageNeutral: tools that work for every language no
+// longer describe themselves as Go-only.
+func TestDescriptionsLanguageNeutral(t *testing.T) {
+	for _, tool := range []mcp.Tool{findSymbolTool(), searchGoContextTool(), getPackageSummaryTool(), getTableContextTool()} {
+		if strings.Contains(tool.Description, "Go code") || strings.Contains(tool.Description, "Go symbol") ||
+			strings.Contains(tool.Description, "Go package including") {
+			t.Errorf("%s description is Go-only: %q", tool.Name, tool.Description)
+		}
+	}
+	if d := findSymbolTool().Description; !strings.Contains(d, "Go, C#, or Python") {
+		t.Errorf("find_symbol description should name the languages: %q", d)
+	}
+	if d := getPackageSummaryTool().Description; !strings.Contains(d, "C# namespace") || !strings.Contains(d, "Python module") {
+		t.Errorf("get_package_summary description should name namespace and module: %q", d)
+	}
 }

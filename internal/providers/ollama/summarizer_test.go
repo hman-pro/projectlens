@@ -24,7 +24,7 @@ func TestSummarizer_RequestShapeAndSuccess(t *testing.T) {
 	defer srv.Close()
 
 	s := NewSummarizer(srv.URL, "qwen3-coder:30b")
-	got2, err := s.GeneratePackageSummary(context.Background(), "config", []string{"func Load(path string) (*Config, error)"})
+	got2, err := s.GeneratePackageSummary(context.Background(), "python", "reports.config", []string{"def load(path)"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,8 +37,11 @@ func TestSummarizer_RequestShapeAndSuccess(t *testing.T) {
 	if got.Stream {
 		t.Error("stream should be false")
 	}
-	if !strings.Contains(got.Prompt, "config") {
-		t.Errorf("prompt missing package name: %s", got.Prompt)
+	if !strings.Contains(got.Prompt, "Module: reports.config") {
+		t.Errorf("prompt missing module name: %s", got.Prompt)
+	}
+	if !strings.Contains(got.Prompt, "Python module") {
+		t.Errorf("prompt should name the language and unit: %s", got.Prompt)
 	}
 }
 
@@ -48,7 +51,7 @@ func TestSummarizer_Non200Error(t *testing.T) {
 	}))
 	defer srv.Close()
 	s := NewSummarizer(srv.URL, "qwen3-coder:30b")
-	if _, err := s.GeneratePackageSummary(context.Background(), "p", []string{"X"}); err == nil {
+	if _, err := s.GeneratePackageSummary(context.Background(), "go", "p", []string{"X"}); err == nil {
 		t.Fatal("expected error for non-200")
 	}
 }
@@ -59,7 +62,7 @@ func TestSummarizer_MalformedJSONError(t *testing.T) {
 	}))
 	defer srv.Close()
 	s := NewSummarizer(srv.URL, "qwen3-coder:30b")
-	if _, err := s.GeneratePackageSummary(context.Background(), "p", []string{"X"}); err == nil {
+	if _, err := s.GeneratePackageSummary(context.Background(), "go", "p", []string{"X"}); err == nil {
 		t.Fatal("expected error for malformed body")
 	}
 }

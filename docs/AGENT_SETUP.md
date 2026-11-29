@@ -203,6 +203,16 @@ what it touches in the database, how it has changed, or what depends on it
 
 Full details in [`agent/skills/use-projectlens/SKILL.md`](../agent/skills/use-projectlens/SKILL.md).
 
+> **Changed with C# and Python indexing (2026-11-29).** The `use-projectlens`
+> skill now covers Go, C#, and Python: the `language` filter, how to read
+> `provenance: syntax` with `confidence_class` `inferred` / `ambiguous`, the
+> new `bases` / `derived` fields, and what stays out of scope (test code,
+> imports, cross-service calls). The PreToolUse hook no longer says to ignore
+> non-Go edits; it applies to exported Go, C#, and Python symbols. After
+> upgrading ProjectLens, `lens agent status` reports these items as `stale`;
+> run `lens agent install <claude|codex>` to update them. The tool changes
+> themselves are listed in [`operations.md`](operations.md#mcp).
+
 ### `capture-knowledge` at a glance
 
 The skill defines **9 trigger signals** that mean "this is worth
@@ -404,7 +414,7 @@ end:
    `search_go_context`) first, **before** any Read/Grep. If it greps
    first, the skill isn't loaded — run `lens agent status`.
 3. **Hook activation.** Ask the agent to make a small edit to an exported
-   Go function. Before the edit, the PreToolUse hook should trigger a
+   Go, C#, or Python function. Before the edit, the PreToolUse hook should trigger a
    `<system-reminder>` reminding the agent about impact-checking. (You
    won't see the reminder text directly — you'll see the agent reach for
    `get_symbol_context` instead of editing immediately.)

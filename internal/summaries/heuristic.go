@@ -4,7 +4,6 @@ package summaries
 import (
 	"fmt"
 	"strings"
-	"unicode"
 
 	"github.com/hman-pro/projectlens/internal/parser"
 )
@@ -75,11 +74,11 @@ func trimPackageDoc(doc string) string {
 	return strings.TrimSpace(strings.Join(lines, "\n"))
 }
 
-// filterExported returns only symbols whose name starts with an uppercase letter.
+// filterExported returns only symbols the parser marked Exported.
 func filterExported(symbols []parser.Symbol) []parser.Symbol {
 	var exported []parser.Symbol
 	for _, sym := range symbols {
-		if len(sym.Name) > 0 && unicode.IsUpper(rune(sym.Name[0])) {
+		if sym.Exported {
 			exported = append(exported, sym)
 		}
 	}

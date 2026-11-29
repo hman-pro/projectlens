@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/hman-pro/projectlens/internal/storage"
@@ -16,6 +17,7 @@ type SearchResult struct {
 	SymbolName   string  `json:"symbol_name"`
 	Kind         string  `json:"kind"`
 	PackageName  string  `json:"package_name"`
+	Language     string  `json:"language,omitempty"` // "go", "csharp", "python"; empty for non-code hits
 	FilePath     string  `json:"file_path"`
 	LineStart    int     `json:"line_start"`
 	LineEnd      int     `json:"line_end"`
@@ -33,14 +35,20 @@ type SearchResult struct {
 	ConfidenceClass string `json:"confidence_class,omitempty"`
 }
 
-// LexicalSearch runs three parallel queries against the symbols table:
+// LexicalSearch runs parallel queries against the symbols table:
 //  1. Exact match on name (case-insensitive) — score 10.0
 //  2. Prefix match on name (ILIKE query%) — score 5.0
 //  3. Path/package contains the query string — score 3.0
+//  4. For a dotted identifier ("Widget.Save", "reports.service.build_rows"):
+//     the last segment as the name, qualified by its enclosing type
+//     (receiver) or package — score 10.0
 //
-// Results are deduplicated by symbol ID (keeping the highest score), sorted by
-// score descending, and limited to topK.
-func LexicalSearch(ctx context.Context, db *storage.DB, query string, topK int) ([]SearchResult, error) {
+// language ("go", "csharp", "python") restricts results to that language;
+// "" matches every language. Only definition symbols (roles <> 0) are
+// returned, so a C# partial type appears once. Results are deduplicated by
+// symbol ID (keeping the highest score), sorted by score descending, and
+// limited to topK.
+func LexicalSearch(ctx context.Context, db *storage.DB, query, language string, topK int) ([]SearchResult, error) {
 	if query == "" {
 		return nil, fmt.Errorf("retrieval: lexical search: query must not be empty")
 	}
@@ -53,33 +61,27 @@ func LexicalSearch(ctx context.Context, db *storage.DB, query string, topK int) 
 		err     error
 	}
 
+	searches := []func() ([]SearchResult, error){
+		func() ([]SearchResult, error) { return lexicalExactMatch(ctx, db, query, language) },
+		func() ([]SearchResult, error) { return lexicalPrefixMatch(ctx, db, query, language) },
+		func() ([]SearchResult, error) { return lexicalPathPackageMatch(ctx, db, query, language) },
+	}
+	if qual, name, ok := splitQualified(query); ok {
+		searches = append(searches, func() ([]SearchResult, error) {
+			return lexicalQualifiedMatch(ctx, db, qual, name, language)
+		})
+	}
+
 	var wg sync.WaitGroup
-	ch := make(chan queryResult, 3)
-
-	// 1. Exact match (case-insensitive)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		results, err := lexicalExactMatch(ctx, db, query)
-		ch <- queryResult{results: results, err: err}
-	}()
-
-	// 2. Prefix match (ILIKE query%)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		results, err := lexicalPrefixMatch(ctx, db, query)
-		ch <- queryResult{results: results, err: err}
-	}()
-
-	// 3. Path/package contains
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		results, err := lexicalPathPackageMatch(ctx, db, query)
-		ch <- queryResult{results: results, err: err}
-	}()
-
+	ch := make(chan queryResult, len(searches))
+	for _, search := range searches {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results, err := search()
+			ch <- queryResult{results: results, err: err}
+		}()
+	}
 	wg.Wait()
 	close(ch)
 
@@ -92,9 +94,7 @@ func LexicalSearch(ctx context.Context, db *storage.DB, query string, topK int) 
 	}
 
 	merged := deduplicateBySymbolID(all)
-	sort.Slice(merged, func(i, j int) bool {
-		return merged[i].Score > merged[j].Score
-	})
+	sortLexical(merged)
 
 	if len(merged) > topK {
 		merged = merged[:topK]
@@ -102,43 +102,92 @@ func LexicalSearch(ctx context.Context, db *storage.DB, query string, topK int) 
 	return merged, nil
 }
 
-// lexicalExactMatch finds symbols whose name matches the query exactly (case-insensitive).
-func lexicalExactMatch(ctx context.Context, db *storage.DB, query string) ([]SearchResult, error) {
-	const q = `
-		SELECT s.id, s.name, s.kind, s.package_name, f.path,
+// sortLexical orders lexical results by score (highest first). Ties put a
+// constructor after the type it shares its name with (a C# class and its
+// constructor are both exact matches), then sort by file path, line and id,
+// so equal-score results are deterministic.
+func sortLexical(rs []SearchResult) {
+	ctorRank := func(r SearchResult) int {
+		if r.Kind == "constructor" {
+			return 1
+		}
+		return 0
+	}
+	sort.Slice(rs, func(i, j int) bool {
+		a, b := rs[i], rs[j]
+		if a.Score != b.Score {
+			return a.Score > b.Score
+		}
+		if ra, rb := ctorRank(a), ctorRank(b); ra != rb {
+			return ra < rb
+		}
+		if a.FilePath != b.FilePath {
+			return a.FilePath < b.FilePath
+		}
+		if a.LineStart != b.LineStart {
+			return a.LineStart < b.LineStart
+		}
+		return a.SymbolID < b.SymbolID
+	})
+}
+
+// lexicalSelect is the shared SELECT ... FROM ... WHERE prefix of the
+// lexical queries. $1 is the language filter ("" = any language); only
+// definition symbols (roles <> 0) are returned.
+const lexicalSelect = `
+		SELECT s.id, s.name, s.kind, s.package_name, s.language, f.path,
 		       s.line_start, s.line_end, s.signature, s.doc_comment
 		FROM symbols s
 		JOIN files f ON f.id = s.file_id
-		WHERE LOWER(s.name) = LOWER($1)
-	`
-	return scanLexicalRows(ctx, db, q, 10.0, query)
+		WHERE s.roles <> 0 AND ($1 = '' OR s.language = $1)
+`
+
+// lexicalExactMatch finds symbols whose name matches the query exactly (case-insensitive).
+func lexicalExactMatch(ctx context.Context, db *storage.DB, query, language string) ([]SearchResult, error) {
+	const q = lexicalSelect + ` AND LOWER(s.name) = LOWER($2)`
+	return scanLexicalRows(ctx, db, q, 10.0, language, query)
+}
+
+// likeEscaper escapes the LIKE metacharacters of user input, for patterns
+// used with ESCAPE '\'.
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+// escapeLike makes s match literally inside a LIKE/ILIKE pattern: "_private"
+// must not match "xprivate".
+func escapeLike(s string) string {
+	return likeEscaper.Replace(s)
 }
 
 // lexicalPrefixMatch finds symbols whose name starts with the query (case-insensitive).
-func lexicalPrefixMatch(ctx context.Context, db *storage.DB, query string) ([]SearchResult, error) {
-	const q = `
-		SELECT s.id, s.name, s.kind, s.package_name, f.path,
-		       s.line_start, s.line_end, s.signature, s.doc_comment
-		FROM symbols s
-		JOIN files f ON f.id = s.file_id
-		WHERE s.name ILIKE $1
-	`
-	pattern := query + "%"
-	return scanLexicalRows(ctx, db, q, 5.0, pattern)
+func lexicalPrefixMatch(ctx context.Context, db *storage.DB, query, language string) ([]SearchResult, error) {
+	const q = lexicalSelect + ` AND s.name ILIKE $2 ESCAPE '\'`
+	pattern := escapeLike(query) + "%"
+	return scanLexicalRows(ctx, db, q, 5.0, language, pattern)
 }
 
 // lexicalPathPackageMatch finds symbols where the file path or package name
 // contains the query string (case-insensitive).
-func lexicalPathPackageMatch(ctx context.Context, db *storage.DB, query string) ([]SearchResult, error) {
-	const q = `
-		SELECT s.id, s.name, s.kind, s.package_name, f.path,
-		       s.line_start, s.line_end, s.signature, s.doc_comment
-		FROM symbols s
-		JOIN files f ON f.id = s.file_id
-		WHERE f.path ILIKE $1 OR s.package_name ILIKE $1
-	`
-	pattern := "%" + query + "%"
-	return scanLexicalRows(ctx, db, q, 3.0, pattern)
+func lexicalPathPackageMatch(ctx context.Context, db *storage.DB, query, language string) ([]SearchResult, error) {
+	const q = lexicalSelect + ` AND (f.path ILIKE $2 ESCAPE '\' OR s.package_name ILIKE $2 ESCAPE '\')`
+	pattern := "%" + escapeLike(query) + "%"
+	return scanLexicalRows(ctx, db, q, 3.0, language, pattern)
+}
+
+// lexicalQualifiedMatch finds symbols named name (case-insensitive) whose
+// qualifier matches qual: the enclosing type chain stored in receiver (a Go
+// receiver like "*Widget", a C#/Python "Outer.Inner"), or the package
+// (C# namespace, Python module, Go package), in full or by its last
+// segments. "Widget.Save" finds the Save method of Widget;
+// "reports.service.build_rows" finds build_rows in module reports.service.
+// $4 is qual escaped for the suffix LIKE patterns.
+func lexicalQualifiedMatch(ctx context.Context, db *storage.DB, qual, name, language string) ([]SearchResult, error) {
+	const q = lexicalSelect + ` AND LOWER(s.name) = LOWER($2)
+		  AND (LOWER(LTRIM(COALESCE(s.receiver, ''), '*')) = LOWER($3)
+		       OR LOWER(COALESCE(s.receiver, '')) LIKE '%.' || LOWER($4) ESCAPE '\'
+		       OR LOWER(s.package_name) = LOWER($3)
+		       OR LOWER(s.package_name) LIKE '%.' || LOWER($4) ESCAPE '\'
+		       OR LOWER(s.package_name) LIKE '%/' || LOWER($4) ESCAPE '\')`
+	return scanLexicalRows(ctx, db, q, 10.0, language, name, qual, escapeLike(qual))
 }
 
 // scanLexicalRows executes a query and scans into SearchResult with the given score.
@@ -154,7 +203,7 @@ func scanLexicalRows(ctx context.Context, db *storage.DB, query string, score fl
 		var r SearchResult
 		var docComment *string
 		if err := rows.Scan(
-			&r.SymbolID, &r.SymbolName, &r.Kind, &r.PackageName, &r.FilePath,
+			&r.SymbolID, &r.SymbolName, &r.Kind, &r.PackageName, &r.Language, &r.FilePath,
 			&r.LineStart, &r.LineEnd, &r.Signature, &docComment,
 		); err != nil {
 			return nil, fmt.Errorf("retrieval: lexical scan: %w", err)
@@ -197,6 +246,7 @@ func symbolRecordToSearchResult(s storage.SymbolRecord, filePath string, score f
 		SymbolName:   s.Name,
 		Kind:         s.Kind,
 		PackageName:  s.PackageName,
+		Language:     s.Language,
 		FilePath:     filePath,
 		LineStart:    s.LineStart,
 		LineEnd:      s.LineEnd,

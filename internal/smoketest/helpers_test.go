@@ -28,6 +28,7 @@ import (
 
 	"github.com/hman-pro/projectlens/internal/gitenv"
 	"github.com/hman-pro/projectlens/internal/indexstate"
+	"github.com/hman-pro/projectlens/internal/mcpserver"
 )
 
 // repoRoot returns the directory containing go.mod, walking up from the cwd.
@@ -148,7 +149,18 @@ func git(t *testing.T, dir string, env []string, args ...string) {
 	}
 }
 
-// buildFixtureRepo copies testdata/smoke-repo into a temp git repo with 3 commits.
+// junkFiles are build-output and virtualenv files buildFixtureRepo adds to
+// the copy. Each defines a symbol found nowhere else, so a leak is visible
+// through find_symbol as well as in the files table.
+var junkFiles = map[string]string{
+	"services/billing/bin/Debug/Gen.cs": "namespace Acme.Billing;\n\npublic class BinDebugArtifact\n{\n    public void Run() { }\n}\n",
+	"services/billing/obj/X.cs":         "namespace Acme.Billing;\n\npublic class ObjArtifact\n{\n    public void Run() { }\n}\n",
+	"services/reports/.venv/lib/x.py":   "def venv_only_helper():\n    return 1\n",
+}
+
+// buildFixtureRepo copies testdata/smoke-repo into a temp git repo with 3
+// commits. Commits 2 and 3 each touch the same Go, C# and Python files, so
+// history and coupling cover every language.
 func buildFixtureRepo(t *testing.T) string {
 	t.Helper()
 	src := filepath.Join(repoRoot(t), "testdata", "smoke-repo")
@@ -174,6 +186,18 @@ func buildFixtureRepo(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("copy fixture: %v", err)
 	}
+	// Build output and virtualenv files are not committed to testdata (the
+	// repo .gitignore has bin/), so materialise them here; indexing must
+	// still exclude them.
+	for rel, body := range junkFiles {
+		target := filepath.Join(dst, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			t.Fatalf("mkdir for %s: %v", rel, err)
+		}
+		if err := os.WriteFile(target, []byte(body), 0o644); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
 
 	env := subprocEnv(
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
@@ -181,15 +205,23 @@ func buildFixtureRepo(t *testing.T) string {
 		"GIT_COMMITTER_NAME=smoke", "GIT_COMMITTER_EMAIL=smoke@example.com",
 	)
 	git(t, dst, env, "init", "-b", "main")
-	git(t, dst, env, "add", ".")
+	// -f: commit the junk files even if a user-level excludes file ignores them.
+	git(t, dst, env, "add", "-f", ".")
 	git(t, dst, env, "commit", "-m", "add widget store")
+	revised := []struct{ path, comment string }{
+		{"widget/widget.go", "//"},
+		{"main.go", "//"},
+		{"services/billing/InvoiceService.cs", "//"},
+		{"services/reports/reports/service.py", "#"},
+	}
 	for _, rev := range []string{"rev 2", "rev 3"} {
-		for _, f := range []string{"widget/widget.go", "main.go"} {
+		for _, r := range revised {
+			f := r.path
 			fh, err := os.OpenFile(filepath.Join(dst, f), os.O_APPEND|os.O_WRONLY, 0o644)
 			if err != nil {
 				t.Fatalf("open %s: %v", f, err)
 			}
-			if _, err := fmt.Fprintf(fh, "// %s\n", rev); err != nil {
+			if _, err := fmt.Fprintf(fh, "%s %s\n", r.comment, rev); err != nil {
 				fh.Close()
 				t.Fatalf("append %s: %v", f, err)
 			}
@@ -272,7 +304,8 @@ type statusPayload struct {
 		Head  string `json:"head,omitempty"`
 		Dirty bool   `json:"dirty"`
 	} `json:"git"`
-	Providers []indexstate.ProviderHealth `json:"providers"`
+	Providers []indexstate.ProviderHealth         `json:"providers"`
+	Languages map[string]mcpserver.LanguageStatus `json:"languages,omitempty"`
 }
 
 // startMCP runs bin/lens-mcp in single-project mode on a free port and returns
@@ -367,6 +400,26 @@ func callTool[T any](t *testing.T, c *client.Client, name string, args map[strin
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&out); err != nil {
 		t.Fatalf("decode %s payload: %v\n%s", name, err, raw)
+	}
+	return out
+}
+
+// queryStrings runs a single-column text query against dbURL and returns the rows.
+func queryStrings(t *testing.T, dbURL, sql string, args ...any) []string {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, dbURL)
+	if err != nil {
+		t.Fatalf("connect smoke database: %v", err)
+	}
+	defer conn.Close(ctx)
+	rows, err := conn.Query(ctx, sql, args...)
+	if err != nil {
+		t.Fatalf("query %q: %v", sql, err)
+	}
+	out, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("collect %q: %v", sql, err)
 	}
 	return out
 }

@@ -9,6 +9,8 @@ on:
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -31,9 +33,14 @@ jobs:
       - name: build
         run: make build
 
+      - name: "Guard: lens-mcp and lens-tui stay pure Go"
+        run: CGO_ENABLED=0 go build ./cmd/lens-mcp ./cmd/lens-tui
+
   smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      CGO_ENABLED: "1"
     services:
       postgres:
         image: pgvector/pgvector:pg16

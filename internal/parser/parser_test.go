@@ -207,3 +207,66 @@ func TestParseEmptyModule(t *testing.T) {
 		t.Errorf("expected 0 files for empty module, got %d", len(result.Files))
 	}
 }
+
+const exportSource = `package exp
+
+const Pub = 1
+const priv = 2
+
+var ÄUpper int
+
+type Shown struct{}
+type hidden struct{}
+
+func (s *Shown) Visible() {}
+func (s *Shown) invisible() {}
+
+func Top() {}
+func helper() {}
+`
+
+// TestParseSetsLanguageExportedRoles checks the language-neutral fields the
+// Go parser fills (data-model.md § Symbol): Language "go", Exported from
+// Go's rule (first rune upper case), and Roles 1 (definition).
+func TestParseSetsLanguageExportedRoles(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "go.mod", "module example.com/exp\n\ngo 1.26\n")
+	writeFile(t, dir, "exp/exp.go", exportSource)
+
+	result, err := Parse(context.Background(), dir, []string{"./..."})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	want := map[string]bool{
+		"Pub": true, "priv": false, "ÄUpper": true,
+		"Shown": true, "hidden": false,
+		"Visible": true, "invisible": false,
+		"Top": true, "helper": false,
+	}
+	seen := 0
+	for _, fr := range result.Files {
+		for _, s := range fr.Symbols {
+			exp, ok := want[s.Name]
+			if !ok {
+				continue
+			}
+			seen++
+			if s.Language != "go" {
+				t.Errorf("%s: Language = %q, want go", s.Name, s.Language)
+			}
+			if s.Exported != exp {
+				t.Errorf("%s: Exported = %v, want %v", s.Name, s.Exported, exp)
+			}
+			if s.Roles != 1 {
+				t.Errorf("%s: Roles = %d, want 1", s.Name, s.Roles)
+			}
+			if s.Scip != "" || s.Project != "" || s.Partial {
+				t.Errorf("%s: Go parser must leave Scip/Project/Partial unset, got %q %q %v",
+					s.Name, s.Scip, s.Project, s.Partial)
+			}
+		}
+	}
+	if seen != len(want) {
+		t.Fatalf("saw %d of %d expected symbols", seen, len(want))
+	}
+}

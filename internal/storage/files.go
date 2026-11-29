@@ -102,6 +102,33 @@ func (db *DB) ListFiles(ctx context.Context) ([]FileRecord, error) {
 	return files, rows.Err()
 }
 
+// StaleFilePaths returns, sorted, the stored file paths that are NOT in
+// currentPaths: the rows DeleteStaleFiles would remove. With no current
+// paths every stored path is stale.
+func (db *DB) StaleFilePaths(ctx context.Context, currentPaths []string) ([]string, error) {
+	if currentPaths == nil {
+		currentPaths = []string{}
+	}
+	rows, err := db.Pool.Query(ctx,
+		`SELECT path FROM files WHERE path <> ALL($1) ORDER BY path`, currentPaths)
+	if err != nil {
+		return nil, fmt.Errorf("storage: stale file paths: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, fmt.Errorf("storage: stale file paths: scan: %w", err)
+		}
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: stale file paths: %w", err)
+	}
+	return out, nil
+}
+
 // DeleteStaleFiles removes files whose paths are NOT in the given list.
 // It returns the number of rows deleted.
 func (db *DB) DeleteStaleFiles(ctx context.Context, currentPaths []string) (int64, error) {

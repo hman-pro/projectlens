@@ -265,3 +265,31 @@ func TestCreateBatch(t *testing.T) {
 		}
 	}
 }
+
+// TestCreate_HeaderNamesLanguageUnit checks the language-neutral chunk
+// header: Go keeps "// Package", C# says "// Namespace" and Python
+// "// Module". A symbol without a language (older callers) is Go.
+func TestCreate_HeaderNamesLanguageUnit(t *testing.T) {
+	cases := []struct {
+		lang, pkg, want string
+	}{
+		{"go", "widget", "// Package widget — Widgets.\n"},
+		{"", "widget", "// Package widget — Widgets.\n"},
+		{"csharp", "Acme.Billing", "// Namespace Acme.Billing — Widgets.\n"},
+		{"python", "reports.service", "// Module reports.service — Widgets.\n"},
+	}
+	for _, c := range cases {
+		sym := parser.Symbol{Name: "X", Package: c.pkg, Language: c.lang, Signature: "sig"}
+		got := Create(sym, "Widgets.").Content
+		if !strings.HasPrefix(got, c.want) {
+			t.Errorf("language %q: content = %q, want prefix %q", c.lang, got, c.want)
+		}
+	}
+	// No package doc still means no header, in every language.
+	for _, lang := range []string{"go", "csharp", "python"} {
+		sym := parser.Symbol{Name: "X", Package: "p", Language: lang, Signature: "sig"}
+		if got := Create(sym, "").Content; got != "sig" {
+			t.Errorf("language %q without doc: content = %q, want %q", lang, got, "sig")
+		}
+	}
+}

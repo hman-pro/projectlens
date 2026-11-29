@@ -4,14 +4,27 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/hman-pro/projectlens/internal/history"
 	"github.com/hman-pro/projectlens/internal/retrieval"
 	"github.com/mark3labs/mcp-go/mcp"
 )
+
+// supportedLanguages are the values of the optional language parameter.
+var supportedLanguages = map[string]bool{"go": true, "csharp": true, "python": true}
+
+// languageArg reads the optional language filter. ok is false (with a tool
+// error result) when the value is not one of go, csharp, python.
+func languageArg(req mcp.CallToolRequest, tool string) (string, *mcp.CallToolResult) {
+	lang := req.GetString("language", "")
+	if lang != "" && !supportedLanguages[lang] {
+		return "", mcp.NewToolResultError(fmt.Sprintf("%s: unsupported language %q (want go, csharp, or python)", tool, lang))
+	}
+	return lang, nil
+}
 
 // handleFindSymbol handles the find_symbol tool call.
 func (s *Server) handleFindSymbol(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -20,8 +33,12 @@ func (s *Server) handleFindSymbol(ctx context.Context, req mcp.CallToolRequest) 
 		return mcp.NewToolResultError("find_symbol: missing required argument 'name'"), nil
 	}
 	kind := req.GetString("kind", "")
+	lang, errResult := languageArg(req, "find_symbol")
+	if errResult != nil {
+		return errResult, nil
+	}
 
-	results, err := retrieval.LexicalSearch(ctx, s.db, name, 20)
+	results, err := retrieval.LexicalSearch(ctx, s.db, name, lang, 20)
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("find_symbol: search failed", err), nil
 	}
@@ -37,7 +54,7 @@ func (s *Server) handleFindSymbol(ctx context.Context, req mcp.CallToolRequest) 
 		results = filtered
 	}
 
-	payload := FindSymbolPayload{Query: name, Kind: kind, Total: len(results)}
+	payload := FindSymbolPayload{Query: name, Kind: kind, Language: lang, Total: len(results)}
 	payload.Hits = make([]SymbolHit, 0, len(results))
 	for _, r := range results {
 		payload.Hits = append(payload.Hits, toSymbolHit(r))
@@ -52,7 +69,7 @@ func (s *Server) handleFindSymbol(ctx context.Context, req mcp.CallToolRequest) 
 	for i, r := range results {
 		b.WriteString("\n")
 		fmt.Fprintf(&b, "%d. %s %s\n", i+1, r.Kind, formatSignature(r))
-		fmt.Fprintf(&b, "   Package: %s\n", r.PackageName)
+		fmt.Fprintf(&b, "   Package: %s%s\n", r.PackageName, languageSuffix(r.Language))
 		fmt.Fprintf(&b, "   File: %s:%d-%d\n", r.FilePath, r.LineStart, r.LineEnd)
 		fmt.Fprintf(&b, "   Score: %.2f\n", r.Score)
 		if r.DocComment != "" {
@@ -74,8 +91,12 @@ func (s *Server) handleSearchGoContext(ctx context.Context, req mcp.CallToolRequ
 	if topK <= 0 {
 		topK = 10
 	}
+	lang, errResult := languageArg(req, "search_go_context")
+	if errResult != nil {
+		return errResult, nil
+	}
 
-	qr, err := s.router.Query(ctx, query, topK)
+	qr, err := s.router.Query(ctx, query, lang, topK)
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("search_go_context: query failed", err), nil
 	}
@@ -94,6 +115,7 @@ func (s *Server) handleSearchGoContext(ctx context.Context, req mcp.CallToolRequ
 	payload := SearchGoContextPayload{
 		Query:     query,
 		QueryType: string(qr.QueryType),
+		Language:  lang,
 		Total:     len(results),
 	}
 	payload.Hits = make([]SymbolHit, 0, len(results))
@@ -120,7 +142,7 @@ func (s *Server) handleSearchGoContext(ctx context.Context, req mcp.CallToolRequ
 	for i, r := range results {
 		b.WriteString("\n")
 		fmt.Fprintf(&b, "%d. [%s] %s %s (score: %.2f, source: %s)\n", i+1, r.SourceType, r.Kind, formatSignature(r), r.Score, r.Source)
-		fmt.Fprintf(&b, "   Package: %s\n", r.PackageName)
+		fmt.Fprintf(&b, "   Package: %s%s\n", r.PackageName, languageSuffix(r.Language))
 		fmt.Fprintf(&b, "   File: %s:%d-%d\n", r.FilePath, r.LineStart, r.LineEnd)
 		if r.DocComment != "" {
 			fmt.Fprintf(&b, "   Doc: %s\n", truncateDoc(r.DocComment))
@@ -159,7 +181,7 @@ func (s *Server) handleGetSymbolContext(ctx context.Context, req mcp.CallToolReq
 	}
 	filePath := req.GetString("file_path", "")
 
-	results, err := retrieval.LexicalSearch(ctx, s.db, name, 10)
+	results, err := retrieval.LexicalSearch(ctx, s.db, name, "", 10)
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("get_symbol_context: symbol lookup failed", err), nil
 	}
@@ -184,13 +206,13 @@ func (s *Server) handleGetSymbolContext(ctx context.Context, req mcp.CallToolReq
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "Symbol: %s %s\n", target.Kind, formatSignature(target))
-	fmt.Fprintf(&b, "Package: %s\n", target.PackageName)
+	fmt.Fprintf(&b, "Package: %s%s\n", target.PackageName, languageSuffix(target.Language))
 	fmt.Fprintf(&b, "File: %s:%d-%d\n", target.FilePath, target.LineStart, target.LineEnd)
 	if target.DocComment != "" {
 		fmt.Fprintf(&b, "Doc: %s\n", truncateDoc(target.DocComment))
 	}
 
-	symRecords, _ := s.db.GetSymbolByName(ctx, target.SymbolName)
+	symRecords, _ := s.db.GetSymbolByName(ctx, target.Language, target.SymbolName)
 	for _, sr := range symRecords {
 		if sr.ID == target.SymbolID {
 			if sr.ScipSymbol != nil {
@@ -217,13 +239,29 @@ func (s *Server) handleGetSymbolContext(ctx context.Context, req mcp.CallToolReq
 		}
 	}
 
-	if target.Kind == "interface" {
-		if implementors, err := retrieval.GetImplementors(ctx, s.db, target.SymbolID); err == nil && len(implementors) > 0 {
-			b.WriteString("\nImplementors:\n")
-			for _, impl := range implementors {
-				payload.Implementors = append(payload.Implementors, toSymbolHit(impl))
-				fmt.Fprintf(&b, "  - %s %s (%s:%d)\n", impl.Kind, impl.SymbolName, impl.FilePath, impl.LineStart)
-			}
+	// Hierarchy for any type kind (US3): implementors (incoming implements),
+	// bases (outgoing inherits + implements) and derived (incoming inherits).
+	if implementors, err := retrieval.GetImplementors(ctx, s.db, target.SymbolID); err == nil && len(implementors) > 0 {
+		b.WriteString("\nImplementors:\n")
+		for _, impl := range implementors {
+			payload.Implementors = append(payload.Implementors, toSymbolHit(impl))
+			fmt.Fprintf(&b, "  - %s %s (%s:%d)\n", impl.Kind, impl.SymbolName, impl.FilePath, impl.LineStart)
+		}
+	}
+
+	if bases, err := retrieval.GetBases(ctx, s.db, target.SymbolID); err == nil && len(bases) > 0 {
+		b.WriteString("\nBases:\n")
+		for _, base := range bases {
+			payload.Bases = append(payload.Bases, toSymbolHit(base))
+			fmt.Fprintf(&b, "  - %s %s [%s] (%s:%d)\n", base.Kind, base.SymbolName, base.Relationship, base.FilePath, base.LineStart)
+		}
+	}
+
+	if derived, err := retrieval.GetDerived(ctx, s.db, target.SymbolID); err == nil && len(derived) > 0 {
+		b.WriteString("\nDerived:\n")
+		for _, d := range derived {
+			payload.Derived = append(payload.Derived, toSymbolHit(d))
+			fmt.Fprintf(&b, "  - %s %s (%s:%d)\n", d.Kind, d.SymbolName, d.FilePath, d.LineStart)
 		}
 	}
 
@@ -233,7 +271,7 @@ func (s *Server) handleGetSymbolContext(ctx context.Context, req mcp.CallToolReq
 		}
 	}
 
-	if wc := worstClass(payload.Callers, payload.Callees, payload.Implementors); wc != "" {
+	if wc := worstClass(payload.Callers, payload.Callees, payload.Implementors, payload.Bases, payload.Derived); wc != "" {
 		payload.Trust = &Trust{WorstClass: wc}
 		fmt.Fprintf(&b, "\nTrust: worst edge class is %q.\n", wc)
 	}
@@ -247,10 +285,16 @@ func (s *Server) handleGetPackageSummary(ctx context.Context, req mcp.CallToolRe
 	if err != nil {
 		return mcp.NewToolResultError("get_package_summary: missing required argument 'package_name'"), nil
 	}
+	lang, errResult := languageArg(req, "get_package_summary")
+	if errResult != nil {
+		return errResult, nil
+	}
 
-	// Resolve aliases like "core/supplierfunding" → "supplierfunding".
-	// Treat resolver errors as real failures, not "not found".
-	resolved, err := s.db.ResolvePackageName(ctx, pkgName)
+	// Resolve aliases within the language filter: exact match first, then
+	// the last segment ("core/supplierfunding" → Go "supplierfunding",
+	// "reports.util" → C#/Python "util"). Treat resolver errors as real
+	// failures, not "not found".
+	resolved, err := s.db.ResolvePackageName(ctx, lang, pkgName)
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("get_package_summary: failed to resolve package", err), nil
 	}
@@ -258,13 +302,13 @@ func (s *Server) handleGetPackageSummary(ctx context.Context, req mcp.CallToolRe
 		pkgName = resolved
 	}
 
-	payload := PackageSummaryPayload{PackageName: pkgName}
+	payload := PackageSummaryPayload{PackageName: pkgName, Language: lang}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "Package: %s\n", pkgName)
+	fmt.Fprintf(&b, "Package: %s%s\n", pkgName, languageSuffix(lang))
 
 	// Get LLM summary.
-	summary, err := s.db.GetSummaryByPackage(ctx, pkgName)
+	summary, err := s.db.GetSummaryByPackage(ctx, lang, pkgName)
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("get_package_summary: failed to get summary", err), nil
 	}
@@ -285,13 +329,13 @@ func (s *Server) handleGetPackageSummary(ctx context.Context, req mcp.CallToolRe
 	// Get exported symbols. Filter and cap in SQL so the cap cannot hide
 	// exports behind unexported names.
 	const exportedLimit = 500
-	symbols, err := s.db.GetExportedSymbolsByPackageLimited(ctx, pkgName, exportedLimit)
+	symbols, err := s.db.GetExportedSymbolsByPackageLimited(ctx, lang, pkgName, exportedLimit)
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("get_package_summary: failed to get symbols", err), nil
 	}
 
 	if len(symbols) > 0 {
-		totalExported, err := s.db.CountSymbolsByPackage(ctx, pkgName)
+		totalExported, err := s.db.CountSymbolsByPackage(ctx, lang, pkgName)
 		if err != nil {
 			return mcp.NewToolResultErrorFromErr("get_package_summary: failed to count symbols", err), nil
 		}
@@ -464,6 +508,9 @@ type indexStatusPayload struct {
 		Dirty bool   `json:"dirty"`
 	} `json:"git"`
 	Providers []ProviderHealth `json:"providers"`
+	// Languages is the latest code run's per-language result
+	// (metrics.languages); omitted when that run recorded none.
+	Languages map[string]LanguageStatus `json:"languages,omitempty"`
 }
 
 // handleIndexStatus handles the index_status tool call. Returns a
@@ -494,6 +541,9 @@ func (s *Server) handleIndexStatus(ctx context.Context, _ mcp.CallToolRequest) (
 			st.AgeMinutes = time.Since(*run.CompletedAt).Minutes()
 		}
 		payload.Stages[stage] = st
+	}
+	if code, ok := byStage["code"]; ok {
+		payload.Languages = languagesFromMetrics(code.Metrics)
 	}
 
 	payload.Git.Head, payload.Git.Dirty = s.gitHeadAndDirty(ctx)
@@ -528,6 +578,10 @@ func (s *Server) handleIndexStatus(ctx context.Context, _ mcp.CallToolRequest) (
 		}
 	}
 
+	if len(payload.Languages) > 0 {
+		renderLanguages(&b, payload.Languages)
+	}
+
 	if payload.Git.Head != "" {
 		fmt.Fprintf(&b, "Git HEAD: %s (dirty=%v)\n", payload.Git.Head, payload.Git.Dirty)
 	}
@@ -537,6 +591,88 @@ func (s *Server) handleIndexStatus(ctx context.Context, _ mcp.CallToolRequest) (
 	}
 
 	return mcp.NewToolResultStructured(payload, b.String()), nil
+}
+
+// languagesFromMetrics reads index_status.languages from a code run's
+// metrics.languages (JSONB, so numbers are float64). Languages with zero
+// files and malformed entries are dropped. Returns nil when nothing remains,
+// so the payload omits the field.
+func languagesFromMetrics(metrics map[string]any) map[string]LanguageStatus {
+	raw, ok := metrics["languages"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	out := map[string]LanguageStatus{}
+	for lang, v := range raw {
+		m, ok := v.(map[string]any)
+		if !ok {
+			continue
+		}
+		ls := LanguageStatus{
+			Files:        metricInt(m["files"]),
+			Symbols:      metricInt(m["symbols"]),
+			Edges:        metricInt(m["edges"]),
+			DroppedEdges: metricInt(m["dropped_edges"]),
+		}
+		ls.Status, _ = m["status"].(string)
+		ls.Reason, _ = m["reason"].(string)
+		if ls.Files == 0 {
+			continue
+		}
+		out[lang] = ls
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// metricInt converts a metrics number (float64 from JSON, or an int) to int.
+func metricInt(v any) int {
+	switch n := v.(type) {
+	case float64:
+		return int(n)
+	case int:
+		return n
+	case int64:
+		return int(n)
+	}
+	return 0
+}
+
+// renderLanguages appends a "Languages:" block to b, one line per language,
+// Go first, then by name.
+func renderLanguages(b *strings.Builder, langs map[string]LanguageStatus) {
+	names := make([]string, 0, len(langs))
+	for lang := range langs {
+		names = append(names, lang)
+	}
+	sort.Slice(names, func(i, j int) bool {
+		if (names[i] == "go") != (names[j] == "go") {
+			return names[i] == "go"
+		}
+		return names[i] < names[j]
+	})
+	b.WriteString("\nLanguages:\n")
+	for _, lang := range names {
+		ls := langs[lang]
+		fmt.Fprintf(b, "  %s: status=%s files=%d symbols=%d edges=%d", lang, ls.Status, ls.Files, ls.Symbols, ls.Edges)
+		if ls.DroppedEdges > 0 {
+			fmt.Fprintf(b, " dropped_edges=%d", ls.DroppedEdges)
+		}
+		if ls.Reason != "" {
+			fmt.Fprintf(b, " (%s)", ls.Reason)
+		}
+		b.WriteString("\n")
+	}
+}
+
+// languageSuffix renders " (language)" for text output, or "" when unknown.
+func languageSuffix(lang string) string {
+	if lang == "" {
+		return ""
+	}
+	return " (" + lang + ")"
 }
 
 // gitHeadAndDirty returns the current HEAD SHA and whether the working
@@ -599,7 +735,7 @@ func (s *Server) handleGetChangeHistory(ctx context.Context, req mcp.CallToolReq
 	}
 
 	// Not found as file — try as symbol.
-	results, err := retrieval.LexicalSearch(ctx, s.db, name, 1)
+	results, err := retrieval.LexicalSearch(ctx, s.db, name, "", 1)
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("get_change_history: symbol lookup failed", err), nil
 	}
@@ -823,12 +959,4 @@ func truncateDoc(doc string) string {
 		doc = doc[:117] + "..."
 	}
 	return doc
-}
-
-// isExported returns true if the name starts with an uppercase letter.
-func isExported(name string) bool {
-	if name == "" {
-		return false
-	}
-	return unicode.IsUpper(rune(name[0]))
 }

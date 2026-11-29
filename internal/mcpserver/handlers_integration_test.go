@@ -289,20 +289,20 @@ func TestIntegration_GetSymbolContext_ProvenanceAndTrust(t *testing.T) {
 		if err := json.Unmarshal(raw, &p); err != nil {
 			t.Fatalf("decode %q: %v", name, err)
 		}
-		if len(p.Callers)+len(p.Callees)+len(p.Implementors) > 0 {
+		if graphHits(p) > 0 {
 			payload = p
-			t.Logf("using symbol %q with %d callers, %d callees, %d implementors",
-				name, len(p.Callers), len(p.Callees), len(p.Implementors))
+			t.Logf("using symbol %q with %d callers, %d callees, %d implementors, %d bases, %d derived",
+				name, len(p.Callers), len(p.Callees), len(p.Implementors), len(p.Bases), len(p.Derived))
 			break
 		}
 	}
-	if len(payload.Callers)+len(payload.Callees)+len(payload.Implementors) == 0 {
+	if graphHits(payload) == 0 {
 		t.Skip("no candidate symbol has graph edges in the current index — skipping")
 	}
 
 	// Every graph-derived hit should carry provenance + confidence_class
 	// after the backfill + writer changes.
-	for _, group := range [][]SymbolHit{payload.Callers, payload.Callees, payload.Implementors} {
+	for _, group := range [][]SymbolHit{payload.Callers, payload.Callees, payload.Implementors, payload.Bases, payload.Derived} {
 		for _, h := range group {
 			if h.Provenance == "" || h.ConfidenceClass == "" {
 				t.Errorf("graph hit missing provenance/class: %+v", h)
@@ -316,6 +316,11 @@ func TestIntegration_GetSymbolContext_ProvenanceAndTrust(t *testing.T) {
 	if payload.Trust.WorstClass != "extracted" && payload.Trust.WorstClass != "inferred" && payload.Trust.WorstClass != "ambiguous" {
 		t.Errorf("unexpected Trust.WorstClass: %q", payload.Trust.WorstClass)
 	}
+}
+
+// graphHits counts every relationship hit in a symbol context payload.
+func graphHits(p SymbolContextPayload) int {
+	return len(p.Callers) + len(p.Callees) + len(p.Implementors) + len(p.Bases) + len(p.Derived)
 }
 
 // --- get_package_summary ---

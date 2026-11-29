@@ -2,7 +2,7 @@
 
 **Local-first codebase intelligence for AI coding agents.**
 
-ProjectLens indexes your Go code, database schemas, git history, package summaries, embeddings, and captured project knowledge into Postgres, then serves it over [MCP](https://modelcontextprotocol.io). Claude, Codex, Cursor, and any other MCP-capable agent can ask grounded questions about the repo instead of re-reading files and rebuilding context every session.
+ProjectLens indexes your Go, C#, and Python code, database schemas, git history, package summaries, embeddings, and captured project knowledge into Postgres, then serves it over [MCP](https://modelcontextprotocol.io). Claude, Codex, Cursor, and any other MCP-capable agent can ask grounded questions about the repo instead of re-reading files and rebuilding context every session.
 
 Source stays on your machine. Agents talk to the ProjectLens MCP server, and the server answers from a local index. Public alpha ships no remote provider integrations — embeddings run on a local Ollama endpoint and package summarization is disabled by default.
 
@@ -18,7 +18,7 @@ The quick start below uses a local clone plus `make build` to get all three bina
 
 ## Quick start
 
-Requires Ollama, Postgres-capable Docker, and Go 1.26+.
+Requires Ollama, Postgres-capable Docker, Go 1.26+, and a C compiler (for the tree-sitter parsers in `lens`).
 
 ```bash
 ollama pull qwen3-embedding:0.6b

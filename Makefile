@@ -37,6 +37,10 @@ help: ## Show this help
 build: build-lens build-lens-mcp build-lens-tui ## Build all binaries into ./bin/
 
 build-lens: ## Build the CLI (./bin/lens)
+	@command -v "$(CC)" >/dev/null 2>&1 || command -v cc >/dev/null 2>&1 || { \
+		echo "error: no C compiler found (tried '$(CC)' and 'cc'). lens links tree-sitter through cgo;"; \
+		echo "       install one (macOS: xcode-select --install; Debian/Ubuntu: apt install gcc; Alpine: apk add gcc musl-dev)."; \
+		exit 1; }
 	@mkdir -p $(BIN_DIR)
 	go build $(GOFLAGS) -ldflags "-X 'main.bakedCheckout=$(CURDIR)' $(LDFLAGS)" -o $(CLI) ./cmd/lens/
 

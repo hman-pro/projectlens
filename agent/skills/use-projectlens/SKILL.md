@@ -6,9 +6,9 @@ description: MANDATORY — call the ProjectLens MCP tools BEFORE Read/Grep/Glob 
 # Use ProjectLens First
 
 This repo has a local intelligence service — **ProjectLens** — running at
-`http://localhost:8484/mcp`. It has already parsed every Go symbol, every
-database table, every git commit, and every saved lesson into a searchable
-graph. **Querying it is faster, cheaper, and more accurate than re-discovering
+`http://localhost:8484/mcp`. It has already parsed every Go, C#, and Python
+symbol, every database table, every git commit, and every saved lesson into a
+searchable graph. **Querying it is faster, cheaper, and more accurate than re-discovering
 the codebase with Read/Grep/Glob.**
 
 ## The rule
@@ -50,9 +50,9 @@ Got the answer?
 |---|---|
 | "Where is `<name>`?" / "Find symbol X" | `find_symbol` |
 | "How does X work?" / "How is Y handled?" (natural language) | `search_go_context` |
-| "What calls X? What does X call? Who implements interface I?" | `get_symbol_context` |
-| "What does package P do? What does it export?" | `get_package_summary` |
-| "Which Go code reads/writes table T? What columns does T have?" | `get_table_context` |
+| "What calls X? What does X call? Who implements interface I? What does class C extend, and what extends it?" | `get_symbol_context` |
+| "What does package / namespace / module P do? What does it export?" | `get_package_summary` |
+| "Which code reads/writes table T? What columns does T have?" | `get_table_context` |
 | "When was X last changed? Who changes it? What's the recent history?" | `get_change_history` |
 | "What files change together with X?" / "If I edit X, what else should I touch?" | `get_coupling` |
 | "Is the index fresh? When did it last run?" | `index_status` |
@@ -62,6 +62,45 @@ Got the answer?
 Knowledge anchored to a symbol or package auto-surfaces inside
 `get_symbol_context`, `get_package_summary`, and `search_go_context` — no
 extra call needed.
+
+## Languages and trust labels
+
+ProjectLens indexes **Go, C#, and Python**. Every tool works for all three;
+`search_go_context` keeps its name but searches every language.
+
+- **Filter by language** when a name is likely shared across languages: pass
+  `language: "go" | "csharp" | "python"` to `find_symbol`,
+  `search_go_context`, or `get_package_summary`. Every symbol hit carries
+  `language`.
+- **"Package" means** a Go package, a C# namespace (`Acme.Billing`), or a
+  Python dotted module (`billing.service`).
+- **Qualify a shared member name** with its type or module: `find_symbol`
+  with `Widget.Save` or `reports.service.build_rows` returns that member, not
+  every `Save` or `build_rows`.
+- **C#/Python kinds** include `class`, `record`, `enum`, `delegate`,
+  `constructor`, `property`, `field`, `event`, and `module_var`, next to
+  Go's `func`, `method`, `struct`, `interface`, `type`, `const`, `var`.
+
+Go relationships come from the type checker and call graph (`provenance:
+parser` / `callgraph`). C# and Python relationships are resolved from source
+text, **best-effort**, and carry `provenance: syntax`. Read the
+`confidence_class` on each hit:
+
+| `confidence_class` | Meaning | What to do |
+|---|---|---|
+| `extracted` | Read directly from the code (Go parser, SQL scanner). | Trust it. |
+| `inferred` | Exactly one candidate matched after narrowing (class → file → module/namespace → imports → project). | Trust it for discovery; it can still miss dynamic dispatch. |
+| `ambiguous` | One of N same-named candidates (N ≤ 5 by default); every candidate is listed. | **Verify** by reading the call site before stating which one is called. |
+
+Syntax edges never cross languages or projects. A call with zero candidates,
+or more candidates than the cap, stores **no** edge — so an empty `callers`
+list for a C#/Python symbol means "none resolved", not "proven unused". Say
+so when it matters.
+
+In `get_symbol_context`, `callers` and `callees` are **call edges only**.
+Type hierarchy lives in `implementors` (types that implement this one),
+`bases` (what this type extends or implements), and `derived` (types that
+extend this one).
 
 ## Common workflows
 
@@ -94,14 +133,17 @@ These are the recurring shapes. Follow them — don't reinvent.
 > "What breaks if I change `SupplierFunding.Approve()`?"
 
 1. `find_symbol` to lock down the target.
-2. `get_symbol_context` → all callers + interface implementors.
+2. `get_symbol_context` → all callers + implementors + derived types. For a
+   C#/Python target, check each hit's `confidence_class`; read the call
+   sites behind `ambiguous` hits before counting them.
 3. `get_package_summary` for each affected package (cap at 5).
 4. `get_coupling` on the file → other files that historically change with it.
 5. Summarize:
    - Direct callers that would break
-   - Implementors that need updating
+   - Implementors and derived types that need updating
    - Packages that depend on this package
-   - Confidence (high/medium/low) based on graph completeness
+   - Confidence (high/medium/low) based on graph completeness and on how
+     many hits are `ambiguous` or source-text-only (`provenance: syntax`)
 
 ### Map data flow
 
@@ -132,8 +174,14 @@ These are the failure modes to avoid:
 - Reading **full file contents** — use `Read`.
 - **Editing** code — use `Edit` / `Write`.
 - **Running** commands, tests, builds — use `Bash`.
-- Questions about **non-Go code, configs, scripts, prose docs** outside the
-  indexed surface — use Read/Grep.
+- Questions about **languages other than Go, C#, and Python**, configs,
+  prose docs, `.pyi` stubs, or notebooks — use Read/Grep.
+- **Test code** (any language) — it is not indexed; Read/Grep it.
+- **Cross-service dependencies** (HTTP, gRPC, queues, generated clients) and
+  **imports** — not recorded as edges; Read/Grep them.
+- **Database access from C#/Python** (SQL or ORM) — `get_table_context`
+  lists table columns, but its readers/writers come from the SQL scanner,
+  not C#/Python ORM code.
 - Questions about **the user's own intent or this conversation** — answer
   from context.
 
@@ -154,7 +202,9 @@ Skip the proactive check for:
 Treat the index as stale and surface that to the user when any of:
 - `stages.code.age_minutes` > 60, OR
 - `git.dirty == true` AND the question is about current state, OR
-- any `providers[].state` is `error` or `not_configured`.
+- any `providers[].state` is `error` or `not_configured`, OR
+- `languages.<lang>.status` is `degraded` or `failed` for the language the
+  question is about (the `reason` field says why).
 
 Suggest `make reindex` (incremental) or `make index-all` (full) and
 stop building on the stale answer.
@@ -223,14 +273,14 @@ payload — text is for humans, fields are for you.
 
 | Tool | Payload type | Notable fields |
 |------|--------------|----------------|
-| `find_symbol` | `FindSymbolPayload` | `hits[].evidence{file_path,line_start,line_end}` |
-| `search_go_context` | `SearchGoContextPayload` | `degradation{degraded,reason,fallback}`, `hits[].evidence` |
-| `get_symbol_context` | `SymbolContextPayload` | `target.evidence`, `scip_symbol`, `callers[]`, `callees[]`, `implementors[]` |
+| `find_symbol` | `FindSymbolPayload` | `hits[].evidence{file_path,line_start,line_end}`, `hits[].language` |
+| `search_go_context` | `SearchGoContextPayload` | `degradation{degraded,reason,fallback}`, `hits[].evidence`, `hits[].language` |
+| `get_symbol_context` | `SymbolContextPayload` | `target.evidence`, `scip_symbol`, `callers[]`, `callees[]`, `implementors[]`, `bases[]`, `derived[]` (each with `provenance`, `confidence_class`), `trust.worst_class` |
 | `get_package_summary` | `PackageSummaryPayload` | `generated_at`, `age_minutes`, `stale`, `exported_symbols[]` |
 | `get_table_context` | `TableContextPayload` | `columns[]`, `read_by[]`, `written_by[]` (each carries an evidence span) |
 | `get_change_history` | `ChangeHistoryPayload` | `target_kind` ∈ `file\|symbol`, `evidence` (set when symbol), `records[]` |
 | `get_coupling` | `CouplingPayload` | `coupled[].strength`, `min_strength` |
-| `index_status` | `indexStatusPayload` | `stages` map, `git`, `providers[].state` ∈ `reachable\|configured\|not_configured\|error` |
+| `index_status` | `indexStatusPayload` | `stages` map, `git`, `providers[].state` ∈ `reachable\|configured\|not_configured\|error`, `languages{<lang>:{files,symbols,edges,status,reason}}` |
 | `save_knowledge` | `SaveKnowledgePayload` | `id`, `embedded`, `deduped`, `anchors_resolved`, `anchors_unresolved[]` |
 | `search_knowledge` | `SearchKnowledgePayload` | `entries[].matched_via` ∈ `vector\|anchor\|both` |
 
@@ -272,4 +322,6 @@ second body differs even slightly).
     the anchor and don't retry with the same ref.
   - `ambiguous: N matches — use SCIP id` — the short name is shared by
     multiple symbols. Look up the SCIP id (e.g.
-    `go . core/funding . Match`) via `get_symbol_context` and re-anchor.
+    `go . core/funding . Match` or
+    `csharp services/billing/Billing.csproj Acme.Billing . InvoiceService#Charge(Invoice).`) via
+    `get_symbol_context` and re-anchor.

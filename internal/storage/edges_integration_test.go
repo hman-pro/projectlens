@@ -14,6 +14,9 @@ package storage
 import (
 	"context"
 	"fmt"
+	"os"
+	"reflect"
+	"sort"
 	"testing"
 	"time"
 )
@@ -452,4 +455,366 @@ func TestBackfillProvenance_PartialRepair(t *testing.T) {
 	if n2 != 0 {
 		t.Errorf("expected 0 rows on idempotent rerun, got %d", n2)
 	}
+}
+
+// scratchDB migrates a fresh throwaway schema and returns a pool pinned to
+// it; the schema is dropped in Cleanup. Tests that run global deletes or
+// need exact row sets use it instead of the shared dev schema.
+func scratchDB(t *testing.T, prefix string) *DB {
+	t.Helper()
+	url := os.Getenv("PROJECTLENS_DATABASE_URL")
+	if url == "" {
+		t.Skip("PROJECTLENS_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	root, err := Connect(ctx, url)
+	if err != nil {
+		t.Fatalf("connect root: %v", err)
+	}
+	schema := fmt.Sprintf("%s_%d", prefix, time.Now().UnixNano())
+	t.Cleanup(func() {
+		_, _ = root.Pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+QuoteSchema(schema)+" CASCADE")
+		root.Close()
+	})
+	if err := root.MigrateInSchema(ctx, "../../migrations", schema); err != nil {
+		t.Fatalf("migrate %s: %v", schema, err)
+	}
+	db, err := ConnectScoped(ctx, url, schema)
+	if err != nil {
+		t.Fatalf("connect scoped %s: %v", schema, err)
+	}
+	t.Cleanup(db.Close)
+	return db
+}
+
+// seedGraphSymbols stores one file per (path) and the given symbols, keyed
+// by name; it returns name → id. Each symbol is "path|lang|kind|name|scip|roles".
+type graphSym struct {
+	path, lang, kind, name, scip string
+	roles                        int
+}
+
+func seedGraphSymbols(t *testing.T, db *DB, syms []graphSym) map[string]int64 {
+	t.Helper()
+	ctx := context.Background()
+	fileIDs := map[string]int64{}
+	ids := map[string]int64{}
+	for i, s := range syms {
+		fid, ok := fileIDs[s.path]
+		if !ok {
+			var err error
+			fid, err = db.UpsertFile(ctx, &FileRecord{Path: s.path, PackageName: "p", Checksum: "x", Language: s.lang, CommitSHA: "c"})
+			if err != nil {
+				t.Fatalf("upsert file %s: %v", s.path, err)
+			}
+			fileIDs[s.path] = fid
+		}
+		var scip *string
+		if s.scip != "" {
+			v := s.scip
+			scip = &v
+		}
+		if err := db.InsertSymbols(ctx, []SymbolRecord{{
+			FileID: fid, Name: s.name, Kind: s.kind, PackageName: "p", Signature: s.name,
+			LineStart: i + 1, LineEnd: i + 1, Checksum: "x", ScipSymbol: scip,
+			Roles: s.roles, Language: s.lang, Exported: true,
+		}}); err != nil {
+			t.Fatalf("insert symbol %s: %v", s.name, err)
+		}
+		var id int64
+		if err := db.Pool.QueryRow(ctx, `SELECT id FROM symbols WHERE file_id = $1 AND line_start = $2`, fid, i+1).Scan(&id); err != nil {
+			t.Fatalf("lookup %s: %v", s.name, err)
+		}
+		ids[s.name] = id
+	}
+	return ids
+}
+
+func edgeNames(rs []EdgeResult) []string {
+	out := make([]string, 0, len(rs))
+	for _, r := range rs {
+		out = append(out, r.EdgeType+":"+r.SymbolName)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func symEdge(src, dst int64, typ, prov, class string) EdgeRecord {
+	return EdgeRecord{SourceType: "symbol", SourceID: src, TargetType: "symbol", TargetID: dst,
+		EdgeType: typ, Provenance: prov, ConfidenceClass: class}
+}
+
+// TestCallersCalleesOnlyCalls checks research R7: callers and callees carry
+// only edge_type 'calls'; hierarchy edges (implements, inherits) and import
+// edges are reported through GetBases, GetDerived and GetImplementors.
+func TestCallersCalleesOnlyCalls(t *testing.T) {
+	db := scratchDB(t, "ml_calls")
+	ctx := context.Background()
+	ids := seedGraphSymbols(t, db, []graphSym{
+		{"a.cs", "csharp", "class", "Svc", "csharp . N . Svc#", 1},
+		{"a.cs", "csharp", "method", "Run", "csharp . N . Svc#Run().", 1},
+		{"a.cs", "csharp", "method", "Helper", "csharp . N . Svc#Helper().", 1},
+		{"b.cs", "csharp", "class", "Base", "csharp . N . Base#", 1},
+		{"b.cs", "csharp", "interface", "IThing", "csharp . N . IThing#", 1},
+		{"b.cs", "csharp", "method", "Main", "csharp . N . Base#Main().", 1},
+	})
+	if err := db.InsertEdges(ctx, []EdgeRecord{
+		symEdge(ids["Run"], ids["Helper"], "calls", "syntax", "inferred"),
+		symEdge(ids["Main"], ids["Run"], "calls", "syntax", "ambiguous"),
+		symEdge(ids["Svc"], ids["Base"], "inherits", "syntax", "inferred"),
+		symEdge(ids["Svc"], ids["IThing"], "implements", "syntax", "inferred"),
+		symEdge(ids["Run"], ids["Base"], "imports", "parser", "extracted"),
+	}); err != nil {
+		t.Fatalf("insert edges: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		get  func(context.Context, int64) ([]EdgeResult, error)
+		id   int64
+		want []string
+	}{
+		{"callees(Run)", db.GetCallees, ids["Run"], []string{"calls:Helper"}},
+		{"callers(Run)", db.GetCallers, ids["Run"], []string{"calls:Main"}},
+		{"callees(Svc)", db.GetCallees, ids["Svc"], []string{}},
+		{"callers(Base)", db.GetCallers, ids["Base"], []string{}},
+		{"callers(IThing)", db.GetCallers, ids["IThing"], []string{}},
+	}
+	for _, c := range cases {
+		got, err := c.get(ctx, c.id)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if g := edgeNames(got); !reflect.DeepEqual(g, c.want) {
+			t.Errorf("%s = %v, want %v", c.name, g, c.want)
+		}
+	}
+}
+
+// TestHierarchyQueries checks the US3 storage half (T045): bases are the
+// outgoing inherits + implements edges, derived are the incoming inherits
+// edges, and implementors work for any target kind (a C# interface, a Go
+// interface, or a class that something implements).
+func TestHierarchyQueries(t *testing.T) {
+	db := scratchDB(t, "ml_hier")
+	ctx := context.Background()
+	ids := seedGraphSymbols(t, db, []graphSym{
+		{"a.cs", "csharp", "class", "InvoiceService", "csharp . N . InvoiceService#", 1},
+		{"a.cs", "csharp", "class", "ServiceBase", "csharp . N . ServiceBase#", 1},
+		{"a.cs", "csharp", "interface", "IRepo", "csharp . N . IRepo#", 1},
+		{"a.cs", "csharp", "class", "SqlRepo", "csharp . N . SqlRepo#", 1},
+		{"a.cs", "csharp", "class", "MemRepo", "csharp . N . MemRepo#", 1},
+		{"r.py", "python", "class", "BaseReport", "python . r . BaseReport#", 1},
+		{"r.py", "python", "class", "SalesReport", "python . r . SalesReport#", 1},
+		{"r.py", "python", "class", "TaxReport", "python . r . TaxReport#", 1},
+		{"w.go", "go", "struct", "SQLStore", "go . w . SQLStore", 1},
+		{"w.go", "go", "interface", "Store", "go . w . Store", 1},
+	})
+	if err := db.InsertEdges(ctx, []EdgeRecord{
+		symEdge(ids["InvoiceService"], ids["ServiceBase"], "inherits", "syntax", "inferred"),
+		symEdge(ids["InvoiceService"], ids["IRepo"], "implements", "syntax", "ambiguous"),
+		symEdge(ids["SqlRepo"], ids["IRepo"], "implements", "syntax", "inferred"),
+		symEdge(ids["MemRepo"], ids["IRepo"], "implements", "syntax", "inferred"),
+		symEdge(ids["SalesReport"], ids["BaseReport"], "inherits", "syntax", "inferred"),
+		symEdge(ids["TaxReport"], ids["BaseReport"], "inherits", "syntax", "inferred"),
+		symEdge(ids["SQLStore"], ids["Store"], "implements", "parser", "extracted"),
+		// A calls edge between types must never show up as hierarchy.
+		symEdge(ids["MemRepo"], ids["ServiceBase"], "calls", "syntax", "inferred"),
+		// A class "implemented" by something: implementors is kind-agnostic.
+		symEdge(ids["TaxReport"], ids["SalesReport"], "implements", "syntax", "inferred"),
+	}); err != nil {
+		t.Fatalf("insert edges: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		get  func(context.Context, int64) ([]EdgeResult, error)
+		id   int64
+		want []string
+	}{
+		{"bases(InvoiceService)", db.GetBases, ids["InvoiceService"], []string{"implements:IRepo", "inherits:ServiceBase"}},
+		{"bases(MemRepo)", db.GetBases, ids["MemRepo"], []string{"implements:IRepo"}},
+		{"bases(ServiceBase)", db.GetBases, ids["ServiceBase"], []string{}},
+		{"derived(ServiceBase)", db.GetDerived, ids["ServiceBase"], []string{"inherits:InvoiceService"}},
+		{"derived(BaseReport)", db.GetDerived, ids["BaseReport"], []string{"inherits:SalesReport", "inherits:TaxReport"}},
+		{"derived(IRepo)", db.GetDerived, ids["IRepo"], []string{}},
+		{"implementors(IRepo)", db.GetImplementors, ids["IRepo"], []string{"implements:InvoiceService", "implements:MemRepo", "implements:SqlRepo"}},
+		{"implementors(Store)", db.GetImplementors, ids["Store"], []string{"implements:SQLStore"}},
+		{"implementors(SalesReport)", db.GetImplementors, ids["SalesReport"], []string{"implements:TaxReport"}},
+	}
+	for _, c := range cases {
+		got, err := c.get(ctx, c.id)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if g := edgeNames(got); !reflect.DeepEqual(g, c.want) {
+			t.Errorf("%s = %v, want %v", c.name, g, c.want)
+		}
+		for _, r := range got {
+			if r.Provenance == "" || r.ConfidenceClass == "" {
+				t.Errorf("%s: missing trust labels on %+v", c.name, r)
+			}
+		}
+	}
+}
+
+// TestGetSymbolIDsByLanguage checks the resolver's SCIP → id map: one
+// language, roles = 1 rows only, rows without a SCIP id skipped.
+func TestGetSymbolIDsByLanguage(t *testing.T) {
+	db := scratchDB(t, "ml_scipmap")
+	ctx := context.Background()
+	ids := seedGraphSymbols(t, db, []graphSym{
+		{"Ledger.Posting.cs", "csharp", "class", "Ledger", "csharp . N . Ledger#", 1},
+		{"Ledger.cs", "csharp", "class", "LedgerPart", "csharp . N . Ledger#", 0},
+		{"Ledger.cs", "csharp", "method", "Balance", "csharp . N . Ledger#Balance().", 1},
+		{"Ledger.cs", "csharp", "method", "NoScip", "", 1},
+		{"r.py", "python", "func", "save", "python . r . save().", 1},
+		{"w.go", "go", "func", "Save", "go . w . Save", 1},
+	})
+
+	got, err := db.GetSymbolIDsByLanguage(ctx, "csharp")
+	if err != nil {
+		t.Fatalf("GetSymbolIDsByLanguage: %v", err)
+	}
+	want := map[string]int64{
+		"csharp . N . Ledger#":           ids["Ledger"],
+		"csharp . N . Ledger#Balance().": ids["Balance"],
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("csharp map = %v, want %v", got, want)
+	}
+	py, err := db.GetSymbolIDsByLanguage(ctx, "python")
+	if err != nil {
+		t.Fatalf("GetSymbolIDsByLanguage(python): %v", err)
+	}
+	if !reflect.DeepEqual(py, map[string]int64{"python . r . save().": ids["save"]}) {
+		t.Errorf("python map = %v", py)
+	}
+	none, err := db.GetSymbolIDsByLanguage(ctx, "ruby")
+	if err != nil || len(none) != 0 {
+		t.Errorf("ruby map = %v, %v; want empty", none, err)
+	}
+}
+
+// TestPartialSiblingPathsAndStaleFiles covers the work-list helpers for C#
+// partial types: the other files holding a part of a type declared in the
+// given files, and the stored paths that are no longer on disk.
+func TestPartialSiblingPathsAndStaleFiles(t *testing.T) {
+	db := scratchDB(t, "ml_partial")
+	ctx := context.Background()
+	seedGraphSymbols(t, db, []graphSym{
+		{"Ledger.Posting.cs", "csharp", "class", "Ledger", "csharp . N . Ledger#", 1},
+		{"Ledger.cs", "csharp", "class", "Ledger2", "csharp . N . Ledger#", 0},
+		{"Ledger.Extra.cs", "csharp", "class", "Ledger3", "csharp . N . Ledger#", 0},
+		// Members share the type's prefix but are not parts.
+		{"Other.cs", "csharp", "method", "Post", "csharp . N . Ledger#Post().", 1},
+		// Same SCIP text in another language never counts.
+		{"x.py", "python", "class", "Ledger4", "csharp . N . Ledger#", 1},
+		{"Solo.cs", "csharp", "class", "Solo", "csharp . N . Solo#", 1},
+	})
+
+	got, err := db.PartialSiblingPaths(ctx, []string{"Ledger.cs"})
+	if err != nil {
+		t.Fatalf("PartialSiblingPaths: %v", err)
+	}
+	if want := []string{"Ledger.Extra.cs", "Ledger.Posting.cs"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("siblings(Ledger.cs) = %v, want %v", got, want)
+	}
+	got, err = db.PartialSiblingPaths(ctx, []string{"Ledger.cs", "Ledger.Posting.cs"})
+	if err != nil {
+		t.Fatalf("PartialSiblingPaths: %v", err)
+	}
+	if want := []string{"Ledger.Extra.cs"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("siblings(two parts) = %v, want %v", got, want)
+	}
+	for _, in := range [][]string{{"Solo.cs"}, {"Other.cs"}, {}, nil} {
+		got, err := db.PartialSiblingPaths(ctx, in)
+		if err != nil || len(got) != 0 {
+			t.Errorf("siblings(%v) = %v, %v; want none", in, got, err)
+		}
+	}
+
+	stale, err := db.StaleFilePaths(ctx, []string{"Ledger.cs", "Solo.cs", "x.py", "Other.cs"})
+	if err != nil {
+		t.Fatalf("StaleFilePaths: %v", err)
+	}
+	if want := []string{"Ledger.Extra.cs", "Ledger.Posting.cs"}; !reflect.DeepEqual(stale, want) {
+		t.Errorf("stale = %v, want %v", stale, want)
+	}
+	all, err := db.StaleFilePaths(ctx, nil)
+	if err != nil || len(all) != 6 {
+		t.Errorf("stale(nil) = %v, %v; want all 6 files", all, err)
+	}
+}
+
+// TestDeleteEdgesByProvenanceAndLanguageCounts covers the resolve-step
+// helpers: deleting every edge of one provenance (all syntax edges are
+// replaced each run) and the per-language definition-symbol and
+// symbol→symbol edge totals behind metrics.languages.
+func TestDeleteEdgesByProvenanceAndLanguageCounts(t *testing.T) {
+	db := scratchDB(t, "ml_prov")
+	ctx := context.Background()
+	ids := seedGraphSymbols(t, db, []graphSym{
+		{"a.cs", "csharp", "method", "A", "csharp . N . T#A().", 1},
+		{"a.cs", "csharp", "method", "B", "csharp . N . T#B().", 1},
+		{"a.cs", "csharp", "class", "Part", "csharp . N . P#", 0},
+		{"w.go", "go", "func", "G", "go . w . G", 1},
+		{"w.go", "go", "func", "H", "go . w . H", 1},
+		{"r.py", "python", "func", "f", "python . r . f().", 1},
+	})
+	if err := db.InsertEdges(ctx, []EdgeRecord{
+		symEdge(ids["A"], ids["B"], "calls", "syntax", "inferred"),
+		symEdge(ids["B"], ids["A"], "calls", "syntax", "ambiguous"),
+		symEdge(ids["G"], ids["H"], "calls", "callgraph", "inferred"),
+		{SourceType: "symbol", SourceID: ids["G"], TargetType: "datastore_table", TargetID: 1, EdgeType: "reads_table", Provenance: "sql_scanner", ConfidenceClass: "extracted"},
+		{SourceType: "knowledge", SourceID: 1, TargetType: "symbol", TargetID: ids["A"], EdgeType: "knowledge_about", Provenance: "knowledge", ConfidenceClass: "extracted"},
+	}); err != nil {
+		t.Fatalf("insert edges: %v", err)
+	}
+
+	counts, err := db.CountByLanguage(ctx)
+	if err != nil {
+		t.Fatalf("CountByLanguage: %v", err)
+	}
+	want := map[string]LanguageCount{
+		"csharp": {Symbols: 2, Edges: 2},
+		"go":     {Symbols: 2, Edges: 1},
+		"python": {Symbols: 1, Edges: 0},
+	}
+	if !reflect.DeepEqual(counts, want) {
+		t.Errorf("CountByLanguage = %v, want %v", counts, want)
+	}
+
+	n, err := db.DeleteEdgesByProvenance(ctx, "syntax")
+	if err != nil {
+		t.Fatalf("DeleteEdgesByProvenance: %v", err)
+	}
+	if n != 2 {
+		t.Errorf("deleted %d syntax edges, want 2", n)
+	}
+	left := queryEdgeTypes(t, db)
+	if want := []string{"calls", "knowledge_about", "reads_table"}; !reflect.DeepEqual(left, want) {
+		t.Errorf("remaining edges = %v, want %v", left, want)
+	}
+	if _, err := db.DeleteEdgesByProvenance(ctx, ""); err == nil {
+		t.Error("DeleteEdgesByProvenance(\"\") succeeded; want an error")
+	}
+}
+
+func queryEdgeTypes(t *testing.T, db *DB) []string {
+	t.Helper()
+	rows, err := db.Pool.Query(context.Background(), `SELECT edge_type FROM edges ORDER BY edge_type`)
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		out = append(out, s)
+	}
+	return out
 }

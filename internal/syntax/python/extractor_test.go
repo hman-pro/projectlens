@@ -1,0 +1,777 @@
+package python_test
+
+import (
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/hman-pro/projectlens/internal/parser"
+	"github.com/hman-pro/projectlens/internal/syntax"
+	"github.com/hman-pro/projectlens/internal/syntax/python"
+)
+
+// testProject is the project every inline snippet belongs to.
+var testProject = syntax.Project{Language: "python", Key: "svc", Root: "svc"}
+
+func newExtractor(t *testing.T) *python.Extractor {
+	t.Helper()
+	ex, err := python.New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(ex.Close)
+	return ex
+}
+
+// extract parses src as the file relPath with the given dotted module path.
+func extract(t *testing.T, relPath, module, src string) syntax.FileResult {
+	t.Helper()
+	ex := newExtractor(t)
+	res, err := ex.Extract(syntax.FileContext{RelPath: relPath, Project: testProject, Module: module}, []byte(src))
+	if err != nil {
+		t.Fatalf("Extract: %v", err)
+	}
+	return res
+}
+
+// bySCIP indexes symbols by Scip and fails on duplicates.
+func bySCIP(t *testing.T, res syntax.FileResult) map[string]parser.Symbol {
+	t.Helper()
+	m := make(map[string]parser.Symbol, len(res.Symbols))
+	for _, s := range res.Symbols {
+		if _, dup := m[s.Scip]; dup {
+			t.Fatalf("duplicate Scip %q", s.Scip)
+		}
+		m[s.Scip] = s
+	}
+	return m
+}
+
+func scips(res syntax.FileResult) []string {
+	out := make([]string, 0, len(res.Symbols))
+	for _, s := range res.Symbols {
+		out = append(out, s.Scip)
+	}
+	return out
+}
+
+func mustSym(t *testing.T, syms map[string]parser.Symbol, scip string) parser.Symbol {
+	t.Helper()
+	s, ok := syms[scip]
+	if !ok {
+		keys := make([]string, 0, len(syms))
+		for k := range syms {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		t.Fatalf("missing symbol %q; have %v", scip, keys)
+	}
+	return s
+}
+
+const kindsSrc = `"""Module doc."""
+import os
+
+MAX = 3
+LIMIT: int = 10
+a, b = 1, 2
+x = y = 0
+
+
+class Invoice(Base):
+    rate = 0.2
+
+    def total(self):
+        return 1
+
+    async def fetch(self):
+        pass
+
+    class Line:
+        def amount(self):
+            def helper():
+                pass
+            return helper()
+
+
+def create(id):
+    def inner():
+        pass
+    return inner()
+
+
+async def load():
+    pass
+`
+
+func TestExtractKindsReceiversAndScip(t *testing.T) {
+	res := extract(t, "svc/billing/service.py", "billing.service", kindsSrc)
+
+	if res.Path != "svc/billing/service.py" || res.Language != "python" || res.Package != "billing.service" {
+		t.Fatalf("file result header = %q %q %q", res.Path, res.Language, res.Package)
+	}
+	if res.ErrorNodes != 0 {
+		t.Fatalf("ErrorNodes = %d, want 0", res.ErrorNodes)
+	}
+
+	type want struct {
+		scip, name, kind, receiver string
+		start, end                 int
+	}
+	p := "python svc billing.service . "
+	wants := []want{
+		{p + "MAX.", "MAX", "module_var", "", 4, 4},
+		{p + "LIMIT.", "LIMIT", "module_var", "", 5, 5},
+		{p + "x.", "x", "module_var", "", 7, 7},
+		{p + "y.", "y", "module_var", "", 7, 7},
+		{p + "Invoice#", "Invoice", "class", "", 10, 23},
+		{p + "Invoice#total().", "total", "method", "Invoice", 13, 14},
+		{p + "Invoice#fetch().", "fetch", "method", "Invoice", 16, 17},
+		{p + "Invoice#Line#", "Line", "class", "Invoice", 19, 23},
+		{p + "Invoice#Line#amount().", "amount", "method", "Invoice.Line", 20, 23},
+		{p + "Invoice#Line#amount().helper().", "helper", "func", "Invoice.Line", 21, 22},
+		{p + "create().", "create", "func", "", 26, 29},
+		{p + "create().inner().", "inner", "func", "", 27, 28},
+		{p + "load().", "load", "func", "", 32, 33},
+	}
+	got := scips(res)
+	if len(got) != len(wants) {
+		t.Fatalf("symbols = %v, want %d", got, len(wants))
+	}
+	for i, w := range wants {
+		s := res.Symbols[i]
+		if s.Scip != w.scip || s.Name != w.name || s.Kind != w.kind || s.Receiver != w.receiver ||
+			s.LineStart != w.start || s.LineEnd != w.end {
+			t.Errorf("symbol %d = {%q %q %q %q %d-%d}, want %+v",
+				i, s.Scip, s.Name, s.Kind, s.Receiver, s.LineStart, s.LineEnd, w)
+		}
+		if s.Language != "python" || s.Roles != 1 || s.Project != "svc" ||
+			s.FilePath != "svc/billing/service.py" || s.Package != "billing.service" || s.Partial {
+			t.Errorf("symbol %q common fields = %q %d %q %q %q %v",
+				s.Scip, s.Language, s.Roles, s.Project, s.FilePath, s.Package, s.Partial)
+		}
+	}
+}
+
+func TestExtractBodyCoversDefinition(t *testing.T) {
+	res := extract(t, "svc/m.py", "m", kindsSrc)
+	syms := bySCIP(t, res)
+	total := mustSym(t, syms, "python svc m . Invoice#total().")
+	if total.Body != "def total(self):\n        return 1" {
+		t.Errorf("Body = %q", total.Body)
+	}
+	limit := mustSym(t, syms, "python svc m . LIMIT.")
+	if limit.Signature != "LIMIT: int = 10" || limit.Body != "LIMIT: int = 10" {
+		t.Errorf("module var Signature/Body = %q / %q", limit.Signature, limit.Body)
+	}
+}
+
+const docSrc = `class Box(Base, metaclass=Meta):
+    '''Holds a value.'''
+
+    @property
+    def value(self) -> int:
+        """Return the value.
+
+        Details here.
+            Indented line.
+        """
+        return self._v
+
+    @value.setter
+    def value(self, v):
+        self._v = v
+
+    @staticmethod
+    @cache(maxsize=2)
+    def make(
+        a: int,
+        b: str = "x",
+    ) -> "Box":  # trailing comment
+        return Box()
+
+    def plain(self):
+        x = "not a docstring"
+        return x
+`
+
+func TestExtractDocstringsSignaturesAndSetterCollision(t *testing.T) {
+	res := extract(t, "svc/box.py", "box", docSrc)
+	syms := bySCIP(t, res)
+	p := "python svc box . "
+
+	box := mustSym(t, syms, p+"Box#")
+	if box.Signature != "class Box(Base, metaclass=Meta)" {
+		t.Errorf("class Signature = %q", box.Signature)
+	}
+	if box.DocComment != "Holds a value." {
+		t.Errorf("class DocComment = %q", box.DocComment)
+	}
+
+	getter := mustSym(t, syms, p+"Box#value().")
+	if getter.Signature != "@property def value(self) -> int" {
+		t.Errorf("getter Signature = %q", getter.Signature)
+	}
+	if getter.DocComment != "Return the value.\n\nDetails here.\n    Indented line." {
+		t.Errorf("getter DocComment = %q", getter.DocComment)
+	}
+	if getter.LineStart != 4 || !strings.HasPrefix(getter.Body, "@property\n") {
+		t.Errorf("decorated LineStart/Body = %d / %q", getter.LineStart, getter.Body)
+	}
+
+	setter := mustSym(t, syms, p+"Box#value().[2]")
+	if setter.Signature != "@value.setter def value(self, v)" || setter.Kind != "method" || setter.Name != "value" {
+		t.Errorf("setter = %q %q %q", setter.Signature, setter.Kind, setter.Name)
+	}
+
+	mk := mustSym(t, syms, p+"Box#make().")
+	if mk.Signature != `@staticmethod @cache def make(a: int, b: str = "x",) -> "Box"` {
+		t.Errorf("multi-line Signature = %q", mk.Signature)
+	}
+	if mk.DocComment != "" {
+		t.Errorf("make DocComment = %q, want empty", mk.DocComment)
+	}
+	if pl := mustSym(t, syms, p+"Box#plain()."); pl.DocComment != "" {
+		t.Errorf("plain DocComment = %q, want empty", pl.DocComment)
+	}
+}
+
+func TestExtractRedefinitionCollisions(t *testing.T) {
+	src := "def f():\n    pass\n\n\ndef f():\n    pass\n\n\nasync def f():\n    pass\n\nX = 1\nX = 2\n"
+	res := extract(t, "svc/c.py", "c", src)
+	want := []string{"python svc c . f().", "python svc c . f().[2]", "python svc c . f().[3]", "python svc c . X."}
+	if got := scips(res); strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("scips = %v, want %v", got, want)
+	}
+	if res.Symbols[3].LineStart != 12 {
+		t.Errorf("module var keeps first assignment: LineStart = %d, want 12", res.Symbols[3].LineStart)
+	}
+}
+
+func exportedMap(res syntax.FileResult) map[string]bool {
+	m := make(map[string]bool)
+	for _, s := range res.Symbols {
+		key := s.Name
+		if s.Receiver != "" {
+			key = s.Receiver + "." + s.Name
+		}
+		m[key] = s.Exported
+	}
+	return m
+}
+
+func checkExported(t *testing.T, res syntax.FileResult, want map[string]bool) {
+	t.Helper()
+	got := exportedMap(res)
+	for k, w := range want {
+		g, ok := got[k]
+		if !ok {
+			t.Errorf("missing symbol %q", k)
+			continue
+		}
+		if g != w {
+			t.Errorf("Exported[%q] = %v, want %v", k, g, w)
+		}
+	}
+}
+
+func TestExportedUnderscoreRule(t *testing.T) {
+	src := `PUBLIC = 1
+_HIDDEN = 2
+__version__ = "1"
+
+
+def run():
+    pass
+
+
+def _helper():
+    pass
+
+
+class Api:
+    def get(self):
+        pass
+
+    def _internal(self):
+        pass
+
+    def __init__(self):
+        pass
+
+    def __repr__(self):
+        pass
+
+    def __mangled(self):
+        pass
+
+    class Inner:
+        def go(self):
+            pass
+
+
+class _Private:
+    def get(self):
+        pass
+
+
+def outer():
+    def nested():
+        pass
+
+    class Local:
+        def m(self):
+            pass
+`
+	res := extract(t, "svc/api.py", "api", src)
+	checkExported(t, res, map[string]bool{
+		"PUBLIC": true, "_HIDDEN": false, "__version__": false,
+		"run": true, "_helper": false,
+		"Api": true, "Api.get": true, "Api._internal": false,
+		"Api.__init__": true, "Api.__repr__": true, "Api.__mangled": false,
+		"Api.Inner": true, "Api.Inner.go": true,
+		"_Private": false, "_Private.get": false,
+		"outer": true, "nested": false, "Local": false, "Local.m": false,
+	})
+}
+
+const allBody = `class Shown:
+    def m(self):
+        pass
+
+
+class Hidden:
+    def m(self):
+        pass
+
+
+def _odd():
+    pass
+
+
+def plain():
+    pass
+`
+
+func TestExportedLiteralAll(t *testing.T) {
+	cases := []struct {
+		name string
+		head string
+		want map[string]bool
+	}{
+		{
+			name: "list",
+			head: `__all__ = ["Shown", "_odd"]` + "\n\n\n",
+			want: map[string]bool{
+				"__all__": false, "Shown": true, "Shown.m": true, "Hidden": false,
+				"Hidden.m": false, "_odd": true, "plain": false,
+			},
+		},
+		{
+			name: "tuple with mixed quotes",
+			head: `__all__ = ('plain', "Hidden",)` + "\n\n\n",
+			want: map[string]bool{
+				"Shown": false, "Shown.m": false, "Hidden": true, "Hidden.m": true,
+				"_odd": false, "plain": true,
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := extract(t, "svc/all.py", "all", tc.head+allBody)
+			checkExported(t, res, tc.want)
+		})
+	}
+}
+
+func TestExportedDynamicAllFallsBackToUnderscoreRule(t *testing.T) {
+	underscore := map[string]bool{
+		"__all__": false, "Shown": true, "Shown.m": true, "Hidden": true,
+		"Hidden.m": true, "_odd": false, "plain": true,
+	}
+	heads := map[string]string{
+		"concatenation": `__all__ = base + ["Shown"]` + "\n\n\n",
+		"augmented":     `__all__ = ["Shown"]` + "\n" + `__all__ += ["plain"]` + "\n\n\n",
+		"extend":        `__all__ = ["Shown"]` + "\n" + `__all__.extend(["plain"])` + "\n\n\n",
+		"comprehension": `__all__ = [n for n in dir() if not n.startswith("_")]` + "\n\n\n",
+		"non-string":    `__all__ = [Shown.__name__]` + "\n\n\n",
+	}
+	for name, head := range heads {
+		t.Run(name, func(t *testing.T) {
+			res := extract(t, "svc/all.py", "all", head+allBody)
+			checkExported(t, res, underscore)
+		})
+	}
+}
+
+func TestExtractRecoversFromSyntaxError(t *testing.T) {
+	src := `def good():
+    return 1
+
+x = = 2
+class Broken(
+def after():
+    pass
+`
+	res := extract(t, "svc/broken.py", "broken", src)
+	if res.ErrorNodes < 1 {
+		t.Errorf("ErrorNodes = %d, want >= 1", res.ErrorNodes)
+	}
+	syms := bySCIP(t, res)
+	mustSym(t, syms, "python svc broken . good().")
+	mustSym(t, syms, "python svc broken . after().")
+	if _, ok := syms["python svc broken . Broken#"]; ok {
+		t.Errorf("class inside an ERROR subtree was extracted")
+	}
+}
+
+func TestEmptyModuleUsesPlaceholderPackage(t *testing.T) {
+	res := extract(t, "svc/__init__.py", "", "def f():\n    pass\n")
+	if res.Package != "" {
+		t.Errorf("Package = %q, want empty", res.Package)
+	}
+	if got := scips(res); len(got) != 1 || got[0] != "python svc _ . f()." {
+		t.Errorf("scips = %v", got)
+	}
+}
+
+func TestCloseTwiceAndExtractAfterClose(t *testing.T) {
+	ex, err := python.New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if ex.Language() != "python" {
+		t.Errorf("Language = %q", ex.Language())
+	}
+	var _ syntax.Extractor = ex
+	ex.Close()
+	ex.Close()
+	if _, err := ex.Extract(syntax.FileContext{RelPath: "a.py"}, []byte("x = 1\n")); err == nil {
+		t.Errorf("Extract after Close: want error")
+	}
+}
+
+func TestExtractorIsReusable(t *testing.T) {
+	ex := newExtractor(t)
+	for i := 0; i < 3; i++ {
+		res, err := ex.Extract(syntax.FileContext{RelPath: "svc/m.py", Project: testProject, Module: "m"}, []byte(kindsSrc))
+		if err != nil {
+			t.Fatalf("Extract #%d: %v", i, err)
+		}
+		if len(res.Symbols) != 13 {
+			t.Fatalf("Extract #%d: %d symbols", i, len(res.Symbols))
+		}
+	}
+}
+
+// --- References (T034) ---
+
+const refsSrc = `import a.b
+import a.b as c, d
+from m import x as y, z
+from m import *
+from . import q
+from .sub import r
+from ..up import s
+
+
+def top():
+    foo()
+    mod.bar()
+    a.b.baz()
+    x[0].qux()
+    Widget()
+    make().chain()
+
+
+class Svc(Base, mod.Base2, Generic[T], *extra, metaclass=M):
+    setup()
+
+    def run(self):
+        self.go()
+        cls.make()
+        super().run()
+
+        def inner():
+            helper()
+
+
+module_level()
+`
+
+// refKey is a comparable view of a reference with FromSymbol replaced by Scip.
+type refKey struct {
+	Kind, From, Name, Qualifier, Imported, Member string
+	Ctor                                          bool
+	Line                                          int
+}
+
+func refKeys(t *testing.T, res syntax.FileResult, kind string) []refKey {
+	t.Helper()
+	var out []refKey
+	for _, r := range res.Refs {
+		if r.Kind != kind {
+			continue
+		}
+		from := ""
+		switch {
+		case r.FromSymbol == -1:
+		case r.FromSymbol >= 0 && r.FromSymbol < len(res.Symbols):
+			from = res.Symbols[r.FromSymbol].Scip
+		default:
+			t.Fatalf("ref %+v: FromSymbol out of range", r)
+		}
+		out = append(out, refKey{r.Kind, from, r.Name, r.Qualifier, r.Imported, r.Member, r.IsConstructor, r.Line})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Line != out[j].Line {
+			return out[i].Line < out[j].Line
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
+func compareRefs(t *testing.T, got, want []refKey) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Errorf("got %d refs, want %d", len(got), len(want))
+	}
+	for i := 0; i < len(got) || i < len(want); i++ {
+		var g, w refKey
+		if i < len(got) {
+			g = got[i]
+		}
+		if i < len(want) {
+			w = want[i]
+		}
+		if g != w {
+			t.Errorf("ref %d:\n got  %+v\n want %+v", i, g, w)
+		}
+	}
+}
+
+func TestCallReferences(t *testing.T) {
+	res := extract(t, "svc/pkg/sub/mod.py", "pkg.sub.mod", refsSrc)
+	p := "python svc pkg.sub.mod . "
+	top, svc, run, inner := p+"top().", p+"Svc#", p+"Svc#run().", p+"Svc#run().inner()."
+	want := []refKey{
+		{Kind: "call", From: top, Name: "foo", Line: 11},
+		{Kind: "call", From: top, Name: "bar", Qualifier: "mod", Line: 12},
+		{Kind: "call", From: top, Name: "baz", Qualifier: "a.b", Line: 13},
+		{Kind: "call", From: top, Name: "qux", Line: 14},
+		{Kind: "call", From: top, Name: "Widget", Ctor: true, Line: 15},
+		{Kind: "call", From: top, Name: "chain", Line: 16},
+		{Kind: "call", From: top, Name: "make", Line: 16},
+		{Kind: "call", From: svc, Name: "setup", Line: 20},
+		{Kind: "call", From: run, Name: "go", Qualifier: "self", Line: 23},
+		{Kind: "call", From: run, Name: "make", Qualifier: "self", Line: 24},
+		{Kind: "call", From: run, Name: "run", Qualifier: "super()", Line: 25},
+		{Kind: "call", From: inner, Name: "helper", Line: 28},
+		{Kind: "call", From: "", Name: "module_level", Line: 31},
+	}
+	compareRefs(t, refKeys(t, res, syntax.RefCall), want)
+}
+
+func TestBaseReferences(t *testing.T) {
+	res := extract(t, "svc/pkg/sub/mod.py", "pkg.sub.mod", refsSrc)
+	svc := "python svc pkg.sub.mod . Svc#"
+	want := []refKey{
+		{Kind: "base", From: svc, Name: "Base", Line: 19},
+		{Kind: "base", From: svc, Name: "Base2", Qualifier: "mod", Line: 19},
+		{Kind: "base", From: svc, Name: "Generic", Line: 19},
+	}
+	compareRefs(t, refKeys(t, res, syntax.RefBase), want)
+}
+
+func TestImportReferences(t *testing.T) {
+	res := extract(t, "svc/pkg/sub/mod.py", "pkg.sub.mod", refsSrc)
+	want := []refKey{
+		{Kind: "import", Name: "a", Imported: "a.b", Line: 1},
+		{Kind: "import", Name: "c", Imported: "a.b", Line: 2},
+		{Kind: "import", Name: "d", Imported: "d", Line: 2},
+		{Kind: "import", Name: "y", Imported: "m", Member: "x", Line: 3},
+		{Kind: "import", Name: "z", Imported: "m", Member: "z", Line: 3},
+		{Kind: "import", Name: "*", Imported: "m", Line: 4},
+		{Kind: "import", Name: "q", Imported: "pkg.sub", Member: "q", Line: 5},
+		{Kind: "import", Name: "r", Imported: "pkg.sub.sub", Member: "r", Line: 6},
+		{Kind: "import", Name: "s", Imported: "pkg.up", Member: "s", Line: 7},
+	}
+	compareRefs(t, refKeys(t, res, syntax.RefImport), want)
+}
+
+func TestRelativeImportsFromPackageInit(t *testing.T) {
+	src := "from . import q\nfrom .x import y\nfrom .. import z\nfrom ...too.far import w\n"
+	res := extract(t, "svc/pkg/sub/__init__.py", "pkg.sub", src)
+	want := []refKey{
+		{Kind: "import", Name: "q", Imported: "pkg.sub", Member: "q", Line: 1},
+		{Kind: "import", Name: "y", Imported: "pkg.sub.x", Member: "y", Line: 2},
+		{Kind: "import", Name: "z", Imported: "pkg", Member: "z", Line: 3},
+		{Kind: "import", Name: "w", Imported: "too.far", Member: "w", Line: 4},
+	}
+	compareRefs(t, refKeys(t, res, syntax.RefImport), want)
+}
+
+func TestFunctionLocalImportIsModuleLevelRef(t *testing.T) {
+	res := extract(t, "svc/m.py", "m", "def f():\n    import json\n    return json.dumps(1)\n")
+	want := []refKey{{Kind: "import", Name: "json", Imported: "json", Line: 2}}
+	compareRefs(t, refKeys(t, res, syntax.RefImport), want)
+}
+
+// --- Real fixture ---
+
+const smokeRepo = "../../../testdata/smoke-repo"
+
+func extractFixture(t *testing.T, relPath string) syntax.FileResult {
+	t.Helper()
+	idx := syntax.BuildProjectIndex([]string{
+		"services/reports/pyproject.toml",
+		"services/notify/pyproject.toml",
+	}, nil)
+	src, err := os.ReadFile(filepath.Join(smokeRepo, filepath.FromSlash(relPath)))
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	ex := newExtractor(t)
+	fc := syntax.FileContext{
+		RelPath: relPath,
+		Project: idx.ProjectFor("python", relPath),
+		Module:  idx.PythonModulePath(relPath),
+	}
+	res, err := ex.Extract(fc, src)
+	if err != nil {
+		t.Fatalf("Extract %s: %v", relPath, err)
+	}
+	if res.ErrorNodes != 0 {
+		t.Fatalf("%s: ErrorNodes = %d", relPath, res.ErrorNodes)
+	}
+	return res
+}
+
+func hasRef(refs []refKey, want refKey) bool {
+	for _, r := range refs {
+		if r == want {
+			return true
+		}
+	}
+	return false
+}
+
+func TestFixtureReportsService(t *testing.T) {
+	res := extractFixture(t, "services/reports/reports/service.py")
+	if res.Package != "reports.service" {
+		t.Fatalf("Package = %q", res.Package)
+	}
+	syms := bySCIP(t, res)
+	p := "python services/reports reports.service . "
+	for scip, exported := range map[string]bool{
+		p + "SalesReport#":         true,
+		p + "make_report().":       true,
+		p + "BaseReport#":          false,
+		p + "TaxReport#":           false,
+		p + "_private_helper().":   false,
+		p + "build_rows().":        false,
+		p + "SalesReport#total().": true,
+		p + "BaseReport#render().": false,
+	} {
+		s := mustSym(t, syms, scip)
+		if s.Exported != exported {
+			t.Errorf("%s Exported = %v, want %v", scip, s.Exported, exported)
+		}
+		if s.Project != "services/reports" {
+			t.Errorf("%s Project = %q", scip, s.Project)
+		}
+	}
+	if _, ok := syms[p+"BaseReport#title."]; ok {
+		t.Errorf("class attributes must not become symbols")
+	}
+
+	bases := refKeys(t, res, syntax.RefBase)
+	for _, cls := range []string{"SalesReport#", "TaxReport#"} {
+		want := refKey{Kind: "base", From: p + cls, Name: "BaseReport"}
+		found := false
+		for _, b := range bases {
+			b.Line = 0
+			if b == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("missing base ref %+v in %+v", want, bases)
+		}
+	}
+	if len(bases) != 2 {
+		t.Errorf("base refs = %+v, want 2", bases)
+	}
+
+	calls := refKeys(t, res, syntax.RefCall)
+	for _, want := range []refKey{
+		{Kind: "call", From: p + "BaseReport#render().", Name: "_format", Qualifier: "self", Line: 17},
+		{Kind: "call", From: p + "SalesReport#summary().", Name: "_format", Qualifier: "self", Line: 32},
+		{Kind: "call", From: p + "TaxReport#__init__().", Name: "__init__", Qualifier: "super()", Line: 39},
+		{Kind: "call", From: p + "make_report().", Name: "build_rows", Line: 55},
+		{Kind: "call", From: p + "make_report().", Name: "SalesReport", Ctor: true, Line: 56},
+		{Kind: "call", From: p + "make_report().", Name: "save", Line: 57},
+		{Kind: "call", From: p + "make_report().", Name: "render", Qualifier: "report", Line: 57},
+		{Kind: "call", From: p + "build_rows().", Name: "_private_helper", Line: 51},
+	} {
+		if !hasRef(calls, want) {
+			t.Errorf("missing call ref %+v", want)
+		}
+	}
+
+	imports := refKeys(t, res, syntax.RefImport)
+	wantImports := []refKey{{Kind: "import", Name: "save", Imported: "reports.util", Member: "save", Line: 3}}
+	compareRefs(t, imports, wantImports)
+}
+
+func TestFixtureReportsUtilAndNotify(t *testing.T) {
+	util := extractFixture(t, "services/reports/reports/util.py")
+	if got := scips(util); strings.Join(got, "|") !=
+		"python services/reports reports.util . save().|python services/reports reports.util . charge()." {
+		t.Errorf("util scips = %v", got)
+	}
+
+	send := extractFixture(t, "services/notify/notify/send.py")
+	syms := bySCIP(t, send)
+	sendSym := mustSym(t, syms, "python services/notify notify.send . send().")
+	if sendSym.Project != "services/notify" || !sendSym.Exported {
+		t.Errorf("send symbol = %+v", sendSym)
+	}
+	calls := refKeys(t, send, syntax.RefCall)
+	from := "python services/notify notify.send . send()."
+	for _, want := range []refKey{
+		{Kind: "call", From: from, Name: "save", Line: 21},
+		{Kind: "call", From: from, Name: "build_rows", Line: 21},
+	} {
+		if !hasRef(calls, want) {
+			t.Errorf("missing call ref %+v in %+v", want, calls)
+		}
+	}
+}
+
+// TestScipManagerSlotCarriesProject pins FR-011 across projects: the project
+// key fills the manager slot (spaces escaped), and the implicit root project
+// keeps ".".
+func TestScipManagerSlotCarriesProject(t *testing.T) {
+	src := []byte("def run():\n    pass\n")
+	cases := []struct {
+		project syntax.Project
+		want    string
+	}{
+		{syntax.Project{Language: "python"}, "python . app.main . run()."},
+		{syntax.Project{Language: "python", Key: "svc/a", Root: "svc/a"}, "python svc/a app.main . run()."},
+		{syntax.Project{Language: "python", Key: "my svc", Root: "my svc"}, "python my%20svc app.main . run()."},
+	}
+	for _, c := range cases {
+		res, err := newExtractor(t).Extract(syntax.FileContext{RelPath: "x/app/main.py", Project: c.project, Module: "app.main"}, src)
+		if err != nil {
+			t.Fatalf("Extract: %v", err)
+		}
+		if got := scips(res); len(got) != 1 || got[0] != c.want {
+			t.Errorf("project %q: scips = %v, want [%s]", c.project.Key, got, c.want)
+		}
+	}
+}
