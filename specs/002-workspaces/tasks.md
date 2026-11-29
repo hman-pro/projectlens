@@ -216,7 +216,7 @@ indexed in its own schema, and the summary reports each one.
 
 ## Phase 6: User Story 4: workspace knowledge (P2)
 
-- [ ] T035 [P] [US4] Write a failing integration test in
+- [x] T035 [P] [US4] Write a failing integration test in
   `internal/mcpserver/knowledge_workspace_integration_test.go` for acceptance scenarios 1–4 of
   US4:
   - a workspace entry is found from homes A and B;
@@ -225,11 +225,11 @@ indexed in its own schema, and the summary reports each one.
   - anchors spanning repos with `scope: repo` are rejected;
   - workspace anchors are stored in `knowledge_member_anchors` (data-model.md
     `knowledge_member_anchors.anchor_type`, `.ref`, `.raw_ref`) and are searchable by anchor.
-- [ ] T036 [US4] Implement `scope` and `repo` on `save_knowledge` and `anchors[].repo`
+- [x] T036 [US4] Implement `scope` and `repo` on `save_knowledge` and `anchors[].repo`
   (`internal/mcpserver/knowledge_tools.go`, `knowledge_handlers.go`). Implement scoped
   `search_knowledge`: home or named member + catalog, or all, merged by score, with
   `knowledge_scope` and `repo` on each hit. T035 passes. Add key-set tests.
-- [ ] T037 [US4] Add `--scope workspace` to `lens knowledge list/show/delete/search` in
+- [x] T037 [US4] Add `--scope workspace` to `lens knowledge list/show/delete/search` in
   `cmd/lens/knowledge.go`, targeting the catalog DB.
 
 ---

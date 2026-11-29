@@ -10,6 +10,13 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/internal/workspace"
+)
+
+// Knowledge scopes of --scope (contracts/cli.md).
+const (
+	knowledgeScopeRepo      = "repo"
+	knowledgeScopeWorkspace = "workspace"
 )
 
 func newKnowledgeCmd() *cobra.Command {
@@ -22,32 +29,81 @@ func newKnowledgeCmd() *cobra.Command {
 	return cmd
 }
 
+// addScopeFlag adds --scope to a knowledge subcommand.
+func addScopeFlag(cmd *cobra.Command, scope *string) {
+	cmd.Flags().StringVar(scope, "scope", knowledgeScopeRepo,
+		`"repo": the member's entries (--repo, else the member containing the current directory); "workspace": the workspace-wide entries in the catalog`)
+}
+
+// checkKnowledgeScope rejects a --scope value before any I/O.
+func checkKnowledgeScope(scope string) error {
+	if scope != knowledgeScopeRepo && scope != knowledgeScopeWorkspace {
+		return fmt.Errorf("--scope must be %q or %q, got %q", knowledgeScopeRepo, knowledgeScopeWorkspace, scope)
+	}
+	return nil
+}
+
+// knowledgeTarget is the knowledge store a command reads: a member's schema,
+// or the catalog for workspace entries.
+type knowledgeTarget struct {
+	db    *storage.DB
+	sc    *scope // set for the workspace scope
+	close func()
+}
+
+// openKnowledge opens the store --scope selects. The repo scope opens the
+// member (see pickMember); the workspace scope opens only the catalog.
+func openKnowledge(ctx context.Context, cmd *cobra.Command, scopeFlag string) (*knowledgeTarget, error) {
+	if err := checkKnowledgeScope(scopeFlag); err != nil {
+		return nil, err
+	}
+	if scopeFlag == knowledgeScopeRepo {
+		cs, err := openMember(ctx, cmd)
+		if err != nil {
+			return nil, err
+		}
+		return &knowledgeTarget{db: cs.DB(), close: cs.Close}, nil
+	}
+	sc, err := loadScope(cmd)
+	if err != nil {
+		return nil, err
+	}
+	cat, err := workspace.OpenCatalog(ctx, sc.Registry, sc.Workspace)
+	if err != nil {
+		return nil, err
+	}
+	return &knowledgeTarget{db: cat, sc: sc, close: cat.Close}, nil
+}
+
 func newKnowledgeListCmd() *cobra.Command {
-	var category, tag string
+	var category, tag, scopeFlag string
 	var limit int
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List knowledge entries (most recent first)",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := checkKnowledgeScope(scopeFlag); err != nil {
+				return err
+			}
 			ctx := context.Background()
-			cs, err := openMember(ctx, cmd)
+			kt, err := openKnowledge(ctx, cmd, scopeFlag)
 			if err != nil {
 				return err
 			}
-			defer cs.Close()
-			db := cs.DB()
+			defer kt.close()
 
-			entries, err := db.ListKnowledgeEntries(ctx, storage.KnowledgeListFilters{
+			entries, err := kt.db.ListKnowledgeEntries(ctx, storage.KnowledgeListFilters{
 				Category: category, Tag: tag, Limit: limit,
 			})
 			if err != nil {
 				return err
 			}
 
+			out := cmd.OutOrStdout()
 			for _, e := range entries {
-				fmt.Printf("#%d [%s] %s\n", e.ID, e.Category, e.Title)
+				fmt.Fprintf(out, "#%d [%s] %s\n", e.ID, e.Category, e.Title)
 				if len(e.Tags) > 0 {
-					fmt.Printf("    tags: %s\n", strings.Join(e.Tags, ", "))
+					fmt.Fprintf(out, "    tags: %s\n", strings.Join(e.Tags, ", "))
 				}
 			}
 			return nil
@@ -56,29 +112,33 @@ func newKnowledgeListCmd() *cobra.Command {
 	cmd.Flags().StringVar(&category, "category", "", "filter by category")
 	cmd.Flags().StringVar(&tag, "tag", "", "filter by tag")
 	cmd.Flags().IntVar(&limit, "limit", 50, "max entries")
+	addScopeFlag(cmd, &scopeFlag)
 	return cmd
 }
 
 func newKnowledgeShowCmd() *cobra.Command {
-	return &cobra.Command{
+	var scopeFlag string
+	cmd := &cobra.Command{
 		Use:   "show <id>",
 		Short: "Print a knowledge entry as JSON",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := checkKnowledgeScope(scopeFlag); err != nil {
+				return err
+			}
 			id, err := strconv.ParseInt(args[0], 10, 64)
 			if err != nil {
 				return fmt.Errorf("invalid id: %w", err)
 			}
 
 			ctx := context.Background()
-			cs, err := openMember(ctx, cmd)
+			kt, err := openKnowledge(ctx, cmd, scopeFlag)
 			if err != nil {
 				return err
 			}
-			defer cs.Close()
-			db := cs.DB()
+			defer kt.close()
 
-			e, err := db.GetKnowledgeEntry(ctx, id)
+			e, err := kt.db.GetKnowledgeEntry(ctx, id)
 			if err != nil {
 				return err
 			}
@@ -86,86 +146,141 @@ func newKnowledgeShowCmd() *cobra.Command {
 				return fmt.Errorf("no entry with id %d", id)
 			}
 			out, _ := json.MarshalIndent(e, "", "  ")
-			fmt.Println(string(out))
+			fmt.Fprintln(cmd.OutOrStdout(), string(out))
 			return nil
 		},
 	}
+	addScopeFlag(cmd, &scopeFlag)
+	return cmd
 }
 
 func newKnowledgeDeleteCmd() *cobra.Command {
-	return &cobra.Command{
+	var scopeFlag string
+	cmd := &cobra.Command{
 		Use:   "delete <id>",
-		Short: "Delete a knowledge entry (and its chunk + anchor edges)",
+		Short: "Delete a knowledge entry (and its chunk + anchors)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := checkKnowledgeScope(scopeFlag); err != nil {
+				return err
+			}
 			id, err := strconv.ParseInt(args[0], 10, 64)
 			if err != nil {
 				return fmt.Errorf("invalid id: %w", err)
 			}
 
 			ctx := context.Background()
-			cs, err := openMember(ctx, cmd)
+			kt, err := openKnowledge(ctx, cmd, scopeFlag)
 			if err != nil {
 				return err
 			}
-			defer cs.Close()
-			db := cs.DB()
+			defer kt.close()
 
-			n, err := db.DeleteKnowledgeEntry(ctx, id)
+			// A workspace entry's member anchors go with it (ON DELETE CASCADE).
+			n, err := kt.db.DeleteKnowledgeEntry(ctx, id)
 			if err != nil {
 				return err
 			}
 			if n == 0 {
 				return fmt.Errorf("no entry with id %d", id)
 			}
-			fmt.Printf("deleted entry %d\n", id)
+			fmt.Fprintf(cmd.OutOrStdout(), "deleted entry %d\n", id)
 			return nil
 		},
 	}
+	addScopeFlag(cmd, &scopeFlag)
+	return cmd
 }
 
 func newKnowledgeSearchCmd() *cobra.Command {
-	var category, anchor string
+	var category, anchor, scopeFlag string
 	var limit int
 	cmd := &cobra.Command{
 		Use:   "search <query>",
 		Short: "Search knowledge by query and/or anchor",
 		Args:  cobra.MinimumNArgs(0),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := checkKnowledgeScope(scopeFlag); err != nil {
+				return err
+			}
 			query := strings.Join(args, " ")
 			if query == "" && anchor == "" {
 				return fmt.Errorf("provide a query or --anchor")
 			}
+			if anchor == "" {
+				return fmt.Errorf("vector search is MCP-only; use --anchor here, or call search_knowledge via MCP")
+			}
+			parts := strings.SplitN(anchor, ":", 2)
+			if len(parts) != 2 {
+				return fmt.Errorf("--anchor must be type:ref")
+			}
+			a := storage.AnchorRequest{Type: parts[0], Ref: parts[1]}
 
 			ctx := context.Background()
-			cs, err := openMember(ctx, cmd)
+			kt, err := openKnowledge(ctx, cmd, scopeFlag)
 			if err != nil {
 				return err
 			}
-			defer cs.Close()
-			db := cs.DB()
+			defer kt.close()
 
-			if anchor != "" {
-				parts := strings.SplitN(anchor, ":", 2)
-				if len(parts) != 2 {
-					return fmt.Errorf("--anchor must be type:ref")
-				}
-				hits, err := db.KnowledgeForAnchor(ctx,
-					storage.AnchorRequest{Type: parts[0], Ref: parts[1]}, limit)
-				if err != nil {
-					return err
-				}
-				for _, e := range hits {
-					fmt.Printf("#%d [%s] %s\n", e.ID, e.Category, e.Title)
-				}
-				return nil
+			var hits []storage.KnowledgeEntry
+			if kt.sc == nil {
+				hits, err = kt.db.KnowledgeForAnchor(ctx, a, limit)
+			} else {
+				hits, err = workspaceAnchorEntries(ctx, kt.db, kt.sc.Repo, a, limit)
 			}
-
-			return fmt.Errorf("vector search is MCP-only; use --anchor here, or call search_knowledge via MCP")
+			if err != nil {
+				return err
+			}
+			for _, e := range hits {
+				fmt.Fprintf(cmd.OutOrStdout(), "#%d [%s] %s\n", e.ID, e.Category, e.Title)
+			}
+			return nil
 		},
 	}
 	cmd.Flags().StringVar(&category, "category", "", "filter by category")
 	cmd.Flags().StringVar(&anchor, "anchor", "", "anchor in form type:ref (e.g., symbol:Foo)")
 	cmd.Flags().IntVar(&limit, "limit", 10, "max results")
+	addScopeFlag(cmd, &scopeFlag)
 	return cmd
+}
+
+// workspaceAnchorEntries finds workspace entries anchored to a in repo, or
+// in any catalog member when repo is empty. The ref matches the canonical
+// ref stored at save time (the SCIP id for symbols) or the ref as given
+// then; unlike search_knowledge, the CLI does not resolve it in the member.
+func workspaceAnchorEntries(ctx context.Context, cat *storage.DB, repo string, a storage.AnchorRequest, limit int) ([]storage.KnowledgeEntry, error) {
+	repos := []string{repo}
+	if repo == "" {
+		rows, err := cat.ListRepos(ctx)
+		if err != nil {
+			return nil, err
+		}
+		repos = repos[:0]
+		for _, r := range rows {
+			repos = append(repos, r.Slug)
+		}
+	}
+	seen := map[int64]bool{}
+	var out []storage.KnowledgeEntry
+	for _, r := range repos {
+		ids, err := cat.KnowledgeIDsForMemberAnchor(ctx, r, a.Type, a.Ref, limit)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			if seen[id] || len(out) >= limit {
+				continue
+			}
+			seen[id] = true
+			e, err := cat.GetKnowledgeEntry(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			if e != nil {
+				out = append(out, *e)
+			}
+		}
+	}
+	return out, nil
 }

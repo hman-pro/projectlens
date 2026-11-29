@@ -54,11 +54,17 @@ func OpenMember(ctx context.Context, reg *Registry, ws *Workspace, slug string) 
 	return open(ctx, reg, ws, slug, true)
 }
 
-func open(ctx context.Context, reg *Registry, ws *Workspace, only string, single bool) (*Runtime, error) {
+// OpenCatalog opens only the catalog pool, for commands that read or write
+// workspace knowledge and need no member (research R11).
+func OpenCatalog(ctx context.Context, reg *Registry, ws *Workspace) (*storage.DB, error) {
 	dbURL, err := reg.ConnectionURL()
 	if err != nil {
 		return nil, fmt.Errorf("open workspace %s: %w", ws.Slug, err)
 	}
+	return connectCatalog(ctx, dbURL, ws)
+}
+
+func connectCatalog(ctx context.Context, dbURL string, ws *Workspace) (*storage.DB, error) {
 	cat, err := storage.ConnectScoped(ctx, dbURL, ws.CatalogSchema(),
 		storage.PoolOptions{MaxConns: catalogMaxConns, MaxConnIdleTime: memberIdleTime})
 	if err != nil {
@@ -66,6 +72,18 @@ func open(ctx context.Context, reg *Registry, ws *Workspace, only string, single
 			return nil, fmt.Errorf("open workspace %s catalog: run `lens migrate --workspace %s` first: %w", ws.Slug, ws.Slug, err)
 		}
 		return nil, fmt.Errorf("open workspace %s catalog: %w", ws.Slug, err)
+	}
+	return cat, nil
+}
+
+func open(ctx context.Context, reg *Registry, ws *Workspace, only string, single bool) (*Runtime, error) {
+	dbURL, err := reg.ConnectionURL()
+	if err != nil {
+		return nil, fmt.Errorf("open workspace %s: %w", ws.Slug, err)
+	}
+	cat, err := connectCatalog(ctx, dbURL, ws)
+	if err != nil {
+		return nil, err
 	}
 	rt := &Runtime{Registry: reg, Workspace: ws, Catalog: cat, Members: map[string]*MemberRuntime{}}
 	fail := func(err error) (*Runtime, error) {
