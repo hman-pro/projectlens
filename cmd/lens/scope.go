@@ -199,7 +199,7 @@ func openMember(ctx context.Context, cmd *cobra.Command) (*CmdStorage, error) {
 // openNamedMember opens slug's pool. A member that is missing or not ready
 // is an error.
 func openNamedMember(ctx context.Context, sc *scope, slug string) (*CmdStorage, error) {
-	rt, err := workspace.OpenMember(ctx, sc.Registry, sc.Workspace, slug)
+	rt, err := workspace.OpenMember(ctx, sc.Registry, sc.Workspace, slug, workspace.CLIMemberMaxConns)
 	if err != nil {
 		return nil, err
 	}

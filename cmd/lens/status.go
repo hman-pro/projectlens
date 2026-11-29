@@ -34,7 +34,7 @@ func newStatusCmd() *cobra.Command {
 			}
 			var rt *workspace.Runtime
 			if sc.Repo != "" {
-				rt, err = workspace.OpenMember(ctx, sc.Registry, sc.Workspace, sc.Repo)
+				rt, err = workspace.OpenMember(ctx, sc.Registry, sc.Workspace, sc.Repo, workspace.CLIMemberMaxConns)
 			} else {
 				rt, err = workspace.Open(ctx, sc.Registry, sc.Workspace)
 			}

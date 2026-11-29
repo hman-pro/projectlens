@@ -64,7 +64,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	rt, err := workspace.OpenMember(ctx, reg, ws, member.Slug)
+	rt, err := workspace.OpenMember(ctx, reg, ws, member.Slug, 0)
 	if err != nil {
 		return fmt.Errorf("open %s/%s: %w", ws.Slug, member.Slug, err)
 	}

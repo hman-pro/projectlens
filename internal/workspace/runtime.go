@@ -19,6 +19,11 @@ const (
 	memberIdleTime  = 60 * time.Second
 )
 
+// CLIMemberMaxConns is the member pool cap for a CLI command that opens one
+// member: the write lock pins one connection for the whole run, so the
+// command's own queries (some nested) need more than lens-mcp's two.
+const CLIMemberMaxConns = 4
+
 // MemberRuntime is one catalog member opened for use.
 type MemberRuntime struct {
 	Slug          string
@@ -45,13 +50,17 @@ type Runtime struct {
 
 // Open opens the catalog pool and one pool per catalog member.
 func Open(ctx context.Context, reg *Registry, ws *Workspace) (*Runtime, error) {
-	return open(ctx, reg, ws, "", false)
+	return open(ctx, reg, ws, "", false, memberMaxConns)
 }
 
-// OpenMember is like Open but opens a pool only for slug; the other members
-// appear with DB nil and NotReady empty.
-func OpenMember(ctx context.Context, reg *Registry, ws *Workspace, slug string) (*Runtime, error) {
-	return open(ctx, reg, ws, slug, true)
+// OpenMember is like Open but opens a pool only for slug, capped at maxConns
+// connections (0 means the lens-mcp default of 2); the other members appear
+// with DB nil and NotReady empty.
+func OpenMember(ctx context.Context, reg *Registry, ws *Workspace, slug string, maxConns int32) (*Runtime, error) {
+	if maxConns <= 0 {
+		maxConns = memberMaxConns
+	}
+	return open(ctx, reg, ws, slug, true, maxConns)
 }
 
 // OpenCatalog opens only the catalog pool, for commands that read or write
@@ -76,7 +85,7 @@ func connectCatalog(ctx context.Context, dbURL string, ws *Workspace) (*storage.
 	return cat, nil
 }
 
-func open(ctx context.Context, reg *Registry, ws *Workspace, only string, single bool) (*Runtime, error) {
+func open(ctx context.Context, reg *Registry, ws *Workspace, only string, single bool, maxConns int32) (*Runtime, error) {
 	dbURL, err := reg.ConnectionURL()
 	if err != nil {
 		return nil, fmt.Errorf("open workspace %s: %w", ws.Slug, err)
@@ -107,6 +116,10 @@ func open(ctx context.Context, reg *Registry, ws *Workspace, only string, single
 	sort.Strings(rt.Order)
 	if single {
 		if _, ok := indexOf(rt.Order, only); !ok {
+			if onDisk(ws, decls, only) {
+				return fail(fmt.Errorf("workspace %s has no member %q yet: the registry names it but the catalog does not list it; run `lens workspace sync --workspace %s` (members: %s)",
+					ws.Slug, only, ws.Slug, strings.Join(rt.Order, ", ")))
+			}
 			return fail(fmt.Errorf("workspace %s has no member %q (members: %s)", ws.Slug, only, strings.Join(rt.Order, ", ")))
 		}
 	}
@@ -132,6 +145,12 @@ func open(ctx context.Context, reg *Registry, ws *Workspace, only string, single
 		if single && r.Slug != only {
 			continue
 		}
+		// The row is data: vet its schema before it reaches SQL or a pool
+		// (constitution V).
+		if err := CheckSchemaName(r.StorageSchema); err != nil {
+			mr.NotReady = fmt.Sprintf("not_ready: invalid schema %q: %v", r.StorageSchema, err)
+			continue
+		}
 		var exists bool
 		if err := cat.Pool.QueryRow(ctx,
 			`SELECT EXISTS(SELECT 1 FROM information_schema.schemata WHERE schema_name = $1)`,
@@ -143,7 +162,7 @@ func open(ctx context.Context, reg *Registry, ws *Workspace, only string, single
 			continue
 		}
 		db, err := storage.ConnectScoped(ctx, dbURL, r.StorageSchema,
-			storage.PoolOptions{MaxConns: memberMaxConns, MaxConnIdleTime: memberIdleTime})
+			storage.PoolOptions{MaxConns: maxConns, MaxConnIdleTime: memberIdleTime})
 		if err != nil {
 			mr.NotReady = "not_ready: " + err.Error()
 			continue
@@ -151,6 +170,24 @@ func open(ctx context.Context, reg *Registry, ws *Workspace, only string, single
 		mr.DB = db
 	}
 	return rt, nil
+}
+
+// onDisk reports whether slug is a member the registry names (declared, or
+// discovered under root) even though the catalog does not list it yet.
+func onDisk(ws *Workspace, decls map[string]RepoDecl, slug string) bool {
+	if _, ok := decls[slug]; ok {
+		return true
+	}
+	members, err := ws.Members()
+	if err != nil {
+		return false
+	}
+	for _, m := range members {
+		if m.Slug == slug {
+			return true
+		}
+	}
+	return false
 }
 
 func indexOf(ss []string, s string) (int, bool) {

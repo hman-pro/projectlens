@@ -277,7 +277,7 @@ A member that is `active` in the catalog but whose schema is absent, or whose po
 
 pgxpool caches the connection, so every checkout inherits the search path and storage code runs unchanged. The `public` suffix lets schema-local tables resolve the `vector`/`halfvec` types: pgvector is created once at the database level.
 
-`PoolOptions` sizes each pool. `workspace.Open` gives each member pool `MaxConns = 2` and the catalog `MaxConns = 4`, with idle connections closed after 60 s. A database URL that sets `pool_max_conns` overrides `MaxConns`. Small per-member pools keep every query function unchanged, and connections stay bounded: 20 members peak at 44.
+`PoolOptions` sizes each pool. `workspace.Open` gives each member pool `MaxConns = 2` and the catalog `MaxConns = 4`, with idle connections closed after 60 s. A `lens` command that opens one member (`workspace.OpenMember` with `CLIMemberMaxConns`) caps that pool at 4, because the write lock pins one connection for the whole run. `Open` skips a catalog row whose schema name fails `CheckSchemaName` and marks that member `not_ready: invalid schema …`. A database URL that sets `pool_max_conns` overrides `MaxConns`. Small per-member pools keep every query function unchanged, and connections stay bounded: 20 members peak at 44.
 
 `MigrateInSchema(ctx, migrations, storageSchema)` reads the chain from an `fs.FS`. The binaries pass `migrations.FS` (`migrations/embed.go`), which embeds `*.up.sql` and `catalog/*.up.sql` at build time, so no command reads SQL from the working directory or a member repo:
 

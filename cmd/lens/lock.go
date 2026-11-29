@@ -119,7 +119,7 @@ func runIndexAll(ctx context.Context, cmd *cobra.Command, sc *scope, cmdName str
 	}
 	return runMembers(ctx, cmd.OutOrStdout(), cat, cmdName, targets,
 		func(ctx context.Context, slug string) error {
-			rt, err := workspace.OpenMember(ctx, sc.Registry, sc.Workspace, slug)
+			rt, err := workspace.OpenMember(ctx, sc.Registry, sc.Workspace, slug, workspace.CLIMemberMaxConns)
 			if err != nil {
 				return err
 			}

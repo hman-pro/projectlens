@@ -90,7 +90,7 @@ func TestOpenMemberOpensOnlyOnePool(t *testing.T) {
 	if _, err := Migrate(ctx, f.root, f.reg, f.ws, f.migDir, ""); err != nil {
 		t.Fatal(err)
 	}
-	rt, err := OpenMember(ctx, f.reg, f.ws, "beta")
+	rt, err := OpenMember(ctx, f.reg, f.ws, "beta", 0)
 	if err != nil {
 		t.Fatalf("OpenMember: %v", err)
 	}
@@ -98,11 +98,65 @@ func TestOpenMemberOpensOnlyOnePool(t *testing.T) {
 	if rt.Members["beta"].DB == nil {
 		t.Fatal("beta pool not opened")
 	}
+	if got := rt.Members["beta"].DB.Pool.Config().MaxConns; got != 2 {
+		t.Fatalf("default member pool MaxConns = %d, want 2", got)
+	}
 	if a := rt.Members["alpha"]; a.DB != nil || a.NotReady != "" {
 		t.Fatalf("alpha should be unopened and not flagged: %+v", a)
 	}
-	_, err = OpenMember(ctx, f.reg, f.ws, "zzz")
+	_, err = OpenMember(ctx, f.reg, f.ws, "zzz", 0)
 	mustContain(t, err, "zzz", "alpha", "beta")
+	if strings.Contains(err.Error(), "workspace sync") {
+		t.Fatalf("an undeclared slug must not suggest sync: %v", err)
+	}
+
+	big, err := OpenMember(ctx, f.reg, f.ws, "beta", CLIMemberMaxConns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer big.Close()
+	if got := big.Members["beta"].DB.Pool.Config().MaxConns; got != 4 {
+		t.Fatalf("CLI member pool MaxConns = %d, want 4", got)
+	}
+}
+
+// TestOpenMemberDeclaredButNotSynced: a repo on disk that the catalog does
+// not list yet gets a hint to run lens workspace sync.
+func TestOpenMemberDeclaredButNotSynced(t *testing.T) {
+	f := newWSFixture(t, "alpha")
+	ctx := context.Background()
+	if _, err := Migrate(ctx, f.root, f.reg, f.ws, f.migDir, ""); err != nil {
+		t.Fatal(err)
+	}
+	mkRepo(t, filepath.Join(f.dir, "fresh"))
+	_, err := OpenMember(ctx, f.reg, f.ws, "fresh", 0)
+	mustContain(t, err, `no member "fresh"`, "lens workspace sync --workspace "+f.ws.Slug)
+}
+
+// TestOpenRejectsInvalidCatalogSchema: a catalog row whose schema name fails
+// CheckSchemaName is marked not ready and never connected to.
+func TestOpenRejectsInvalidCatalogSchema(t *testing.T) {
+	f := newWSFixture(t, "alpha", "beta")
+	ctx := context.Background()
+	if _, err := Migrate(ctx, f.root, f.reg, f.ws, f.migDir, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.root.Pool.Exec(ctx, "UPDATE "+storage.QuoteSchema(f.ws.CatalogSchema())+
+		`.repos SET storage_schema = 'Bad"Name' WHERE slug = 'beta'`); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := Open(ctx, f.reg, f.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	b := rt.Members["beta"]
+	if b.DB != nil || !strings.HasPrefix(b.NotReady, `not_ready: invalid schema "Bad\"Name"`) {
+		t.Fatalf("beta: %+v", b)
+	}
+	if rt.Members["alpha"].DB == nil {
+		t.Fatal("alpha should still be ready")
+	}
 }
 
 func TestOpenKeepsConfigForSluglessDecl(t *testing.T) {
