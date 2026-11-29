@@ -219,3 +219,11 @@ func TestRootMustBeDirectory(t *testing.T) {
 	_, err := newWS(filepath.Join(t.TempDir(), "nope")).Members()
 	mustContain(t, err, "root")
 }
+
+func TestExplicitDuplicatePathInWorkspace(t *testing.T) {
+	r := mkRepo(t, filepath.Join(resolved(t, t.TempDir()), "r"))
+	ws := newWS("")
+	ws.Repos = []RepoDecl{{Path: r, Slug: "one"}, {Path: r, Slug: "two"}}
+	_, err := ws.Members()
+	mustContain(t, err, "listed more than once", r, "workspace w")
+}

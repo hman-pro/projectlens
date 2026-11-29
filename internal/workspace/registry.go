@@ -252,6 +252,9 @@ func LoadMemberConfig(ws *Workspace, m Member, databaseURL string) (*config.Conf
 // configs/projects.yaml sits in the cwd or baked checkout, it returns the
 // old-format error (research R15).
 func FindRegistry(explicit string, getenv func(string) string, cwd, bakedCheckout string) (string, error) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
 	if explicit != "" {
 		return statRegistry(explicit)
 	}
@@ -319,9 +322,8 @@ func oldFormatError(path string, loose map[string]any) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s is the old projects.yaml format; ProjectLens 0.1 uses workspaces: see docs/operations.md#workspaces\n", path)
 	b.WriteString("Converted example (save as configs/workspaces.yaml):\n\n")
-	if db, ok := loose["database_url"].(string); ok && db != "" {
-		fmt.Fprintf(&b, "database_url: %s\n", db)
-	}
+	// Never echo the old URL: it may carry a password.
+	b.WriteString("database_url: <copy from your projects.yaml>\n")
 	b.WriteString("workspaces:\n  - slug: default\n    repos:\n")
 	projects, _ := loose["projects"].([]any)
 	if len(projects) == 0 {

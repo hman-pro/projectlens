@@ -46,11 +46,16 @@ func (w *Workspace) Members() ([]Member, error) {
 			byPath[m.Path] = m
 		}
 	}
+	explicitSeen := map[string]bool{}
 	for i, d := range w.Repos {
 		m, err := w.explicitMember(d)
 		if err != nil {
 			return nil, fmt.Errorf("workspace %s repos[%d]: %w", w.Slug, i, err)
 		}
+		if explicitSeen[m.Path] {
+			return nil, fmt.Errorf("workspace %s repos[%d]: repository %s is listed more than once", w.Slug, i, m.Path)
+		}
+		explicitSeen[m.Path] = true
 		byPath[m.Path] = m
 	}
 

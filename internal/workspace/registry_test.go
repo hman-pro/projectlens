@@ -128,6 +128,9 @@ func TestRegistryWorkspaceSelection(t *testing.T) {
 func TestOldFormatRejected(t *testing.T) {
 	_, err := LoadRegistry(absTestdata(t, "old_format.yaml"))
 	mustContain(t, err, "old projects.yaml format", "docs/operations.md#workspaces", "workspaces:", "slug: projectlens")
+	if strings.Contains(err.Error(), "secretpw") {
+		t.Fatalf("old-format error leaks the database password: %v", err)
+	}
 }
 
 func TestOldFormatDefaultProjectWithoutWorkspaces(t *testing.T) {
@@ -262,6 +265,16 @@ func TestFindRegistryOrder(t *testing.T) {
 	// Empty baked checkout is skipped, not treated as "./configs".
 	_, err = FindRegistry("", env(nil), cwd, "")
 	mustContain(t, err, "workspaces.yaml")
+}
+
+func TestFindRegistryNilGetenv(t *testing.T) {
+	cwd := t.TempDir()
+	want := writeFile(t, filepath.Join(cwd, "configs", "workspaces.yaml"), "x")
+	t.Setenv("PROJECTLENS_REGISTRY", "")
+	got, err := FindRegistry("", nil, cwd, "")
+	if err != nil || got != want {
+		t.Fatalf("got %q, %v", got, err)
+	}
 }
 
 func TestFindRegistryExplicitMissing(t *testing.T) {
