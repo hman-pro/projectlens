@@ -226,6 +226,7 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 	if len(candidates) == 0 {
 		return idx.completeWithoutSources(ctx, stats, deleted)
 	}
+	dropUnusedBodies(syntaxFiles, work)
 
 	// The no-op shortcut is only safe when the previous code run left a
 	// healthy index. After an interrupted run or a degraded language, run
@@ -898,6 +899,24 @@ func (idx *Indexer) workList(ctx context.Context, full bool, candidates []census
 		logger.Info("deleted stale files", "count", deleted)
 	}
 	return work, deleted, nil
+}
+
+// dropUnusedBodies clears Symbol.Body for C#/Python files outside the work
+// list. Only work files are stored and chunked; resolution needs names and
+// references, not bodies, so this frees most of the parse early on large repos.
+func dropUnusedBodies(files []syntax.FileResult, work []workItem) {
+	inWork := make(map[string]bool, len(work))
+	for _, w := range work {
+		inWork[filepath.ToSlash(w.entry.RelPath)] = true
+	}
+	for i := range files {
+		if inWork[files[i].Path] {
+			continue
+		}
+		for j := range files[i].Symbols {
+			files[i].Symbols[j].Body = ""
+		}
+	}
 }
 
 // definitionScips returns the sorted SCIP ids of fr's roles = 1 symbols, the

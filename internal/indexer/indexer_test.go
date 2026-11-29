@@ -11,6 +11,7 @@ import (
 	"github.com/hman-pro/projectlens/internal/classifier"
 	"github.com/hman-pro/projectlens/internal/gitenv"
 	"github.com/hman-pro/projectlens/internal/parser"
+	"github.com/hman-pro/projectlens/internal/syntax"
 )
 
 func TestRelativeToRepo(t *testing.T) {
@@ -343,5 +344,24 @@ func TestSupportedCandidates(t *testing.T) {
 	want := []string{"main.go", "svc/Invoice.cs", "svc/reports/service.py"}
 	if !reflect.DeepEqual(paths, want) {
 		t.Errorf("supportedCandidates = %v, want %v", paths, want)
+	}
+}
+
+// TestDropUnusedBodies: C#/Python files outside the work list lose their
+// symbol bodies (resolution never reads them); work files keep theirs.
+func TestDropUnusedBodies(t *testing.T) {
+	files := []syntax.FileResult{
+		{Path: "svc/a.py", Symbols: []parser.Symbol{{Name: "a", Body: "def a(): pass"}}},
+		{Path: "svc/b.py", Symbols: []parser.Symbol{{Name: "b", Body: "def b(): pass"}, {Name: "c", Body: "def c(): pass"}}},
+	}
+	work := []workItem{{entry: census.FileEntry{RelPath: filepath.FromSlash("svc/a.py")}}}
+	dropUnusedBodies(files, work)
+	if files[0].Symbols[0].Body == "" {
+		t.Error("work file lost its body")
+	}
+	for _, s := range files[1].Symbols {
+		if s.Body != "" {
+			t.Errorf("non-work symbol %s kept its body", s.Name)
+		}
 	}
 }
