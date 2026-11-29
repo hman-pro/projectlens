@@ -5,25 +5,29 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
+	"io/fs"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
-// CatalogMigrationsSubdir is the directory, under the repository migrations
-// directory, that holds the catalog-only migration chain.
+// CatalogMigrationsSubdir is the directory, under the migrations root, that
+// holds the catalog-only migration chain.
 const CatalogMigrationsSubdir = "catalog"
 
 // MigrateCatalog migrates a workspace catalog schema: the full repository
-// migration chain first, then the catalog-only chain in migrationsDir/catalog.
+// migration chain first, then the catalog-only chain in migrations/catalog.
 // Both run inside schema, which MUST already be vetted by
 // projects.ValidateStorageSchema. Call it on the root (unscoped) DB.
-func (db *DB) MigrateCatalog(ctx context.Context, migrationsDir, schema string) error {
-	if err := db.MigrateInSchema(ctx, migrationsDir, schema); err != nil {
+func (db *DB) MigrateCatalog(ctx context.Context, migrations fs.FS, schema string) error {
+	if err := db.MigrateInSchema(ctx, migrations, schema); err != nil {
 		return fmt.Errorf("storage: migrate catalog repo chain: %w", err)
 	}
-	if err := db.MigrateInSchema(ctx, filepath.Join(migrationsDir, CatalogMigrationsSubdir), schema); err != nil {
+	catalog, err := fs.Sub(migrations, CatalogMigrationsSubdir)
+	if err != nil {
+		return fmt.Errorf("storage: catalog migrations: %w", err)
+	}
+	if err := db.MigrateInSchema(ctx, catalog, schema); err != nil {
 		return fmt.Errorf("storage: migrate catalog chain: %w", err)
 	}
 	return nil

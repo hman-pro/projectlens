@@ -6,12 +6,14 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/migrations"
 )
 
 type wsFixture struct {
@@ -20,7 +22,7 @@ type wsFixture struct {
 	reg    *Registry
 	ws     *Workspace
 	dir    string // workspace root
-	migDir string
+	migDir fs.FS
 }
 
 // newWSFixture builds a registry with a random workspace slug whose root is a
@@ -63,7 +65,7 @@ func newWSFixture(t *testing.T, repos ...string) *wsFixture {
 		root.Close()
 	})
 	reg := &Registry{DatabaseURL: url, Workspaces: []Workspace{{Slug: slug, Root: dir}}}
-	return &wsFixture{url: url, root: root, reg: reg, ws: &reg.Workspaces[0], dir: dir, migDir: "../../migrations"}
+	return &wsFixture{url: url, root: root, reg: reg, ws: &reg.Workspaces[0], dir: dir, migDir: migrations.FS}
 }
 
 func schemaExists(t *testing.T, root *storage.DB, schema string) bool {

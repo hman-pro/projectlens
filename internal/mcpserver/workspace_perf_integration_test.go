@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/migrations"
 )
 
 // Perf workspace shape (SC-008, research R19): 20 members of 500 files with
@@ -150,7 +151,7 @@ func TestWorkspacePerf(t *testing.T) {
 			p.Close()
 		}
 	}()
-	if err := root.MigrateCatalog(ctx, "../../migrations", prefix); err != nil {
+	if err := root.MigrateCatalog(ctx, migrations.FS, prefix); err != nil {
 		t.Fatalf("migrate catalog: %v", err)
 	}
 	catalog, err := storage.ConnectScoped(ctx, url, prefix, storage.PoolOptions{MaxConns: 2})
@@ -165,7 +166,7 @@ func TestWorkspacePerf(t *testing.T) {
 		slug := fmt.Sprintf("m%02d", i)
 		schema := prefix + "__" + slug
 		schemas = append(schemas, schema)
-		if err := root.MigrateInSchema(ctx, "../../migrations", schema); err != nil {
+		if err := root.MigrateInSchema(ctx, migrations.FS, schema); err != nil {
 			t.Fatalf("migrate %s: %v", schema, err)
 		}
 		db, err := storage.ConnectScoped(ctx, url, schema, storage.PoolOptions{MaxConns: 2})

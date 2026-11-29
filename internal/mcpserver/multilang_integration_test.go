@@ -20,6 +20,7 @@ import (
 	"github.com/hman-pro/projectlens/internal/indexer"
 	"github.com/hman-pro/projectlens/internal/retrieval"
 	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/migrations"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -46,7 +47,7 @@ func multilangServer(t *testing.T) *testServer {
 		_, _ = root.Pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+storage.QuoteSchema(schema)+" CASCADE")
 		root.Close()
 	})
-	if err := root.MigrateInSchema(ctx, "../../migrations", schema); err != nil {
+	if err := root.MigrateInSchema(ctx, migrations.FS, schema); err != nil {
 		t.Fatalf("migrate %s: %v", schema, err)
 	}
 	db, err := storage.ConnectScoped(ctx, url, schema, storage.PoolOptions{})

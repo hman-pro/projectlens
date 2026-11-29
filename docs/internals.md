@@ -279,7 +279,7 @@ pgxpool caches the connection, so every checkout inherits the search path and st
 
 `PoolOptions` sizes each pool. `workspace.Open` gives each member pool `MaxConns = 2` and the catalog `MaxConns = 4`, with idle connections closed after 60 s. A database URL that sets `pool_max_conns` overrides `MaxConns`. Small per-member pools keep every query function unchanged, and connections stay bounded: 20 members peak at 44.
 
-`MigrateInSchema(ctx, dir, storageSchema)`:
+`MigrateInSchema(ctx, migrations, storageSchema)` reads the chain from an `fs.FS`. The binaries pass `migrations.FS` (`migrations/embed.go`), which embeds `*.up.sql` and `catalog/*.up.sql` at build time, so no command reads SQL from the working directory or a member repo:
 
 1. `CREATE EXTENSION IF NOT EXISTS vector` at the database scope (idempotent).
 2. `CREATE SCHEMA IF NOT EXISTS "<schema>"`.
@@ -288,7 +288,7 @@ pgxpool caches the connection, so every checkout inherits the search path and st
 
 The writer lock is per member: its advisory lock id derives from the storage schema, so two members index concurrently while two writers on one member do not.
 
-`storage.Connect` opens the unscoped root connection that migrations, sync, and prune use. `DB.Migrate`, which migrates the `public` schema, remains only for integration tests; no binary reads or writes the `public` schema's tables.
+`storage.Connect` opens the unscoped root connection that migrations and sync use. No binary reads or writes the `public` schema's tables.
 
 ### Workspace Knowledge
 

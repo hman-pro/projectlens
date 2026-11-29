@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/migrations"
 )
 
 func TestMigrateInSchemaIsolatesTwoProjects(t *testing.T) {
@@ -62,15 +64,11 @@ func TestMigrateInSchemaIsolatesTwoProjects(t *testing.T) {
 	}
 }
 
-func findMigrationsDirForTest(t *testing.T) string {
+// findMigrationsDirForTest returns the embedded migrations, the same chains
+// the binaries run.
+func findMigrationsDirForTest(t *testing.T) fs.FS {
 	t.Helper()
-	for _, p := range []string{"../../migrations", "../../../migrations"} {
-		if _, err := os.Stat(p); err == nil {
-			return p
-		}
-	}
-	t.Fatal("migrations dir not found")
-	return ""
+	return migrations.FS
 }
 
 // scratchSchemaName returns a unique, valid storage-schema name for a
@@ -83,7 +81,7 @@ func scratchSchemaName(prefix string) string {
 // migrateScratchSchema runs every migration in migrationsDir inside a fresh
 // throwaway schema and returns a pool pinned to it. The schema is dropped in
 // t.Cleanup. Skips when PROJECTLENS_DATABASE_URL is unset.
-func migrateScratchSchema(t *testing.T, prefix, migrationsDir string) (*storage.DB, *storage.DB, string) {
+func migrateScratchSchema(t *testing.T, prefix string, migrationsDir fs.FS) (*storage.DB, *storage.DB, string) {
 	t.Helper()
 	url := os.Getenv("PROJECTLENS_DATABASE_URL")
 	if url == "" {
@@ -112,7 +110,7 @@ func migrateScratchSchema(t *testing.T, prefix, migrationsDir string) (*storage.
 
 // migrationsBefore copies every *.up.sql file in dir whose name sorts before
 // stop into a temp dir, so a test can stop the schema at an earlier version.
-func migrationsBefore(t *testing.T, dir, stop string) string {
+func migrationsBefore(t *testing.T, dir fs.FS, stop string) fs.FS {
 	t.Helper()
 	files, err := storage.ReadMigrationFiles(dir)
 	if err != nil {
@@ -127,7 +125,7 @@ func migrationsBefore(t *testing.T, dir, stop string) string {
 			t.Fatalf("copy %s: %v", f.Name, err)
 		}
 	}
-	return out
+	return os.DirFS(out)
 }
 
 func columnExists(t *testing.T, db *storage.DB, schema, table, column string) bool {
@@ -158,7 +156,7 @@ func TestMigration010MultiLanguage(t *testing.T) {
 	ctx := context.Background()
 	dir := findMigrationsDirForTest(t)
 	const m010 = "010_multi_language.up.sql"
-	if _, err := os.Stat(filepath.Join(dir, m010)); err != nil {
+	if _, err := fs.Stat(dir, m010); err != nil {
 		t.Fatalf("migration %s missing: %v", m010, err)
 	}
 
@@ -288,7 +286,7 @@ func TestMigration010MultiLanguage(t *testing.T) {
 	}
 
 	// Down migration restores the 009 shape.
-	down, err := os.ReadFile(filepath.Join(dir, "010_multi_language.down.sql"))
+	down, err := os.ReadFile(filepath.Join("..", "..", "migrations", "010_multi_language.down.sql"))
 	if err != nil {
 		t.Fatalf("read down migration: %v", err)
 	}

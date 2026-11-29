@@ -12,6 +12,7 @@ import (
 	"github.com/hman-pro/projectlens/internal/storage"
 	"github.com/hman-pro/projectlens/internal/storage/writelock"
 	"github.com/hman-pro/projectlens/internal/workspace"
+	"github.com/hman-pro/projectlens/migrations"
 )
 
 // LockedCmd is the body shape for write-locked subcommands. It receives
@@ -147,7 +148,7 @@ func migrateWorkspace(ctx context.Context, sc *scope, onlyRepo string) (*workspa
 		return nil, err
 	}
 	defer root.Close()
-	return workspace.Migrate(ctx, root, sc.Registry, sc.Workspace, findMigrationsDir(), onlyRepo)
+	return workspace.Migrate(ctx, root, sc.Registry, sc.Workspace, migrations.FS, onlyRepo)
 }
 
 // implicitSync is migrateWorkspace for index commands: it reports the sync

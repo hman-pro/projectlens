@@ -3,9 +3,8 @@ package storage
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"net/url"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -101,56 +100,13 @@ func (db *DB) Ping(ctx context.Context) error {
 	return db.Pool.Ping(ctx)
 }
 
-// Migrate reads .up.sql files from migrationsDir in sorted order and executes
-// each one inside the database. Already-applied migrations are skipped by
-// checking whether the migration name exists in the schema_migrations table.
-func (db *DB) Migrate(ctx context.Context, migrationsDir string) error {
-	// Ensure the tracking table exists.
-	const createTracker = `CREATE TABLE IF NOT EXISTS schema_migrations (
-		name TEXT PRIMARY KEY,
-		applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-	)`
-	if _, err := db.Pool.Exec(ctx, createTracker); err != nil {
-		return fmt.Errorf("storage: create migration tracker: %w", err)
-	}
-
-	files, err := ReadMigrationFiles(migrationsDir)
-	if err != nil {
-		return fmt.Errorf("storage: migrate: %w", err)
-	}
-
-	for _, mf := range files {
-		// Check if already applied.
-		var exists bool
-		err := db.Pool.QueryRow(ctx,
-			"SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE name = $1)", mf.Name,
-		).Scan(&exists)
-		if err != nil {
-			return fmt.Errorf("storage: check migration %s: %w", mf.Name, err)
-		}
-		if exists {
-			continue
-		}
-
-		if _, err := db.Pool.Exec(ctx, mf.SQL); err != nil {
-			return fmt.Errorf("storage: migrate %s: %w", mf.Name, err)
-		}
-		if _, err := db.Pool.Exec(ctx,
-			"INSERT INTO schema_migrations (name) VALUES ($1)", mf.Name,
-		); err != nil {
-			return fmt.Errorf("storage: record migration %s: %w", mf.Name, err)
-		}
-	}
-	return nil
-}
-
-// MigrateInSchema runs all .up.sql files in migrationsDir inside the given
+// MigrateInSchema runs all .up.sql files at the root of migrations inside the given
 // storage schema. The pgvector extension is database-global and is created
 // in public; project tables live in the storage schema. Schema_migrations
 // bookkeeping is created inside the storage schema.
 //
 // storageSchema MUST already be vetted by projects.ValidateStorageSchema.
-func (db *DB) MigrateInSchema(ctx context.Context, migrationsDir, storageSchema string) error {
+func (db *DB) MigrateInSchema(ctx context.Context, migrations fs.FS, storageSchema string) error {
 	if storageSchema == "" {
 		return fmt.Errorf("storage: MigrateInSchema requires storage_schema")
 	}
@@ -184,7 +140,7 @@ func (db *DB) MigrateInSchema(ctx context.Context, migrationsDir, storageSchema 
 		return fmt.Errorf("storage: create migration tracker in %s: %w", quoted, err)
 	}
 
-	files, err := ReadMigrationFiles(migrationsDir)
+	files, err := ReadMigrationFiles(migrations)
 	if err != nil {
 		return fmt.Errorf("storage: migrate: %w", err)
 	}
@@ -218,9 +174,10 @@ type MigrationFile struct {
 	SQL  string
 }
 
-// ReadMigrationFiles reads all *.up.sql files from dir, sorted by name.
-func ReadMigrationFiles(dir string) ([]MigrationFile, error) {
-	entries, err := os.ReadDir(dir)
+// ReadMigrationFiles reads all *.up.sql files at the root of fsys, sorted by
+// name. Subdirectories (the catalog chain) are not descended into.
+func ReadMigrationFiles(fsys fs.FS) ([]MigrationFile, error) {
+	entries, err := fs.ReadDir(fsys, ".")
 	if err != nil {
 		return nil, fmt.Errorf("read migrations dir: %w", err)
 	}
@@ -241,7 +198,7 @@ func ReadMigrationFiles(dir string) ([]MigrationFile, error) {
 	})
 
 	for i := range files {
-		data, err := os.ReadFile(filepath.Join(dir, files[i].Name))
+		data, err := fs.ReadFile(fsys, files[i].Name)
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", files[i].Name, err)
 		}

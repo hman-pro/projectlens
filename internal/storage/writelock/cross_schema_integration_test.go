@@ -4,11 +4,13 @@ package writelock_test
 
 import (
 	"context"
+	"io/fs"
 	"os"
 	"testing"
 
 	"github.com/hman-pro/projectlens/internal/storage"
 	"github.com/hman-pro/projectlens/internal/storage/writelock"
+	"github.com/hman-pro/projectlens/migrations"
 )
 
 // TestAcquire_CrossSchemaProceedsIndependently pins the multi-project
@@ -105,13 +107,7 @@ func TestAcquire_CrossSchemaProceedsIndependently(t *testing.T) {
 	}
 }
 
-func findMigrationsDirForWritelockTest(t *testing.T) string {
+func findMigrationsDirForWritelockTest(t *testing.T) fs.FS {
 	t.Helper()
-	for _, p := range []string{"../../../migrations", "../../../../migrations"} {
-		if _, err := os.Stat(p); err == nil {
-			return p
-		}
-	}
-	t.Fatal("migrations dir not found")
-	return ""
+	return migrations.FS
 }

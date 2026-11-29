@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/migrations"
 )
 
 // chargeSCIP is the canonical id of the Charge symbol seeded in beta.
@@ -79,7 +80,7 @@ func TestIntegration_WorkspaceKnowledge(t *testing.T) {
 	schemas := []string{catalogSchema}
 	memberSchema := func(slug string) string { return prefix + "__" + slug }
 
-	if err := root.MigrateCatalog(ctx, "../../migrations", catalogSchema); err != nil {
+	if err := root.MigrateCatalog(ctx, migrations.FS, catalogSchema); err != nil {
 		t.Fatalf("migrate catalog: %v", err)
 	}
 	catalog, err := storage.ConnectScoped(ctx, url, catalogSchema, storage.PoolOptions{MaxConns: 4})
@@ -92,7 +93,7 @@ func TestIntegration_WorkspaceKnowledge(t *testing.T) {
 	for _, slug := range []string{"alpha", "beta", "gamma"} {
 		s := memberSchema(slug)
 		schemas = append(schemas, s)
-		if err := root.MigrateInSchema(ctx, "../../migrations", s); err != nil {
+		if err := root.MigrateInSchema(ctx, migrations.FS, s); err != nil {
 			t.Fatalf("migrate %s: %v", s, err)
 		}
 		db, err := storage.ConnectScoped(ctx, url, s, storage.PoolOptions{MaxConns: 2})

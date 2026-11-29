@@ -62,7 +62,7 @@ func TestPruneMissingMember(t *testing.T) {
 		t.Fatal("anchor not inserted")
 	}
 
-	if got, err := Prune(ctx, f.root, f.reg, f.ws, "beta"); err != nil || got != betaSchema {
+	if got, err := Prune(ctx, f.reg, f.ws, "beta"); err != nil || got != betaSchema {
 		t.Fatalf("Prune = %q, %v", got, err)
 	}
 	if schemaExists(t, f.root, betaSchema) {
@@ -84,7 +84,7 @@ func TestPruneMissingMember(t *testing.T) {
 
 func TestPruneRefusesActiveMember(t *testing.T) {
 	f, _ := pruneFixture(t)
-	_, err := Prune(context.Background(), f.root, f.reg, f.ws, "alpha")
+	_, err := Prune(context.Background(), f.reg, f.ws, "alpha")
 	mustContain(t, err, `repo "alpha" is active; prune only removes missing members (run lens workspace sync first)`)
 	if !schemaExists(t, f.root, MemberSchemaName(f.ws.Slug, "alpha")) {
 		t.Fatal("active member schema dropped")
@@ -93,7 +93,7 @@ func TestPruneRefusesActiveMember(t *testing.T) {
 
 func TestPruneUnknownRepo(t *testing.T) {
 	f, _ := pruneFixture(t)
-	_, err := Prune(context.Background(), f.root, f.reg, f.ws, "nope")
+	_, err := Prune(context.Background(), f.reg, f.ws, "nope")
 	mustContain(t, err, `"nope"`, "alpha", "beta")
 }
 
@@ -108,7 +108,7 @@ func TestPruneRefusesTamperedSchema(t *testing.T) {
 		`UPDATE repos SET status = 'missing', storage_schema = $1 WHERE slug = 'beta'`, decoy); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Prune(ctx, f.root, f.reg, f.ws, "beta")
+	_, err := Prune(ctx, f.reg, f.ws, "beta")
 	mustContain(t, err, "beta", decoy)
 	if !schemaExists(t, f.root, decoy) {
 		t.Fatal("decoy schema was dropped")
@@ -134,7 +134,7 @@ func TestPruneDropsPrefixMatchedSchema(t *testing.T) {
 		`UPDATE repos SET status = 'missing', storage_schema = $1 WHERE slug = 'beta'`, custom); err != nil {
 		t.Fatal(err)
 	}
-	got, err := Prune(ctx, f.root, f.reg, f.ws, "beta")
+	got, err := Prune(ctx, f.reg, f.ws, "beta")
 	if err != nil || got != custom {
 		t.Fatalf("Prune = %q, %v; want %q", got, err, custom)
 	}

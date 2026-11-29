@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"sort"
 	"strings"
 
@@ -28,13 +29,13 @@ type SyncReport struct {
 // members that reappeared, marks members that are no longer discovered or
 // declared as missing, and migrates the schemas of added and reactivated
 // members. It never deletes anything. The catalog must already be migrated.
-func Sync(ctx context.Context, root *storage.DB, reg *Registry, ws *Workspace, migrationsDir string) (*SyncReport, error) {
-	rep, _, err := syncMembers(ctx, root, reg, ws, migrationsDir)
+func Sync(ctx context.Context, root *storage.DB, reg *Registry, ws *Workspace, migrations fs.FS) (*SyncReport, error) {
+	rep, _, err := syncMembers(ctx, root, reg, ws, migrations)
 	return rep, err
 }
 
 // syncMembers is Sync that also returns the member list it discovered.
-func syncMembers(ctx context.Context, root *storage.DB, reg *Registry, ws *Workspace, migrationsDir string) (*SyncReport, []Member, error) {
+func syncMembers(ctx context.Context, root *storage.DB, reg *Registry, ws *Workspace, migrations fs.FS) (*SyncReport, []Member, error) {
 	members, err := ws.Members()
 	if err != nil {
 		return nil, nil, fmt.Errorf("sync workspace %s: discover: %w", ws.Slug, err)
@@ -66,7 +67,7 @@ func syncMembers(ctx context.Context, root *storage.DB, reg *Registry, ws *Works
 			rep.Unchanged = append(rep.Unchanged, m.Slug)
 		}
 		if change == storage.RepoAdded || change == storage.RepoReactivated {
-			if err := root.MigrateInSchema(ctx, migrationsDir, m.StorageSchema); err != nil {
+			if err := root.MigrateInSchema(ctx, migrations, m.StorageSchema); err != nil {
 				return nil, nil, fmt.Errorf("sync workspace %s: migrate member %s: %w", ws.Slug, m.Slug, err)
 			}
 		}
@@ -95,7 +96,7 @@ func syncMembers(ctx context.Context, root *storage.DB, reg *Registry, ws *Works
 // Migrate migrates the workspace catalog, runs Sync, then migrates every
 // active member's schema, or only onlyRepo when it is set (it must be a
 // member of the workspace).
-func Migrate(ctx context.Context, root *storage.DB, reg *Registry, ws *Workspace, migrationsDir, onlyRepo string) (*SyncReport, error) {
+func Migrate(ctx context.Context, root *storage.DB, reg *Registry, ws *Workspace, migrations fs.FS, onlyRepo string) (*SyncReport, error) {
 	members, err := ws.Members()
 	if err != nil {
 		return nil, fmt.Errorf("migrate workspace %s: discover: %w", ws.Slug, err)
@@ -112,10 +113,10 @@ func Migrate(ctx context.Context, root *storage.DB, reg *Registry, ws *Workspace
 				ws.Slug, onlyRepo, strings.Join(slugs, ", "))
 		}
 	}
-	if err := root.MigrateCatalog(ctx, migrationsDir, ws.CatalogSchema()); err != nil {
+	if err := root.MigrateCatalog(ctx, migrations, ws.CatalogSchema()); err != nil {
 		return nil, fmt.Errorf("migrate workspace %s: %w", ws.Slug, err)
 	}
-	rep, synced, err := syncMembers(ctx, root, reg, ws, migrationsDir)
+	rep, synced, err := syncMembers(ctx, root, reg, ws, migrations)
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +136,7 @@ func Migrate(ctx context.Context, root *storage.DB, reg *Registry, ws *Workspace
 			continue
 		}
 		m := bySlug[slug]
-		if err := root.MigrateInSchema(ctx, migrationsDir, m.StorageSchema); err != nil {
+		if err := root.MigrateInSchema(ctx, migrations, m.StorageSchema); err != nil {
 			return nil, fmt.Errorf("migrate workspace %s: member %s: %w", ws.Slug, slug, err)
 		}
 	}
@@ -151,8 +152,7 @@ func Migrate(ctx context.Context, root *storage.DB, reg *Registry, ws *Workspace
 // schema named by the row must be the derived member name or sit under this
 // workspace's ws_<w>__ prefix, so a tampered row cannot drop an unrelated
 // schema (constitution V). An unknown slug is refused.
-func Prune(ctx context.Context, root *storage.DB, reg *Registry, ws *Workspace, repo string) (string, error) {
-	_ = root // the catalog pool runs the DROP too: same database, quoted name
+func Prune(ctx context.Context, reg *Registry, ws *Workspace, repo string) (string, error) {
 	dbURL, err := reg.ConnectionURL()
 	if err != nil {
 		return "", fmt.Errorf("prune %s: %w", repo, err)

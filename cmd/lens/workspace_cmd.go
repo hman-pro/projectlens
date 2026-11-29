@@ -19,6 +19,7 @@ import (
 
 	"github.com/hman-pro/projectlens/internal/storage"
 	"github.com/hman-pro/projectlens/internal/workspace"
+	"github.com/hman-pro/projectlens/migrations"
 )
 
 // composeDatabaseURL is the database docker/docker-compose.yml starts; a new
@@ -266,11 +267,10 @@ func newWorkspaceSyncCmd() *cobra.Command {
 				return err
 			}
 			defer root.Close()
-			migDir := findMigrationsDir()
-			if err := root.MigrateCatalog(ctx, migDir, sc.Workspace.CatalogSchema()); err != nil {
+			if err := root.MigrateCatalog(ctx, migrations.FS, sc.Workspace.CatalogSchema()); err != nil {
 				return fmt.Errorf("sync workspace %s: %w", sc.Workspace.Slug, err)
 			}
-			rep, err := workspace.Sync(ctx, root, sc.Registry, sc.Workspace, migDir)
+			rep, err := workspace.Sync(ctx, root, sc.Registry, sc.Workspace, migrations.FS)
 			if err != nil {
 				return err
 			}
@@ -491,12 +491,7 @@ func newWorkspacePruneCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			root, err := connectRoot(ctx, sc.Registry)
-			if err != nil {
-				return err
-			}
-			defer root.Close()
-			schema, err := workspace.Prune(ctx, root, sc.Registry, sc.Workspace, args[0])
+			schema, err := workspace.Prune(ctx, sc.Registry, sc.Workspace, args[0])
 			if err != nil {
 				return err
 			}

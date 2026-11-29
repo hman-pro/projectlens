@@ -20,6 +20,7 @@ import (
 	"github.com/hman-pro/projectlens/internal/gitenv"
 	"github.com/hman-pro/projectlens/internal/storage"
 	"github.com/hman-pro/projectlens/internal/syntax"
+	"github.com/hman-pro/projectlens/migrations"
 )
 
 // Integration tests for the multi-language code stage (T020, T041). Each
@@ -49,7 +50,7 @@ func scratchIndexDB(t *testing.T, prefix string) *storage.DB {
 		_, _ = root.Pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+storage.QuoteSchema(schema)+" CASCADE")
 		root.Close()
 	})
-	if err := root.MigrateInSchema(ctx, "../../migrations", schema); err != nil {
+	if err := root.MigrateInSchema(ctx, migrations.FS, schema); err != nil {
 		t.Fatalf("migrate %s: %v", schema, err)
 	}
 	db, err := storage.ConnectScoped(ctx, url, schema, storage.PoolOptions{})

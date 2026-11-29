@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -768,31 +767,6 @@ func buildProviders(cfg *config.Config) (embeddings.Embedder, summaries.PackageS
 // indexerOptions maps config settings the indexer consumes.
 func indexerOptions(cfg *config.Config) indexer.Options {
 	return indexer.Options{AmbiguityCap: cfg.Resolution.AmbiguityCap}
-}
-
-// findMigrationsDir resolves the migrations directory relative to the
-// current working directory, then the checkout the binary was built from.
-func findMigrationsDir() string {
-	// Try common locations.
-	candidates := []string{
-		"migrations",
-		"../migrations",
-		"../../migrations",
-	}
-	if bakedCheckout != "" {
-		candidates = append(candidates, filepath.Join(bakedCheckout, "migrations"))
-	}
-	for _, c := range candidates {
-		abs, err := filepath.Abs(c)
-		if err != nil {
-			continue
-		}
-		if info, err := os.Stat(abs); err == nil && info.IsDir() {
-			return abs
-		}
-	}
-	// Default to "migrations" — Migrate will fail with a clear error if missing.
-	return "migrations"
 }
 
 // printStats formats and prints indexing statistics.

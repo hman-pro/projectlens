@@ -25,7 +25,7 @@ func TestReadMigrationFiles(t *testing.T) {
 		}
 	}
 
-	mfs, err := ReadMigrationFiles(dir)
+	mfs, err := ReadMigrationFiles(os.DirFS(dir))
 	if err != nil {
 		t.Fatalf("ReadMigrationFiles: %v", err)
 	}
@@ -52,7 +52,7 @@ func TestReadMigrationFiles(t *testing.T) {
 func TestReadMigrationFiles_EmptyDir(t *testing.T) {
 	dir := t.TempDir()
 
-	mfs, err := ReadMigrationFiles(dir)
+	mfs, err := ReadMigrationFiles(os.DirFS(dir))
 	if err != nil {
 		t.Fatalf("ReadMigrationFiles: %v", err)
 	}
@@ -63,7 +63,7 @@ func TestReadMigrationFiles_EmptyDir(t *testing.T) {
 }
 
 func TestReadMigrationFiles_NonexistentDir(t *testing.T) {
-	_, err := ReadMigrationFiles("/nonexistent/path")
+	_, err := ReadMigrationFiles(os.DirFS("/nonexistent/path"))
 	if err == nil {
 		t.Fatal("expected error for nonexistent directory")
 	}

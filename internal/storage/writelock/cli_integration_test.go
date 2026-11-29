@@ -65,7 +65,7 @@ func TestCLI_TwoHoldersSerialize(t *testing.T) {
 		t.Fatal(err)
 	}
 	migrate := exec.Command(binPath, "migrate", "--registry", reg, "--db", dsn)
-	migrate.Dir = "../../.." // findMigrationsDir looks in ./migrations
+	migrate.Dir = dir // migrations are embedded; the cwd holds none
 	if out, err := migrate.CombinedOutput(); err != nil {
 		t.Fatalf("lens migrate: %v\n%s", err, out)
 	}
