@@ -301,7 +301,7 @@ Tool behavior:
 | Tool | Internal path |
 |---|---|
 | `find_symbol` | Symbol lexical lookup, optional kind and language filters. |
-| `search_go_context` | Retrieval router across indexed code (all languages) and available context, optional language filter. Identifier-only queries, including snake_case and dotted names, route to exact-symbol lookup. |
+| `search_go_context` | Retrieval router across indexed code (all languages) and available context, optional language filter. Identifier-only queries, including snake_case and dotted names, route to exact-symbol lookup; dotted file names (`main.go`, `index.yaml`) keep the semantic + lexical route. |
 | `get_symbol_context` | Symbol lookup plus callers and callees (`calls` edges only), implementors (any type with incoming `implements`), bases (outgoing `inherits`/`implements`), derived (incoming `inherits`), and related knowledge. Edge-bearing hits carry `provenance` + `confidence_class`; payload includes top-level `Trust.worst_class`. |
 | `get_package_summary` | Summary and exported symbol lookup (stored `exported` flag) for a Go package, C# namespace, or Python module, plus related knowledge. Exact match first, then last-segment match, within the optional language filter. |
 | `get_table_context` | Datastore table lookup plus reader/writer edge resolution. Edge hits carry `provenance` + `confidence_class`; payload includes `Trust.worst_class`. |

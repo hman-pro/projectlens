@@ -29,7 +29,10 @@ Payload `SearchGoContextPayload` gains `language,omitempty`.
 
 Router change: the exact-symbol query class also matches snake_case and dotted identifiers
 (`save_widget`, `Widget.Save`). An identifier-only query still routes to exact-symbol
-lookup in every language.
+lookup in every language. A dotted query whose last segment is a common file extension
+(`go`, `cs`, `py`, `pyi`, `yaml`, `yml`, `json`, `md`, `sql`, `toml`, `txt`, `mod`, `sum`,
+`csproj`, `sln`) is a file name (`main.go`, `index.yaml`) and keeps the semantic + lexical
+route.
 
 ## SymbolHit (shared by find_symbol and search_go_context)
 

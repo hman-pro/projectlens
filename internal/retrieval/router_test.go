@@ -256,6 +256,41 @@ func TestClassifyQuery_MultiLanguageIdentifiers(t *testing.T) {
 	}
 }
 
+// TestClassifyQuery_FileNames: a dotted query whose last segment is a common
+// file extension is a file name, not a qualified symbol, so it keeps the
+// pre-feature routing (semantic + lexical) instead of exact-symbol lookup.
+func TestClassifyQuery_FileNames(t *testing.T) {
+	tests := []struct {
+		query string
+		want  QueryType
+	}{
+		{"main.go", ImplementationSearch},
+		{"index.yaml", ImplementationSearch},
+		{"compose.yml", ImplementationSearch},
+		{"InvoiceService.cs", ImplementationSearch},
+		{"service.py", ImplementationSearch},
+		{"stubs.pyi", ImplementationSearch},
+		{"config.json", ImplementationSearch},
+		{"README.md", ImplementationSearch},
+		{"schema.sql", ImplementationSearch},
+		{"pyproject.toml", ImplementationSearch},
+		{"requirements.txt", ImplementationSearch},
+		{"go.mod", ImplementationSearch},
+		{"go.sum", ImplementationSearch},
+		{"Billing.csproj", ImplementationSearch},
+		{"Acme.sln", ImplementationSearch},
+		// Qualified symbols still route to exact-symbol lookup.
+		{"Widget.Save", ExactSymbol},
+		{"reports.service", ExactSymbol},
+		{"reports.service.build_rows", ExactSymbol},
+	}
+	for _, tt := range tests {
+		if got := ClassifyQuery(tt.query); got != tt.want {
+			t.Errorf("ClassifyQuery(%q) = %q, want %q", tt.query, got, tt.want)
+		}
+	}
+}
+
 // TestSplitQualified splits a dotted identifier into its qualifier and the
 // final name segment, which is what the symbols table stores as name.
 func TestSplitQualified(t *testing.T) {

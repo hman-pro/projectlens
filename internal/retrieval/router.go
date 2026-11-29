@@ -152,6 +152,21 @@ func isDottedIdentifier(s string) bool {
 	return true
 }
 
+// fileExtensions are last dot-segments that mark a dotted query as a file
+// name ("main.go", "index.yaml") rather than a qualified symbol.
+var fileExtensions = map[string]bool{
+	"go": true, "cs": true, "py": true, "pyi": true, "yaml": true, "yml": true,
+	"json": true, "md": true, "sql": true, "toml": true, "txt": true, "mod": true,
+	"sum": true, "csproj": true, "sln": true,
+}
+
+// isFileName reports whether s is a dotted identifier whose last segment is
+// a common file extension.
+func isFileName(s string) bool {
+	_, last, ok := splitQualified(s)
+	return ok && fileExtensions[last]
+}
+
 // isSymbolIdentifier reports whether s looks like a symbol name in any
 // indexed language: an exported Go identifier, a snake_case identifier, or a
 // dotted identifier.
@@ -198,9 +213,10 @@ func ClassifyQuery(query string) QueryType {
 	}
 
 	// Exact symbol: a single identifier in any indexed language (exported
-	// Go name, snake_case, or dotted).
+	// Go name, snake_case, or dotted). A file name ("main.go") keeps the
+	// semantic + lexical route.
 	trimmed := strings.TrimSpace(query)
-	if !strings.Contains(trimmed, " ") && isSymbolIdentifier(trimmed) {
+	if !strings.Contains(trimmed, " ") && isSymbolIdentifier(trimmed) && !isFileName(trimmed) {
 		return ExactSymbol
 	}
 
