@@ -1,38 +1,54 @@
 package mcpserver
 
 import (
+	"context"
+
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )
 
 // toolRegistration pairs an MCP tool definition with its handler. The
-// registry below is the single source of truth — both Start() and
-// MCPServer() iterate it, so a new tool only needs to be added in one
+// registry below is the single source of truth — Handler(), MCPServer()
+// and ToolNames() iterate it, so a new tool only needs to be added in one
 // place.
 type toolRegistration struct {
 	tool    mcp.Tool
 	handler server.ToolHandlerFunc
 }
 
-// toolRegistry returns every MCP tool the server exposes, paired with
-// its handler. Order is preserved for deterministic registration.
-func (s *Server) toolRegistry() []toolRegistration {
+// toolRegistry returns every MCP tool, each handler bound to home (the
+// endpoint's home member; "" for the workspace endpoint). Order is
+// preserved for deterministic registration.
+func (w *Workspace) toolRegistry(home string) []toolRegistration {
+	bind := func(h func(context.Context, mcp.CallToolRequest, string) (*mcp.CallToolResult, error)) server.ToolHandlerFunc {
+		return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return h(ctx, req, home)
+		}
+	}
 	return []toolRegistration{
-		{findSymbolTool(), s.handleFindSymbol},
-		{searchGoContextTool(), s.handleSearchGoContext},
-		{getSymbolContextTool(), s.handleGetSymbolContext},
-		{getPackageSummaryTool(), s.handleGetPackageSummary},
-		{getTableContextTool(), s.handleGetTableContext},
-		{indexStatusTool(), s.handleIndexStatus},
-		{getChangeHistoryTool(), s.handleGetChangeHistory},
-		{getCouplingTool(), s.handleGetCoupling},
-		{saveKnowledgeTool(), s.handleSaveKnowledge},
-		{searchKnowledgeTool(), s.handleSearchKnowledge},
+		{findSymbolTool(), bind(w.handleFindSymbol)},
+		{searchCodeTool(), bind(w.handleSearchCode)},
+		{getSymbolContextTool(), bind(w.handleGetSymbolContext)},
+		{getPackageSummaryTool(), bind(w.handleGetPackageSummary)},
+		{getTableContextTool(), bind(w.handleGetTableContext)},
+		{indexStatusTool(), bind(w.handleIndexStatus)},
+		{getChangeHistoryTool(), bind(w.handleGetChangeHistory)},
+		{getCouplingTool(), bind(w.handleGetCoupling)},
+		{saveKnowledgeTool(), bind(w.handleSaveKnowledge)},
+		{searchKnowledgeTool(), bind(w.handleSearchKnowledge)},
 	}
 }
 
+// repoParam is the optional repo argument every tool takes
+// (contracts/mcp-tools.md, "The repo argument").
+func repoParam() mcp.ToolOption {
+	return mcp.WithString("repo",
+		mcp.Description(`Optional workspace member: a member slug, or "*" for every member. Omitted: the endpoint's home member, or every member when the endpoint has no home. Every result names the member it came from.`),
+	)
+}
+
 // languageParam is the optional language filter shared by find_symbol,
-// search_go_context and get_package_summary (contracts/mcp-tools.md).
+// search_code and get_package_summary (contracts/mcp-tools.md).
 func languageParam(desc string) mcp.ToolOption {
 	return mcp.WithString("language",
 		mcp.Description(desc),
@@ -46,6 +62,7 @@ func findSymbolTool() mcp.Tool {
 		mcp.WithDescription("Find a symbol (Go, C#, or Python) by name. Returns matching symbols with file path, line range, signature, package (Go package, C# namespace, or Python module), and language. A dotted name like 'Widget.Save' matches Save inside Widget."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
+		repoParam(),
 		mcp.WithString("name",
 			mcp.Required(),
 			mcp.Description("Symbol name to search for"),
@@ -59,12 +76,14 @@ func findSymbolTool() mcp.Tool {
 	)
 }
 
-// searchGoContextTool defines the search_go_context tool.
-func searchGoContextTool() mcp.Tool {
-	return mcp.NewTool("search_go_context",
+// searchCodeTool defines the search_code tool (renamed from
+// search_go_context).
+func searchCodeTool() mcp.Tool {
+	return mcp.NewTool("search_code",
 		mcp.WithDescription("Search code (Go, C#, Python) by natural language query. Returns relevant symbols ranked by relevance. An identifier-only query (CamelCase, snake_case, or dotted like 'Widget.Save') is an exact-symbol lookup."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
+		repoParam(),
 		mcp.WithString("query",
 			mcp.Required(),
 			mcp.Description("Natural language search query"),
@@ -85,6 +104,7 @@ func getSymbolContextTool() mcp.Tool {
 		mcp.WithDescription("Get full context for a symbol including callers and callees (call edges only), implementors, base types, and derived types."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
+		repoParam(),
 		mcp.WithString("name",
 			mcp.Required(),
 			mcp.Description("Symbol name to look up"),
@@ -101,6 +121,7 @@ func getPackageSummaryTool() mcp.Tool {
 		mcp.WithDescription("Get a summary of a package (Go package, C# namespace, or Python module) including its purpose, exported symbols, and dependencies."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
+		repoParam(),
 		mcp.WithString("package_name",
 			mcp.Required(),
 			mcp.Description("Package name: a Go package or import path, a C# namespace (e.g., 'Acme.Billing'), or a Python dotted module (e.g., 'billing.service')"),
@@ -115,6 +136,7 @@ func getTableContextTool() mcp.Tool {
 		mcp.WithDescription("Get database table schema, columns, and which code reads/writes it. Use with table names like 'rounding.sets' or just 'sets'."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
+		repoParam(),
 		mcp.WithString("table_name",
 			mcp.Required(),
 			mcp.Description("Table name, optionally schema-qualified (e.g., 'rounding.sets' or 'sets')"),
@@ -128,6 +150,7 @@ func indexStatusTool() mcp.Tool {
 		mcp.WithDescription("Check per-stage freshness, current git HEAD/dirty state, and embedder health for the ProjectLens index. Returns a human-readable summary plus a fenced ```json``` block with fields stages.<stage>.{status, age_minutes, completed_at, files_processed}, git.{head, dirty}, providers, and languages.<lang>.{files, symbols, edges, status, reason} from the latest code run."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
+		repoParam(),
 	)
 }
 
@@ -137,6 +160,7 @@ func getChangeHistoryTool() mcp.Tool {
 		mcp.WithDescription("Show recent git commits that changed a file or symbol. For symbols, shows only commits that modified the symbol's code."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
+		repoParam(),
 		mcp.WithString("name",
 			mcp.Required(),
 			mcp.Description("File path (e.g., 'core/funding/store.go') or symbol name (e.g., 'CalculateFunding')"),
@@ -153,6 +177,7 @@ func getCouplingTool() mcp.Tool {
 		mcp.WithDescription("Show files that frequently change together with the given file (co-change coupling analysis). Higher strength means stronger coupling."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
+		repoParam(),
 		mcp.WithString("name",
 			mcp.Required(),
 			mcp.Description("File path (e.g., 'core/funding/store.go')"),

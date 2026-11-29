@@ -1,7 +1,12 @@
+// Command lens-mcp serves every workspace in the registry over Streamable
+// HTTP MCP: /{ws}/{repo}/mcp for each catalog member (that member is the
+// session's home) and /{ws}/mcp with no home (contracts/mcp-tools.md).
 package main
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"fmt"
 	"log"
 	"net/http"
@@ -13,12 +18,16 @@ import (
 
 	"github.com/hman-pro/projectlens/internal/config"
 	"github.com/hman-pro/projectlens/internal/mcpserver"
-	"github.com/hman-pro/projectlens/internal/projects"
 	"github.com/hman-pro/projectlens/internal/providers/ollama"
-	"github.com/hman-pro/projectlens/internal/retrieval"
-	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/internal/workspace"
 	_ "github.com/joho/godotenv/autoload"
 )
+
+// bakedCheckout is the projectlens checkout the binary was built from, so
+// lens-mcp finds <checkout>/configs/workspaces.yaml from any directory. The
+// Makefile sets it with -ldflags "-X main.bakedCheckout=<dir>"; it is empty
+// for a plain go build.
+var bakedCheckout string
 
 func main() {
 	if err := run(); err != nil {
@@ -31,55 +40,54 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	projectsPath := envOr("PROJECTLENS_PROJECTS", "configs/projects.yaml")
-	port := portFromEnv()
+	registry := flag.String("registry", "", "path to workspaces.yaml (default: $PROJECTLENS_REGISTRY, then ./configs/workspaces.yaml, then the build checkout's)")
+	flag.Parse()
 
-	if _, err := os.Stat(projectsPath); err == nil {
-		return runMultiProject(ctx, projectsPath, port)
-	}
-	return runLegacySingle(ctx, port)
-}
-
-// runMultiProject loads a projects registry and mounts each project's MCP
-// handler under /{slug}/mcp on a single HTTP listener. Resolve failures for
-// an individual project are logged and skipped so the rest of the registry
-// can still come up.
-func runMultiProject(ctx context.Context, projectsPath string, port int) error {
-	reg, err := projects.LoadRegistry(projectsPath)
+	cwd, err := os.Getwd()
 	if err != nil {
-		return fmt.Errorf("load registry: %w", err)
+		return fmt.Errorf("working directory: %w", err)
+	}
+	path, err := workspace.FindRegistry(*registry, os.Getenv, cwd, bakedCheckout)
+	if err != nil {
+		return err
+	}
+	reg, err := workspace.LoadRegistry(path)
+	if err != nil {
+		return err
+	}
+	if _, err := reg.ConnectionURL(); err != nil {
+		return err
 	}
 
 	mux := http.NewServeMux()
-	cleanups := []func(){}
-
-	for _, p := range reg.Projects {
-		mount := "/" + p.Slug + "/mcp"
-		rt, err := projects.Resolve(ctx, reg, p.Slug)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "warn: project %q not ready: %v\n", p.Slug, err)
-			stub := mcpserver.NotReadyHandler(p.Slug, err)
-			mux.Handle(mount, stub)
-			mux.Handle(mount+"/", stub)
-			continue
-		}
-		cleanups = append(cleanups, rt.Close)
-
-		srv := buildProjectServer(rt, port)
-		handler := srv.Handler()
-		mux.Handle(mount, http.StripPrefix(mount, handler))
-		mux.Handle(mount+"/", http.StripPrefix(mount, handler))
-		log.Printf("mounted %s -> storage_schema=%s repo=%s", mount, p.StorageSchema, p.RepoPath)
-	}
-
+	var runtimes []*workspace.Runtime
 	defer func() {
-		for _, c := range cleanups {
-			c()
+		for _, rt := range runtimes {
+			rt.Close()
 		}
 	}()
+	for i := range reg.Workspaces {
+		ws := &reg.Workspaces[i]
+		rt, err := workspace.Open(ctx, reg, ws)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "warn: workspace %q not ready: %v\n", ws.Slug, err)
+			mux.Handle("/"+ws.Slug+"/", mcpserver.NotReadyHandler(ws.Slug, err))
+			continue
+		}
+		runtimes = append(runtimes, rt)
+		w := buildWorkspace(rt)
+		for _, p := range w.Mount(mux) {
+			log.Printf("mounted %s", p)
+		}
+		for _, slug := range rt.Order {
+			if m := rt.Members[slug]; m.NotReady != "" {
+				log.Printf("warn: %s/%s is %s; its calls are skipped", ws.Slug, slug, m.NotReady)
+			}
+		}
+	}
 
-	addr := fmt.Sprintf(":%d", port)
-	log.Printf("projectlens MCP server listening on %s", addr)
+	addr := fmt.Sprintf(":%d", portFromEnv())
+	log.Printf("projectlens MCP server %s listening on %s (registry %s)", mcpserver.Version, addr, reg.Path)
 	httpSrv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	errCh := make(chan error, 1)
 	go func() { errCh <- httpSrv.ListenAndServe() }()
@@ -90,55 +98,35 @@ func runMultiProject(ctx context.Context, projectsPath string, port int) error {
 		defer cancel()
 		return httpSrv.Shutdown(shutdownCtx)
 	case err := <-errCh:
-		if err == http.ErrServerClosed {
+		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}
 		return err
 	}
 }
 
-// buildProjectServer constructs a per-project *mcpserver.Server from a
-// resolved Runtime. The port is shared across mounts (used only for log
-// messages and tool metadata).
-func buildProjectServer(rt *projects.Runtime, port int) *mcpserver.Server {
-	cfg := rt.Config
+// buildWorkspace wires an opened workspace: one embedder for the workspace
+// (FR-005 guarantees a single embedding model), memoized inside
+// mcpserver.Workspace, and one summarizer prober.
+func buildWorkspace(rt *workspace.Runtime) *mcpserver.Workspace {
+	cfg := workspaceConfig(rt)
 	embedder := ollama.NewClient(cfg.Embeddings.Endpoint, cfg.Embeddings.Model, cfg.Embeddings.Dimensions)
-	router := retrieval.NewRouter(rt.DB, embedder)
-	return mcpserver.New(rt.DB, router, port, rt.RepoPath).
-		WithSummarizer(newSummarizerProber(cfg)).
-		WithProjectIdentity(rt.Slug, rt.StorageSchema)
+	return mcpserver.NewWorkspace(rt, embedder, newSummarizerProber(cfg))
 }
 
-// runLegacySingle preserves the original single-project behavior used when
-// configs/projects.yaml is absent. It loads configs/index.yaml (or
-// PROJECTLENS_CONFIG) and serves one MCP endpoint at /mcp on the configured port.
-func runLegacySingle(ctx context.Context, port int) error {
-	cfgPath := envOr("PROJECTLENS_CONFIG", "configs/index.yaml")
-	cfg, err := config.Load(cfgPath)
-	if err != nil {
-		return fmt.Errorf("loading config: %w", err)
+// workspaceConfig returns the config the workspace's providers come from:
+// the first member's loaded config, else the workspace's own config_path,
+// else the defaults.
+func workspaceConfig(rt *workspace.Runtime) *config.Config {
+	for _, slug := range rt.Order {
+		if m := rt.Members[slug]; m.Config != nil {
+			return m.Config
+		}
 	}
-
-	if cfg.DatabaseURL == "" {
-		return fmt.Errorf("PROJECTLENS_DATABASE_URL is required (set via env or config)")
+	if cfg, err := workspace.LoadMemberConfig(rt.Workspace, workspace.Member{Slug: rt.Workspace.Slug}, ""); err == nil {
+		return cfg
 	}
-
-	db, err := storage.Connect(ctx, cfg.DatabaseURL)
-	if err != nil {
-		return fmt.Errorf("connecting to database: %w", err)
-	}
-	defer db.Close()
-
-	if err := db.Ping(ctx); err != nil {
-		return fmt.Errorf("pinging database: %w", err)
-	}
-	log.Println("database connection established")
-
-	embedder := ollama.NewClient(cfg.Embeddings.Endpoint, cfg.Embeddings.Model, cfg.Embeddings.Dimensions)
-	router := retrieval.NewRouter(db, embedder)
-	srv := mcpserver.New(db, router, port, cfg.RepoPath).
-		WithSummarizer(newSummarizerProber(cfg))
-	return srv.Start(ctx)
+	return config.NewWithDefaults()
 }
 
 // portFromEnv returns the MCP listen port, honoring PROJECTLENS_MCP_PORT when set.
@@ -150,15 +138,6 @@ func portFromEnv() int {
 		}
 	}
 	return port
-}
-
-// envOr returns the value of the environment variable named by key, or
-// defaultVal if the variable is not set.
-func envOr(key, defaultVal string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return defaultVal
 }
 
 // summarizerProberFunc adapts the configured summarization provider to

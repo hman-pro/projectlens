@@ -50,7 +50,7 @@ build-lens: ## Build the CLI (./bin/lens)
 
 build-lens-mcp: ## Build the MCP server (./bin/lens-mcp)
 	@mkdir -p $(BIN_DIR)
-	go build $(GOFLAGS) -ldflags '$(LDFLAGS)' -o $(MCP) ./cmd/lens-mcp/
+	go build $(GOFLAGS) -ldflags "-X 'main.bakedCheckout=$(CURDIR)' $(LDFLAGS)" -o $(MCP) ./cmd/lens-mcp/
 
 build-lens-tui: ## Build the TUI (./bin/lens-tui)
 	@mkdir -p $(BIN_DIR)

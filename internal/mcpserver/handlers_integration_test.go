@@ -23,15 +23,15 @@ import (
 	"time"
 
 	"github.com/hman-pro/projectlens/internal/providers/ollama"
-	"github.com/hman-pro/projectlens/internal/retrieval"
 	"github.com/hman-pro/projectlens/internal/storage"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
 const testDB = "postgres://projectlens:projectlens@localhost:5433/projectlens?sslmode=disable"
 
-// setupIntegrationServer creates a Server connected to the live database.
-func setupIntegrationServer(t *testing.T) *Server {
+// setupIntegrationServer creates a one-member test server connected to the
+// live database.
+func setupIntegrationServer(t *testing.T) *testServer {
 	t.Helper()
 	ctx := context.Background()
 
@@ -55,8 +55,7 @@ func setupIntegrationServer(t *testing.T) *Server {
 	}
 	embedder := ollama.NewClient(endpoint, "qwen3-embedding:0.6b", 1024)
 
-	router := retrieval.NewRouter(db, embedder)
-	return New(db, router, 0, "")
+	return newTestServer(db, embedder, "")
 }
 
 func makeRequest(args map[string]interface{}) mcp.CallToolRequest {
@@ -153,17 +152,17 @@ func TestIntegration_FindSymbol_StructuredShape(t *testing.T) {
 	}
 }
 
-// --- search_go_context ---
+// --- search_code ---
 
 func TestIntegration_SearchGoContext_Lexical(t *testing.T) {
 	srv := setupIntegrationServer(t)
 	ctx := context.Background()
 
-	result, err := srv.handleSearchGoContext(ctx, makeRequest(map[string]interface{}{
+	result, err := srv.handleSearchCode(ctx, makeRequest(map[string]interface{}{
 		"query": "SupplierFunding",
 	}))
 	if err != nil {
-		t.Fatalf("handleSearchGoContext error: %v", err)
+		t.Fatalf("handleSearchCode error: %v", err)
 	}
 
 	text := extractText(t, result)
@@ -177,11 +176,11 @@ func TestIntegration_SearchGoContext_Semantic(t *testing.T) {
 	srv := setupIntegrationServer(t)
 	ctx := context.Background()
 
-	result, err := srv.handleSearchGoContext(ctx, makeRequest(map[string]interface{}{
+	result, err := srv.handleSearchCode(ctx, makeRequest(map[string]interface{}{
 		"query": "how does approval workflow work",
 	}))
 	if err != nil {
-		t.Fatalf("handleSearchGoContext error: %v", err)
+		t.Fatalf("handleSearchCode error: %v", err)
 	}
 
 	text := extractText(t, result)
@@ -194,19 +193,19 @@ func TestIntegration_SearchGoContext_Semantic(t *testing.T) {
 func TestIntegration_SearchGoContext_StructuredDegraded(t *testing.T) {
 	srv := setupIntegrationServer(t)
 	// Force semantic to be skipped by clearing the embedder.
-	srv.router = retrieval.NewRouter(srv.db, nil)
+	srv = newTestServer(srv.db, nil, "")
 	ctx := context.Background()
 
-	result, err := srv.handleSearchGoContext(ctx, makeRequest(map[string]interface{}{
+	result, err := srv.handleSearchCode(ctx, makeRequest(map[string]interface{}{
 		"query": "how does inventory reservation work",
 	}))
 	if err != nil {
-		t.Fatalf("handleSearchGoContext error: %v", err)
+		t.Fatalf("handleSearchCode error: %v", err)
 	}
 	if result.StructuredContent == nil {
 		t.Fatal("expected StructuredContent")
 	}
-	var payload SearchGoContextPayload
+	var payload SearchCodePayload
 	raw, _ := json.Marshal(result.StructuredContent)
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		t.Fatalf("decode: %v", err)
@@ -425,7 +424,7 @@ func TestIntegration_GetPackageSummary_StructuredShape(t *testing.T) {
 	if result.StructuredContent == nil {
 		t.Fatal("expected StructuredContent")
 	}
-	var payload PackageSummaryPayload
+	var payload PackageSummaryListPayload
 	raw, _ := json.Marshal(result.StructuredContent)
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		t.Fatalf("decode: %v", err)
@@ -709,7 +708,7 @@ func (stubEmbedder) EmbedBatch(_ context.Context, texts []string) ([][]float32, 
 
 // setupKnowledgeServer wires an mcpserver.Server with a stub embedder so
 // handleSaveKnowledge can embed synchronously without external services.
-func setupKnowledgeServer(t *testing.T) *Server {
+func setupKnowledgeServer(t *testing.T) *testServer {
 	t.Helper()
 	ctx := context.Background()
 	db, err := storage.Connect(ctx, testDB)
@@ -718,8 +717,7 @@ func setupKnowledgeServer(t *testing.T) *Server {
 	}
 	t.Cleanup(func() { db.Close() })
 
-	router := retrieval.NewRouter(db, stubEmbedder{})
-	return New(db, router, 0, "")
+	return newTestServer(db, stubEmbedder{}, "")
 }
 
 // TestIntegration_SaveKnowledge_EmbedsSynchronously asserts that
@@ -802,7 +800,7 @@ func TestIntegration_SaveKnowledge_NoEmbedderReturnsFalse(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 
 	// Router with nil embedder — EmbedQuery returns an error.
-	srv := New(db, retrieval.NewRouter(db, nil), 0, "")
+	srv := newTestServer(db, nil, "")
 
 	marker := fmt.Sprintf("save-knowledge-noembed-%d", time.Now().UnixNano())
 	t.Cleanup(func() {
@@ -1012,7 +1010,7 @@ func TestIntegration_SaveKnowledge_DedupReportsOriginalEmbedded(t *testing.T) {
 		t.Skipf("cannot connect to test database: %v", err)
 	}
 	t.Cleanup(func() { db.Close() })
-	srv := New(db, retrieval.NewRouter(db, nil), 0, "")
+	srv := newTestServer(db, nil, "")
 
 	marker := fmt.Sprintf("dedup-embed-state-%d", time.Now().UnixNano())
 	args := map[string]interface{}{

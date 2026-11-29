@@ -13,8 +13,8 @@ const surfacingLimit = 3
 // surfaceKnowledgeForSymbol returns up to 3 entries anchored to symbolID
 // (or its enclosing package), formatted as a short text block.
 // Returns "" when nothing is anchored — callers append unconditionally.
-func (s *Server) surfaceKnowledgeForSymbol(ctx context.Context, symbolID int64) string {
-	entries, err := s.db.KnowledgeForSymbolWithPackage(ctx, symbolID, surfacingLimit)
+func (m *member) surfaceKnowledgeForSymbol(ctx context.Context, symbolID int64) string {
+	entries, err := m.db.KnowledgeForSymbolWithPackage(ctx, symbolID, surfacingLimit)
 	if err != nil || len(entries) == 0 {
 		return ""
 	}
@@ -22,8 +22,8 @@ func (s *Server) surfaceKnowledgeForSymbol(ctx context.Context, symbolID int64) 
 }
 
 // surfaceKnowledgeForPackage returns up to 3 entries anchored to a package.
-func (s *Server) surfaceKnowledgeForPackage(ctx context.Context, packageName string) string {
-	entries, err := s.db.KnowledgeForAnchor(ctx,
+func (m *member) surfaceKnowledgeForPackage(ctx context.Context, packageName string) string {
+	entries, err := m.db.KnowledgeForAnchor(ctx,
 		storage.AnchorRequest{Type: "package", Ref: packageName}, surfacingLimit)
 	if err != nil || len(entries) == 0 {
 		return ""

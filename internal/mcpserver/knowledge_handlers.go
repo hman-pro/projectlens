@@ -31,7 +31,9 @@ const knowledgeEmbedModelVersion = "embedding-model"
 // embed/anchor diagnostics.
 const knowledgeDedupWindow = 60 * time.Second
 
-func (s *Server) handleSaveKnowledge(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+// saveKnowledge handles save_knowledge for this member (the repo-scoped
+// entry; workspace-scoped entries come with U5).
+func (m *member) saveKnowledge(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	category, err := req.RequireString("category")
 	if err != nil {
 		return mcp.NewToolResultError("save_knowledge: category required"), nil
@@ -103,7 +105,7 @@ func (s *Server) handleSaveKnowledge(ctx context.Context, req mcp.CallToolReques
 	// critical section — embedding (which can take seconds) runs after
 	// the unlock.
 	lockKey := dedupLockKey(source, title, body, category)
-	conn, err := s.db.Pool.Acquire(ctx)
+	conn, err := m.db.Pool.Acquire(ctx)
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("save_knowledge: acquire conn: %v", err)), nil
 	}
@@ -129,22 +131,22 @@ func (s *Server) handleSaveKnowledge(ctx context.Context, req mcp.CallToolReques
 
 	// Dedup fast path. Lookup failures fall through to insert so a
 	// transient DB hiccup never silently drops a knowledge write.
-	if existingID, err := s.db.FindRecentDuplicateKnowledge(
+	if existingID, err := m.db.FindRecentDuplicateKnowledge(
 		ctx, source, title, body, category, knowledgeDedupWindow,
 	); err != nil {
 		log.Printf("save_knowledge: dedup lookup failed: %v", err)
 	} else if existingID != 0 {
-		result, err := s.respondDedup(ctx, existingID, anchors)
+		result, err := m.respondDedup(ctx, existingID, anchors)
 		releaseLock()
 		return result, err
 	}
 
-	entryID, chunkID, err := s.db.InsertKnowledgeEntry(ctx, entry)
+	entryID, chunkID, err := m.db.InsertKnowledgeEntry(ctx, entry)
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("save_knowledge: %v", err)), nil
 	}
 
-	resolutions, err := s.db.InsertKnowledgeAnchors(ctx, entryID, anchors)
+	resolutions, err := m.db.InsertKnowledgeAnchors(ctx, entryID, anchors)
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("save_knowledge: anchors: %v", err)), nil
 	}
@@ -156,9 +158,9 @@ func (s *Server) handleSaveKnowledge(ctx context.Context, req mcp.CallToolReques
 	// Embed synchronously so the entry is immediately query-searchable.
 	// Failures here are non-fatal: the entry is still persisted and can be
 	// embedded later by `index-embed`. Surface the state via Embedded.
-	embedded := s.embedKnowledgeChunk(ctx, chunkID, title, body)
+	embedded := m.embedKnowledgeChunk(ctx, chunkID, title, body)
 
-	payload := SaveKnowledgePayload{ID: entryID, Embedded: embedded}
+	payload := SaveKnowledgePayload{Repo: m.slug, ID: entryID, Embedded: embedded}
 	fillAnchorResults(&payload, resolutions)
 	out, _ := json.Marshal(payload)
 	return mcp.NewToolResultStructured(payload, string(out)), nil
@@ -171,10 +173,10 @@ func (s *Server) handleSaveKnowledge(ctx context.Context, req mcp.CallToolReques
 // are resolved and inserted because the edges unique constraint makes the
 // insert idempotent — this lets a retry with corrected anchors attach
 // them to the original entry without producing a duplicate row.
-func (s *Server) respondDedup(
+func (m *member) respondDedup(
 	ctx context.Context, existingID int64, anchors []storage.AnchorRequest,
 ) (*mcp.CallToolResult, error) {
-	embedded, err := s.db.IsKnowledgeEntryEmbedded(ctx, existingID)
+	embedded, err := m.db.IsKnowledgeEntryEmbedded(ctx, existingID)
 	if err != nil {
 		// Lookup failure is not fatal — fall back to false rather than
 		// reporting a misleading true; agents treat false as "lexical /
@@ -182,11 +184,11 @@ func (s *Server) respondDedup(
 		log.Printf("save_knowledge: dedup embedded check failed (id=%d): %v", existingID, err)
 		embedded = false
 	}
-	resolutions, err := s.db.InsertKnowledgeAnchors(ctx, existingID, anchors)
+	resolutions, err := m.db.InsertKnowledgeAnchors(ctx, existingID, anchors)
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("save_knowledge: dedup anchors: %v", err)), nil
 	}
-	payload := SaveKnowledgePayload{ID: existingID, Embedded: embedded, Deduped: true}
+	payload := SaveKnowledgePayload{Repo: m.slug, ID: existingID, Embedded: embedded, Deduped: true}
 	fillAnchorResults(&payload, resolutions)
 	out, _ := json.Marshal(payload)
 	return mcp.NewToolResultStructured(payload, string(out)), nil
@@ -227,15 +229,15 @@ func fillAnchorResults(p *SaveKnowledgePayload, resolutions []storage.AnchorReso
 // embed call and the DB upsert succeed. The chunk content mirrors what
 // InsertKnowledgeEntry wrote (title + "\n\n" + body) so the embedding matches
 // what `index-embed` would produce on a later pass.
-func (s *Server) embedKnowledgeChunk(ctx context.Context, chunkID int64, title, body string) bool {
-	if s.router == nil {
+func (m *member) embedKnowledgeChunk(ctx context.Context, chunkID int64, title, body string) bool {
+	if m.router == nil {
 		return false
 	}
 	content := title + "\n\n" + body
 	if len(content) > maxKnowledgeBodyChars {
 		content = content[:maxKnowledgeBodyChars]
 	}
-	vec, err := s.router.EmbedQuery(ctx, content)
+	vec, err := m.router.EmbedQuery(ctx, content)
 	if err != nil {
 		// Covers both "no embedder configured" and live embedder failures.
 		log.Printf("save_knowledge: embed skipped (chunk=%d): %v", chunkID, err)
@@ -246,14 +248,15 @@ func (s *Server) embedKnowledgeChunk(ctx context.Context, chunkID int64, title, 
 		ModelVersion: knowledgeEmbedModelVersion,
 		Embedding:    pgvector.NewHalfVector(vec),
 	}
-	if err := s.db.UpsertEmbedding(ctx, rec); err != nil {
+	if err := m.db.UpsertEmbedding(ctx, rec); err != nil {
 		log.Printf("save_knowledge: upsert embedding failed (chunk=%d): %v", chunkID, err)
 		return false
 	}
 	return true
 }
 
-func (s *Server) handleSearchKnowledge(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+// searchKnowledge handles search_knowledge against this member's entries.
+func (m *member) searchKnowledge(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	query := req.GetString("query", "")
 	category := req.GetString("category", "")
 	anchorType := req.GetString("anchor_type", "")
@@ -267,17 +270,17 @@ func (s *Server) handleSearchKnowledge(ctx context.Context, req mcp.CallToolRequ
 
 	// Vector path
 	if query != "" {
-		vec, err := s.router.EmbedQuery(ctx, query)
+		vec, err := m.router.EmbedQuery(ctx, query)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("search_knowledge: embed: %v", err)), nil
 		}
-		hits, err := s.db.SearchKnowledgeByVector(ctx, vec, category, limit)
+		hits, err := m.db.SearchKnowledgeByVector(ctx, vec, category, limit)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("search_knowledge: vector: %v", err)), nil
 		}
 		for _, h := range hits {
 			byID[h.Entry.ID] = &KnowledgeHit{
-				ID: h.Entry.ID, Category: h.Entry.Category, Title: h.Entry.Title,
+				Repo: m.slug, ID: h.Entry.ID, Category: h.Entry.Category, Title: h.Entry.Title,
 				Body: h.Entry.Body, Tags: h.Entry.Tags,
 				Score: float64(h.Score), MatchedVia: "vector",
 			}
@@ -286,7 +289,7 @@ func (s *Server) handleSearchKnowledge(ctx context.Context, req mcp.CallToolRequ
 
 	// Anchor path
 	if anchorType != "" && anchorRef != "" {
-		entries, err := s.db.KnowledgeForAnchor(ctx,
+		entries, err := m.db.KnowledgeForAnchor(ctx,
 			storage.AnchorRequest{Type: anchorType, Ref: anchorRef}, limit)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("search_knowledge: anchor: %v", err)), nil
@@ -298,7 +301,7 @@ func (s *Server) handleSearchKnowledge(ctx context.Context, req mcp.CallToolRequ
 				continue
 			}
 			byID[e.ID] = &KnowledgeHit{
-				ID: e.ID, Category: e.Category, Title: e.Title,
+				Repo: m.slug, ID: e.ID, Category: e.Category, Title: e.Title,
 				Body: e.Body, Tags: e.Tags,
 				Score: 1.0, MatchedVia: "anchor",
 			}
@@ -314,7 +317,7 @@ func (s *Server) handleSearchKnowledge(ctx context.Context, req mcp.CallToolRequ
 		out = out[:limit]
 	}
 
-	payload := SearchKnowledgePayload{Query: query, Total: len(out)}
+	payload := SearchKnowledgePayload{Repo: m.slug, Query: query, Total: len(out)}
 	payload.Entries = make([]KnowledgeHit, 0, len(out))
 	for _, h := range out {
 		payload.Entries = append(payload.Entries, *h)

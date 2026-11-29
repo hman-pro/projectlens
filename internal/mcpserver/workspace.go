@@ -1,0 +1,567 @@
+package mcpserver
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/mark3labs/mcp-go/server"
+
+	"github.com/hman-pro/projectlens/internal/retrieval"
+	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/internal/workspace"
+)
+
+// Workspace serves one workspace's members over MCP (research R6). It
+// resolves each call's repo argument, fans out across members, merges the
+// answers and builds the tool result. Each endpoint (Handler) binds a home
+// member, or none for the workspace endpoint.
+type Workspace struct {
+	slug    string
+	members map[string]*member
+	order   []string // member slugs, sorted
+	// catalogRepos lists the catalog's member slugs now, to tell an unknown
+	// slug from one added after start-up (FR-021). nil skips the check.
+	catalogRepos func(context.Context) ([]string, error)
+}
+
+// newWorkspace assembles a Workspace from built members.
+func newWorkspace(slug string, members []*member, catalogRepos func(context.Context) ([]string, error)) *Workspace {
+	w := &Workspace{slug: slug, members: map[string]*member{}, catalogRepos: catalogRepos}
+	for _, m := range members {
+		w.members[m.slug] = m
+		w.order = append(w.order, m.slug)
+	}
+	sort.Strings(w.order)
+	return w
+}
+
+// NewWorkspaceFromParts builds a Workspace from its pieces. catalog may be
+// nil (no added-after-start detection); embedder may be nil (lexical only).
+// The embedder is wrapped in one memoEmbedder shared by every member, so a
+// cross-member semantic search embeds its query once (research R10).
+func NewWorkspaceFromParts(slug string, catalog *storage.DB, parts []MemberParts, embedder retrieval.QueryEmbedder) *Workspace {
+	var emb retrieval.QueryEmbedder
+	if embedder != nil {
+		emb = newMemoEmbedder(embedder)
+	}
+	members := make([]*member, 0, len(parts))
+	for _, p := range parts {
+		members = append(members, newMember(p, emb))
+	}
+	var repos func(context.Context) ([]string, error)
+	if catalog != nil {
+		repos = func(ctx context.Context) ([]string, error) {
+			rows, err := catalog.ListRepos(ctx)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]string, 0, len(rows))
+			for _, r := range rows {
+				out = append(out, r.Slug)
+			}
+			return out, nil
+		}
+	}
+	return newWorkspace(slug, members, repos)
+}
+
+// NewWorkspace builds a Workspace from an opened workspace runtime: one
+// member per catalog row (active or missing). summarizer may be nil.
+func NewWorkspace(rt *workspace.Runtime, embedder retrieval.QueryEmbedder, summarizer SummarizerProber) *Workspace {
+	parts := make([]MemberParts, 0, len(rt.Order))
+	for _, slug := range rt.Order {
+		mr := rt.Members[slug]
+		notReady := mr.NotReady
+		if mr.DB == nil && notReady == "" {
+			notReady = "not_ready: not opened"
+		}
+		parts = append(parts, MemberParts{
+			Slug: mr.Slug, StorageSchema: mr.StorageSchema, RepoPath: mr.Path,
+			DB: mr.DB, NotReady: notReady, Summarizer: summarizer,
+		})
+	}
+	return NewWorkspaceFromParts(rt.Workspace.Slug, rt.Catalog, parts, embedder)
+}
+
+// Slug is the workspace slug.
+func (w *Workspace) Slug() string { return w.slug }
+
+// Members returns the served member slugs, sorted.
+func (w *Workspace) Members() []string { return slices.Clone(w.order) }
+
+// MCPServer returns an mcp-go server with every tool bound to home. Tests
+// call it in process; Handler wraps it for HTTP.
+func (w *Workspace) MCPServer(home string) *server.MCPServer {
+	s := server.NewMCPServer("projectlens", Version, server.WithHooks(w.loggingHooks(home)))
+	for _, r := range w.toolRegistry(home) {
+		s.AddTool(r.tool, withTimeout(handlerTimeout, r.handler))
+	}
+	return s
+}
+
+// Handler returns a Streamable HTTP handler for one endpoint: home is the
+// member of /{ws}/{repo}/mcp, or "" for /{ws}/mcp. Each call builds a fresh
+// server and session manager.
+func (w *Workspace) Handler(home string) http.Handler {
+	return server.NewStreamableHTTPServer(w.MCPServer(home))
+}
+
+// Mount registers the workspace's endpoints on mux: /{ws}/{repo}/mcp for
+// each served member (home = that member) and /{ws}/mcp (no home). It
+// returns the mounted paths.
+func (w *Workspace) Mount(mux *http.ServeMux) []string {
+	var paths []string
+	mount := func(path, home string) {
+		h := http.StripPrefix(path, w.Handler(home))
+		mux.Handle(path, h)
+		mux.Handle(path+"/", h)
+		paths = append(paths, path)
+	}
+	for _, slug := range w.order {
+		mount("/"+w.slug+"/"+slug+"/mcp", slug)
+	}
+	mount("/"+w.slug+"/mcp", "")
+	return paths
+}
+
+// resolution is a resolved repo argument (contracts/mcp-tools.md).
+type resolution struct {
+	requested string    // "home", a member slug, or "*"
+	targets   []*member // home first, then by slug
+	single    bool      // resolved to one member by home or by slug
+}
+
+// resolve maps the repo argument to members: "" is home (or every member
+// when there is no home), a slug is that member, "*" is every member.
+func (w *Workspace) resolve(ctx context.Context, home, repo string) (resolution, error) {
+	if repo == "" && home != "" {
+		m, ok := w.members[home]
+		if !ok {
+			return resolution{}, fmt.Errorf("home repo %q is not served; members: %s", home, strings.Join(w.order, ", "))
+		}
+		return resolution{requested: "home", targets: []*member{m}, single: true}, nil
+	}
+	if repo == "" || repo == "*" {
+		res := resolution{requested: "*"}
+		for _, slug := range orderSlugs(w.order, home) {
+			res.targets = append(res.targets, w.members[slug])
+		}
+		return res, nil
+	}
+	if m, ok := w.members[repo]; ok {
+		return resolution{requested: repo, targets: []*member{m}, single: true}, nil
+	}
+	if w.catalogRepos != nil {
+		if slugs, err := w.catalogRepos(ctx); err == nil && slices.Contains(slugs, repo) {
+			return resolution{}, fmt.Errorf("repo %q was added after the server started; restart lens-mcp", repo)
+		}
+	}
+	return resolution{}, fmt.Errorf("unknown repo %q; members: %s", repo, strings.Join(w.order, ", "))
+}
+
+// member returns the served member for slug, or nil.
+func (w *Workspace) member(slug string) *member { return w.members[slug] }
+
+// scopeFor builds the ScopeReport for a resolution.
+func scopeFor(res resolution, counts map[string]int, skipped []SkippedMember, truncated bool) *ScopeReport {
+	sc := &ScopeReport{Requested: res.requested, Counts: map[string]int{}, Skipped: skipped, Truncated: truncated}
+	for _, m := range res.targets {
+		sc.Members = append(sc.Members, m.slug)
+	}
+	for k, v := range counts {
+		sc.Counts[k] = v
+	}
+	return sc
+}
+
+// scopeNote is the text form of a scope's skips and truncation; empty for a
+// complete answer, so a home-only answer reads as before.
+func scopeNote(sc *ScopeReport) string {
+	var b strings.Builder
+	if len(sc.Skipped) > 0 {
+		var parts []string
+		for _, s := range sc.Skipped {
+			parts = append(parts, fmt.Sprintf("%s (%s)", s.Repo, s.Reason))
+		}
+		fmt.Fprintf(&b, "\nSkipped members: %s\n", strings.Join(parts, ", "))
+	}
+	if sc.Truncated {
+		var parts []string
+		for _, slug := range sc.Members {
+			if n, ok := sc.Counts[slug]; ok {
+				parts = append(parts, fmt.Sprintf("%s=%d", slug, n))
+			}
+		}
+		fmt.Fprintf(&b, "\nResults truncated; matches per member: %s. Pass repo to narrow.\n", strings.Join(parts, ", "))
+	}
+	return b.String()
+}
+
+// unavailable explains why a resolved single member cannot answer, or "".
+func unavailable(m *member) string {
+	switch {
+	case m.notReady != "":
+		return fmt.Sprintf("repo %q is not available (%s)", m.slug, m.notReady)
+	case m.db == nil:
+		return fmt.Sprintf("repo %q is not available (not_ready)", m.slug)
+	}
+	return ""
+}
+
+// answer is one member's payload and text.
+type answer[P any] struct {
+	p    P
+	text string
+}
+
+// bindMethod adapts a member method to fanOut.
+func bindMethod[P, A any](method func(*member, context.Context, A) (P, string, error), a A) func(context.Context, *member) (answer[P], error) {
+	return func(ctx context.Context, m *member) (answer[P], error) {
+		p, text, err := method(m, ctx, a)
+		return answer[P]{p, text}, err
+	}
+}
+
+// singleFailure turns a failed call on a single resolved member into a tool
+// error, as before workspaces; a fan-out reports it in scope.skipped.
+func singleFailure[T any](res resolution, outs []outcome[T]) *mcp.CallToolResult {
+	if res.single && len(outs) == 1 && outs[0].err != nil {
+		return mcp.NewToolResultError(outs[0].err.Error())
+	}
+	return nil
+}
+
+// --- fan-out tools -------------------------------------------------------
+
+func (w *Workspace) handleFindSymbol(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
+	name, err := req.RequireString("name")
+	if err != nil {
+		return mcp.NewToolResultError("find_symbol: missing required argument 'name'"), nil
+	}
+	lang, errResult := languageArg(req, "find_symbol")
+	if errResult != nil {
+		return errResult, nil
+	}
+	res, err := w.resolve(ctx, home, req.GetString("repo", ""))
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	a := findSymbolArgs{name: name, kind: req.GetString("kind", ""), language: lang}
+	outs := fanOutFor(ctx, res, bindMethod((*member).findSymbol, a))
+	if r := singleFailure(res, outs); r != nil {
+		return r, nil
+	}
+	var lists []memberList[SymbolHit]
+	for _, o := range outs {
+		if o.reason == "" {
+			lists = append(lists, memberList[SymbolHit]{repo: o.repo, items: o.val.p.Hits})
+		}
+	}
+	hits, counts, truncated := mergeScored(lists, home, func(h SymbolHit) float64 { return h.Score }, findSymbolLimit)
+	scope := scopeFor(res, counts, skippedOf(outs), truncated)
+	payload := FindSymbolPayload{Query: name, Kind: a.kind, Language: lang, Hits: hits, Total: len(hits), Scope: scope}
+	return mcp.NewToolResultStructured(payload, renderFindSymbol(name, hits)+scopeNote(scope)), nil
+}
+
+func (w *Workspace) handleSearchCode(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
+	query, err := req.RequireString("query")
+	if err != nil {
+		return mcp.NewToolResultError("search_code: missing required argument 'query'"), nil
+	}
+	topK := req.GetInt("top_k", 10)
+	if topK <= 0 {
+		topK = 10
+	}
+	lang, errResult := languageArg(req, "search_code")
+	if errResult != nil {
+		return errResult, nil
+	}
+	res, err := w.resolve(ctx, home, req.GetString("repo", ""))
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	a := searchCodeArgs{query: query, pkgFilter: req.GetString("package_filter", ""), language: lang, topK: topK}
+	outs := fanOutFor(ctx, res, bindMethod((*member).searchCode, a))
+	if r := singleFailure(res, outs); r != nil {
+		return r, nil
+	}
+	payload := SearchCodePayload{Query: query, Language: lang}
+	var lists []memberList[codeRow]
+	for _, o := range outs {
+		if o.reason != "" {
+			continue
+		}
+		if payload.QueryType == "" {
+			payload.QueryType = o.val.p.QueryType
+		}
+		payload.warnings = append(payload.warnings, o.val.p.warnings...)
+		lists = append(lists, memberList[codeRow]{repo: o.repo, items: o.val.p.rows})
+	}
+	if payload.QueryType == "" {
+		payload.QueryType = string(retrieval.ClassifyQuery(query))
+	}
+	rows, counts, truncated := mergeScored(lists, home, func(r codeRow) float64 { return r.hit.Score }, topK)
+	payload.rows = rows
+	payload.Hits = make([]SymbolHit, 0, len(rows))
+	for _, r := range rows {
+		payload.Hits = append(payload.Hits, r.hit)
+	}
+	payload.Total = len(payload.Hits)
+	payload.Degradation = degradationOf(payload.warnings)
+	payload.Scope = scopeFor(res, counts, skippedOf(outs), truncated)
+
+	text := renderSearchCode(payload)
+	if len(rows) > 0 {
+		text += surfaceKnowledgeForRows(ctx, rows, w.member)
+	}
+	return mcp.NewToolResultStructured(payload, text+scopeNote(payload.Scope)), nil
+}
+
+func (w *Workspace) handleGetPackageSummary(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
+	pkgName, err := req.RequireString("package_name")
+	if err != nil {
+		return mcp.NewToolResultError("get_package_summary: missing required argument 'package_name'"), nil
+	}
+	lang, errResult := languageArg(req, "get_package_summary")
+	if errResult != nil {
+		return errResult, nil
+	}
+	res, err := w.resolve(ctx, home, req.GetString("repo", ""))
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	a := packageSummaryArgs{packageName: pkgName, language: lang}
+	outs := fanOutFor(ctx, res, bindMethod((*member).packageSummary, a))
+	if r := singleFailure(res, outs); r != nil {
+		return r, nil
+	}
+	type found struct {
+		summary PackageSummary
+		text    string
+	}
+	var lists []memberList[found]
+	for _, o := range outs {
+		if o.reason != "" {
+			continue
+		}
+		l := memberList[found]{repo: o.repo}
+		if o.val.p.found {
+			l.items = []found{{o.val.p.summary, o.val.text}}
+		}
+		lists = append(lists, l)
+	}
+	merged, counts, _ := mergeUnscored(lists, home, 0)
+	scope := scopeFor(res, counts, skippedOf(outs), false)
+	payload := PackageSummaryListPayload{PackageName: pkgName, Language: lang, Packages: []PackageSummary{}, Scope: scope}
+	var texts []string
+	for _, f := range merged {
+		payload.Packages = append(payload.Packages, f.summary)
+		texts = append(texts, f.text)
+	}
+
+	var text string
+	switch {
+	case len(res.targets) == 1 && len(lists) == 1:
+		// One member answered: its own text, found or not, as before.
+		text = outs[0].val.text
+	case len(texts) == 0:
+		text = fmt.Sprintf("No package matching %q in %s.\n", pkgName, strings.Join(scope.Members, ", "))
+	default:
+		text = strings.Join(texts, "\n")
+	}
+	return mcp.NewToolResultStructured(payload, text+scopeNote(scope)), nil
+}
+
+// --- single-member tools (research R9) -----------------------------------
+
+// singleMemberTool answers a single-member tool. A resolved member answers
+// directly. With no home and no repo, or repo "*", every eligible member is
+// probed: one match answers, none gives none(scope), several give an
+// AmbiguousMemberPayload.
+func singleMemberTool[P any](ctx context.Context, res resolution, query string,
+	fn func(context.Context, *member) (answer[P], error),
+	notFound func(P) bool,
+	none func(*ScopeReport) (P, string),
+) *mcp.CallToolResult {
+	if res.single {
+		m := res.targets[0]
+		if why := unavailable(m); why != "" {
+			return mcp.NewToolResultError(why)
+		}
+		a, err := fn(ctx, m)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error())
+		}
+		return mcp.NewToolResultStructured(a.p, "Repo: "+m.slug+"\n"+a.text)
+	}
+
+	outs := fanOutFor(ctx, res, fn)
+	counts := map[string]int{}
+	var hits []outcome[answer[P]]
+	for _, o := range outs {
+		if o.reason != "" {
+			continue
+		}
+		if notFound(o.val.p) {
+			counts[o.repo] = 0
+			continue
+		}
+		counts[o.repo] = 1
+		hits = append(hits, o)
+	}
+	scope := scopeFor(res, counts, skippedOf(outs), false)
+	switch len(hits) {
+	case 1:
+		return mcp.NewToolResultStructured(hits[0].val.p, "Repo: "+hits[0].repo+"\n"+hits[0].val.text)
+	case 0:
+		p, text := none(scope)
+		return mcp.NewToolResultStructured(p, text+scopeNote(scope))
+	}
+	var candidates []string
+	for _, h := range hits {
+		candidates = append(candidates, h.repo)
+	}
+	payload := AmbiguousMemberPayload{
+		Query: query, AmbiguousRepo: true, Candidates: candidates,
+		Hint: fmt.Sprintf("%q exists in members %s; call again with repo set to one of them", query, strings.Join(candidates, ", ")),
+	}
+	return mcp.NewToolResultStructured(payload, payload.Hint+".")
+}
+
+func (w *Workspace) handleGetSymbolContext(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
+	name, err := req.RequireString("name")
+	if err != nil {
+		return mcp.NewToolResultError("get_symbol_context: missing required argument 'name'"), nil
+	}
+	res, err := w.resolve(ctx, home, req.GetString("repo", ""))
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	a := symbolContextArgs{name: name, filePath: req.GetString("file_path", "")}
+	return singleMemberTool(ctx, res, name, bindMethod((*member).symbolContext, a),
+		func(p SymbolContextPayload) bool { return p.NotFound },
+		func(sc *ScopeReport) (SymbolContextPayload, string) {
+			return SymbolContextPayload{Query: name, NotFound: true, Scope: sc},
+				fmt.Sprintf("No symbol found matching %q in any member.", name)
+		}), nil
+}
+
+func (w *Workspace) handleGetTableContext(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
+	tableName, err := req.RequireString("table_name")
+	if err != nil {
+		return mcp.NewToolResultError("get_table_context: missing required argument 'table_name'"), nil
+	}
+	res, err := w.resolve(ctx, home, req.GetString("repo", ""))
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	return singleMemberTool(ctx, res, tableName, bindMethod((*member).tableContext, tableContextArgs{tableName: tableName}),
+		func(p TableContextPayload) bool { return p.NotFound },
+		func(sc *ScopeReport) (TableContextPayload, string) {
+			return TableContextPayload{TableName: tableName, NotFound: true, Scope: sc},
+				fmt.Sprintf("No table found matching %q in any member. Run 'lens index-datastore' to index database schemas.", tableName)
+		}), nil
+}
+
+func (w *Workspace) handleGetChangeHistory(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
+	name, err := req.RequireString("name")
+	if err != nil {
+		return mcp.NewToolResultError("get_change_history: missing required argument 'name'"), nil
+	}
+	limit := req.GetInt("limit", 10)
+	if limit <= 0 {
+		limit = 10
+	}
+	res, err := w.resolve(ctx, home, req.GetString("repo", ""))
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	return singleMemberTool(ctx, res, name, bindMethod((*member).changeHistory, changeHistoryArgs{name: name, limit: limit}),
+		func(p ChangeHistoryPayload) bool { return p.NotFound },
+		func(sc *ScopeReport) (ChangeHistoryPayload, string) {
+			return ChangeHistoryPayload{Target: name, NotFound: true, Records: []ChangeRecord{}, Scope: sc},
+				fmt.Sprintf("No file or symbol found matching %q in any member.", name)
+		}), nil
+}
+
+func (w *Workspace) handleGetCoupling(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
+	name, err := req.RequireString("name")
+	if err != nil {
+		return mcp.NewToolResultError("get_coupling: missing required argument 'name'"), nil
+	}
+	minStrength := float32(req.GetFloat("min_strength", 0.3))
+	if minStrength < 0 {
+		minStrength = 0
+	}
+	if minStrength > 1 {
+		minStrength = 1
+	}
+	res, err := w.resolve(ctx, home, req.GetString("repo", ""))
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	return singleMemberTool(ctx, res, name, bindMethod((*member).coupling, couplingArgs{name: name, minStrength: minStrength}),
+		func(p CouplingPayload) bool { return p.NotFound },
+		func(sc *ScopeReport) (CouplingPayload, string) {
+			return CouplingPayload{Target: name, NotFound: true, MinStrength: float64(minStrength), Coupled: []CouplingEntry{}, Scope: sc},
+				fmt.Sprintf("No file found matching %q in any member. Provide the exact indexed file path.", name)
+		}), nil
+}
+
+// --- tools that act on one member until their workspace forms land -------
+
+// oneMember resolves repo for a tool that needs exactly one member
+// (index_status until U4; save_knowledge and search_knowledge until U5).
+func (w *Workspace) oneMember(ctx context.Context, req mcp.CallToolRequest, home, tool string) (*member, *mcp.CallToolResult) {
+	res, err := w.resolve(ctx, home, req.GetString("repo", ""))
+	if err != nil {
+		return nil, mcp.NewToolResultError(err.Error())
+	}
+	if !res.single {
+		return nil, mcp.NewToolResultError(fmt.Sprintf("%s: name one member with repo (members: %s)", tool, strings.Join(w.order, ", ")))
+	}
+	m := res.targets[0]
+	if why := unavailable(m); why != "" {
+		return nil, mcp.NewToolResultError(why)
+	}
+	return m, nil
+}
+
+func (w *Workspace) handleIndexStatus(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
+	m, errResult := w.oneMember(ctx, req, home, "index_status")
+	if errResult != nil {
+		return errResult, nil
+	}
+	p, text, err := m.indexStatus(ctx)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	return mcp.NewToolResultStructured(p, text), nil
+}
+
+func (w *Workspace) handleSaveKnowledge(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
+	// Validate required arguments before the repo, as before.
+	for _, arg := range []string{"category", "title", "body"} {
+		if _, err := req.RequireString(arg); err != nil {
+			return mcp.NewToolResultError("save_knowledge: " + arg + " required"), nil
+		}
+	}
+	m, errResult := w.oneMember(ctx, req, home, "save_knowledge")
+	if errResult != nil {
+		return errResult, nil
+	}
+	return m.saveKnowledge(ctx, req)
+}
+
+func (w *Workspace) handleSearchKnowledge(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
+	m, errResult := w.oneMember(ctx, req, home, "search_knowledge")
+	if errResult != nil {
+		return errResult, nil
+	}
+	return m.searchKnowledge(ctx, req)
+}

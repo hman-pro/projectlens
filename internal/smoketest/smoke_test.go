@@ -106,7 +106,7 @@ func TestSmoke_FullLoop(t *testing.T) {
 	}
 	sort.Strings(names)
 	wantTools := []string{"find_symbol", "get_change_history", "get_coupling", "get_package_summary",
-		"get_symbol_context", "get_table_context", "index_status", "save_knowledge", "search_go_context", "search_knowledge"}
+		"get_symbol_context", "get_table_context", "index_status", "save_knowledge", "search_code", "search_knowledge"}
 	if strings.Join(names, ",") != strings.Join(wantTools, ",") {
 		t.Fatalf("tools = %v, want %v", names, wantTools)
 	}
@@ -151,12 +151,12 @@ func TestSmoke_FullLoop(t *testing.T) {
 		t.Errorf("find_symbol file = %q, want widget/widget.go", got)
 	}
 
-	sg := callTool[mcpserver.SearchGoContextPayload](t, c, "search_go_context", map[string]any{"query": "save a widget"})
+	sg := callTool[mcpserver.SearchCodePayload](t, c, "search_code", map[string]any{"query": "save a widget"})
 	if sg.Degradation.Degraded {
-		t.Errorf("search_go_context degraded: %+v", sg.Degradation)
+		t.Errorf("search_code degraded: %+v", sg.Degradation)
 	}
 	if sg.Total < 1 {
-		t.Errorf("search_go_context total = %d, want >= 1", sg.Total)
+		t.Errorf("search_code total = %d, want >= 1", sg.Total)
 	}
 
 	sc := callTool[mcpserver.SymbolContextPayload](t, c, "get_symbol_context", map[string]any{"name": "NewWidget"})
@@ -171,9 +171,9 @@ func TestSmoke_FullLoop(t *testing.T) {
 		t.Errorf("Store implementors = %+v, want SQLStore", si.Implementors)
 	}
 
-	ps := callTool[mcpserver.PackageSummaryPayload](t, c, "get_package_summary", map[string]any{"package_name": "widget"})
-	if ps.PackageName != "widget" {
-		t.Errorf("package_name = %q, want widget", ps.PackageName)
+	pl := callTool[mcpserver.PackageSummaryListPayload](t, c, "get_package_summary", map[string]any{"package_name": "widget"})
+	if len(pl.Packages) != 1 || pl.Packages[0].PackageName != "widget" {
+		t.Errorf("packages = %+v, want one named widget", pl.Packages)
 	}
 
 	tc := callTool[mcpserver.TableContextPayload](t, c, "get_table_context", map[string]any{"table_name": "widgets"})
@@ -240,7 +240,7 @@ func TestSmoke_FullLoop(t *testing.T) {
 }
 
 // checkMultiLangDiscovery covers US1: per-language index status, language
-// filters on find_symbol / search_go_context / get_package_summary, and the
+// filters on find_symbol / search_code / get_package_summary, and the
 // exclusion of build output, generated code and tests.
 func checkMultiLangDiscovery(t *testing.T, c *client.Client, db string, st statusPayload) {
 	for _, lang := range []string{"go", "csharp", "python"} {
@@ -293,28 +293,28 @@ func checkMultiLangDiscovery(t *testing.T, c *client.Client, db string, st statu
 		{"invoice charging", "csharp", ""},
 		{"build_rows", "python", "build_rows"},
 	} {
-		sg := callTool[mcpserver.SearchGoContextPayload](t, c, "search_go_context", map[string]any{"query": q.query, "language": q.lang})
+		sg := callTool[mcpserver.SearchCodePayload](t, c, "search_code", map[string]any{"query": q.query, "language": q.lang})
 		if sg.Degradation.Degraded {
-			t.Errorf("search_go_context %q %s degraded: %+v", q.query, q.lang, sg.Degradation)
+			t.Errorf("search_code %q %s degraded: %+v", q.query, q.lang, sg.Degradation)
 		}
 		if sg.Language != q.lang || sg.Total < 1 {
-			t.Errorf("search_go_context %q %s: language %q total %d, want >= 1 hit", q.query, q.lang, sg.Language, sg.Total)
+			t.Errorf("search_code %q %s: language %q total %d, want >= 1 hit", q.query, q.lang, sg.Language, sg.Total)
 		}
 		for _, h := range sg.Hits {
 			if h.Language != q.lang {
-				t.Errorf("search_go_context %q %s leaked %s:%s", q.query, q.lang, h.Language, h.Name)
+				t.Errorf("search_code %q %s leaked %s:%s", q.query, q.lang, h.Language, h.Name)
 			}
 		}
 		if q.want != "" && !hasLangHit(sg.Hits, q.lang, q.want) {
-			t.Errorf("search_go_context %q %s = %v, want %s", q.query, q.lang, hitLabels(sg.Hits), q.want)
+			t.Errorf("search_code %q %s = %v, want %s", q.query, q.lang, hitLabels(sg.Hits), q.want)
 		}
 	}
 
-	ns := callTool[mcpserver.PackageSummaryPayload](t, c, "get_package_summary", map[string]any{"package_name": "Acme.Billing", "language": "csharp"})
+	ns := firstPackage(callTool[mcpserver.PackageSummaryListPayload](t, c, "get_package_summary", map[string]any{"package_name": "Acme.Billing", "language": "csharp"}))
 	if ns.PackageName != "Acme.Billing" || ns.Language != "csharp" || !exportsName(ns.ExportedSymbols, "InvoiceService") {
 		t.Errorf("get_package_summary Acme.Billing = %+v, want InvoiceService exported", ns)
 	}
-	mod := callTool[mcpserver.PackageSummaryPayload](t, c, "get_package_summary", map[string]any{"package_name": "reports.service"})
+	mod := firstPackage(callTool[mcpserver.PackageSummaryListPayload](t, c, "get_package_summary", map[string]any{"package_name": "reports.service"}))
 	if mod.PackageName != "reports.service" || !exportsName(mod.ExportedSymbols, "make_report") || !exportsName(mod.ExportedSymbols, "SalesReport") {
 		t.Errorf("get_package_summary reports.service = %+v, want make_report and SalesReport exported", mod)
 	}
@@ -564,4 +564,12 @@ func hasEdge(hits []mcpserver.TableEdgeHit, name string) bool {
 		}
 	}
 	return false
+}
+
+// firstPackage returns a summary's first package, or the zero value.
+func firstPackage(p mcpserver.PackageSummaryListPayload) mcpserver.PackageSummary {
+	if len(p.Packages) == 0 {
+		return mcpserver.PackageSummary{}
+	}
+	return p.Packages[0]
 }
