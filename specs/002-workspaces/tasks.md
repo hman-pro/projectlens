@@ -21,11 +21,11 @@ consumer has moved (T048). Each phase ends with `make build test vet` passing.
 
 ## Phase 1: Setup
 
-- [ ] T001 Create `migrations/catalog/c001_catalog.up.sql` and `.down.sql` with the `repos`,
+- [X] T001 Create `migrations/catalog/c001_catalog.up.sql` and `.down.sql` with the `repos`,
   `workspace_runs` and `knowledge_member_anchors` tables. Columns, CHECKs and the index follow
   data-model.md (`repos.status`, `workspace_runs.status`, `workspace_runs.members`,
   `knowledge_member_anchors.anchor_type`, `knowledge_member_anchors` PK and index).
-- [ ] T002 [P] Add `configs/workspaces.example.yaml`: the one-repository `projectlens` demo
+- [X] T002 [P] Add `configs/workspaces.example.yaml`: the one-repository `projectlens` demo
   workspace (FR-029), with `path: ..` and `config_path: index.yaml`, per
   contracts/registry.md.
 
@@ -33,7 +33,7 @@ consumer has moved (T048). Each phase ends with `make build test vet` passing.
 
 ## Phase 2: Foundational (blocks all stories)
 
-- [ ] T003 [P] Write failing unit tests in `internal/workspace/registry_test.go` with fixtures in
+- [X] T003 [P] Write failing unit tests in `internal/workspace/registry_test.go` with fixtures in
   `internal/workspace/testdata/`. Cover:
   - parsing, and relative paths resolving against the registry directory (R1);
   - default workspace selection;
@@ -43,27 +43,27 @@ consumer has moved (T048). Each phase ends with `make build test vet` passing.
     (must hold `.git`), `RepoDecl.ConfigPath` (embedding model and dimensions must match, FR-005),
     `Registry.DatabaseURL` required, `Registry.DefaultWorkspace` must exist, a path in two
     workspaces (FR-004), and duplicate or over-63-byte schemas.
-- [ ] T004 [P] Write failing unit tests in `internal/workspace/discover_test.go`. Use temp trees
+- [X] T004 [P] Write failing unit tests in `internal/workspace/discover_test.go`. Use temp trees
   with `.git` dirs and files and nested repos (FR-002), cover data-model.md
   `Workspace.Discover.MaxDepth` (default 3, range 1–10), include/exclude globs, hidden,
   `node_modules` and `vendor` skipping, not following symlinks, and explicit entries overriding
   discovered ones (R3).
-- [ ] T005 [P] Write failing unit tests in `internal/workspace/schema_test.go`. Cover:
+- [X] T005 [P] Write failing unit tests in `internal/workspace/schema_test.go`. Cover:
   - `CatalogSchema` (`ws_<w>`) and `MemberSchema` (`ws_<w>__<r>`), with `-` mapped to `_`;
   - the explicit `storage_schema` override;
   - `projects.ValidateStorageSchema` and the 63-byte limit (R2).
-- [ ] T006 Implement `internal/workspace/schema.go`, `registry.go` (`LoadRegistry`, `FindRegistry`
+- [X] T006 Implement `internal/workspace/schema.go`, `registry.go` (`LoadRegistry`, `FindRegistry`
   lookup order per R1, `Validate`, `Workspace(slug)`, `Members()` after discovery) and
   `discover.go`, so that T003–T005 pass.
-- [ ] T007 [P] Add `storage.PoolOptions{MaxConns, MaxConnIdleTime}` to `storage.ConnectScoped` in
+- [X] T007 [P] Add `storage.PoolOptions{MaxConns, MaxConnIdleTime}` to `storage.ConnectScoped` in
   `internal/storage/db.go`. An explicit `pool_max_conns` in the URL takes precedence. Update the
   existing callers to pass zero options (today's behavior). Add a unit test in
   `internal/storage/db_test.go` for how the options apply.
-- [ ] T008 Write a failing integration test in `internal/storage/catalog_integration_test.go`.
+- [X] T008 Write a failing integration test in `internal/storage/catalog_integration_test.go`.
   It migrates a catalog (the repo chain plus `migrations/catalog`) and covers repo
   upsert/mark-missing/reactivate/delete, workspace run start/finish/latest, and member-anchor
   insert, lookup by (repo, type, ref) and delete-by-repo.
-- [ ] T009 Implement `internal/storage/catalog.go` (repos, workspace runs, member anchors) and
+- [X] T009 Implement `internal/storage/catalog.go` (repos, workspace runs, member anchors) and
   `storage.MigrateCatalog(ctx, root, migrationsDir, schema)`, which runs the repo chain and then
   `catalog/` in the schema, so that T008 passes.
 - [ ] T010 Write a failing integration test in `internal/workspace/runtime_integration_test.go`

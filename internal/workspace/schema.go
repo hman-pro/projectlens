@@ -1,0 +1,90 @@
+package workspace
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/hman-pro/projectlens/internal/projects"
+)
+
+// MaxSchemaBytes is Postgres's identifier length limit.
+const MaxSchemaBytes = 63
+
+// ReservedRepoSlug would collide with the /{ws}/mcp endpoint.
+const ReservedRepoSlug = "mcp"
+
+var unsafeSlugChars = regexp.MustCompile(`[^a-z0-9_-]`)
+
+// schemaPart maps a slug to its schema-name form: "-" becomes "_".
+func schemaPart(slug string) string { return strings.ReplaceAll(slug, "-", "_") }
+
+// CatalogSchemaName is the derived catalog schema, ws_<w> (research R2).
+func CatalogSchemaName(workspaceSlug string) string { return "ws_" + schemaPart(workspaceSlug) }
+
+// MemberSchemaName is the derived member schema, ws_<w>__<r> (research R2).
+func MemberSchemaName(workspaceSlug, repoSlug string) string {
+	return "ws_" + schemaPart(workspaceSlug) + "__" + schemaPart(repoSlug)
+}
+
+// CatalogSchema is the workspace's catalog schema: the explicit storage_schema
+// when set, else the derived name.
+func (w *Workspace) CatalogSchema() string {
+	if w.StorageSchema != "" {
+		return w.StorageSchema
+	}
+	return CatalogSchemaName(w.Slug)
+}
+
+// CheckSchemaName validates a schema name: a safe, non-reserved Postgres
+// identifier of at most 63 bytes. The error suggests an explicit
+// `storage_schema:` for a name that is too long.
+func CheckSchemaName(name string) error {
+	if err := projects.ValidateStorageSchema(name); err != nil {
+		return err
+	}
+	if len(name) > MaxSchemaBytes {
+		return fmt.Errorf("schema name %q is %d bytes, over the %d-byte Postgres limit: set `storage_schema:` explicitly",
+			name, len(name), MaxSchemaBytes)
+	}
+	return nil
+}
+
+// CheckWorkspaceSlug validates a workspace slug.
+func CheckWorkspaceSlug(slug string) error {
+	if err := projects.ValidateSlug(slug); err != nil {
+		return err
+	}
+	if strings.Contains(slug, "__") {
+		return fmt.Errorf("invalid slug %q: must not contain \"__\"", slug)
+	}
+	return nil
+}
+
+// CheckRepoSlug validates a repository slug: a workspace slug that is also
+// not the reserved "mcp".
+func CheckRepoSlug(slug string) error {
+	if err := CheckWorkspaceSlug(slug); err != nil {
+		return err
+	}
+	if slug == ReservedRepoSlug {
+		return fmt.Errorf("slug %q is reserved (it would collide with the /{workspace}/mcp endpoint)", slug)
+	}
+	return nil
+}
+
+// SanitizeSlug derives a default repository slug from a directory name:
+// lowercase, characters outside [a-z0-9_-] become "-", and leading and
+// trailing "-" and "_" are trimmed. An empty or invalid result is an error
+// that asks for an explicit slug.
+func SanitizeSlug(name string) (string, error) {
+	s := unsafeSlugChars.ReplaceAllString(strings.ToLower(name), "-")
+	s = strings.Trim(s, "-_")
+	if s == "" {
+		return "", fmt.Errorf("cannot derive a slug from directory name %q: set `slug:` explicitly", name)
+	}
+	if err := CheckRepoSlug(s); err != nil {
+		return "", fmt.Errorf("directory name %q gives %w: set `slug:` explicitly", name, err)
+	}
+	return s, nil
+}

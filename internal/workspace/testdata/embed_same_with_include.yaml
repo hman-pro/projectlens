@@ -1,0 +1,6 @@
+embeddings:
+  provider: ollama
+  model: qwen3-embedding:0.6b
+  dimensions: 1024
+index:
+  include_patterns: ["**/*.go"]

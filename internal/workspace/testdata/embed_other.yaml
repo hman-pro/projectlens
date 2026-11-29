@@ -1,0 +1,4 @@
+embeddings:
+  provider: ollama
+  model: other-model
+  dimensions: 768

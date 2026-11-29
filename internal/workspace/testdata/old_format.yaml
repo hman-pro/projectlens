@@ -1,0 +1,7 @@
+database_url: postgres://u:p@localhost:5433/db
+default_project: projectlens
+projects:
+  - slug: projectlens
+    storage_schema: projectlens
+    repo_path: .
+    config_path: configs/index.yaml
