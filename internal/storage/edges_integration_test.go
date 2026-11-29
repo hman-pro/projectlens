@@ -746,3 +746,75 @@ func TestPartialSiblingPathsAndStaleFiles(t *testing.T) {
 		t.Errorf("stale(nil) = %v, %v; want all 6 files", all, err)
 	}
 }
+
+// TestDeleteEdgesByProvenanceAndLanguageCounts covers the resolve-step
+// helpers: deleting every edge of one provenance (all syntax edges are
+// replaced each run) and the per-language definition-symbol and
+// symbol→symbol edge totals behind metrics.languages.
+func TestDeleteEdgesByProvenanceAndLanguageCounts(t *testing.T) {
+	db := scratchDB(t, "ml_prov")
+	ctx := context.Background()
+	ids := seedGraphSymbols(t, db, []graphSym{
+		{"a.cs", "csharp", "method", "A", "csharp . N . T#A().", 1},
+		{"a.cs", "csharp", "method", "B", "csharp . N . T#B().", 1},
+		{"a.cs", "csharp", "class", "Part", "csharp . N . P#", 0},
+		{"w.go", "go", "func", "G", "go . w . G", 1},
+		{"w.go", "go", "func", "H", "go . w . H", 1},
+		{"r.py", "python", "func", "f", "python . r . f().", 1},
+	})
+	if err := db.InsertEdges(ctx, []EdgeRecord{
+		symEdge(ids["A"], ids["B"], "calls", "syntax", "inferred"),
+		symEdge(ids["B"], ids["A"], "calls", "syntax", "ambiguous"),
+		symEdge(ids["G"], ids["H"], "calls", "callgraph", "inferred"),
+		{SourceType: "symbol", SourceID: ids["G"], TargetType: "datastore_table", TargetID: 1, EdgeType: "reads_table", Provenance: "sql_scanner", ConfidenceClass: "extracted"},
+		{SourceType: "knowledge", SourceID: 1, TargetType: "symbol", TargetID: ids["A"], EdgeType: "knowledge_about", Provenance: "knowledge", ConfidenceClass: "extracted"},
+	}); err != nil {
+		t.Fatalf("insert edges: %v", err)
+	}
+
+	counts, err := db.CountByLanguage(ctx)
+	if err != nil {
+		t.Fatalf("CountByLanguage: %v", err)
+	}
+	want := map[string]LanguageCount{
+		"csharp": {Symbols: 2, Edges: 2},
+		"go":     {Symbols: 2, Edges: 1},
+		"python": {Symbols: 1, Edges: 0},
+	}
+	if !reflect.DeepEqual(counts, want) {
+		t.Errorf("CountByLanguage = %v, want %v", counts, want)
+	}
+
+	n, err := db.DeleteEdgesByProvenance(ctx, "syntax")
+	if err != nil {
+		t.Fatalf("DeleteEdgesByProvenance: %v", err)
+	}
+	if n != 2 {
+		t.Errorf("deleted %d syntax edges, want 2", n)
+	}
+	left := queryEdgeTypes(t, db)
+	if want := []string{"calls", "knowledge_about", "reads_table"}; !reflect.DeepEqual(left, want) {
+		t.Errorf("remaining edges = %v, want %v", left, want)
+	}
+	if _, err := db.DeleteEdgesByProvenance(ctx, ""); err == nil {
+		t.Error("DeleteEdgesByProvenance(\"\") succeeded; want an error")
+	}
+}
+
+func queryEdgeTypes(t *testing.T, db *DB) []string {
+	t.Helper()
+	rows, err := db.Pool.Query(context.Background(), `SELECT edge_type FROM edges ORDER BY edge_type`)
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		out = append(out, s)
+	}
+	return out
+}

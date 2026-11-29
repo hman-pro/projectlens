@@ -366,3 +366,67 @@ func (db *DB) DeleteOrphanSymbolEdges(ctx context.Context) (int64, error) {
 	}
 	return tag.RowsAffected(), nil
 }
+
+// DeleteEdgesByProvenance deletes every edge with the given provenance and
+// returns the number deleted. The code stage replaces all 'syntax' edges on
+// each run (data-model.md § Lifecycle step 4). An empty provenance is
+// rejected so a caller bug cannot wipe NULL-provenance rows.
+func (db *DB) DeleteEdgesByProvenance(ctx context.Context, provenance string) (int64, error) {
+	if provenance == "" {
+		return 0, fmt.Errorf("storage: delete edges by provenance: empty provenance")
+	}
+	tag, err := db.Pool.Exec(ctx, `DELETE FROM edges WHERE provenance = $1`, provenance)
+	if err != nil {
+		return 0, fmt.Errorf("storage: delete edges by provenance: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// LanguageCount is one language's stored totals: definition symbols
+// (roles <> 0) and symbol→symbol edges whose source symbol is in that
+// language.
+type LanguageCount struct {
+	Symbols int `json:"symbols"`
+	Edges   int `json:"edges"`
+}
+
+// CountByLanguage returns the stored totals per language, for the code
+// stage's metrics.languages (FR-028). Languages with neither symbols nor
+// edges are absent.
+func (db *DB) CountByLanguage(ctx context.Context) (map[string]LanguageCount, error) {
+	out := make(map[string]LanguageCount)
+	queries := []struct {
+		sql string
+		set func(c *LanguageCount, n int)
+	}{
+		{`SELECT language, COUNT(*) FROM symbols WHERE roles <> 0 GROUP BY language`,
+			func(c *LanguageCount, n int) { c.Symbols = n }},
+		{`SELECT s.language, COUNT(*) FROM edges e
+		  JOIN symbols s ON s.id = e.source_id
+		  WHERE e.source_type = 'symbol' AND e.target_type = 'symbol'
+		  GROUP BY s.language`,
+			func(c *LanguageCount, n int) { c.Edges = n }},
+	}
+	for _, q := range queries {
+		rows, err := db.Pool.Query(ctx, q.sql)
+		if err != nil {
+			return nil, fmt.Errorf("storage: count by language: %w", err)
+		}
+		for rows.Next() {
+			var lang string
+			var n int
+			if err := rows.Scan(&lang, &n); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("storage: count by language: scan: %w", err)
+			}
+			c := out[lang]
+			q.set(&c, n)
+			out[lang] = c
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("storage: count by language: %w", err)
+		}
+	}
+	return out, nil
+}
