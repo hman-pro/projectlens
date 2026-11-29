@@ -368,7 +368,7 @@ func oldFormatError(path string, loose map[string]any) error {
 	fmt.Fprintf(&b, "%s is the old projects.yaml format; ProjectLens 0.1 uses workspaces: see docs/operations.md#workspaces\n", path)
 	b.WriteString("Converted example (save as configs/workspaces.yaml):\n\n")
 	// Never echo the old URL: it may carry a password.
-	b.WriteString("database_url: <copy from your projects.yaml>\n")
+	b.WriteString("database_url: <copy from your projects.yaml, or omit and set PROJECTLENS_DATABASE_URL; keep passwords out of this file>\n")
 	b.WriteString("workspaces:\n  - slug: default\n    repos:\n")
 	projects, _ := loose["projects"].([]any)
 	if len(projects) == 0 {

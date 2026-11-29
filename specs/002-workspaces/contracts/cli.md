@@ -39,11 +39,13 @@ Source of truth: `cmd/lens/*.go`. The scope rules are in research R14.
 {"workspace": "w",
  "members": [{"repo": "a", "state": "ready", "last_indexed_at": "…", "indexed_commit": "…",
               "head": "…", "dirty": false, "stale": false,
-              "last_run": {"stage": "code", "status": "completed", "error": ""}}],
+              "last_run": {"stage": "code", "status": "completed"}}],
  "workspace_run": {"id": 1, "command": "index-all", "status": "completed",
                    "started_at": "…", "completed_at": "…",
                    "members": {"a": {"outcome": "succeeded"}}}}
 ```
+
+Empty fields are omitted (`last_run.error`, `last_run.completed_at`, `workspace_run.completed_at` while running, `members.<repo>.reason`).
 
 `lens workspace sync --json`: `{"workspace": "w", "added": ["d"], "missing": ["c"], "reactivated": [], "unchanged": ["a", "b"]}`
 

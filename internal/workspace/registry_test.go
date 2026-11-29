@@ -128,7 +128,8 @@ func TestRegistryWorkspaceSelection(t *testing.T) {
 
 func TestOldFormatRejected(t *testing.T) {
 	_, err := LoadRegistry(absTestdata(t, "old_format.yaml"))
-	mustContain(t, err, "old projects.yaml format", "docs/operations.md#workspaces", "workspaces:", "slug: projectlens")
+	mustContain(t, err, "old projects.yaml format", "docs/operations.md#workspaces", "workspaces:", "slug: projectlens",
+		"database_url: <copy from your projects.yaml, or omit and set PROJECTLENS_DATABASE_URL; keep passwords out of this file>")
 	if strings.Contains(err.Error(), "secretpw") {
 		t.Fatalf("old-format error leaks the database password: %v", err)
 	}
