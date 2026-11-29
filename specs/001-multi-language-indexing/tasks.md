@@ -96,7 +96,7 @@ Smoke tests use `//go:build smoke`.
   - `__init__.py` maps to the package path
   - files with no marker go to the implicit root project
 - [X] T012 Implement `internal/syntax/projects.go` (pure Go) so T011 passes. API: `BuildProjectIndex(markers []string, readFile func(string) ([]byte, error)) *ProjectIndex`, plus `ProjectFor(lang, relPath) Project` and `PythonModulePath(relPath) string`.
-- [ ] T013 [P] Write failing unit tests in `internal/classifier/classifier_test.go`:
+- [X] T013 [P] Write failing unit tests in `internal/classifier/classifier_test.go`:
   - extensions map to `go`/`csharp`/`python`
   - glob include/exclude with `**`
   - legacy substring entries (`vendor/`) still work
@@ -105,7 +105,7 @@ Smoke tests use `//go:build smoke`.
   - Python test rules (`test_*.py`, `*_test.py`, `conftest.py`, `tests/`, `test/`)
   - `.pyi`/`.ipynb` count as unsupported
   - reference: contracts/config.md, data-model.md § SourceFile
-- [ ] T014 Implement the classifier changes in `internal/classifier/classifier.go` so T013 passes: `Config.IncludePatterns`, `FromIndexConfig(config.IndexConfig) Config` (empty keys fall back to defaults), an extended `DefaultConfig()`, and doublestar matching.
+- [X] T014 Implement the classifier changes in `internal/classifier/classifier.go` so T013 passes: `Config.IncludePatterns`, `FromIndexConfig(config.IndexConfig) Config` (empty keys fall back to defaults), an extended `DefaultConfig()`, and doublestar matching.
 - [ ] T015 Update the census in `internal/census/census.go` (test first in `internal/census/census_test.go`):
   - walk `.go`, `.cs` and `.py`
   - prune hidden and excluded directories during the walk
