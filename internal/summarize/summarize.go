@@ -75,6 +75,7 @@ func SummarizeMissing(ctx context.Context, db *storage.DB, summarizer summaries.
 
 		if len(sigs) == 0 {
 			rec := &storage.SummaryRecord{
+				Language:     "go",
 				PackageName:  pkgName,
 				SummaryText:  "Package has no exported symbols.",
 				ModelVersion: "heuristic",
@@ -92,6 +93,7 @@ func SummarizeMissing(ctx context.Context, db *storage.DB, summarizer summaries.
 		}
 
 		rec := &storage.SummaryRecord{
+			Language:     "go",
 			PackageName:  pkgName,
 			SummaryText:  summary,
 			ModelVersion: "llm",

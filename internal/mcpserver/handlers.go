@@ -190,7 +190,7 @@ func (s *Server) handleGetSymbolContext(ctx context.Context, req mcp.CallToolReq
 		fmt.Fprintf(&b, "Doc: %s\n", truncateDoc(target.DocComment))
 	}
 
-	symRecords, _ := s.db.GetSymbolByName(ctx, target.SymbolName)
+	symRecords, _ := s.db.GetSymbolByName(ctx, "", target.SymbolName)
 	for _, sr := range symRecords {
 		if sr.ID == target.SymbolID {
 			if sr.ScipSymbol != nil {
@@ -250,7 +250,7 @@ func (s *Server) handleGetPackageSummary(ctx context.Context, req mcp.CallToolRe
 
 	// Resolve aliases like "core/supplierfunding" → "supplierfunding".
 	// Treat resolver errors as real failures, not "not found".
-	resolved, err := s.db.ResolvePackageName(ctx, pkgName)
+	resolved, err := s.db.ResolvePackageName(ctx, "", pkgName)
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("get_package_summary: failed to resolve package", err), nil
 	}

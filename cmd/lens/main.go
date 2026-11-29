@@ -311,7 +311,7 @@ func newInspectSymbolCmd() *cobra.Command {
 			}
 
 			// Look up SCIP symbol.
-			symRecords, _ := db.GetSymbolByName(ctx, top.SymbolName)
+			symRecords, _ := db.GetSymbolByName(ctx, "", top.SymbolName)
 			for _, sr := range symRecords {
 				if sr.ID == top.SymbolID {
 					if sr.ScipSymbol != nil {

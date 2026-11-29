@@ -129,7 +129,7 @@ func IndexDatastore(ctx context.Context, db *storage.DB, repoPath string, cfg Co
 		}
 
 		// Look up the Go symbol by function name.
-		symbols, err := db.GetSymbolByName(ctx, ref.FuncName)
+		symbols, err := db.GetSymbolByName(ctx, "go", ref.FuncName)
 		if err != nil || len(symbols) == 0 {
 			continue
 		}

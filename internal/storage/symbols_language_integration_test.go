@@ -1,0 +1,254 @@
+//go:build integration
+
+package storage_test
+
+import (
+	"context"
+	"sort"
+	"testing"
+
+	"github.com/hman-pro/projectlens/internal/storage"
+)
+
+// seedLanguageSymbols creates one file per language in a scratch schema and
+// inserts the given symbols into it. FileID is filled in per Language.
+func seedLanguageSymbols(t *testing.T, db *storage.DB, syms []storage.SymbolRecord) {
+	t.Helper()
+	ctx := context.Background()
+	fileIDs := map[string]int64{}
+	for i := range syms {
+		lang := syms[i].Language
+		if _, ok := fileIDs[lang]; !ok {
+			id, err := db.UpsertFile(ctx, &storage.FileRecord{
+				Path: "src/" + lang + ".file", PackageName: "p", Checksum: "x",
+				Language: lang, CommitSHA: "c",
+			})
+			if err != nil {
+				t.Fatalf("upsert file %s: %v", lang, err)
+			}
+			fileIDs[lang] = id
+		}
+		syms[i].FileID = fileIDs[lang]
+		if syms[i].Kind == "" {
+			syms[i].Kind = "func"
+		}
+		syms[i].LineStart, syms[i].LineEnd, syms[i].Checksum = i+1, i+1, "x"
+	}
+	if err := db.InsertSymbols(ctx, syms); err != nil {
+		t.Fatalf("insert symbols: %v", err)
+	}
+}
+
+func symbolNames(recs []storage.SymbolRecord) []string {
+	out := make([]string, 0, len(recs))
+	for _, r := range recs {
+		out = append(out, r.Language+":"+r.Name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func TestInsertSymbolsPersistsLanguageExportedRoles(t *testing.T) {
+	_, db, _ := migrateScratchSchema(t, "ml_sym", findMigrationsDirForTest(t))
+	ctx := context.Background()
+	seedLanguageSymbols(t, db, []storage.SymbolRecord{
+		{Name: "Run", PackageName: "app", Language: "go", Exported: true, Roles: 1},
+		{Name: "make_report", PackageName: "reports.service", Language: "python", Exported: true, Roles: 1},
+		{Name: "Ledger", PackageName: "Acme.Billing", Language: "csharp", Exported: false, Roles: 0},
+	})
+
+	rows, err := db.Pool.Query(ctx, `SELECT name, language, exported, roles FROM symbols ORDER BY name`)
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	defer rows.Close()
+	type row struct {
+		lang     string
+		exported bool
+		roles    int
+	}
+	got := map[string]row{}
+	for rows.Next() {
+		var name string
+		var r row
+		if err := rows.Scan(&name, &r.lang, &r.exported, &r.roles); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		got[name] = r
+	}
+	want := map[string]row{
+		"Run":         {"go", true, 1},
+		"make_report": {"python", true, 1},
+		"Ledger":      {"csharp", false, 0},
+	}
+	for name, w := range want {
+		if got[name] != w {
+			t.Errorf("%s: got %+v, want %+v", name, got[name], w)
+		}
+	}
+
+	// The read path carries the new fields too.
+	recs, err := db.GetSymbolsByFileID(ctx, recsFileID(t, db, "python"))
+	if err != nil {
+		t.Fatalf("GetSymbolsByFileID: %v", err)
+	}
+	if len(recs) != 1 || recs[0].Language != "python" || !recs[0].Exported || recs[0].Roles != 1 {
+		t.Fatalf("GetSymbolsByFileID python: got %+v", recs)
+	}
+}
+
+func recsFileID(t *testing.T, db *storage.DB, lang string) int64 {
+	t.Helper()
+	f, err := db.GetFileByPath(context.Background(), "src/"+lang+".file")
+	if err != nil || f == nil {
+		t.Fatalf("file for %s: %v", lang, err)
+	}
+	return f.ID
+}
+
+func TestGetSymbolByNameScopesLanguageAndRoles(t *testing.T) {
+	_, db, _ := migrateScratchSchema(t, "ml_byname", findMigrationsDirForTest(t))
+	ctx := context.Background()
+	seedLanguageSymbols(t, db, []storage.SymbolRecord{
+		{Name: "Save", PackageName: "store", Language: "go", Exported: true, Roles: 1},
+		{Name: "Save", PackageName: "Acme.Billing", Language: "csharp", Exported: true, Roles: 1},
+		{Name: "Save", PackageName: "Acme.Billing", Language: "csharp", Exported: true, Roles: 0},
+		{Name: "Save", PackageName: "reports.util", Language: "python", Exported: true, Roles: 1},
+	})
+
+	cases := []struct {
+		lang string
+		want []string
+	}{
+		{"go", []string{"go:Save"}},
+		{"csharp", []string{"csharp:Save"}}, // the roles = 0 partial part is excluded
+		{"python", []string{"python:Save"}},
+		{"", []string{"csharp:Save", "go:Save", "python:Save"}},
+	}
+	for _, c := range cases {
+		recs, err := db.GetSymbolByName(ctx, c.lang, "Save")
+		if err != nil {
+			t.Fatalf("GetSymbolByName(%q): %v", c.lang, err)
+		}
+		if got := symbolNames(recs); !equalStrings(got, c.want) {
+			t.Errorf("GetSymbolByName(%q): got %v, want %v", c.lang, got, c.want)
+		}
+		for _, r := range recs {
+			if r.Roles == 0 {
+				t.Errorf("GetSymbolByName(%q) returned a roles = 0 row", c.lang)
+			}
+		}
+	}
+}
+
+func TestPackageListingsUseExportedAndSkipRoleZero(t *testing.T) {
+	_, db, _ := migrateScratchSchema(t, "ml_pkg", findMigrationsDirForTest(t))
+	ctx := context.Background()
+	seedLanguageSymbols(t, db, []storage.SymbolRecord{
+		// Lowercase but exported (Python rule), and capitalised but not exported.
+		{Name: "make_report", PackageName: "reports", Language: "python", Exported: true, Roles: 1},
+		{Name: "Helper", PackageName: "reports", Language: "python", Exported: false, Roles: 1},
+		// A non-canonical partial part: never listed.
+		{Name: "Ledger", PackageName: "reports", Language: "csharp", Exported: true, Roles: 0},
+	})
+
+	all, err := db.GetSymbolsByPackage(ctx, "reports")
+	if err != nil {
+		t.Fatalf("GetSymbolsByPackage: %v", err)
+	}
+	if got, want := symbolNames(all), []string{"python:Helper", "python:make_report"}; !equalStrings(got, want) {
+		t.Errorf("GetSymbolsByPackage: got %v, want %v", got, want)
+	}
+
+	exp, err := db.GetExportedSymbolsByPackageLimited(ctx, "reports", 10)
+	if err != nil {
+		t.Fatalf("GetExportedSymbolsByPackageLimited: %v", err)
+	}
+	if got, want := symbolNames(exp), []string{"python:make_report"}; !equalStrings(got, want) {
+		t.Errorf("GetExportedSymbolsByPackageLimited: got %v, want %v", got, want)
+	}
+
+	n, err := db.CountSymbolsByPackage(ctx, "reports")
+	if err != nil {
+		t.Fatalf("CountSymbolsByPackage: %v", err)
+	}
+	if n != 1 {
+		t.Errorf("CountSymbolsByPackage: got %d, want 1", n)
+	}
+}
+
+func TestResolvePackageNameLanguageAndLastSegment(t *testing.T) {
+	_, db, _ := migrateScratchSchema(t, "ml_resolve", findMigrationsDirForTest(t))
+	ctx := context.Background()
+	seedLanguageSymbols(t, db, []storage.SymbolRecord{
+		{Name: "Charge", PackageName: "billing", Language: "go", Exported: true, Roles: 1},
+		{Name: "save", PackageName: "util", Language: "python", Exported: true, Roles: 1},
+	})
+
+	cases := []struct {
+		lang, input, want string
+	}{
+		{"", "billing", "billing"},
+		{"go", "core/billing", "billing"},
+		{"", "acme.billing", "billing"},
+		{"python", "reports.util", "util"},
+		{"python", "billing", ""}, // only Go has it
+		{"go", "util", ""},
+		{"", "nope", ""},
+		{"", "", ""},
+	}
+	for _, c := range cases {
+		got, err := db.ResolvePackageName(ctx, c.lang, c.input)
+		if err != nil {
+			t.Fatalf("ResolvePackageName(%q, %q): %v", c.lang, c.input, err)
+		}
+		if got != c.want {
+			t.Errorf("ResolvePackageName(%q, %q) = %q, want %q", c.lang, c.input, got, c.want)
+		}
+	}
+}
+
+func TestUpsertSummaryKeysOnLanguageAndPackage(t *testing.T) {
+	_, db, _ := migrateScratchSchema(t, "ml_sum", findMigrationsDirForTest(t))
+	ctx := context.Background()
+
+	for _, s := range []storage.SummaryRecord{
+		{Language: "go", PackageName: "util", SummaryText: "go v1", ModelVersion: "heuristic"},
+		{Language: "python", PackageName: "util", SummaryText: "py v1", ModelVersion: "heuristic"},
+		{Language: "go", PackageName: "util", SummaryText: "go v2", ModelVersion: "llm"},
+	} {
+		s := s
+		if err := db.UpsertSummary(ctx, &s); err != nil {
+			t.Fatalf("UpsertSummary(%s/%s): %v", s.Language, s.PackageName, err)
+		}
+	}
+
+	rows, err := db.Pool.Query(ctx, `SELECT language, summary_text FROM summaries WHERE package_name = 'util' ORDER BY language`)
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var lang, text string
+		if err := rows.Scan(&lang, &text); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		got = append(got, lang+"="+text)
+	}
+	if want := []string{"go=go v2", "python=py v1"}; !equalStrings(got, want) {
+		t.Fatalf("summaries: got %v, want %v", got, want)
+	}
+}

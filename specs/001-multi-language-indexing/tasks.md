@@ -69,13 +69,13 @@ Smoke tests use `//go:build smoke`.
   - the down migration restores the 009 shape
   - reference: data-model.md § Migration 010
 - [X] T005 Write `migrations/010_multi_language.up.sql` and `.down.sql` exactly as specified in data-model.md § Migration 010 (`symbols.language`, `symbols.exported`, `idx_symbols_language_name`, `summaries.language` + unique key, provenance CHECK + `syntax`). The down migration first deletes non-Go and `syntax` rows. T004 passes.
-- [ ] T006 Write failing integration tests in `internal/storage/symbols_language_integration_test.go`:
+- [X] T006 Write failing integration tests in `internal/storage/symbols_language_integration_test.go`:
   - `InsertSymbols` persists `Language`, `Exported` and `Roles` (data-model.md Symbol.language, Symbol.exported, Symbol.roles)
   - `GetSymbolByName(ctx, language, name)` returns only that language's rows (`""` = any language)
   - `roles = 0` rows are excluded from name lookup, package listing and exported listing
   - `GetExportedSymbolsByPackageLimited` and `CountSymbolsByPackage` use `exported`, not the name's case
   - `UpsertSummary` keys on `(language, package_name)`
-- [ ] T007 Implement the storage changes so T006 passes:
+- [X] T007 Implement the storage changes so T006 passes:
   - `internal/storage/symbols.go`: `SymbolRecord.Language` and `Exported`, insert columns, the language-scoped `GetSymbolByName`, `roles <> 0` filters, exported via the column, and `ResolvePackageName(ctx, language, input)` with last-segment fallback on `/` or `.`
   - `internal/storage/summaries.go`: `SummaryRecord.Language`
   - Update every `GetSymbolByName` caller:

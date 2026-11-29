@@ -26,7 +26,17 @@ type SymbolRecord struct {
 	IndexedAt   time.Time `json:"indexed_at"`
 	ScipSymbol  *string   `json:"scip_symbol,omitempty"`
 	Roles       int       `json:"roles"`
+	// Language is "go", "csharp" or "python". Empty is stored as "go".
+	Language string `json:"language"`
+	// Exported is the language's own export rule, computed by the parser or
+	// extractor. Readers use it instead of inspecting the name's case.
+	Exported bool `json:"exported"`
 }
+
+// symbolColumns is the SELECT list scanSymbols expects, in order.
+const symbolColumns = `id, file_id, name, kind, package_name, receiver, signature,
+		       doc_comment, line_start, line_end, checksum, indexed_at,
+		       scip_symbol, roles, language, exported`
 
 // InsertSymbols batch-inserts the provided symbol records using a multi-row INSERT.
 // Inserts are batched to stay within PostgreSQL's 65535 parameter limit.
@@ -35,8 +45,8 @@ func (db *DB) InsertSymbols(ctx context.Context, symbols []SymbolRecord) error {
 		return nil
 	}
 
-	const cols = 12               // number of columns per row
-	const maxBatch = 65535 / cols // 5461 symbols per batch
+	const cols = 14               // number of columns per row
+	const maxBatch = 65535 / cols // 4681 symbols per batch
 
 	for start := 0; start < len(symbols); start += maxBatch {
 		end := start + maxBatch
@@ -51,20 +61,24 @@ func (db *DB) InsertSymbols(ctx context.Context, symbols []SymbolRecord) error {
 		for i, s := range batch {
 			base := i * cols
 			valueStrings = append(valueStrings, fmt.Sprintf(
-				"($%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d)",
+				"($%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d)",
 				base+1, base+2, base+3, base+4, base+5,
 				base+6, base+7, base+8, base+9, base+10,
-				base+11, base+12,
+				base+11, base+12, base+13, base+14,
 			))
+			lang := s.Language
+			if lang == "" {
+				lang = "go"
+			}
 			args = append(args,
 				s.FileID, s.Name, s.Kind, s.PackageName, s.Receiver,
 				s.Signature, s.DocComment, s.LineStart, s.LineEnd, s.Checksum,
-				s.ScipSymbol, s.Roles,
+				s.ScipSymbol, s.Roles, lang, s.Exported,
 			)
 		}
 
 		query := fmt.Sprintf(`
-			INSERT INTO symbols (file_id, name, kind, package_name, receiver, signature, doc_comment, line_start, line_end, checksum, scip_symbol, roles)
+			INSERT INTO symbols (file_id, name, kind, package_name, receiver, signature, doc_comment, line_start, line_end, checksum, scip_symbol, roles, language, exported)
 			VALUES %s
 		`, strings.Join(valueStrings, ", "))
 
@@ -76,42 +90,39 @@ func (db *DB) InsertSymbols(ctx context.Context, symbols []SymbolRecord) error {
 	return nil
 }
 
-// GetSymbolByName returns all symbols matching the given name.
-func (db *DB) GetSymbolByName(ctx context.Context, name string) ([]SymbolRecord, error) {
+// GetSymbolByName returns the definition symbols (roles <> 0) matching name
+// in the given language. An empty language matches every language.
+func (db *DB) GetSymbolByName(ctx context.Context, language, name string) ([]SymbolRecord, error) {
 	const query = `
-		SELECT id, file_id, name, kind, package_name, receiver, signature,
-		       doc_comment, line_start, line_end, checksum, indexed_at,
-		       scip_symbol, roles
-		FROM symbols WHERE name = $1
+		SELECT ` + symbolColumns + `
+		FROM symbols
+		WHERE name = $1 AND roles <> 0 AND ($2 = '' OR language = $2)
 	`
-	return db.scanSymbols(ctx, query, name)
+	return db.scanSymbols(ctx, query, name, language)
 }
 
 // GetSymbolsByFileID returns all symbols belonging to the given file.
 func (db *DB) GetSymbolsByFileID(ctx context.Context, fileID int64) ([]SymbolRecord, error) {
 	const query = `
-		SELECT id, file_id, name, kind, package_name, receiver, signature,
-		       doc_comment, line_start, line_end, checksum, indexed_at,
-		       scip_symbol, roles
+		SELECT ` + symbolColumns + `
 		FROM symbols WHERE file_id = $1 ORDER BY line_start
 	`
 	return db.scanSymbols(ctx, query, fileID)
 }
 
-// GetSymbolsByPackage returns all symbols in the given package.
+// GetSymbolsByPackage returns all definition symbols (roles <> 0) in the
+// given package.
 func (db *DB) GetSymbolsByPackage(ctx context.Context, packageName string) ([]SymbolRecord, error) {
 	const query = `
-		SELECT id, file_id, name, kind, package_name, receiver, signature,
-		       doc_comment, line_start, line_end, checksum, indexed_at,
-		       scip_symbol, roles
-		FROM symbols WHERE package_name = $1 ORDER BY name
+		SELECT ` + symbolColumns + `
+		FROM symbols WHERE package_name = $1 AND roles <> 0 ORDER BY name
 	`
 	return db.scanSymbols(ctx, query, packageName)
 }
 
-// GetExportedSymbolsByPackageLimited returns up to `limit` exported symbols
-// in the given package. Exported = name starts with an uppercase ASCII
-// letter (Go's export rule). Filtering in SQL avoids the trap where a
+// GetExportedSymbolsByPackageLimited returns up to `limit` exported
+// definition symbols in the given package. Exported is the stored per-language
+// flag (symbols.exported). Filtering in SQL avoids the trap where a
 // post-fetch cap truncates exported names hidden behind many unexported
 // ones in the result set.
 func (db *DB) GetExportedSymbolsByPackageLimited(ctx context.Context, packageName string, limit int) ([]SymbolRecord, error) {
@@ -119,23 +130,21 @@ func (db *DB) GetExportedSymbolsByPackageLimited(ctx context.Context, packageNam
 		limit = 500
 	}
 	const query = `
-		SELECT id, file_id, name, kind, package_name, receiver, signature,
-		       doc_comment, line_start, line_end, checksum, indexed_at,
-		       scip_symbol, roles
+		SELECT ` + symbolColumns + `
 		FROM symbols
-		WHERE package_name = $1 AND name ~ '^[A-Z]'
+		WHERE package_name = $1 AND exported AND roles <> 0
 		ORDER BY name LIMIT $2
 	`
 	return db.scanSymbols(ctx, query, packageName, limit)
 }
 
-// CountSymbolsByPackage returns the total symbol count for a package
-// (exported + unexported). Used by callers that surface a truncation
-// flag alongside a capped result list.
+// CountSymbolsByPackage returns the exported definition-symbol count for a
+// package, matching GetExportedSymbolsByPackageLimited's filter. Used by
+// callers that surface a truncation flag alongside a capped result list.
 func (db *DB) CountSymbolsByPackage(ctx context.Context, packageName string) (int, error) {
 	var n int
 	err := db.Pool.QueryRow(ctx,
-		`SELECT COUNT(*) FROM symbols WHERE package_name = $1 AND name ~ '^[A-Z]'`,
+		`SELECT COUNT(*) FROM symbols WHERE package_name = $1 AND exported AND roles <> 0`,
 		packageName).Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("storage: count exported symbols by package: %w", err)
@@ -144,42 +153,41 @@ func (db *DB) CountSymbolsByPackage(ctx context.Context, packageName string) (in
 }
 
 // ResolvePackageName maps a user-facing package input to its canonical
-// stored form. Resolution order, all deterministic:
+// stored form within language ("" = any language). Resolution order, all
+// deterministic:
 //
 //  1. Exact match against `package_name`.
-//  2. Last path segment of the input (e.g. "core/supplierfunding" →
-//     "supplierfunding") — handles agents that pass import-path style.
+//  2. Last segment of the input, split on '/' or '.' (e.g.
+//     "core/supplierfunding" → "supplierfunding", "reports.util" → "util")
+//     — handles agents that pass import-path or dotted-module style.
 //
 // No fuzzy / suffix matching: ambiguous resolutions ("funding" vs
 // "supplierfunding") are an MCP correctness hazard. Returns ("", nil)
 // when nothing matches; only real storage/query errors propagate.
-func (db *DB) ResolvePackageName(ctx context.Context, input string) (string, error) {
+func (db *DB) ResolvePackageName(ctx context.Context, language, input string) (string, error) {
 	if input == "" {
 		return "", nil
 	}
-	found, err := db.lookupPackageName(ctx, input)
+	found, err := db.lookupPackageName(ctx, language, input)
 	if err != nil {
 		return "", err
 	}
 	if found != "" {
 		return found, nil
 	}
-	if i := strings.LastIndexByte(input, '/'); i >= 0 && i < len(input)-1 {
-		short := input[i+1:]
-		found, err = db.lookupPackageName(ctx, short)
-		if err != nil {
-			return "", err
-		}
-		return found, nil
+	if i := strings.LastIndexAny(input, "/."); i >= 0 && i < len(input)-1 {
+		return db.lookupPackageName(ctx, language, input[i+1:])
 	}
 	return "", nil
 }
 
-func (db *DB) lookupPackageName(ctx context.Context, name string) (string, error) {
+func (db *DB) lookupPackageName(ctx context.Context, language, name string) (string, error) {
 	var found string
 	err := db.Pool.QueryRow(ctx,
-		`SELECT package_name FROM symbols WHERE package_name = $1 LIMIT 1`,
-		name).Scan(&found)
+		`SELECT package_name FROM symbols
+		 WHERE package_name = $1 AND roles <> 0 AND ($2 = '' OR language = $2)
+		 LIMIT 1`,
+		name, language).Scan(&found)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", nil
@@ -232,7 +240,7 @@ func (db *DB) scanSymbols(ctx context.Context, query string, args ...any) ([]Sym
 			&s.ID, &s.FileID, &s.Name, &s.Kind, &s.PackageName,
 			&s.Receiver, &s.Signature, &s.DocComment,
 			&s.LineStart, &s.LineEnd, &s.Checksum, &s.IndexedAt,
-			&s.ScipSymbol, &s.Roles,
+			&s.ScipSymbol, &s.Roles, &s.Language, &s.Exported,
 		); err != nil {
 			return nil, fmt.Errorf("storage: scan symbol: %w", err)
 		}

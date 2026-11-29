@@ -423,11 +423,11 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 
 	var edgeRecords []storage.EdgeRecord
 	for _, e := range graphResult.Edges {
-		sourceSyms, err := idx.db.GetSymbolByName(ctx, e.SourceName)
+		sourceSyms, err := idx.db.GetSymbolByName(ctx, "go", e.SourceName)
 		if err != nil {
 			continue
 		}
-		targetSyms, err := idx.db.GetSymbolByName(ctx, e.TargetName)
+		targetSyms, err := idx.db.GetSymbolByName(ctx, "go", e.TargetName)
 		if err != nil {
 			continue
 		}
@@ -485,6 +485,7 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 
 		for pkgName, text := range pkgSummaries {
 			rec := &storage.SummaryRecord{
+				Language:     "go",
 				PackageName:  pkgName,
 				SummaryText:  text,
 				ModelVersion: "llm",
