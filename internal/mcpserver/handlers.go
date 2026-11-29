@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/hman-pro/projectlens/internal/history"
 	"github.com/hman-pro/projectlens/internal/retrieval"
@@ -823,12 +822,4 @@ func truncateDoc(doc string) string {
 		doc = doc[:117] + "..."
 	}
 	return doc
-}
-
-// isExported returns true if the name starts with an uppercase letter.
-func isExported(name string) bool {
-	if name == "" {
-		return false
-	}
-	return unicode.IsUpper(rune(name[0]))
 }

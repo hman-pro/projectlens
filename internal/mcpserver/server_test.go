@@ -311,18 +311,6 @@ func TestFormatHelpers(t *testing.T) {
 			t.Errorf("expected only first line, got: %q", got)
 		}
 	})
-
-	t.Run("isExported", func(t *testing.T) {
-		if !isExported("Hello") {
-			t.Error("expected Hello to be exported")
-		}
-		if isExported("hello") {
-			t.Error("expected hello to not be exported")
-		}
-		if isExported("") {
-			t.Error("expected empty string to not be exported")
-		}
-	})
 }
 
 func TestNew_NoSummarizer_ProbeProvidersSafe(t *testing.T) {

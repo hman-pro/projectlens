@@ -62,16 +62,7 @@ func SummarizeMissing(ctx context.Context, db *storage.DB, summarizer summaries.
 			continue
 		}
 
-		var sigs []string
-		for _, s := range syms {
-			if len(s.Name) > 0 && s.Name[0] >= 'A' && s.Name[0] <= 'Z' {
-				sig := s.Signature
-				if sig == "" {
-					sig = s.Kind + " " + s.Name
-				}
-				sigs = append(sigs, sig)
-			}
-		}
+		sigs := exportedSignatures(syms)
 
 		if len(sigs) == 0 {
 			rec := &storage.SummaryRecord{
@@ -110,4 +101,21 @@ func SummarizeMissing(ctx context.Context, db *storage.DB, summarizer summaries.
 		Packages:  len(allPackages),
 		Summaries: summarized,
 	}, nil
+}
+
+// exportedSignatures returns the signatures of the symbols stored as
+// exported, falling back to "<kind> <name>" when a signature is empty.
+func exportedSignatures(syms []storage.SymbolRecord) []string {
+	var sigs []string
+	for _, s := range syms {
+		if !s.Exported {
+			continue
+		}
+		sig := s.Signature
+		if sig == "" {
+			sig = s.Kind + " " + s.Name
+		}
+		sigs = append(sigs, sig)
+	}
+	return sigs
 }

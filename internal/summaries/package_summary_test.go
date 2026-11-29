@@ -36,9 +36,9 @@ func TestGeneratePackageSummaries_OnlyExportedSymbols(t *testing.T) {
 	mock := &mockSummarizer{}
 	packages := map[string][]parser.Symbol{
 		"mypkg": {
-			{Name: "Exported", Kind: "func", Signature: "func Exported()"},
+			{Name: "Exported", Exported: true, Kind: "func", Signature: "func Exported()"},
 			{Name: "unexported", Kind: "func", Signature: "func unexported()"},
-			{Name: "AnotherExported", Kind: "struct", Signature: "type AnotherExported struct{}"},
+			{Name: "AnotherExported", Exported: true, Kind: "struct", Signature: "type AnotherExported struct{}"},
 			{Name: "private", Kind: "var", Signature: "var private int"},
 		},
 	}
@@ -79,11 +79,11 @@ func TestGeneratePackageSummaries_MultiplePackages(t *testing.T) {
 	mock := &mockSummarizer{}
 	packages := map[string][]parser.Symbol{
 		"alpha": {
-			{Name: "AlphaFunc", Kind: "func", Signature: "func AlphaFunc()"},
+			{Name: "AlphaFunc", Exported: true, Kind: "func", Signature: "func AlphaFunc()"},
 		},
 		"beta": {
-			{Name: "BetaType", Kind: "struct", Signature: "type BetaType struct{}"},
-			{Name: "BetaFunc", Kind: "func", Signature: "func BetaFunc() error"},
+			{Name: "BetaType", Exported: true, Kind: "struct", Signature: "type BetaType struct{}"},
+			{Name: "BetaFunc", Exported: true, Kind: "func", Signature: "func BetaFunc() error"},
 		},
 	}
 
@@ -156,8 +156,8 @@ func TestGeneratePackageSummaries_UsesSignatureField(t *testing.T) {
 	mock := &mockSummarizer{}
 	packages := map[string][]parser.Symbol{
 		"pkg": {
-			{Name: "Foo", Kind: "func", Signature: "func Foo(x int) error"},
-			{Name: "Bar", Kind: "struct", Signature: ""}, // no signature, should fall back
+			{Name: "Foo", Exported: true, Kind: "func", Signature: "func Foo(x int) error"},
+			{Name: "Bar", Exported: true, Kind: "struct", Signature: ""}, // no signature, should fall back
 		},
 	}
 
@@ -198,7 +198,7 @@ func (e *errorSummarizer) SummaryIdentity() identity.ProviderIdentity {
 func TestGeneratePackageSummaries_PropagatesError(t *testing.T) {
 	packages := map[string][]parser.Symbol{
 		"failing": {
-			{Name: "X", Kind: "func", Signature: "func X()"},
+			{Name: "X", Exported: true, Kind: "func", Signature: "func X()"},
 		},
 	}
 
@@ -213,16 +213,22 @@ func TestGeneratePackageSummaries_PropagatesError(t *testing.T) {
 
 func TestExportedSignatures_FiltersCorrectly(t *testing.T) {
 	symbols := []parser.Symbol{
-		{Name: "Public", Kind: "func", Signature: "func Public()"},
+		{Name: "Public", Exported: true, Kind: "func", Signature: "func Public()"},
 		{Name: "private", Kind: "func", Signature: "func private()"},
-		{Name: "Another", Kind: "struct", Signature: "type Another struct{}"},
+		{Name: "Another", Exported: true, Kind: "struct", Signature: "type Another struct{}"},
 		{Name: "_underscore", Kind: "var", Signature: "var _underscore int"},
+		// The Exported flag decides, not the name's case (research R6).
+		{Name: "make_report", Exported: true, Kind: "func", Signature: "def make_report():"},
+		{Name: "Helper", Exported: false, Kind: "class", Signature: "class Helper:"},
 	}
 
 	sigs := exportedSignatures(symbols)
 
-	if len(sigs) != 2 {
-		t.Fatalf("expected 2 exported signatures, got %d: %v", len(sigs), sigs)
+	if len(sigs) != 3 {
+		t.Fatalf("expected 3 exported signatures, got %d: %v", len(sigs), sigs)
+	}
+	if sigs[2] != "def make_report():" {
+		t.Errorf("expected 'def make_report():', got %q", sigs[2])
 	}
 
 	if sigs[0] != "func Public()" {

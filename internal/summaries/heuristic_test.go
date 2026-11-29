@@ -11,6 +11,7 @@ func TestHeuristicFileSummary_WithPackageDocAndMixedSymbols(t *testing.T) {
 	symbols := []parser.Symbol{
 		{
 			Name:       "Bar",
+			Exported:   true,
 			Kind:       "func",
 			Signature:  "func Bar(x int) (string, error)",
 			DocComment: "Bar does something useful.\nMore details here.\n",
@@ -23,6 +24,7 @@ func TestHeuristicFileSummary_WithPackageDocAndMixedSymbols(t *testing.T) {
 		},
 		{
 			Name:       "MyStruct",
+			Exported:   true,
 			Kind:       "struct",
 			Signature:  "type MyStruct struct { ... }",
 			DocComment: "MyStruct is a test struct.\n",
@@ -35,6 +37,7 @@ func TestHeuristicFileSummary_WithPackageDocAndMixedSymbols(t *testing.T) {
 		},
 		{
 			Name:       "MyConst",
+			Exported:   true,
 			Kind:       "const",
 			Signature:  `const MyConst = "hello"`,
 			DocComment: "MyConst is a test constant.\n",
@@ -82,6 +85,7 @@ func TestHeuristicFileSummary_WithMethodSymbol(t *testing.T) {
 	symbols := []parser.Symbol{
 		{
 			Name:       "Baz",
+			Exported:   true,
 			Kind:       "method",
 			Receiver:   "*MyStruct",
 			Signature:  "func (m *MyStruct) Baz() string",
@@ -103,6 +107,7 @@ func TestHeuristicFileSummary_NoPackageDoc(t *testing.T) {
 	symbols := []parser.Symbol{
 		{
 			Name:      "Foo",
+			Exported:  true,
 			Kind:      "func",
 			Signature: "func Foo()",
 		},
@@ -165,6 +170,7 @@ func TestHeuristicFileSummary_LargeFileTruncation(t *testing.T) {
 		name := "ExportedFunc" + string(rune('A'+i%26)) + strings.Repeat("x", i%5)
 		symbols = append(symbols, parser.Symbol{
 			Name:       name,
+			Exported:   true,
 			Kind:       "func",
 			Signature:  "func " + name + "(ctx context.Context, input string) (Result, error)",
 			DocComment: name + " does something important for the system.\n",
@@ -192,6 +198,7 @@ func TestHeuristicFileSummary_DocCommentFirstLineOnly(t *testing.T) {
 	symbols := []parser.Symbol{
 		{
 			Name:       "Multi",
+			Exported:   true,
 			Kind:       "func",
 			Signature:  "func Multi()",
 			DocComment: "Multi is the first line.\nThis is the second line.\nThis is the third line.\n",
@@ -215,6 +222,7 @@ func TestHeuristicFileSummary_NoDocComment(t *testing.T) {
 	symbols := []parser.Symbol{
 		{
 			Name:      "NoDocs",
+			Exported:  true,
 			Kind:      "func",
 			Signature: "func NoDocs(x int) error",
 		},
@@ -241,6 +249,7 @@ func TestHeuristicFileSummary_PackageDocTruncatedToThreeLines(t *testing.T) {
 	symbols := []parser.Symbol{
 		{
 			Name:      "X",
+			Exported:  true,
 			Kind:      "func",
 			Signature: "func X()",
 		},
@@ -267,6 +276,7 @@ func TestHeuristicFileSummary_InterfaceSymbol(t *testing.T) {
 	symbols := []parser.Symbol{
 		{
 			Name:       "MyInterface",
+			Exported:   true,
 			Kind:       "interface",
 			Signature:  "type MyInterface interface { ... }",
 			DocComment: "MyInterface defines the contract.\n",
@@ -280,5 +290,23 @@ func TestHeuristicFileSummary_InterfaceSymbol(t *testing.T) {
 	}
 	if !strings.Contains(summary, "MyInterface defines the contract.") {
 		t.Errorf("expected doc comment for interface, got:\n%s", summary)
+	}
+}
+
+// TestHeuristicFileSummary_UsesExportedFlag checks that the summary lists
+// symbols by the Exported flag, not by the name's case (research R6).
+func TestHeuristicFileSummary_UsesExportedFlag(t *testing.T) {
+	symbols := []parser.Symbol{
+		{Name: "make_report", Exported: true, Kind: "func", Signature: "def make_report():"},
+		{Name: "Helper", Exported: false, Kind: "class", Signature: "class Helper:"},
+	}
+
+	summary := HeuristicFileSummary(symbols, "")
+
+	if !strings.Contains(summary, "def make_report():") {
+		t.Errorf("expected lowercase exported make_report in summary, got:\n%s", summary)
+	}
+	if strings.Contains(summary, "class Helper:") {
+		t.Errorf("unexported Helper must not appear, got:\n%s", summary)
 	}
 }

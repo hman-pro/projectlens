@@ -3,7 +3,6 @@ package summaries
 import (
 	"context"
 	"fmt"
-	"unicode"
 
 	"github.com/hman-pro/projectlens/internal/logger"
 	"github.com/hman-pro/projectlens/internal/parser"
@@ -60,7 +59,7 @@ func generatePackageSummariesWith(ctx context.Context, summarizer PackageSummari
 func exportedSignatures(symbols []parser.Symbol) []string {
 	var sigs []string
 	for _, sym := range symbols {
-		if len(sym.Name) > 0 && unicode.IsUpper(rune(sym.Name[0])) {
+		if sym.Exported {
 			sig := sym.Signature
 			if sig == "" {
 				sig = sym.Kind + " " + sym.Name

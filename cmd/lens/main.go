@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/hman-pro/projectlens/internal/census"
 	"github.com/hman-pro/projectlens/internal/classifier"
@@ -369,6 +368,17 @@ func newInspectSymbolCmd() *cobra.Command {
 	}
 }
 
+// exportedSymbolRecords keeps the symbols stored as exported.
+func exportedSymbolRecords(symbols []storage.SymbolRecord) []storage.SymbolRecord {
+	var exported []storage.SymbolRecord
+	for _, s := range symbols {
+		if s.Exported {
+			exported = append(exported, s)
+		}
+	}
+	return exported
+}
+
 func newInspectPackageCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "inspect-package [package]",
@@ -402,13 +412,7 @@ func newInspectPackageCmd() *cobra.Command {
 				fmt.Println("Summary: (no summary available)")
 			}
 
-			// Filter to exported symbols (name starts with uppercase).
-			var exported []storage.SymbolRecord
-			for _, s := range symbols {
-				if len(s.Name) > 0 && unicode.IsUpper(rune(s.Name[0])) {
-					exported = append(exported, s)
-				}
-			}
+			exported := exportedSymbolRecords(symbols)
 
 			fmt.Printf("\nExported Symbols (%d):\n", len(exported))
 			if len(exported) == 0 {
