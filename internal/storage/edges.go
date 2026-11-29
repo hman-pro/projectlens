@@ -50,6 +50,10 @@ type EdgeResult struct {
 // InsertEdges batch-inserts edge records with ON CONFLICT DO NOTHING.
 // Inserts are batched to stay within PostgreSQL's 65535 parameter limit.
 func (db *DB) InsertEdges(ctx context.Context, edges []EdgeRecord) error {
+	return insertEdges(ctx, db.Pool, edges)
+}
+
+func insertEdges(ctx context.Context, q querier, edges []EdgeRecord) error {
 	if len(edges) == 0 {
 		return nil
 	}
@@ -102,7 +106,7 @@ func (db *DB) InsertEdges(ctx context.Context, edges []EdgeRecord) error {
 				confidence_class = EXCLUDED.confidence_class
 		`, strings.Join(valueStrings, ", "))
 
-		_, err := db.Pool.Exec(ctx, query, args...)
+		_, err := q.Exec(ctx, query, args...)
 		if err != nil {
 			return fmt.Errorf("storage: insert edges: %w", err)
 		}

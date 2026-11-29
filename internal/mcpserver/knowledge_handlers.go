@@ -150,8 +150,14 @@ func (w *Workspace) saveRepoKnowledge(ctx context.Context, a saveKnowledgeArgs, 
 	for _, an := range a.anchors {
 		anchors = append(anchors, an.AnchorRequest)
 	}
-	p, errResult := m.store().persist(ctx, &a.entry, func(ctx context.Context, id int64) ([]storage.AnchorResolution, error) {
-		return m.db.InsertKnowledgeAnchors(ctx, id, anchors)
+	p, errResult := m.store().persist(ctx, &a.entry, func(ctx context.Context) (anchorWriter, error) {
+		resolutions, err := m.db.ResolveKnowledgeAnchors(ctx, anchors)
+		if err != nil {
+			return nil, err
+		}
+		return func(ctx context.Context, tx *storage.KnowledgeTx, id int64) ([]storage.AnchorResolution, error) {
+			return resolutions, tx.InsertAnchorEdges(ctx, id, resolutions)
+		}, nil
 	})
 	if errResult != nil {
 		return errResult
@@ -175,8 +181,8 @@ func (w *Workspace) saveWorkspaceKnowledge(ctx context.Context, a saveKnowledgeA
 		}
 		defaultRepo = a.repo
 	}
-	p, errResult := w.catalogStore().persist(ctx, &a.entry, func(ctx context.Context, id int64) ([]storage.AnchorResolution, error) {
-		return w.insertMemberAnchors(ctx, id, a.anchors, defaultRepo)
+	p, errResult := w.catalogStore().persist(ctx, &a.entry, func(ctx context.Context) (anchorWriter, error) {
+		return w.resolveMemberAnchors(ctx, a.anchors, defaultRepo), nil
 	})
 	if errResult != nil {
 		return errResult
@@ -186,16 +192,17 @@ func (w *Workspace) saveWorkspaceKnowledge(ctx context.Context, a saveKnowledgeA
 	return mcp.NewToolResultStructured(p, string(out))
 }
 
-// insertMemberAnchors resolves each anchor in its member (its repo, else
-// defaultRepo) and stores the resolved ones in the catalog's
-// knowledge_member_anchors. An anchor whose member is unknown, unavailable
-// or lacks the target, or whose write fails, is reported unresolved with a
-// reason naming it; the returned error is always nil, since the entry is
-// already saved.
-func (w *Workspace) insertMemberAnchors(ctx context.Context, knowledgeID int64, anchors []knowledgeAnchor, defaultRepo string) ([]storage.AnchorResolution, error) {
+// resolveMemberAnchors resolves each anchor in its member (its repo, else
+// defaultRepo) and returns the writer that stores the resolved ones in the
+// catalog's knowledge_member_anchors inside the save's transaction. An anchor
+// whose member is unknown, unavailable or lacks the target, or whose write
+// fails, is reported unresolved with a reason naming it; the writer's error
+// is always nil, so a bad anchor never fails the save.
+func (w *Workspace) resolveMemberAnchors(ctx context.Context, anchors []knowledgeAnchor, defaultRepo string) anchorWriter {
 	out := make([]storage.AnchorResolution, 0, len(anchors))
-	why := map[string]string{} // member slug -> eligibility, computed once per member
-	for _, an := range anchors {
+	refs := make([]storage.MemberAnchor, len(anchors)) // the row to store for each resolved anchor
+	why := map[string]string{}                         // member slug -> eligibility, computed once per member
+	for i, an := range anchors {
 		res := storage.AnchorResolution{Anchor: an.AnchorRequest}
 		repo := an.Repo
 		if repo == "" {
@@ -222,20 +229,28 @@ func (w *Workspace) insertMemberAnchors(ctx context.Context, knowledgeID int64, 
 			case !ok:
 				res.Reason = reason + " in " + repo
 			default:
-				// The entry already exists: a failed anchor write is reported
-				// on that anchor, not as a failed save.
-				if err := w.catalog.InsertMemberAnchor(ctx, storage.MemberAnchor{
-					KnowledgeID: knowledgeID, Repo: repo, AnchorType: an.Type, Ref: ref, RawRef: an.Ref,
-				}); err != nil {
-					res.Reason = fmt.Sprintf("error storing anchor for %s: %v", repo, err)
-				} else {
-					res.Resolved = true
-				}
+				res.Resolved = true
+				refs[i] = storage.MemberAnchor{Repo: repo, AnchorType: an.Type, Ref: ref, RawRef: an.Ref}
 			}
 		}
 		out = append(out, res)
 	}
-	return out, nil
+	return func(ctx context.Context, tx *storage.KnowledgeTx, knowledgeID int64) ([]storage.AnchorResolution, error) {
+		for i := range out {
+			if !out[i].Resolved {
+				continue
+			}
+			row := refs[i]
+			row.KnowledgeID = knowledgeID
+			// A failed anchor write is reported on that anchor, not as a
+			// failed save; the savepoint keeps the transaction usable.
+			if err := tx.InsertMemberAnchor(ctx, row); err != nil {
+				out[i].Resolved = false
+				out[i].Reason = fmt.Sprintf("error storing anchor for %s: %v", row.Repo, err)
+			}
+		}
+		return out, nil
+	}
 }
 
 // knowledgeStore is one schema's knowledge tables (a member's, or the
@@ -252,14 +267,21 @@ func (w *Workspace) catalogStore() knowledgeStore {
 	return knowledgeStore{db: w.catalog, router: retrieval.NewRouter(w.catalog, w.embedder)}
 }
 
-// anchorWriter attaches anchors to a saved entry and reports each one.
-type anchorWriter func(ctx context.Context, knowledgeID int64) ([]storage.AnchorResolution, error)
+// anchorWriter stores a save's resolved anchors for the entry inside the
+// save's transaction and reports each one.
+type anchorWriter func(ctx context.Context, tx *storage.KnowledgeTx, knowledgeID int64) ([]storage.AnchorResolution, error)
 
-// persist validates and saves entry with its anchors: dedup against a recent
-// identical save, insert, anchors, then a synchronous embed. The payload's
-// Repo and KnowledgeScope are left to the caller; a non-nil result is the
-// tool error.
-func (s knowledgeStore) persist(ctx context.Context, entry *storage.KnowledgeEntry, anchors anchorWriter) (SaveKnowledgePayload, *mcp.CallToolResult) {
+// anchorResolver resolves a save's anchors before the transaction begins and
+// returns the writer for them. Resolution reads member pools; doing it first
+// means the transaction never waits on another pooled connection.
+type anchorResolver func(ctx context.Context) (anchorWriter, error)
+
+// persist validates and saves entry with its anchors: resolve the anchors,
+// then one transaction on one connection (advisory lock, dedup against a
+// recent identical save, insert, anchor writes), then a synchronous embed
+// after commit. The payload's Repo and KnowledgeScope are left to the caller;
+// a non-nil result is the tool error.
+func (s knowledgeStore) persist(ctx context.Context, entry *storage.KnowledgeEntry, resolve anchorResolver) (SaveKnowledgePayload, *mcp.CallToolResult) {
 	fail := func(format string, args ...any) (SaveKnowledgePayload, *mcp.CallToolResult) {
 		return SaveKnowledgePayload{}, mcp.NewToolResultError(fmt.Sprintf(format, args...))
 	}
@@ -271,63 +293,47 @@ func (s knowledgeStore) persist(ctx context.Context, entry *storage.KnowledgeEnt
 	}
 	source, title, body, category := entry.Source, entry.Title, entry.Body, entry.Category
 
-	// Serialize the dedup check + insert against concurrent identical
-	// retries via a Postgres session-scoped advisory lock keyed on a
-	// 64-bit hash of (source, title, body, category). pg_advisory_lock is
-	// process-global on the server, so two parallel save_knowledge calls
-	// with the same payload run their dedup-then-insert critical sections
-	// back-to-back: the second caller's dedup check sees the first
-	// caller's row and short-circuits. Lock is held only across the
-	// critical section — embedding (which can take seconds) runs after
-	// the unlock.
-	lockKey := dedupLockKey(source, title, body, category)
-	conn, err := s.db.Pool.Acquire(ctx)
-	if err != nil {
-		return fail("save_knowledge: acquire conn: %v", err)
-	}
-	defer conn.Release()
-	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", lockKey); err != nil {
-		return fail("save_knowledge: lock: %v", err)
-	}
-	unlocked := false
-	releaseLock := func() {
-		if unlocked {
-			return
-		}
-		unlocked = true
-		// Use a fresh context so a cancelled request context still releases
-		// the lock; the pool returns the conn shortly after, which would
-		// also drop session locks, but unlocking explicitly is cleaner.
-		if _, err := conn.Exec(context.WithoutCancel(ctx),
-			"SELECT pg_advisory_unlock($1)", lockKey); err != nil {
-			log.Printf("save_knowledge: unlock failed (key=%d): %v", lockKey, err)
-		}
-	}
-	defer releaseLock()
-
-	// Dedup fast path. Lookup failures fall through to insert so a
-	// transient DB hiccup never silently drops a knowledge write.
-	if existingID, err := s.db.FindRecentDuplicateKnowledge(
-		ctx, source, title, body, category, knowledgeDedupWindow,
-	); err != nil {
-		log.Printf("save_knowledge: dedup lookup failed: %v", err)
-	} else if existingID != 0 {
-		return s.respondDedup(ctx, existingID, anchors)
-	}
-
-	entryID, chunkID, err := s.db.InsertKnowledgeEntry(ctx, entry)
-	if err != nil {
-		return fail("save_knowledge: %v", err)
-	}
-
-	resolutions, err := anchors(ctx, entryID)
+	anchors, err := resolve(ctx)
 	if err != nil {
 		return fail("save_knowledge: anchors: %v", err)
 	}
 
-	// Insert is committed and the row is visible to other readers; we can
-	// drop the dedup lock before the (slow) embed call.
-	releaseLock()
+	// Serialize the dedup check + insert against concurrent identical
+	// retries with a transaction-scoped advisory lock keyed on a 64-bit hash
+	// of (source, title, body, category). The second of two parallel
+	// identical saves waits for the first to commit, then its dedup check
+	// sees the first's row and short-circuits. Every statement of the unit
+	// runs on the transaction's one connection, so a save never holds a
+	// connection while waiting for another from the same small pool. The
+	// lock drops at commit, before the (slow) embed call.
+	tx, err := s.db.BeginKnowledgeTx(ctx, dedupLockKey(source, title, body, category))
+	if err != nil {
+		return fail("save_knowledge: %v", err)
+	}
+	defer tx.Rollback(ctx)
+
+	// Dedup fast path. Lookup failures fall through to insert so a
+	// transient DB hiccup never silently drops a knowledge write (the lookup
+	// runs in a savepoint, so its failure leaves the transaction usable).
+	if existingID, err := tx.FindRecentDuplicate(
+		ctx, source, title, body, category, knowledgeDedupWindow,
+	); err != nil {
+		log.Printf("save_knowledge: dedup lookup failed: %v", err)
+	} else if existingID != 0 {
+		return s.respondDedup(ctx, tx, existingID, anchors)
+	}
+
+	entryID, chunkID, err := tx.InsertEntry(ctx, entry)
+	if err != nil {
+		return fail("save_knowledge: %v", err)
+	}
+	resolutions, err := anchors(ctx, tx, entryID)
+	if err != nil {
+		return fail("save_knowledge: anchors: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fail("save_knowledge: %v", err)
+	}
 
 	// Embed synchronously so the entry is immediately query-searchable.
 	// Failures here are non-fatal: the entry is still persisted and can be
@@ -347,7 +353,15 @@ func (s knowledgeStore) persist(ctx context.Context, entry *storage.KnowledgeEnt
 // edges unique constraint, or knowledge_member_anchors' primary key) — this
 // lets a retry with corrected anchors attach them to the original entry
 // without producing a duplicate row.
-func (s knowledgeStore) respondDedup(ctx context.Context, existingID int64, anchors anchorWriter) (SaveKnowledgePayload, *mcp.CallToolResult) {
+func (s knowledgeStore) respondDedup(ctx context.Context, tx *storage.KnowledgeTx, existingID int64, anchors anchorWriter) (SaveKnowledgePayload, *mcp.CallToolResult) {
+	resolutions, err := anchors(ctx, tx, existingID)
+	if err != nil {
+		return SaveKnowledgePayload{}, mcp.NewToolResultError(fmt.Sprintf("save_knowledge: dedup anchors: %v", err))
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return SaveKnowledgePayload{}, mcp.NewToolResultError(fmt.Sprintf("save_knowledge: dedup anchors: %v", err))
+	}
+	// After commit, so the check uses a fresh pooled connection.
 	embedded, err := s.db.IsKnowledgeEntryEmbedded(ctx, existingID)
 	if err != nil {
 		// Lookup failure is not fatal — fall back to false rather than
@@ -355,10 +369,6 @@ func (s knowledgeStore) respondDedup(ctx context.Context, existingID int64, anch
 		// anchor search work, semantic lags by one indexer pass".
 		log.Printf("save_knowledge: dedup embedded check failed (id=%d): %v", existingID, err)
 		embedded = false
-	}
-	resolutions, err := anchors(ctx, existingID)
-	if err != nil {
-		return SaveKnowledgePayload{}, mcp.NewToolResultError(fmt.Sprintf("save_knowledge: dedup anchors: %v", err))
 	}
 	payload := SaveKnowledgePayload{ID: existingID, Embedded: embedded, Deduped: true}
 	fillAnchorResults(&payload, resolutions)

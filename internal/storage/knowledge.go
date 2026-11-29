@@ -55,17 +55,26 @@ func (db *DB) FindRecentDuplicateKnowledge(
 	source, title, body, category string,
 	window time.Duration,
 ) (int64, error) {
+	return findRecentDuplicateKnowledge(ctx, db.Pool, source, title, body, category, window)
+}
+
+func findRecentDuplicateKnowledge(
+	ctx context.Context,
+	q querier,
+	source, title, body, category string,
+	window time.Duration,
+) (int64, error) {
 	if window <= 0 {
 		return 0, nil
 	}
-	const q = `
+	const query = `
         SELECT id FROM knowledge_entries
         WHERE source = $1 AND title = $2 AND body = $3 AND category = $4
           AND created_at > NOW() - make_interval(secs => $5)
         ORDER BY created_at DESC
         LIMIT 1`
 	var id int64
-	err := db.Pool.QueryRow(ctx, q, source, title, body, category, window.Seconds()).Scan(&id)
+	err := q.QueryRow(ctx, query, source, title, body, category, window.Seconds()).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, nil
 	}
@@ -80,7 +89,11 @@ func (db *DB) FindRecentDuplicateKnowledge(
 // to report the original entry's true embedding state instead of optimistically
 // claiming Embedded:true.
 func (db *DB) IsKnowledgeEntryEmbedded(ctx context.Context, entryID int64) (bool, error) {
-	const q = `
+	return isKnowledgeEntryEmbedded(ctx, db.Pool, entryID)
+}
+
+func isKnowledgeEntryEmbedded(ctx context.Context, q querier, entryID int64) (bool, error) {
+	const query = `
         SELECT EXISTS (
           SELECT 1
           FROM embeddings e
@@ -88,7 +101,7 @@ func (db *DB) IsKnowledgeEntryEmbedded(ctx context.Context, entryID int64) (bool
           WHERE c.source_uri = $1
         )`
 	var exists bool
-	if err := db.Pool.QueryRow(ctx, q,
+	if err := q.QueryRow(ctx, query,
 		fmt.Sprintf("knowledge:%d", entryID),
 	).Scan(&exists); err != nil {
 		return false, fmt.Errorf("storage: knowledge: check embedded: %w", err)
@@ -99,6 +112,28 @@ func (db *DB) IsKnowledgeEntryEmbedded(ctx context.Context, entryID int64) (bool
 // InsertKnowledgeEntry inserts the entry and a paired knowledge-typed chunk
 // in a single transaction. Returns the new entry ID and chunk ID.
 func (db *DB) InsertKnowledgeEntry(ctx context.Context, e *KnowledgeEntry) (entryID, chunkID int64, err error) {
+	tx, err := db.Pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return 0, 0, fmt.Errorf("storage: knowledge: begin tx: %w", err)
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback(ctx)
+		}
+	}()
+	if entryID, chunkID, err = insertKnowledgeEntry(ctx, tx, e); err != nil {
+		return 0, 0, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return 0, 0, fmt.Errorf("storage: knowledge: commit: %w", err)
+	}
+	e.ID = entryID
+	return entryID, chunkID, nil
+}
+
+// insertKnowledgeEntry inserts the entry and its chunk inside tx; the caller
+// commits.
+func insertKnowledgeEntry(ctx context.Context, tx pgx.Tx, e *KnowledgeEntry) (entryID, chunkID int64, err error) {
 	if err := e.Validate(); err != nil {
 		return 0, 0, fmt.Errorf("storage: knowledge: %w", err)
 	}
@@ -110,16 +145,6 @@ func (db *DB) InsertKnowledgeEntry(ctx context.Context, e *KnowledgeEntry) (entr
 	if e.Tags == nil {
 		e.Tags = []string{}
 	}
-
-	tx, err := db.Pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return 0, 0, fmt.Errorf("storage: knowledge: begin tx: %w", err)
-	}
-	defer func() {
-		if err != nil {
-			_ = tx.Rollback(ctx)
-		}
-	}()
 
 	const insertEntry = `
         INSERT INTO knowledge_entries (category, title, body, tags, source, session_id)
@@ -143,11 +168,6 @@ func (db *DB) InsertKnowledgeEntry(ctx context.Context, e *KnowledgeEntry) (entr
 	).Scan(&chunkID); err != nil {
 		return 0, 0, fmt.Errorf("storage: knowledge: insert chunk: %w", err)
 	}
-
-	if err = tx.Commit(ctx); err != nil {
-		return 0, 0, fmt.Errorf("storage: knowledge: commit: %w", err)
-	}
-	e.ID = entryID
 	return entryID, chunkID, nil
 }
 
@@ -320,37 +340,54 @@ type AnchorResolution struct {
 // InsertKnowledgeAnchors resolves each anchor to an existing target and writes
 // edges (knowledge → target). Unresolved anchors are returned in the result; not an error.
 func (db *DB) InsertKnowledgeAnchors(ctx context.Context, knowledgeID int64, anchors []AnchorRequest) ([]AnchorResolution, error) {
-	out := make([]AnchorResolution, 0, len(anchors))
-	edges := make([]EdgeRecord, 0, len(anchors))
+	out, err := db.ResolveKnowledgeAnchors(ctx, anchors)
+	if err != nil {
+		return nil, err
+	}
+	if err := insertKnowledgeAnchorEdges(ctx, db.Pool, knowledgeID, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
 
+// ResolveKnowledgeAnchors resolves each anchor to an existing target without
+// writing anything. Unresolved anchors carry their reason; not an error.
+func (db *DB) ResolveKnowledgeAnchors(ctx context.Context, anchors []AnchorRequest) ([]AnchorResolution, error) {
+	out := make([]AnchorResolution, 0, len(anchors))
 	for _, a := range anchors {
 		targetID, ok, reason, err := db.resolveAnchor(ctx, a)
 		if err != nil {
 			return nil, fmt.Errorf("storage: knowledge: resolve anchor %s:%s: %w", a.Type, a.Ref, err)
 		}
 		out = append(out, AnchorResolution{Anchor: a, TargetID: targetID, Resolved: ok, Reason: reason})
-		if !ok {
+	}
+	return out, nil
+}
+
+// insertKnowledgeAnchorEdges writes a knowledge_about edge for each resolved
+// anchor.
+func insertKnowledgeAnchorEdges(ctx context.Context, q querier, knowledgeID int64, resolutions []AnchorResolution) error {
+	edges := make([]EdgeRecord, 0, len(resolutions))
+	for _, r := range resolutions {
+		if !r.Resolved {
 			continue
 		}
 		conf := float32(1.0)
 		edges = append(edges, EdgeRecord{
 			SourceType:      "knowledge",
 			SourceID:        knowledgeID,
-			TargetType:      a.Type,
-			TargetID:        targetID,
+			TargetType:      r.Anchor.Type,
+			TargetID:        r.TargetID,
 			EdgeType:        "knowledge_about",
 			Confidence:      &conf,
 			Provenance:      "knowledge",
 			ConfidenceClass: "extracted",
 		})
 	}
-
-	if len(edges) > 0 {
-		if err := db.InsertEdges(ctx, edges); err != nil {
-			return nil, fmt.Errorf("storage: knowledge: insert anchor edges: %w", err)
-		}
+	if err := insertEdges(ctx, q, edges); err != nil {
+		return fmt.Errorf("storage: knowledge: insert anchor edges: %w", err)
 	}
-	return out, nil
+	return nil
 }
 
 type KnowledgeSearchHit struct {

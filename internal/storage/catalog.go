@@ -228,7 +228,11 @@ type MemberAnchor struct {
 // InsertMemberAnchor stores a member anchor. Inserting an existing key is a
 // no-op.
 func (db *DB) InsertMemberAnchor(ctx context.Context, a MemberAnchor) error {
-	if _, err := db.Pool.Exec(ctx, `
+	return insertMemberAnchor(ctx, db.Pool, a)
+}
+
+func insertMemberAnchor(ctx context.Context, q querier, a MemberAnchor) error {
+	if _, err := q.Exec(ctx, `
 		INSERT INTO knowledge_member_anchors (knowledge_id, repo, anchor_type, ref, raw_ref)
 		VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT DO NOTHING`,
