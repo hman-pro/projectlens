@@ -182,7 +182,11 @@ kinds. A qualifier naming a type (`Foo.Bar()`) first narrows candidates to membe
    checksum is unchanged but whose parsed package or sorted `roles = 1` SCIP ids differ from
    the stored ones (a project marker was added, moved or removed; FR-027), and every part
    file of a C# partial type when any part file is new, changed, or deleted, so canonical
-   ownership is recomputed.
+   ownership is recomputed. With an empty work list and no deleted file the run is a no-op
+   only when the latest code run completed with every language `ok`; otherwise the
+   remaining steps run anyway, repairing edges an interrupted or degraded run missed. A
+   C#/Python file that cannot be read or fails extraction is never in the work list, so its
+   stored row (if any) keeps its previous checksum and is retried next run.
 3. **Store:** for each work file, delete its symbols (this cascades to chunks and
    embeddings) and insert new ones. Then delete **orphan edges**: edges whose symbol
    endpoint no longer exists, for every provenance except knowledge (FR-027). Knowledge

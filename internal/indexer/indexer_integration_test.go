@@ -4,6 +4,7 @@ package indexer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/hman-pro/projectlens/internal/classifier"
 	"github.com/hman-pro/projectlens/internal/gitenv"
 	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/internal/syntax"
 )
 
 // Integration tests for the multi-language code stage (T020, T041). Each
@@ -781,4 +783,150 @@ func TestIndexer_MarkerChangeRestoresFiles(t *testing.T) {
 	}
 	assertNoOrphanEdges(t, db)
 	assertMatchesFullRun(t, db, repo)
+}
+
+// failingExtractor wraps a real extractor and fails Extract for one path.
+type failingExtractor struct {
+	syntax.Extractor
+	failPath string
+}
+
+func (f failingExtractor) Extract(fc syntax.FileContext, src []byte) (syntax.FileResult, error) {
+	if fc.RelPath == f.failPath {
+		return syntax.FileResult{}, errors.New("simulated extraction failure")
+	}
+	return f.Extractor.Extract(fc, src)
+}
+
+// failPythonExtraction makes the Python extractor fail for rel until the
+// test ends.
+func failPythonExtraction(t *testing.T, rel string) {
+	t.Helper()
+	orig := pythonExtractor
+	pythonExtractor = func() (syntax.Extractor, error) {
+		ex, err := orig()
+		if err != nil {
+			return nil, err
+		}
+		return failingExtractor{Extractor: ex, failPath: rel}, nil
+	}
+	t.Cleanup(func() { pythonExtractor = orig })
+}
+
+// TestIndexer_FailedExtractionIsNotRecorded is FR-027/FR-028: a C#/Python
+// file whose extraction fails does not get its new checksum stored (a new
+// file gets no row; a changed file keeps its previous row), its language is
+// degraded with a reason, and the next good run retries it.
+func TestIndexer_FailedExtractionIsNotRecorded(t *testing.T) {
+	const util = "services/reports/reports/util.py"
+	checksumOf := func(db *storage.DB) []string {
+		return queryStrings(t, db, `SELECT checksum FROM files WHERE path = $1`, util)
+	}
+
+	t.Run("new file", func(t *testing.T) {
+		db := scratchIndexDB(t, "ix_failnew")
+		repo := fixtureRepo(t, nil)
+		failPythonExtraction(t, util)
+		runIndexer(t, db, repo, true)
+		if got := checksumOf(db); len(got) != 0 {
+			t.Errorf("util.py stored despite failed extraction: %v", got)
+		}
+		st := langStatus(t, codeLanguages(t, db), "python")
+		if st["status"] != "degraded" || st["reason"] == nil || st["reason"] == "" {
+			t.Errorf("languages.python = %v, want degraded with a reason", st)
+		}
+	})
+
+	t.Run("changed file keeps its previous row", func(t *testing.T) {
+		db := scratchIndexDB(t, "ix_failchg")
+		repo := fixtureRepo(t, nil)
+		runIndexer(t, db, repo, true)
+		before := checksumOf(db)
+		if len(before) != 1 {
+			t.Fatalf("baseline util.py rows = %v", before)
+		}
+		f, err := os.OpenFile(filepath.Join(repo, util), os.O_APPEND|os.O_WRONLY, 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString("\n\ndef extra():\n    return 3\n"); err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+		commitAll(t, repo, "change util")
+
+		restore := pythonExtractor
+		failPythonExtraction(t, util)
+		runIndexer(t, db, repo, false)
+		if got := checksumOf(db); !reflect.DeepEqual(got, before) {
+			t.Errorf("util.py checksum after failed extraction = %v, want unchanged %v", got, before)
+		}
+		if got := queryStrings(t, db, `SELECT s.name FROM symbols s JOIN files f ON f.id = s.file_id
+			WHERE f.path = $1 AND s.name = 'save'`, util); len(got) != 1 {
+			t.Errorf("util.py previous symbols lost: save rows = %v", got)
+		}
+
+		pythonExtractor = restore
+		runIndexer(t, db, repo, false)
+		if got := checksumOf(db); reflect.DeepEqual(got, before) || len(got) != 1 {
+			t.Errorf("util.py not retried: checksum %v (before %v)", got, before)
+		}
+		if got := queryStrings(t, db, `SELECT s.name FROM symbols s JOIN files f ON f.id = s.file_id
+			WHERE f.path = $1 AND s.name = 'extra'`, util); len(got) != 1 {
+			t.Errorf("util.py new symbol extra rows = %v", got)
+		}
+		if st := langStatus(t, codeLanguages(t, db), "python"); st["status"] != "ok" {
+			t.Errorf("languages.python after retry = %v, want ok", st)
+		}
+		assertMatchesFullRun(t, db, repo)
+	})
+}
+
+// TestIndexer_UnhealthyPreviousRunIsNotSkipped is FR-027/FR-028: with no
+// file changed, an incremental run normally records a no-op. When the latest
+// code run did not complete, or a language in it was not ok, the run goes
+// through the pipeline instead, which re-resolves every edge and records the
+// languages as ok again.
+func TestIndexer_UnhealthyPreviousRunIsNotSkipped(t *testing.T) {
+	cases := map[string]string{
+		"degraded language": `UPDATE index_runs SET metrics = jsonb_set(metrics, '{languages,csharp,status}', '"degraded"')
+			WHERE id = (SELECT max(id) FROM index_runs WHERE stage = 'code')`,
+		"interrupted run": `UPDATE index_runs SET status = 'failed'
+			WHERE id = (SELECT max(id) FROM index_runs WHERE stage = 'code')`,
+	}
+	for name, damage := range cases {
+		t.Run(name, func(t *testing.T) {
+			db := scratchIndexDB(t, "ix_unhealthy")
+			repo := fixtureRepo(t, nil)
+			runIndexer(t, db, repo, true)
+			want := edgeRows(t, db, "true")
+
+			// Simulate what the unhealthy run left behind: missing syntax edges.
+			if _, err := db.Pool.Exec(context.Background(), damage); err != nil {
+				t.Fatalf("damage run: %v", err)
+			}
+			if _, err := db.DeleteEdgesByProvenance(context.Background(), "syntax"); err != nil {
+				t.Fatalf("delete syntax edges: %v", err)
+			}
+
+			stats := runIndexer(t, db, repo, false)
+			if stats.EdgesCreated == 0 {
+				t.Errorf("incremental run after an unhealthy run took the no-op path (no edges created)")
+			}
+			if got := edgeRows(t, db, "true"); !reflect.DeepEqual(got, want) {
+				t.Errorf("edges not repaired:\n%s", diffLines(want, got))
+			}
+			langs := codeLanguages(t, db)
+			for _, lang := range []string{"go", "csharp", "python"} {
+				if st := langStatus(t, langs, lang); st["status"] != "ok" {
+					t.Errorf("languages.%s = %v, want ok", lang, st)
+				}
+			}
+
+			// Healthy again: the next unchanged run is a no-op.
+			if stats := runIndexer(t, db, repo, false); stats.EdgesCreated != 0 || stats.FilesProcessed != 0 {
+				t.Errorf("run after repair = %+v, want a no-op", stats)
+			}
+		})
+	}
 }

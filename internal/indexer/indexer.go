@@ -227,7 +227,15 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 		return idx.completeWithoutSources(ctx, stats, deleted)
 	}
 
-	if len(work) == 0 && deleted == 0 {
+	// The no-op shortcut is only safe when the previous code run left a
+	// healthy index. After an interrupted run or a degraded language, run
+	// the pipeline anyway: the Go graph is rebuilt over the whole module and
+	// syntax edges are fully re-resolved, which repairs what that run missed.
+	healthy := idx.lastCodeRunHealthy(ctx)
+	if len(work) == 0 && deleted == 0 && !healthy {
+		logger.Info("no file changed, but the previous code run was interrupted or degraded; re-resolving edges")
+	}
+	if len(work) == 0 && deleted == 0 && healthy {
 		logger.Info("nothing to do — index is up to date")
 		// Record a zero-work completed run so the Pipeline view
 		// reflects the just-confirmed up-to-date state instead of
@@ -617,6 +625,29 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 	return stats, nil
 }
 
+// lastCodeRunHealthy reports whether the latest code run completed with
+// every language in metrics.languages ok. Any doubt (no run, a read error)
+// counts as unhealthy, so the caller runs the pipeline rather than skip it.
+func (idx *Indexer) lastCodeRunHealthy(ctx context.Context) bool {
+	runs, err := idx.db.GetLatestRunsByStage(ctx)
+	if err != nil {
+		logger.Warn("cannot read the latest code run; running the pipeline", "err", err)
+		return false
+	}
+	run, ok := runs["code"]
+	if !ok || run.Status != "completed" {
+		return false
+	}
+	langs, _ := run.Metrics["languages"].(map[string]any)
+	for _, v := range langs {
+		m, _ := v.(map[string]any)
+		if status, _ := m["status"].(string); status != statusOK {
+			return false
+		}
+	}
+	return true
+}
+
 // completeWithoutSources finishes a run whose census found no supported
 // source file: it records a completed code run with an explicit outcome and
 // logs it, instead of reporting a silent success (T027). Rows of files that
@@ -649,7 +680,9 @@ func (idx *Indexer) completeWithoutSources(ctx context.Context, stats *Stats, de
 // are sorted by path. Files of a language whose extractor cannot be created
 // are returned in unstored (that language is marked failed) so they stay
 // new or changed and are retried next run. A file that cannot be read or
-// parsed is kept with no symbols and degrades its language.
+// fails extraction is returned with no symbols, degrades its language, and is
+// also put in unstored, so its new checksum is not recorded (a stored row
+// keeps its previous checksum and symbols) and the next run retries it.
 func (idx *Indexer) parseSyntax(candidates []census.FileEntry, projects *syntax.ProjectIndex, langs map[string]*languageResult) ([]syntax.FileResult, map[string]bool) {
 	extractors := map[string]syntax.Extractor{}
 	broken := map[string]bool{}
@@ -702,14 +735,16 @@ func (idx *Indexer) parseSyntax(candidates []census.FileEntry, projects *syntax.
 		src, err := os.ReadFile(c.Path)
 		if err != nil {
 			failed[c.Language]++
-			logger.Warn("cannot read source file", "path", rel, "err", err)
+			unstored[c.RelPath] = true
+			logger.Warn("cannot read source file; it will be retried next run", "path", rel, "err", err)
 			out = append(out, empty)
 			continue
 		}
 		fr, err := ex.Extract(fc, src)
 		if err != nil {
 			failed[c.Language]++
-			logger.Warn("cannot parse source file", "path", rel, "err", err)
+			unstored[c.RelPath] = true
+			logger.Warn("cannot parse source file; it will be retried next run", "path", rel, "err", err)
 			out = append(out, empty)
 			continue
 		}
