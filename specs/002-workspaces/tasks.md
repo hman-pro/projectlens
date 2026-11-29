@@ -64,7 +64,7 @@ consumer has moved (T048). Each phase ends with `make build test vet` passing.
   upsert/mark-missing/reactivate/delete, workspace run start/finish/latest, and member-anchor
   insert, lookup by (repo, type, ref) and delete-by-repo.
 - [X] T009 Implement `internal/storage/catalog.go` (repos, workspace runs, member anchors) and
-  `storage.MigrateCatalog(ctx, root, migrationsDir, schema)`, which runs the repo chain and then
+  `(*storage.DB).MigrateCatalog(ctx, migrationsDir, schema)`, which runs the repo chain and then
   `catalog/` in the schema, so that T008 passes.
 - [ ] T010 Write a failing integration test in `internal/workspace/runtime_integration_test.go`
   for `Open(ctx, reg, ws)`. It opens the catalog pool (MaxConns 4) and one pool per catalog member
