@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/hman-pro/projectlens/internal/projects"
+	"github.com/hman-pro/projectlens/internal/workspace"
 )
 
 const defaultMCPPort = 8484
@@ -18,153 +18,82 @@ const defaultMCPPort = 8484
 // agent config.
 var ErrInvalidFlag = errors.New("invalid flag")
 
-// ErrRelativeRepoPath reports a relative repo_path that cannot be anchored.
-var ErrRelativeRepoPath = errors.New("relative repo_path")
-
-// relativeRepoPathError carries the exact user-facing text and wraps ErrRelativeRepoPath.
-type relativeRepoPathError struct{ registry, slug, repoPath string }
-
-func (e relativeRepoPathError) Error() string {
-	return fmt.Sprintf("registry %s: project %q has relative repo_path %q; use an absolute repo_path", e.registry, e.slug, e.repoPath)
-}
-
-func (e relativeRepoPathError) Unwrap() error { return ErrRelativeRepoPath }
-
 // ResolveOpts carries the flags that influence target, URL, and asset resolution.
 type ResolveOpts struct {
-	Project          string // --project
-	ProjectsPath     string // --projects value
-	ProjectsExplicit bool   // cmd.Flags().Changed("projects")
-	URL              string // --url
-	Port             int    // --port; 0 means unset
-	Assets           string // --assets
+	Workspace    string // --workspace
+	Repo         string // --repo (member slug)
+	RegistryPath string // --registry; empty means search (research R1)
+	URL          string // --url
+	Port         int    // --port; 0 means unset
+	Assets       string // --assets
 }
 
-func registryIn(dir string) string {
-	return filepath.Join(dir, "configs", "projects.yaml")
-}
-
-// FindRegistry returns path == "" and reg == nil when there is no registry.
-func FindRegistry(env Env, o ResolveOpts) (path string, reg *projects.Registry, err error) {
-	candidates := []string{}
-	if o.ProjectsExplicit {
-		candidates = append(candidates, o.ProjectsPath)
-	} else {
-		candidates = append(candidates, registryIn(env.Cwd))
-		if env.BakedCheckout != "" {
-			candidates = append(candidates, registryIn(env.BakedCheckout))
-		}
+// loadRegistry finds and loads the workspace registry. The old projects.yaml
+// format surfaces workspace.FindRegistry's conversion error.
+func loadRegistry(env Env, o ResolveOpts) (*workspace.Registry, error) {
+	path, err := workspace.FindRegistry(o.RegistryPath, env.Getenv, env.Cwd, env.BakedCheckout)
+	if err != nil {
+		return nil, err
 	}
-	for _, c := range candidates {
-		if !o.ProjectsExplicit {
-			if fi, statErr := os.Stat(c); statErr != nil || fi.IsDir() {
-				continue
-			}
+	reg, err := workspace.LoadRegistry(path)
+	if err != nil {
+		return nil, fmt.Errorf("load registry: %w", err)
+	}
+	return reg, nil
+}
+
+// findMember returns the workspace slug and member named by --workspace and --repo.
+func findMember(reg *workspace.Registry, o ResolveOpts) (string, workspace.Member, error) {
+	ws, err := reg.Workspace(o.Workspace)
+	if err != nil {
+		return "", workspace.Member{}, fmt.Errorf("registry %s: %w", reg.Path, err)
+	}
+	members, err := ws.Members()
+	if err != nil {
+		return "", workspace.Member{}, fmt.Errorf("registry %s: %w", reg.Path, err)
+	}
+	var slugs []string
+	for _, m := range members {
+		if m.Slug == o.Repo {
+			return ws.Slug, m, nil
 		}
-		reg, err := projects.LoadRegistry(c)
+		slugs = append(slugs, m.Slug)
+	}
+	return "", workspace.Member{}, fmt.Errorf("registry %s: workspace %s has no repository %q (members: %s)",
+		reg.Path, ws.Slug, o.Repo, strings.Join(slugs, ", "))
+}
+
+// ResolveTarget picks the git work tree to install into: the --repo member's
+// path, else the git root of the current directory.
+func ResolveTarget(env Env, o ResolveOpts) (Target, error) {
+	if o.Repo != "" {
+		reg, err := loadRegistry(env, o)
 		if err != nil {
-			return "", nil, fmt.Errorf("load registry: %w", err)
+			return Target{}, err
 		}
-		return c, reg, nil
+		_, m, err := findMember(reg, o)
+		if err != nil {
+			return Target{}, err
+		}
+		return OpenTarget(m.Path)
 	}
-	return "", nil, nil
+	root, err := GitRoot(env.Cwd)
+	if err != nil {
+		return Target{}, fmt.Errorf("not inside a git repository; run from the target repo or pass --repo <slug>: %w", err)
+	}
+	return OpenTarget(root)
 }
 
-// evalLoose resolves symlinks in the longest existing prefix of path, so a
-// registry file that does not exist yet still compares correctly.
-func evalLoose(path string) (string, error) {
-	path = filepath.Clean(path)
-	rest := ""
-	for cur := path; ; {
-		r, err := filepath.EvalSymlinks(cur)
-		if err == nil {
-			return filepath.Join(r, rest), nil
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return "", err
-		}
-		rest = filepath.Join(filepath.Base(cur), rest)
-		cur = parent
-	}
-}
-
-// isInside reports whether path is dir or lies under it, after resolving symlinks.
-func isInside(dir, path string) bool {
-	d, err := evalLoose(dir)
+func samePath(a, b string) bool {
+	ra, err := filepath.EvalSymlinks(a)
 	if err != nil {
 		return false
 	}
-	p, err := evalLoose(path)
-	if err != nil {
-		return false
-	}
-	rel, err := filepath.Rel(d, p)
-	if err != nil {
-		return false
-	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-// ResolveRepoPath returns the absolute, symlink-resolved repo path for p.
-func ResolveRepoPath(env Env, registryPath string, p projects.Project) (string, error) {
-	path := p.RepoPath
-	if !filepath.IsAbs(path) {
-		var base string
-		switch {
-		case env.BakedCheckout != "" && isInside(env.BakedCheckout, registryPath):
-			base = env.BakedCheckout
-		case env.Cwd != "" && sameFile(registryPath, registryIn(env.Cwd)):
-			base = env.Cwd
-		default:
-			return "", relativeRepoPathError{registry: registryPath, slug: p.Slug, repoPath: p.RepoPath}
-		}
-		path = filepath.Join(base, path)
-	}
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return "", fmt.Errorf("resolve repo_path of project %q: %w", p.Slug, err)
-	}
-	return resolved, nil
-}
-
-func sameFile(a, b string) bool {
-	ra, err := evalLoose(a)
-	if err != nil {
-		return false
-	}
-	rb, err := evalLoose(b)
+	rb, err := filepath.EvalSymlinks(b)
 	if err != nil {
 		return false
 	}
 	return ra == rb
-}
-
-// ResolveTarget picks the git work tree to install into.
-func ResolveTarget(env Env, o ResolveOpts) (Target, error) {
-	if o.Project != "" {
-		path, reg, err := FindRegistry(env, o)
-		if err != nil {
-			return Target{}, err
-		}
-		if reg == nil {
-			return Target{}, fmt.Errorf("--project %q given but no projects registry found; pass --projects <path>", o.Project)
-		}
-		p, err := reg.Find(o.Project)
-		if err != nil {
-			return Target{}, fmt.Errorf("registry %s: %w", path, err)
-		}
-		repo, err := ResolveRepoPath(env, path, p)
-		if err != nil {
-			return Target{}, err
-		}
-		return OpenTarget(repo)
-	}
-	root, err := GitRoot(env.Cwd)
-	if err != nil {
-		return Target{}, fmt.Errorf("not inside a git repository; run from the target repo or pass --project <slug>: %w", err)
-	}
-	return OpenTarget(root)
 }
 
 // checkPortFlag rejects a --port outside 1-65535; 0 means unset.
@@ -242,38 +171,55 @@ func ResolveURL(env Env, o ResolveOpts, t Target) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	slugURL := func(slug string) string {
-		return fmt.Sprintf("http://localhost:%d/%s/mcp", port, slug)
+	memberURL := func(ws, repo string) string {
+		return fmt.Sprintf("http://localhost:%d/%s/%s/mcp", port, ws, repo)
 	}
-	if o.Project != "" {
-		return slugURL(o.Project), nil
-	}
-	path, reg, err := FindRegistry(env, o)
+	reg, err := loadRegistry(env, o)
 	if err != nil {
 		return "", err
 	}
-	if reg == nil {
-		return fmt.Sprintf("http://localhost:%d/mcp", port), nil
+	if o.Repo != "" {
+		wsSlug, m, err := findMember(reg, o)
+		if err != nil {
+			return "", err
+		}
+		return memberURL(wsSlug, m.Slug), nil
+	}
+	var scope []workspace.Workspace
+	if o.Workspace != "" {
+		ws, err := reg.Workspace(o.Workspace)
+		if err != nil {
+			return "", fmt.Errorf("registry %s: %w", reg.Path, err)
+		}
+		scope = []workspace.Workspace{*ws}
+	} else {
+		scope = reg.Workspaces
 	}
 	var matches []string
-	for _, p := range reg.Projects {
-		repo, err := ResolveRepoPath(env, path, p)
+	for i := range scope {
+		members, err := scope[i].Members()
 		if err != nil {
-			continue
+			if o.Workspace != "" {
+				return "", fmt.Errorf("registry %s: %w", reg.Path, err)
+			}
+			continue // an unreadable workspace cannot match; the others still can
 		}
-		if repo == t.Root {
-			matches = append(matches, p.Slug)
+		for _, m := range members {
+			if samePath(m.Path, t.Root) {
+				matches = append(matches, scope[i].Slug+"/"+m.Slug)
+			}
 		}
 	}
-	if len(matches) == 1 {
-		return slugURL(matches[0]), nil
+	switch len(matches) {
+	case 1:
+		ws, repo, _ := strings.Cut(matches[0], "/")
+		return memberURL(ws, repo), nil
+	case 0:
+		return "", fmt.Errorf("repository %s is not a member of any workspace in %s; add it to a workspace (root: or repos:) and run lens workspace sync, or pass --url",
+			t.Root, reg.Path)
 	}
-	if len(matches) > 1 {
-		return "", fmt.Errorf("registry %s has several projects for %s (%s): pass --project <slug> or --url <url>",
-			path, t.Root, strings.Join(matches, ", "))
-	}
-	return "", fmt.Errorf("registry %s has no project for %s; the server only serves /<slug>/mcp in multi-project mode: pass --project <slug> or --url <url>",
-		path, t.Root)
+	return "", fmt.Errorf("registry %s has several members for %s (%s): pass --workspace <slug> and --repo <slug>, or --url <url>",
+		reg.Path, t.Root, strings.Join(matches, ", "))
 }
 
 // ResolveAssets locates the canonical agent assets directory.

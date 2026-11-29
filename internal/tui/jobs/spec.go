@@ -57,13 +57,12 @@ func (s Spec) Valid() bool {
 }
 
 // RunnerTarget captures everything a runner must know to invoke a child
-// process targeting the same database, repo, and config the TUI is
+// process targeting the same database and workspace member the TUI is
 // currently rendering.
 type RunnerTarget struct {
 	BinaryPath   string
-	ConfigPath   string
-	DatabaseURL  string
-	RepoPath     string
-	ProjectSlug  string // when non-empty, child CLI gets --project <slug>
-	ProjectsPath string // when non-empty, child CLI gets --projects <path>
+	DatabaseURL  string // child gets --db when non-empty
+	RegistryPath string // child gets --registry when non-empty
+	Workspace    string // child gets --workspace when non-empty
+	Repo         string // child gets --repo (member slug) when non-empty
 }

@@ -131,19 +131,19 @@ func stubGet(status int) func(context.Context, string) (int, error) {
 }
 
 func TestDoctor_SlugNotRegistered(t *testing.T) {
-	e := doctorSetup(t, AgentClaude, "http://localhost:8080/shop/mcp")
+	e := doctorSetup(t, AgentClaude, "http://localhost:8080/acme/shop/mcp")
 	cs := e.run(t, []Agent{AgentClaude}, DoctorOpts{}, DoctorDeps{HTTPGet: stubGet(404)})
 	r := checkNamed(t, cs, "server-reachable", "")
-	if r.Result != "fail" || !strings.Contains(r.Next, "not registered") || !strings.Contains(r.Next, "shop") {
+	if r.Result != "fail" || !strings.Contains(r.Next, "not in the workspace registry") || !strings.Contains(r.Next, "acme/shop") {
 		t.Errorf("got %+v", r)
 	}
 }
 
 func TestDoctor_SchemaNotMigrated(t *testing.T) {
-	e := doctorSetup(t, AgentClaude, "http://localhost:8080/shop/mcp")
+	e := doctorSetup(t, AgentClaude, "http://localhost:8080/acme/shop/mcp")
 	cs := e.run(t, []Agent{AgentClaude}, DoctorOpts{}, DoctorDeps{HTTPGet: stubGet(503)})
 	r := checkNamed(t, cs, "server-reachable", "")
-	if r.Result != "fail" || !strings.Contains(r.Next, "lens migrate --project shop") {
+	if r.Result != "fail" || !strings.Contains(r.Next, "lens migrate --workspace acme") {
 		t.Errorf("got %+v", r)
 	}
 }
@@ -305,7 +305,7 @@ func TestDoctor_EveryFailureHasNext(t *testing.T) {
 	e := doctorSetup(t, AgentClaude, closed)
 	all = append(all, e.run(t, []Agent{AgentClaude}, DoctorOpts{}, DoctorDeps{})...)
 	all = append(all, e.run(t, []Agent{AgentClaude}, DoctorOpts{AssetsErr: errors.New("x")}, DoctorDeps{LookPath: func(string) (string, error) { return "", errors.New("no") }})...)
-	e2 := doctorSetup(t, AgentClaude, "http://localhost:8080/shop/mcp")
+	e2 := doctorSetup(t, AgentClaude, "http://localhost:8080/acme/shop/mcp")
 	all = append(all, e2.run(t, []Agent{AgentClaude}, DoctorOpts{}, DoctorDeps{HTTPGet: stubGet(404)})...)
 	all = append(all, e2.run(t, []Agent{AgentClaude}, DoctorOpts{}, DoctorDeps{HTTPGet: stubGet(503)})...)
 	e3 := doctorSetup(t, AgentCodex, "http://localhost:8080/mcp")

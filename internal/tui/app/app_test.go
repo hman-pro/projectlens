@@ -10,6 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/hman-pro/projectlens/internal/tui/app"
+	"github.com/hman-pro/projectlens/internal/tui/jobs"
 	"github.com/hman-pro/projectlens/internal/tui/sections"
 	"github.com/hman-pro/projectlens/internal/tui/sections/health"
 	"github.com/hman-pro/projectlens/internal/tui/store"
@@ -87,5 +88,16 @@ func TestApp_DBUnreachableThenRecovers(t *testing.T) {
 	m, _ = m.Update(cmd())
 	if strings.Contains(m.View(), "connection refused") {
 		t.Fatalf("expected recovery, still showing error\n%s", m.View())
+	}
+}
+
+func TestApp_HeaderShowsWorkspaceAndRepo(t *testing.T) {
+	_, f := newApp(t)
+	secs := []sections.Section{health.New(context.Background(), f)}
+	target := jobs.RunnerTarget{Workspace: "acme", Repo: "shop"}
+	var m tea.Model = app.New(context.Background(), secs).WithJobs(f, nil, nil, target)
+	m, _ = m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	if !strings.Contains(m.View(), "acme/shop") {
+		t.Fatalf("header lacks ws/repo:\n%s", m.View())
 	}
 }

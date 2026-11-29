@@ -56,12 +56,6 @@ func newAgentCmd() *cobra.Command {
 	}
 	root.RunE = func(cmd *cobra.Command, _ []string) error { return cmd.Help() }
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageErr(err) })
-	// The old project flags left the root in the workspaces change; agent
-	// keeps them, hidden, until it moves to workspaces (unit U7).
-	root.PersistentFlags().String("project", "", "project slug from the old registry")
-	root.PersistentFlags().String("projects", "configs/projects.yaml", "path to the old project registry")
-	_ = root.PersistentFlags().MarkHidden("project")
-	_ = root.PersistentFlags().MarkHidden("projects")
 	root.AddCommand(
 		newAgentInstallCmd(),
 		newAgentUninstallCmd(),
@@ -107,16 +101,13 @@ func agentEnv() (agentsetup.Env, error) {
 	return agentsetup.Env{Cwd: cwd, Home: home, BakedCheckout: bakedCheckout, Getenv: os.Getenv}, nil
 }
 
-// resolveOpts reads the shared flags. --project and --projects are hidden
-// persistent flags on `lens agent`; when unset they read as their defaults.
+// resolveOpts reads the shared flags: --registry, --workspace and --repo are
+// persistent flags on the root command.
 func resolveOpts(cmd *cobra.Command) agentsetup.ResolveOpts {
-	o := agentsetup.ResolveOpts{ProjectsPath: "configs/projects.yaml"}
-	if f := cmd.Flags().Lookup("project"); f != nil {
-		o.Project = f.Value.String()
-	}
-	if f := cmd.Flags().Lookup("projects"); f != nil {
-		o.ProjectsPath = f.Value.String()
-		o.ProjectsExplicit = f.Changed
+	o := agentsetup.ResolveOpts{
+		RegistryPath: flagString(cmd, "registry"),
+		Workspace:    flagString(cmd, "workspace"),
+		Repo:         flagString(cmd, "repo"),
 	}
 	o.URL, _ = cmd.Flags().GetString("url")
 	o.Port, _ = cmd.Flags().GetInt("port")
@@ -343,7 +334,7 @@ func newAgentInstallCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().String("url", "", "MCP server URL (default: derived from the project registry and port)")
+	cmd.Flags().String("url", "", "MCP server URL (default: derived from the workspace registry and port)")
 	cmd.Flags().Int("port", 0, "MCP server port (default: $PROJECTLENS_MCP_PORT or 8484)")
 	cmd.Flags().String("assets", "", "path to the projectlens agent/ directory")
 	cmd.Flags().Bool("dry-run", false, "show what would change without writing anything")

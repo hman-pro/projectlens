@@ -34,9 +34,7 @@ func TestRunner_StartExecutesAndCompletes(t *testing.T) {
 	send := func(m tea.Msg) { got <- m }
 	target := jobs.RunnerTarget{
 		BinaryPath:  "/bin/sh",
-		ConfigPath:  "/dev/null",
 		DatabaseURL: "postgres://x",
-		RepoPath:    "/tmp",
 	}
 	r := jobs.NewRunner(target, send)
 	spec := jobs.Spec{
@@ -84,7 +82,7 @@ func TestRunner_CancelStopsLongRunningJob(t *testing.T) {
 	t.Setenv("PROJECTLENS_TUI_RUNS_DIR", dir)
 	got := make(chan tea.Msg, 64)
 	send := func(m tea.Msg) { got <- m }
-	target := jobs.RunnerTarget{BinaryPath: "/bin/sh", ConfigPath: "/dev/null", DatabaseURL: "postgres://x", RepoPath: "/tmp"}
+	target := jobs.RunnerTarget{BinaryPath: "/bin/sh", DatabaseURL: "postgres://x"}
 	r := jobs.NewRunner(target, send)
 	spec := jobs.Spec{
 		Key: 'X', Name: "sleep",
@@ -120,7 +118,7 @@ func TestRunner_StartReturnsErrJobInFlight(t *testing.T) {
 	t.Setenv("PROJECTLENS_TUI_RUNS_DIR", dir)
 	got := make(chan tea.Msg, 64)
 	send := func(m tea.Msg) { got <- m }
-	target := jobs.RunnerTarget{BinaryPath: "/bin/sh", ConfigPath: "/dev/null", DatabaseURL: "postgres://x", RepoPath: "/tmp"}
+	target := jobs.RunnerTarget{BinaryPath: "/bin/sh", DatabaseURL: "postgres://x"}
 	r := jobs.NewRunner(target, send)
 	spec := jobs.Spec{
 		Key: 'X', Name: "wait",

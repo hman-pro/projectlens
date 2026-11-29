@@ -248,16 +248,16 @@ indexed in its own schema, and the summary reports each one.
 
 ## Phase 8: User Story 6: agent setup and the breaking change (P3)
 
-- [ ] T040 [P] [US6] Write failing tests in `internal/agentsetup/resolve_test.go`:
+- [x] T040 [P] [US6] Write failing tests in `internal/agentsetup/resolve_test.go`:
   - the registry is found at `configs/workspaces.yaml` (current directory, then baked checkout);
   - the git root matching a member gives `http://localhost:<port>/<ws>/<repo>/mcp`;
   - a repo in no workspace gives an error with guidance (FR-026);
   - explicit `--workspace`/`--repo` gives the URL and target;
   - an old `projects.yaml` gives the conversion error.
-- [ ] T041 [US6] Implement the workspace-based resolution in `internal/agentsetup/resolve.go` and
+- [x] T041 [US6] Implement the workspace-based resolution in `internal/agentsetup/resolve.go` and
   `cmd/lens/agent.go` (`--workspace`/`--repo` replace `--project`/`--projects`). Update
   `cmd/lens/agent_test.go` fixtures to `workspaces.yaml`.
-- [ ] T042 [US6] Make `lens-tui` workspace-aware:
+- [x] T042 [US6] Make `lens-tui` workspace-aware:
   - `cmd/lens-tui/main.go`: the `WORKSPACE`/`REPO` env, then the member containing the current
     directory, then the first member (R21);
   - `internal/tui/jobs/spec.go` and `build.go`: `Workspace`, `Repo` and `RegistryPath` replace

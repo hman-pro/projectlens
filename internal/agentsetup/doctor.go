@@ -245,14 +245,18 @@ func itemsCurrent(t Target, m *Manifest, o DoctorOpts, a Agent, url string) Chec
 	return c
 }
 
-// urlSlug returns the first path segment of u.
-func urlSlug(u string) string {
+// urlMember returns the workspace and repository slugs of a
+// /<ws>/<repo>/mcp URL; both are empty for any other shape.
+func urlMember(u string) (ws, repo string) {
 	p, err := url.Parse(u)
 	if err != nil {
-		return ""
+		return "", ""
 	}
-	seg, _, _ := strings.Cut(strings.TrimPrefix(p.Path, "/"), "/")
-	return seg
+	parts := strings.Split(strings.Trim(p.Path, "/"), "/")
+	if len(parts) != 3 || parts[2] != "mcp" {
+		return "", ""
+	}
+	return parts[0], parts[1]
 }
 
 func serverReachable(ctx context.Context, d DoctorDeps, u string) Check {
@@ -266,12 +270,16 @@ func serverReachable(ctx context.Context, d DoctorDeps, u string) Check {
 	switch {
 	case status == http.StatusNotFound && (p == nil || strings.TrimRight(p.Path, "/") != defaultMCPPath):
 		c.Result, c.Detail = CheckFail, fmt.Sprintf("%s: HTTP 404", u)
-		c.Next = urlSlug(u) + " is not registered in configs/projects.yaml"
+		if ws, repo := urlMember(u); ws != "" {
+			c.Next = ws + "/" + repo + " is not in the workspace registry; run: lens workspace sync --workspace " + ws
+		} else {
+			c.Next = u + " is not served; check the URL against `lens workspace status`"
+		}
 	case status == http.StatusServiceUnavailable:
 		c.Result, c.Detail = CheckFail, fmt.Sprintf("%s: HTTP 503", u)
-		c.Next = "run: lens migrate --project " + urlSlug(u)
-		if p != nil && strings.TrimRight(p.Path, "/") == defaultMCPPath { // single-project mode
-			c.Next = "run: lens migrate"
+		c.Next = "run: lens migrate"
+		if ws, _ := urlMember(u); ws != "" {
+			c.Next = "run: lens migrate --workspace " + ws
 		}
 	default:
 		c.Result, c.Detail = CheckPass, fmt.Sprintf("%s: HTTP %d", u, status)

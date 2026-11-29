@@ -9,18 +9,20 @@ import (
 
 func TestEverySpec_BuildArgsContainsExplicitTarget(t *testing.T) {
 	target := jobs.RunnerTarget{
-		BinaryPath:  "/usr/local/bin/lens",
-		ConfigPath:  "/etc/projectlens/index.yaml",
-		DatabaseURL: "postgres://projectlens@localhost/projectlens",
-		RepoPath:    "/repos/ingest",
+		BinaryPath:   "/usr/local/bin/lens",
+		DatabaseURL:  "postgres://projectlens@localhost/projectlens",
+		RegistryPath: "/etc/projectlens/workspaces.yaml",
+		Workspace:    "acme",
+		Repo:         "ingest",
 	}
 	for _, s := range jobs.DefaultRegistry(testCfg()) {
 		t.Run(s.Name, func(t *testing.T) {
 			args := jobs.BuildArgs(s, target)
 			for _, want := range []string{
-				"--config", target.ConfigPath,
 				"--db", target.DatabaseURL,
-				"--repo", target.RepoPath,
+				"--registry", target.RegistryPath,
+				"--workspace", target.Workspace,
+				"--repo", target.Repo,
 			} {
 				if !slices.Contains(args, want) {
 					t.Errorf("argv missing %q: %v", want, args)
