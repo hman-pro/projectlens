@@ -18,7 +18,7 @@ The quick start below uses a local clone plus `make build` to get all three bina
 
 ## Quick start
 
-Requires Ollama, Postgres-capable Docker, and Go 1.26+.
+Requires Ollama, Postgres-capable Docker, Go 1.26+, and a C compiler (for the tree-sitter parsers in `lens`).
 
 ```bash
 ollama pull qwen3-embedding:0.6b
