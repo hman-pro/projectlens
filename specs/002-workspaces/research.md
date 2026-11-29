@@ -236,9 +236,9 @@ departs from that input, the entry says so.
     `ValidateStorageSchema`), so constitution V's reference to `projects.ValidateStorageSchema`
     stays true. `registry.go` and `runtime.go` are replaced by the new `internal/workspace`
     package.
-  - **Tests:** `storage.Connect` and `DB.Migrate` stay, because many integration tests use the
-    `public` schema through them. Moving those tests to scoped schemas is a follow-up; it would
-    also retire the "tests leave rows in public" P2.
+  - **Tests:** `storage.Connect` stays, because integration tests use the `public` schema
+    through it. Moving those tests to scoped schemas is a follow-up; it would also retire the
+    "tests leave rows in public" P2. `DB.Migrate` was removed once no test called it.
 - **Rationale:** the spec breaks agent-facing contracts, not test harnesses. This keeps the PR
   focused.
 
