@@ -128,7 +128,7 @@ Smoke tests use `//go:build smoke`.
 
 ### Tests (write first, must fail)
 
-- [ ] T017 [P] [US1] Write unit tests in `internal/syntax/csharp/extractor_test.go` for C# symbol extraction (data-model.md § Symbol; contracts/scip-ids.md). Cover:
+- [X] T017 [P] [US1] Write unit tests in `internal/syntax/csharp/extractor_test.go` for C# symbol extraction (data-model.md § Symbol; contracts/scip-ids.md). Cover:
   - every kind (class, struct, record, interface, enum, delegate, method, constructor, property, field, event)
   - block, file-scoped and multiple namespaces
   - nested types (`receiver` chain)
@@ -138,7 +138,7 @@ Smoke tests use `//go:build smoke`.
   - partial parts flagged with `Partial`
   - the `[n]` collision suffix
   - `Broken.cs` still yields its valid class (FR-005)
-- [ ] T018 [P] [US1] Write unit tests in `internal/syntax/python/extractor_test.go` for Python symbol extraction. Cover:
+- [X] T018 [P] [US1] Write unit tests in `internal/syntax/python/extractor_test.go` for Python symbol extraction. Cover:
   - class, func, method (async too) and module_var kinds
   - nested function and class SCIP chains
   - module path from the `ProjectIndex`
@@ -146,7 +146,7 @@ Smoke tests use `//go:build smoke`.
   - `Exported`: underscore rule, literal `__all__` rule, and a dynamic `__all__` that falls back to the underscore rule
   - setter collision `[2]`
   - a syntax error recovers its siblings
-- [ ] T019 [P] [US1] Write unit tests in `internal/syntax/partial_test.go`. Given several `FileResult`s containing parts of one partial type, the part with the first-sorted path keeps `Roles=1`, the others get `Roles=0`, and every part file is returned for work-list expansion (data-model.md Symbol.roles; spec Clarifications Q2).
+- [X] T019 [P] [US1] Write unit tests in `internal/syntax/partial_test.go`. Given several `FileResult`s containing parts of one partial type, the part with the first-sorted path keeps `Roles=1`, the others get `Roles=0`, and every part file is returned for work-list expansion (data-model.md Symbol.roles; spec Clarifications Q2).
 - [ ] T020 [P] [US1] Write integration test `internal/indexer/indexer_integration_test.go` (`//go:build integration`). It copies `testdata/smoke-repo` to a temp git repo, runs `Indexer.Run(full)`, and asserts:
   - C# and Python files and symbols are stored with `language`, `scip_symbol`, `exported`, `package_name` and `roles`
   - the excluded fixture paths are absent
@@ -159,13 +159,13 @@ Smoke tests use `//go:build smoke`.
 ### Implementation
 
 - [X] T022 [US1] Define the pure types in `internal/syntax/syntax.go`: `Reference` (data-model.md § Reference: kind, from_symbol, name, qualifier, imported, line), `FileResult{Path, Language, Package, Symbols []parser.Symbol, Refs []Reference, ErrorNodes int}` and `Extractor interface { Language() string; Extract(relPath string, src []byte, proj Project) (FileResult, error) }`.
-- [ ] T023 [US1] Implement the C# tree walker in `internal/syntax/csharp/extractor.go` (cgo; research R3) so T017 passes:
+- [X] T023 [US1] Implement the C# tree walker in `internal/syntax/csharp/extractor.go` (cgo; research R3) so T017 passes:
   - a scope stack (namespace → types), with SCIP per contracts/scip-ids.md
   - skip ERROR/MISSING subtrees and continue with siblings
   - one parser per extractor instance, and `Close()` everything (research R12)
   - leave `Refs` empty for now (US2)
-- [ ] T024 [US1] Implement the Python tree walker in `internal/syntax/python/extractor.go` (cgo) so T018 passes. Same rules as T023; leave `Refs` empty for now.
-- [ ] T025 [US1] Implement `internal/syntax/partial.go` so T019 passes.
+- [X] T024 [US1] Implement the Python tree walker in `internal/syntax/python/extractor.go` (cgo) so T018 passes. Same rules as T023; leave `Refs` empty for now.
+- [X] T025 [US1] Implement `internal/syntax/partial.go` so T019 passes.
 - [ ] T026 [US1] Wire languages into `internal/indexer/indexer.go` so T020 passes (data-model.md § Lifecycle):
   - **Parse:** parse **all** census `.cs`/`.py` files with the extractors, every run (research R4).
   - **Gate Go:** run `parser.Parse` and `graph.Build` only when Go files exist; on error, record Go as degraded and continue (FR-003).
@@ -209,16 +209,16 @@ Smoke tests use `//go:build smoke`.
 
 ### Tests (write first, must fail)
 
-- [ ] T033 [P] [US2] In `internal/syntax/csharp/extractor_test.go`, add call-reference tests: `Foo()`, `this.Foo()`, `base.Foo()`, `obj.Foo()`, `Type.Foo()` and `new Type()` (constructor). The tests check qualifiers, the enclosing symbol and the line, plus `using` imports (including alias `using X = A.B;`) and `base` references from the type base list (class plus interfaces, generic bases) (data-model.md § Reference).
-- [ ] T034 [P] [US2] In `internal/syntax/python/extractor_test.go`, add call-reference tests: `foo()`, `self.foo()`, `super().foo()`, `mod.foo()` and `Class()`, plus `import a.b as c` and `from m import x as y` import refs, and `base` references from class bases (`Base`, `mod.Base`).
-- [ ] T035 [P] [US2] Write unit tests in `internal/syntax/resolve/resolve_test.go` covering each narrowing step (class+bases, file, module/namespace, import, project; the first non-empty step wins), the outcomes (1 → inferred, 2..cap → ambiguous rows, >cap or 0 → none), cross-project and cross-language isolation, callable-kind filtering, `confidence` (0.8, 0.8/n) and `properties` (`candidates`, `narrowed_by`), and deterministic output order (data-model.md § Relationship, § Resolution algorithm; research R13).
+- [X] T033 [P] [US2] In `internal/syntax/csharp/extractor_test.go`, add call-reference tests: `Foo()`, `this.Foo()`, `base.Foo()`, `obj.Foo()`, `Type.Foo()` and `new Type()` (constructor). The tests check qualifiers, the enclosing symbol and the line, plus `using` imports (including alias `using X = A.B;`) and `base` references from the type base list (class plus interfaces, generic bases) (data-model.md § Reference).
+- [X] T034 [P] [US2] In `internal/syntax/python/extractor_test.go`, add call-reference tests: `foo()`, `self.foo()`, `super().foo()`, `mod.foo()` and `Class()`, plus `import a.b as c` and `from m import x as y` import refs, and `base` references from class bases (`Base`, `mod.Base`).
+- [X] T035 [P] [US2] Write unit tests in `internal/syntax/resolve/resolve_test.go` covering each narrowing step (class+bases, file, module/namespace, import, project; the first non-empty step wins), the outcomes (1 → inferred, 2..cap → ambiguous rows, >cap or 0 → none), cross-project and cross-language isolation, callable-kind filtering, `confidence` (0.8, 0.8/n) and `properties` (`candidates`, `narrowed_by`), and deterministic output order (data-model.md § Relationship, § Resolution algorithm; research R13).
 - [ ] T036 [P] [US2] Write integration tests in `internal/storage/edges_integration_test.go`: `GetCallers` and `GetCallees` return only `edge_type='calls'` (research R7), and `GetSymbolIDsByLanguage` returns a `(scip, roles=1) → id` map.
 
 ### Implementation
 
-- [ ] T037 [US2] Implement call, import, and base references in `internal/syntax/csharp/extractor.go` so T033 passes.
-- [ ] T038 [US2] Implement call, import, and base references in `internal/syntax/python/extractor.go` so T034 passes.
-- [ ] T039 [US2] Implement the resolver in `internal/syntax/resolve/resolve.go` (pure Go) so T035 passes. API: `Resolve(files []syntax.FileResult, cap int) []Edge`, where `Edge` holds source and target SCIP, language, `edge_type`, class, confidence and properties.
+- [X] T037 [US2] Implement call, import, and base references in `internal/syntax/csharp/extractor.go` so T033 passes.
+- [X] T038 [US2] Implement call, import, and base references in `internal/syntax/python/extractor.go` so T034 passes.
+- [X] T039 [US2] Implement the resolver in `internal/syntax/resolve/resolve.go` (pure Go) so T035 passes. API: `Resolve(files []syntax.FileResult, cap int) []Edge`, where `Edge` holds source and target SCIP, language, `edge_type`, class, confidence and properties.
 - [ ] T040 [US2] Implement the storage changes so T036 passes: the `calls`-only filter in `GetCallers`/`GetCallees` and `GetSymbolIDsByLanguage(ctx, language)` in `internal/storage/edges.go` and `internal/storage/symbols.go`.
 - [ ] T041 [US2] Add the resolve step to `internal/indexer/indexer.go`: delete `provenance='syntax'` edges, map SCIP → id per language, call `resolve.Resolve` with the configured cap, and `InsertEdges` with `provenance='syntax'`. Fold the counts into the per-language metrics. Test first: extend T020's integration test with inferred, ambiguous and over-cap assertions on the fixture, plus an incremental scenario (FR-027): add a second `build_rows` inside `reports`, delete one `.cs` file, run `Run(full=false)`, then assert the previously inferred edge becomes ambiguous, edges of deleted symbols are gone, and unchanged files' edges are re-resolved.
 - [ ] T042 [US2] Extend the smoke test (`internal/smoketest/smoke_test.go`) with the US2 checks:
@@ -237,8 +237,8 @@ Smoke tests use `//go:build smoke`.
 
 **Independent Test**: smoke US3 checks (quickstart §3 implementors, derived and bases rows).
 
-- [ ] T043 [P] [US3] Add resolver tests for `base` refs (extracted in US2) in `internal/syntax/resolve/resolve_test.go`: a base targeting an interface → `implements`, otherwise → `inherits`; Python bases → `inherits`; candidates are type kinds only (data-model.md § Relationship.edge_type).
-- [ ] T044 [US3] Implement `inherits`/`implements` edge emission for `base` refs in `internal/syntax/resolve/resolve.go` so T043 passes (US2 already uses base refs for narrowing step 1).
+- [X] T043 [P] [US3] Add resolver tests for `base` refs (extracted in US2) in `internal/syntax/resolve/resolve_test.go`: a base targeting an interface → `implements`, otherwise → `inherits`; Python bases → `inherits`; candidates are type kinds only (data-model.md § Relationship.edge_type).
+- [X] T044 [US3] Implement `inherits`/`implements` edge emission for `base` refs in `internal/syntax/resolve/resolve.go` so T043 passes (US2 already uses base refs for narrowing step 1).
 - [ ] T045 [US3] Wire hierarchies through storage, retrieval and MCP (test first in `internal/storage/edges_integration_test.go` and `internal/mcpserver/handlers_integration_test.go`):
   - `GetBases` (outgoing `inherits` + `implements`) and `GetDerived` (incoming `inherits`)
   - `GetImplementors` for any type kind
