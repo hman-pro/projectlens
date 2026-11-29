@@ -11,9 +11,11 @@ import (
 )
 
 // TestDeleteOrphanSymbolEdges checks data-model.md § Lifecycle step 3: edges
-// whose symbol-typed endpoint no longer exists are deleted for any
-// provenance; edges with live or non-symbol endpoints stay. Runs in a scratch
-// schema because the delete is global by design.
+// whose symbol-typed endpoint no longer exists are deleted for every
+// provenance except knowledge; edges with live or non-symbol endpoints stay.
+// Knowledge anchors are kept dangling, as before this feature, until a
+// re-anchoring feature exists. Runs in a scratch schema because the delete is
+// global by design.
 func TestDeleteOrphanSymbolEdges(t *testing.T) {
 	_, db, _ := migrateScratchSchema(t, "ml_orphan", findMigrationsDirForTest(t))
 	ctx := context.Background()
@@ -41,8 +43,11 @@ func TestDeleteOrphanSymbolEdges(t *testing.T) {
 		// deleted: missing symbol target / source, across provenances
 		{SourceType: "symbol", SourceID: ids["A"], TargetType: "symbol", TargetID: gone, EdgeType: "calls", Provenance: "syntax", ConfidenceClass: "inferred"},
 		{SourceType: "symbol", SourceID: gone, TargetType: "symbol", TargetID: ids["B"], EdgeType: "implements", Provenance: "parser", ConfidenceClass: "extracted"},
-		{SourceType: "knowledge", SourceID: 1, TargetType: "symbol", TargetID: gone, EdgeType: "knowledge_about", Provenance: "knowledge", ConfidenceClass: "extracted"},
 		{SourceType: "symbol", SourceID: gone, TargetType: "datastore_table", TargetID: 7, EdgeType: "writes_table", Provenance: "sql_scanner", ConfidenceClass: "extracted"},
+		// kept: a knowledge anchor on a deleted symbol, by provenance and by
+		// edge type, so saved knowledge is never silently lost
+		{SourceType: "knowledge", SourceID: 1, TargetType: "symbol", TargetID: gone, EdgeType: "knowledge_about", Provenance: "knowledge", ConfidenceClass: "extracted"},
+		{SourceType: "knowledge", SourceID: 2, TargetType: "symbol", TargetID: gone, EdgeType: "knowledge_about"},
 	}
 	if err := db.InsertEdges(ctx, edges); err != nil {
 		t.Fatalf("insert edges: %v", err)
@@ -52,8 +57,8 @@ func TestDeleteOrphanSymbolEdges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DeleteOrphanSymbolEdges: %v", err)
 	}
-	if n != 4 {
-		t.Fatalf("deleted %d edges, want 4", n)
+	if n != 3 {
+		t.Fatalf("deleted %d edges, want 3", n)
 	}
 
 	rows, err := db.Pool.Query(ctx, `SELECT edge_type FROM edges ORDER BY edge_type`)
@@ -70,7 +75,7 @@ func TestDeleteOrphanSymbolEdges(t *testing.T) {
 		left = append(left, et)
 	}
 	sort.Strings(left)
-	if want := []string{"calls", "co_changes", "reads_table"}; !equalStrings(left, want) {
+	if want := []string{"calls", "co_changes", "knowledge_about", "knowledge_about", "reads_table"}; !equalStrings(left, want) {
 		t.Fatalf("remaining edges: got %v, want %v", left, want)
 	}
 

@@ -81,7 +81,7 @@ Smoke tests use `//go:build smoke`.
   - Update every `GetSymbolByName` caller:
     - `internal/indexer/indexer.go` (`matchSymbol` path) and `internal/datastore/indexer.go` pass `"go"` (research R5)
     - `internal/mcpserver/handlers.go`, `internal/storage/knowledge.go` and `cmd/lens/main.go` pass `""` for now
-- [X] T008 [P] Write a failing integration test, then implement `DeleteOrphanSymbolEdges(ctx) (int64, error)` in `internal/storage/edges.go`. It deletes edges whose `symbol`-typed source or target id no longer exists in `symbols`, for any provenance (data-model.md § Lifecycle step 3). Test file: `internal/storage/edges_orphan_integration_test.go`.
+- [X] T008 [P] Write a failing integration test, then implement `DeleteOrphanSymbolEdges(ctx) (int64, error)` in `internal/storage/edges.go`. It deletes edges whose `symbol`-typed source or target id no longer exists in `symbols`, for every provenance except knowledge anchors (data-model.md § Lifecycle step 3). Test file: `internal/storage/edges_orphan_integration_test.go`.
 - [X] T009 [P] Extend `parser.Symbol` in `internal/parser/parser.go` with `Language`, `Exported`, `Scip`, `Roles`, `Project` and `Partial` (data-model.md § Symbol). The Go parser sets `Language="go"`, `Exported=unicode.IsUpper(first rune)` and `Roles=1`. `internal/indexer/indexer.go` copies `Language`, `Exported` and `Roles` into `SymbolRecord`. For Go, it keeps generating the existing `go . <dir> . …` SCIP string. Write the unit test in `internal/parser/parser_test.go` first.
 - [X] T010 Replace every capital-letter export check with the `Exported` flag (research R6):
   - `internal/summaries/heuristic.go` and `internal/summaries/package_summary.go` (use `Symbol.Exported`)

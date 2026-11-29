@@ -164,7 +164,9 @@ kinds. A qualifier naming a type (`Foo.Bar()`) first narrows candidates to membe
    recomputed.
 3. **Store:** for each work file, delete its symbols (this cascades to chunks and
    embeddings) and insert new ones. Then delete **orphan edges**: edges whose symbol
-   endpoint no longer exists, for any provenance (FR-027). Existing orphans in older
+   endpoint no longer exists, for every provenance except knowledge (FR-027). Knowledge
+   anchors (`provenance = 'knowledge'` / `edge_type = 'knowledge_about'`) keep dangling, as
+   before this feature, until a re-anchoring feature exists. Existing orphans in older
    databases are cleaned up by the same statement.
 4. **Resolve:** delete all `provenance = 'syntax'` edges. Load `(language, scip_symbol) → id`
    for csharp/python, resolve every reference from the full parse, and insert the result.

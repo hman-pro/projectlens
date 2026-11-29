@@ -301,17 +301,22 @@ func (db *DB) scanEdgeResults(ctx context.Context, query string, args ...any) ([
 }
 
 // DeleteOrphanSymbolEdges deletes every edge whose symbol-typed source or
-// target id no longer exists in symbols, whatever its provenance. The edges
-// table is polymorphic (no FKs), so deleting a file's symbols leaves such
-// rows behind; the indexer calls this after storing symbols. It also cleans
-// orphans left by older databases. Returns the number of edges deleted.
+// target id no longer exists in symbols. The edges table is polymorphic (no
+// FKs), so deleting a file's symbols leaves such rows behind; this also cleans
+// orphans left by older databases (data-model.md § Lifecycle step 3).
+//
+// Knowledge anchors (provenance 'knowledge' or edge type 'knowledge_about')
+// are never deleted: saved knowledge keeps its dangling anchor, as before,
+// until a re-anchoring feature exists. Returns the number of edges deleted.
 func (db *DB) DeleteOrphanSymbolEdges(ctx context.Context) (int64, error) {
 	const query = `
 		DELETE FROM edges e
-		WHERE (e.source_type = 'symbol'
-		       AND NOT EXISTS (SELECT 1 FROM symbols s WHERE s.id = e.source_id))
-		   OR (e.target_type = 'symbol'
-		       AND NOT EXISTS (SELECT 1 FROM symbols s WHERE s.id = e.target_id))
+		WHERE e.provenance IS DISTINCT FROM 'knowledge'
+		  AND e.edge_type <> 'knowledge_about'
+		  AND ((e.source_type = 'symbol'
+		        AND NOT EXISTS (SELECT 1 FROM symbols s WHERE s.id = e.source_id))
+		    OR (e.target_type = 'symbol'
+		        AND NOT EXISTS (SELECT 1 FROM symbols s WHERE s.id = e.target_id)))
 	`
 	tag, err := db.Pool.Exec(ctx, query)
 	if err != nil {
