@@ -496,11 +496,11 @@ func newWorkspacePruneCmd() *cobra.Command {
 				return err
 			}
 			defer root.Close()
-			if err := workspace.Prune(ctx, root, sc.Registry, sc.Workspace, args[0]); err != nil {
+			schema, err := workspace.Prune(ctx, root, sc.Registry, sc.Workspace, args[0])
+			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "pruned %s (dropped schema %s)\n",
-				args[0], workspace.MemberSchemaName(sc.Workspace.Slug, args[0]))
+			fmt.Fprintf(cmd.OutOrStdout(), "pruned %s (dropped schema %s)\n", args[0], schema)
 			return nil
 		},
 	}

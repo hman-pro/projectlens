@@ -62,8 +62,8 @@ func TestPruneMissingMember(t *testing.T) {
 		t.Fatal("anchor not inserted")
 	}
 
-	if err := Prune(ctx, f.root, f.reg, f.ws, "beta"); err != nil {
-		t.Fatalf("Prune: %v", err)
+	if got, err := Prune(ctx, f.root, f.reg, f.ws, "beta"); err != nil || got != betaSchema {
+		t.Fatalf("Prune = %q, %v", got, err)
 	}
 	if schemaExists(t, f.root, betaSchema) {
 		t.Fatal("schema survived prune")
@@ -84,7 +84,7 @@ func TestPruneMissingMember(t *testing.T) {
 
 func TestPruneRefusesActiveMember(t *testing.T) {
 	f, _ := pruneFixture(t)
-	err := Prune(context.Background(), f.root, f.reg, f.ws, "alpha")
+	_, err := Prune(context.Background(), f.root, f.reg, f.ws, "alpha")
 	mustContain(t, err, `repo "alpha" is active; prune only removes missing members (run lens workspace sync first)`)
 	if !schemaExists(t, f.root, MemberSchemaName(f.ws.Slug, "alpha")) {
 		t.Fatal("active member schema dropped")
@@ -93,7 +93,7 @@ func TestPruneRefusesActiveMember(t *testing.T) {
 
 func TestPruneUnknownRepo(t *testing.T) {
 	f, _ := pruneFixture(t)
-	err := Prune(context.Background(), f.root, f.reg, f.ws, "nope")
+	_, err := Prune(context.Background(), f.root, f.reg, f.ws, "nope")
 	mustContain(t, err, `"nope"`, "alpha", "beta")
 }
 
@@ -108,7 +108,7 @@ func TestPruneRefusesTamperedSchema(t *testing.T) {
 		`UPDATE repos SET status = 'missing', storage_schema = $1 WHERE slug = 'beta'`, decoy); err != nil {
 		t.Fatal(err)
 	}
-	err := Prune(ctx, f.root, f.reg, f.ws, "beta")
+	_, err := Prune(ctx, f.root, f.reg, f.ws, "beta")
 	mustContain(t, err, "beta", decoy)
 	if !schemaExists(t, f.root, decoy) {
 		t.Fatal("decoy schema was dropped")
@@ -120,5 +120,28 @@ func TestPruneRefusesTamperedSchema(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("repos row deleted despite refusal")
+	}
+}
+
+func TestPruneDropsPrefixMatchedSchema(t *testing.T) {
+	f, cat := pruneFixture(t)
+	ctx := context.Background()
+	custom := "ws_" + f.ws.Slug + "__beta_custom" // under the member prefix, not derived
+	if _, err := f.root.Pool.Exec(ctx, "CREATE SCHEMA "+storage.QuoteSchema(custom)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cat.Pool.Exec(ctx,
+		`UPDATE repos SET status = 'missing', storage_schema = $1 WHERE slug = 'beta'`, custom); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Prune(ctx, f.root, f.reg, f.ws, "beta")
+	if err != nil || got != custom {
+		t.Fatalf("Prune = %q, %v; want %q", got, err, custom)
+	}
+	if schemaExists(t, f.root, custom) {
+		t.Fatal("custom schema survived")
+	}
+	if !schemaExists(t, f.root, MemberSchemaName(f.ws.Slug, "beta")) {
+		t.Fatal("derived schema was dropped instead")
 	}
 }

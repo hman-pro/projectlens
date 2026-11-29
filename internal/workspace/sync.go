@@ -2,9 +2,12 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/hman-pro/projectlens/internal/storage"
 )
@@ -139,65 +142,70 @@ func Migrate(ctx context.Context, root *storage.DB, reg *Registry, ws *Workspace
 	return rep, nil
 }
 
-// Prune removes a missing member: it drops the member's schema, then deletes
-// its member anchors and its catalog row in one transaction. An active member
-// and an unknown slug are refused. The schema named by the catalog row is
-// re-validated and must belong to this workspace's member prefix before the
-// DROP, so a tampered row cannot drop an unrelated schema (constitution V).
-func Prune(ctx context.Context, root *storage.DB, reg *Registry, ws *Workspace, repo string) error {
+// Prune removes a missing member and returns the schema it dropped. In one
+// transaction on the catalog it locks the member's row, refuses an active
+// member (so a concurrent sync that reactivates it either wins the lock first
+// and prune refuses, or waits and finds the row gone), re-validates the row's
+// schema, drops the schema, and deletes the member anchors and the row. DDL is
+// transactional in Postgres, so a failure leaves everything in place. The
+// schema named by the row must be the derived member name or sit under this
+// workspace's ws_<w>__ prefix, so a tampered row cannot drop an unrelated
+// schema (constitution V). An unknown slug is refused.
+func Prune(ctx context.Context, root *storage.DB, reg *Registry, ws *Workspace, repo string) (string, error) {
+	_ = root // the catalog pool runs the DROP too: same database, quoted name
 	dbURL, err := reg.ConnectionURL()
 	if err != nil {
-		return fmt.Errorf("prune %s: %w", repo, err)
+		return "", fmt.Errorf("prune %s: %w", repo, err)
 	}
 	cat, err := storage.ConnectScoped(ctx, dbURL, ws.CatalogSchema(), storage.PoolOptions{MaxConns: 2})
 	if err != nil {
-		return fmt.Errorf("prune %s: open catalog of workspace %s: %w", repo, ws.Slug, err)
+		return "", fmt.Errorf("prune %s: open catalog of workspace %s: %w", repo, ws.Slug, err)
 	}
 	defer cat.Close()
 
-	rows, err := cat.ListRepos(ctx)
-	if err != nil {
-		return fmt.Errorf("prune %s: %w", repo, err)
-	}
-	var row *storage.RepoRecord
-	slugs := make([]string, 0, len(rows))
-	for i := range rows {
-		slugs = append(slugs, rows[i].Slug)
-		if rows[i].Slug == repo {
-			row = &rows[i]
-		}
-	}
-	if row == nil {
-		return fmt.Errorf("prune: %q is not a member of workspace %s (members: %s)", repo, ws.Slug, strings.Join(slugs, ", "))
-	}
-	if row.Status != "missing" {
-		return fmt.Errorf("repo %q is %s; prune only removes missing members (run lens workspace sync first)", repo, row.Status)
-	}
-
-	schema := row.StorageSchema
-	if err := CheckSchemaName(schema); err != nil {
-		return fmt.Errorf("prune %s: catalog schema %q is invalid: %w", repo, schema, err)
-	}
-	if schema != MemberSchemaName(ws.Slug, repo) && !strings.HasPrefix(schema, CatalogSchemaName(ws.Slug)+"__") {
-		return fmt.Errorf("prune %s: schema %q is outside workspace %s's member schemas; refusing to drop it", repo, schema, ws.Slug)
-	}
-
-	if _, err := root.Pool.Exec(ctx, "DROP SCHEMA IF EXISTS "+storage.QuoteSchema(schema)+" CASCADE"); err != nil {
-		return fmt.Errorf("prune %s: drop schema %s: %w", repo, schema, err)
-	}
 	tx, err := cat.Pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("prune %s: begin: %w", repo, err)
+		return "", fmt.Errorf("prune %s: begin: %w", repo, err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+
+	var status, schema string
+	err = tx.QueryRow(ctx, `SELECT status, storage_schema FROM repos WHERE slug = $1 FOR UPDATE`, repo).Scan(&status, &schema)
+	if errors.Is(err, pgx.ErrNoRows) {
+		rows, lerr := cat.ListRepos(ctx)
+		if lerr != nil {
+			return "", fmt.Errorf("prune %s: %w", repo, lerr)
+		}
+		slugs := make([]string, 0, len(rows))
+		for _, r := range rows {
+			slugs = append(slugs, r.Slug)
+		}
+		return "", fmt.Errorf("prune: %q is not a member of workspace %s (members: %s)", repo, ws.Slug, strings.Join(slugs, ", "))
+	}
+	if err != nil {
+		return "", fmt.Errorf("prune %s: read catalog row: %w", repo, err)
+	}
+	if status != "missing" {
+		return "", fmt.Errorf("repo %q is %s; prune only removes missing members (run lens workspace sync first)", repo, status)
+	}
+	if err := CheckSchemaName(schema); err != nil {
+		return "", fmt.Errorf("prune %s: catalog schema %q is invalid: %w", repo, schema, err)
+	}
+	if schema != MemberSchemaName(ws.Slug, repo) && !strings.HasPrefix(schema, CatalogSchemaName(ws.Slug)+"__") {
+		return "", fmt.Errorf("prune %s: schema %q is outside workspace %s's member schemas; refusing to drop it", repo, schema, ws.Slug)
+	}
+
+	if _, err := tx.Exec(ctx, "DROP SCHEMA IF EXISTS "+storage.QuoteSchema(schema)+" CASCADE"); err != nil {
+		return "", fmt.Errorf("prune %s: drop schema %s: %w", repo, schema, err)
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM knowledge_member_anchors WHERE repo = $1`, repo); err != nil {
-		return fmt.Errorf("prune %s: delete member anchors: %w", repo, err)
+		return "", fmt.Errorf("prune %s: delete member anchors: %w", repo, err)
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM repos WHERE slug = $1`, repo); err != nil {
-		return fmt.Errorf("prune %s: delete repo row: %w", repo, err)
+		return "", fmt.Errorf("prune %s: delete repo row: %w", repo, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("prune %s: commit: %w", repo, err)
+		return "", fmt.Errorf("prune %s: commit: %w", repo, err)
 	}
-	return nil
+	return schema, nil
 }
