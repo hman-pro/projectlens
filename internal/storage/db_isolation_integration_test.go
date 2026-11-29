@@ -22,10 +22,12 @@ func TestScopedPoolsDoNotSeeAcrossSchemas(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	t.Cleanup(func() {
+	drop := func() {
 		_, _ = root.Pool.Exec(context.Background(), `DROP SCHEMA IF EXISTS ri_iso_a CASCADE`)
 		_, _ = root.Pool.Exec(context.Background(), `DROP SCHEMA IF EXISTS ri_iso_b CASCADE`)
-	})
+	}
+	drop()
+	defer drop() // runs before the deferred root.Close
 
 	dir := findMigrationsDirForTest(t)
 	for _, s := range []string{"ri_iso_a", "ri_iso_b"} {
@@ -69,9 +71,11 @@ func TestConnectionReuseKeepsScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	t.Cleanup(func() {
+	drop := func() {
 		_, _ = root.Pool.Exec(context.Background(), `DROP SCHEMA IF EXISTS ri_reuse CASCADE`)
-	})
+	}
+	drop()
+	defer drop() // runs before the deferred root.Close
 	if err := root.MigrateInSchema(ctx, findMigrationsDirForTest(t), "ri_reuse"); err != nil {
 		t.Fatal(err)
 	}
@@ -116,11 +120,15 @@ func TestSymbolsIndexRunsKnowledgeDoNotCrossSchemas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Drop in a deferred call registered after Close, so it runs before the
+	// pool closes (t.Cleanup would run after the deferred Close and fail).
 	defer root.Close()
-	t.Cleanup(func() {
+	drop := func() {
 		_, _ = root.Pool.Exec(context.Background(), `DROP SCHEMA IF EXISTS ri_iso2_a CASCADE`)
 		_, _ = root.Pool.Exec(context.Background(), `DROP SCHEMA IF EXISTS ri_iso2_b CASCADE`)
-	})
+	}
+	drop()
+	defer drop()
 	dir := findMigrationsDirForTest(t)
 	for _, s := range []string{"ri_iso2_a", "ri_iso2_b"} {
 		if err := root.MigrateInSchema(ctx, dir, s); err != nil {
