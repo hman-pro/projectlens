@@ -40,3 +40,4 @@
   product.
 - SC-006 (performance) is an informed default, flagged for `/speckit-clarify`.
 - Iteration 1: all items pass.
+- After clarify (2026-11-29): 16/16 still pass; SC-006 confirmed.

@@ -20,6 +20,18 @@ separate folders. This feature covers understanding code **within** each languag
 Dependencies **between** services across the network (HTTP, gRPC, queues, generated
 clients) are a separate, later feature that builds on this one.
 
+## Clarifications
+
+### Session 2026-11-29
+
+Answered by the orchestrating agent under the owner's standing instruction to adopt the recommended option.
+
+- Q: Should an unqualified call resolve to a same-file/same-module/same-namespace definition before considering imports? → A: Yes. Narrowing order: enclosing class and its known bases, then same file, then same module (Python) or namespace (C#), then import/using statements, then project boundary.
+- Q: Is a C# partial class one type symbol or one per part? → A: One type symbol, located at the part whose file path sorts first; members of every part attach to it.
+- Q: Should the index run record per-language results? → A: Yes. Per-language file, symbol, and relationship counts and any degraded reason, visible in run records, index status, and the report (additive fields).
+- Q: Is "~3,000 files in under 5 minutes, excluding embeddings" the performance target? → A: Yes, confirmed.
+- Q: Are Jupyter notebooks (.ipynb) and .pyi stub files in scope? → A: No, both out of scope for this feature.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Index a mixed repository and find its C# and Python code (Priority: P1)
@@ -150,8 +162,9 @@ retrieve a knowledge entry anchored to a C# symbol and to a Python symbol.
   and never aborts the run.
 - **C# overloads**: two methods with the same name and different parameters get distinct,
   stable identifiers.
-- **C# partial classes**: a class split across several files is recognised as one type; each
-  part's members get distinct identifiers and are attached to that type.
+- **C# partial classes**: a class split across several files is one type symbol, located at
+  the part whose file path sorts first; members of every part get distinct identifiers and
+  attach to that type.
 - **Nested types and functions**: nested C# types and nested Python functions and classes get
   identifiers that include their enclosing scope and do not collide with top-level names.
 - **Multiple namespaces in one file** (C#, including file-scoped namespaces): each symbol gets
@@ -220,8 +233,10 @@ retrieve a knowledge entry anchored to a C# symbol and to a Python symbol.
   distinct from Go's call-graph and type-checker sources, so agents can tell them apart.
 - **FR-015**: Before matching a referenced name, the system MUST narrow the candidates using,
   in this order: the enclosing class and its known base classes (for `self.`/`this.` and
-  unqualified member calls), the file's import/using statements, and the project the file
-  belongs to (C# project file or Python project root).
+  unqualified member calls), then definitions in the same file, then the same Python module
+  or C# namespace, then the file's import/using statements, and finally the project the file
+  belongs to (C# project file or Python project root). The first step that yields at least
+  one candidate decides the candidate set.
 - **FR-016**: When exactly one candidate remains, the system MUST store one relationship
   marked "inferred". When between two and the cap remain, it MUST store one relationship per
   candidate, each marked "ambiguous". When none remain or more than the cap remain, it MUST
@@ -258,6 +273,9 @@ retrieve a knowledge entry anchored to a C# symbol and to a Python symbol.
 - **FR-027**: Incremental re-indexing MUST keep relationships consistent. When symbols are
   removed or added, relationships that pointed at removed symbols are removed, and affected
   relationships are re-resolved under FR-015 and FR-016.
+- **FR-028**: Each index run MUST record, per language, the number of files, symbols, and
+  relationships indexed and any degraded or failed status with its reason. Index status and
+  the report MUST show these per-language results as additive fields.
 
 ### Key Entities
 
@@ -293,7 +311,8 @@ retrieve a knowledge entry anchored to a C# symbol and to a Python symbol.
 - **SC-005**: Indexing ProjectLens itself (Go only) produces the same files, symbols, and
   relationships before and after this feature (zero differences).
 - **SC-006**: Code-stage indexing of a mixed C#/Python repository of about 3,000 source files
-  completes in under 5 minutes on a typical developer laptop, excluding embedding generation.
+  completes in under 5 minutes on a typical developer laptop, excluding embedding generation
+  (target confirmed in clarification).
 - **SC-007**: An agent can answer "who calls X?" and "what implements Y?" for a C# or Python
   symbol with one query each, instead of reading source files.
 
@@ -301,12 +320,11 @@ retrieve a knowledge entry anchored to a C# symbol and to a Python symbol.
 
 - Target users run ProjectLens locally against repositories they own. Mixed repositories
   hold C# and Python projects in separate folders.
-- Per-file language detection by file type is sufficient: `.cs` for C#, `.py` for Python
-  (and `.pyi` stubs are ignored), `.go` for Go.
+- Per-file language detection by file type is sufficient: `.cs` for C#, `.py` for Python, and
+  `.go` for Go. `.pyi` stub files and Jupyter notebooks (`.ipynb`) are not indexed.
 - A Python project root is the nearest ancestor directory containing `pyproject.toml`,
   `setup.py`, or `setup.cfg`. Python module paths are relative to that root, or to its `src/`
   directory when one exists. Without one, they are relative to the repository root.
-- The performance target (SC-006) is an informed default to confirm during clarification.
 - Embedding and summarization providers stay as they are; LLM summaries for namespaces and
   modules follow the existing opt-in summarization setting, and exported-symbol listings work
   without it.
