@@ -158,7 +158,7 @@ Smoke tests use `//go:build smoke`.
 
 ### Implementation
 
-- [ ] T022 [US1] Define the pure types in `internal/syntax/syntax.go`: `Reference` (data-model.md § Reference: kind, from_symbol, name, qualifier, imported, line), `FileResult{Path, Language, Package, Symbols []parser.Symbol, Refs []Reference, ErrorNodes int}` and `Extractor interface { Language() string; Extract(relPath string, src []byte, proj Project) (FileResult, error) }`.
+- [X] T022 [US1] Define the pure types in `internal/syntax/syntax.go`: `Reference` (data-model.md § Reference: kind, from_symbol, name, qualifier, imported, line), `FileResult{Path, Language, Package, Symbols []parser.Symbol, Refs []Reference, ErrorNodes int}` and `Extractor interface { Language() string; Extract(relPath string, src []byte, proj Project) (FileResult, error) }`.
 - [ ] T023 [US1] Implement the C# tree walker in `internal/syntax/csharp/extractor.go` (cgo; research R3) so T017 passes:
   - a scope stack (namespace → types), with SCIP per contracts/scip-ids.md
   - skip ERROR/MISSING subtrees and continue with siblings
