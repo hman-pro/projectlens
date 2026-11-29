@@ -222,3 +222,62 @@ func TestFanOutForNamedMemberIgnoresIndex(t *testing.T) {
 		t.Errorf("cross-member reason = %q, want not_indexed", o[0].reason)
 	}
 }
+
+// TestFanOutRecoversPanics: a member whose call panics is skipped with an
+// error reason; the others still answer and the process survives.
+func TestFanOutRecoversPanics(t *testing.T) {
+	members := []*member{stubMember("alpha"), stubMember("boom"), stubMember("gamma")}
+	outs := fanOut(context.Background(), members, func(_ context.Context, m *member) (string, error) {
+		if m.slug == "boom" {
+			panic("nil map write")
+		}
+		return m.slug, nil
+	})
+	if outs[0].val != "alpha" || outs[2].val != "gamma" || outs[0].reason != "" || outs[2].reason != "" {
+		t.Fatalf("healthy members disturbed: %+v", outs)
+	}
+	if outs[1].reason != "error: panic: nil map write" || outs[1].err == nil {
+		t.Fatalf("panicking member = %+v, want reason %q", outs[1], "error: panic: nil map write")
+	}
+}
+
+// TestFanOutHonorsCancelledContext: members still waiting for a semaphore
+// slot when the context ends are skipped with the context error.
+func TestFanOutHonorsCancelledContext(t *testing.T) {
+	var members []*member
+	for i := 0; i < fanOutLimit+4; i++ {
+		members = append(members, stubMember(string(rune('a'+i))))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	release := make(chan struct{})
+	var started atomic.Int32
+	done := make(chan []outcome[int])
+	go func() {
+		done <- fanOut(ctx, members, func(context.Context, *member) (int, error) {
+			started.Add(1)
+			<-release
+			return 1, nil
+		})
+	}()
+	for started.Load() < fanOutLimit {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	time.Sleep(20 * time.Millisecond) // let the waiters observe ctx.Done
+	close(release)
+	outs := <-done
+	var answered, cancelled int
+	for _, o := range outs {
+		switch o.reason {
+		case "":
+			answered++
+		case "error: " + context.Canceled.Error():
+			cancelled++
+		default:
+			t.Errorf("%s: unexpected reason %q", o.repo, o.reason)
+		}
+	}
+	if answered != fanOutLimit || cancelled != 4 {
+		t.Fatalf("answered=%d cancelled=%d, want %d and 4", answered, cancelled, fanOutLimit)
+	}
+}

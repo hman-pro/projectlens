@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -141,5 +142,60 @@ func TestMemoEmbedderBatchAndProbe(t *testing.T) {
 	inner.fail.Store(true)
 	if err := m.Ping(ctx); err == nil {
 		t.Fatal("Ping hid a provider failure")
+	}
+}
+
+// panickyEmbedder panics on its first call, then behaves.
+type panickyEmbedder struct{ calls atomic.Int32 }
+
+func (p *panickyEmbedder) EmbedBatch(_ context.Context, texts []string) ([][]float32, error) {
+	if p.calls.Add(1) == 1 {
+		panic("decoder blew up")
+	}
+	return [][]float32{{1}}, nil
+}
+
+func TestMemoEmbedderPanicDoesNotHang(t *testing.T) {
+	m := newMemoEmbedder(&panickyEmbedder{})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := m.EmbedBatch(ctx, []string{"x"}); err == nil || !strings.Contains(err.Error(), "panic") {
+		t.Fatalf("first call err = %v, want a panic error", err)
+	}
+	if v, err := m.EmbedBatch(ctx, []string{"x"}); err != nil || v[0][0] != 1 {
+		t.Fatalf("second call = %v, %v; the inflight entry must be released", v, err)
+	}
+}
+
+// TestMemoEmbedderLeaderCancelDoesNotFailWaiters: the shared call does not
+// run on the first caller's context, so a waiter with a live context still
+// gets the vector when the first caller gives up.
+func TestMemoEmbedderLeaderCancelDoesNotFailWaiters(t *testing.T) {
+	inner := &countingEmbedder{delay: 50 * time.Millisecond}
+	m := newMemoEmbedder(inner)
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	leaderErr := make(chan error, 1)
+	go func() {
+		_, err := m.EmbedBatch(leaderCtx, []string{"q"})
+		leaderErr <- err
+	}()
+	for inner.calls.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	waiter := make(chan error, 1)
+	go func() {
+		_, err := m.EmbedBatch(context.Background(), []string{"q"})
+		waiter <- err
+	}()
+	time.Sleep(5 * time.Millisecond)
+	cancelLeader()
+	if err := <-leaderErr; !errors.Is(err, context.Canceled) {
+		t.Errorf("leader err = %v, want context.Canceled", err)
+	}
+	if err := <-waiter; err != nil {
+		t.Fatalf("waiter failed with the leader's cancellation: %v", err)
+	}
+	if n := inner.calls.Load(); n != 1 {
+		t.Fatalf("inner calls = %d, want 1", n)
 	}
 }

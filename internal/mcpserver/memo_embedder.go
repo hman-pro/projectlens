@@ -2,13 +2,19 @@ package mcpserver
 
 import (
 	"context"
+	"fmt"
 	"sync"
+	"time"
 
 	"github.com/hman-pro/projectlens/internal/retrieval"
 )
 
 // memoCapacity bounds the query-embedding cache (research R10).
 const memoCapacity = 256
+
+// memoCallTimeout bounds a shared embedding call, which runs detached from
+// any one caller's cancellation.
+const memoCallTimeout = 20 * time.Second
 
 // memoEmbedder caches query embeddings by text so a cross-member search
 // embeds its query once, however many members' routers ask (research R10).
@@ -52,46 +58,57 @@ func (m *memoEmbedder) embedOne(ctx context.Context, text string) ([]float32, er
 		m.mu.Unlock()
 		return clone(v), nil
 	}
-	if c, ok := m.inflight[text]; ok {
-		m.mu.Unlock()
-		select {
-		case <-c.done:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-		if c.err != nil {
-			return nil, c.err
-		}
-		return clone(c.vec), nil
+	c, ok := m.inflight[text]
+	if !ok {
+		c = &memoCall{done: make(chan struct{})}
+		m.inflight[text] = c
+		go m.run(ctx, text, c)
 	}
-	c := &memoCall{done: make(chan struct{})}
-	m.inflight[text] = c
 	m.mu.Unlock()
 
-	out, err := m.inner.EmbedBatch(ctx, []string{text})
+	// Every caller, the first included, waits on its own context; the
+	// shared call runs detached, so one caller giving up fails no other.
+	select {
+	case <-c.done:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if c.err != nil {
+		return nil, c.err
+	}
+	return clone(c.vec), nil
+}
+
+// run performs the shared inner call for text on a context detached from
+// the caller's cancellation but bounded by memoCallTimeout. The deferred
+// block always releases the inflight entry and closes done, even on panic.
+func (m *memoEmbedder) run(ctx context.Context, text string, c *memoCall) {
+	defer func() {
+		if r := recover(); r != nil {
+			c.vec, c.err = nil, fmt.Errorf("embed query: panic: %v", r)
+		}
+		m.mu.Lock()
+		delete(m.inflight, text)
+		if c.err == nil {
+			if len(m.cache) >= memoCapacity {
+				clear(m.cache)
+			}
+			m.cache[text] = c.vec
+		}
+		m.mu.Unlock()
+		close(c.done)
+	}()
+	callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), memoCallTimeout)
+	defer cancel()
+	out, err := m.inner.EmbedBatch(callCtx, []string{text})
 	if err == nil && len(out) == 0 {
 		err = errEmptyEmbedding
 	}
-	if err == nil {
-		c.vec = clone(out[0])
-	}
-	c.err = err
-
-	m.mu.Lock()
-	delete(m.inflight, text)
-	if err == nil {
-		if len(m.cache) >= memoCapacity {
-			clear(m.cache)
-		}
-		m.cache[text] = c.vec
-	}
-	m.mu.Unlock()
-	close(c.done)
-
 	if err != nil {
-		return nil, err
+		c.err = err
+		return
 	}
-	return clone(c.vec), nil
+	c.vec = clone(out[0])
 }
 
 type memoError string

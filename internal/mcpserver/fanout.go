@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"sync"
 )
@@ -45,8 +46,22 @@ func fanOutEligible[T any](ctx context.Context, members []*member, requireIndexe
 		wg.Add(1)
 		go func(o *outcome[T], m *member) {
 			defer wg.Done()
-			sem <- struct{}{}
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				o.err = ctx.Err()
+				o.reason = "error: " + o.err.Error()
+				return
+			}
 			defer func() { <-sem }()
+			// A panicking member must not take the process down: record it
+			// as that member's error.
+			defer func() {
+				if r := recover(); r != nil {
+					o.err = fmt.Errorf("panic: %v", r)
+					o.reason = "error: " + o.err.Error()
+				}
+			}()
 			if reason := m.eligibility(ctx, requireIndexed); reason != "" {
 				o.reason = reason
 				return
