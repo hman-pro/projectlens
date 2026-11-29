@@ -1,0 +1,119 @@
+package workspace
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/hman-pro/projectlens/internal/storage"
+)
+
+// SyncReport says what Sync did. Every list is sorted by slug.
+type SyncReport struct {
+	Workspace   string
+	Added       []string
+	Reactivated []string
+	Unchanged   []string
+	// Missing lists the catalog rows that are missing after the sync, whether
+	// newly marked or already missing.
+	Missing []string
+}
+
+// Sync reconciles the catalog's observed membership with discovery and the
+// registry's declarations (research R4). It inserts new members, reactivates
+// members that reappeared, marks members that are no longer discovered or
+// declared as missing, and migrates the schemas of added and reactivated
+// members. It never deletes anything. The catalog must already be migrated.
+func Sync(ctx context.Context, root *storage.DB, reg *Registry, ws *Workspace, migrationsDir string) (*SyncReport, error) {
+	members, err := ws.Members()
+	if err != nil {
+		return nil, fmt.Errorf("sync workspace %s: discover: %w", ws.Slug, err)
+	}
+	cat, err := storage.ConnectScoped(ctx, reg.DatabaseURL, ws.CatalogSchema(), storage.PoolOptions{MaxConns: 2})
+	if err != nil {
+		return nil, fmt.Errorf("sync workspace %s: open catalog (run `lens migrate --workspace %s` first): %w", ws.Slug, ws.Slug, err)
+	}
+	defer cat.Close()
+
+	rep := &SyncReport{Workspace: ws.Slug}
+	seen := make(map[string]bool, len(members))
+	for _, m := range members {
+		seen[m.Slug] = true
+		change, err := cat.UpsertRepoSeen(ctx, m.Slug, m.Path, m.StorageSchema)
+		if err != nil {
+			return nil, fmt.Errorf("sync workspace %s: %w", ws.Slug, err)
+		}
+		switch change {
+		case storage.RepoAdded:
+			rep.Added = append(rep.Added, m.Slug)
+		case storage.RepoReactivated:
+			rep.Reactivated = append(rep.Reactivated, m.Slug)
+		default:
+			rep.Unchanged = append(rep.Unchanged, m.Slug)
+		}
+		if change == storage.RepoAdded || change == storage.RepoReactivated {
+			if err := root.MigrateInSchema(ctx, migrationsDir, m.StorageSchema); err != nil {
+				return nil, fmt.Errorf("sync workspace %s: migrate member %s: %w", ws.Slug, m.Slug, err)
+			}
+		}
+	}
+
+	rows, err := cat.ListRepos(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("sync workspace %s: %w", ws.Slug, err)
+	}
+	for _, r := range rows {
+		if seen[r.Slug] {
+			continue
+		}
+		if err := cat.MarkRepoMissing(ctx, r.Slug); err != nil {
+			return nil, fmt.Errorf("sync workspace %s: %w", ws.Slug, err)
+		}
+		rep.Missing = append(rep.Missing, r.Slug)
+	}
+	sort.Strings(rep.Added)
+	sort.Strings(rep.Reactivated)
+	sort.Strings(rep.Unchanged)
+	sort.Strings(rep.Missing)
+	return rep, nil
+}
+
+// Migrate migrates the workspace catalog, runs Sync, then migrates every
+// active member's schema, or only onlyRepo when it is set (it must be a
+// member of the workspace).
+func Migrate(ctx context.Context, root *storage.DB, reg *Registry, ws *Workspace, migrationsDir, onlyRepo string) (*SyncReport, error) {
+	members, err := ws.Members()
+	if err != nil {
+		return nil, fmt.Errorf("migrate workspace %s: discover: %w", ws.Slug, err)
+	}
+	bySlug := make(map[string]Member, len(members))
+	slugs := make([]string, 0, len(members))
+	for _, m := range members {
+		bySlug[m.Slug] = m
+		slugs = append(slugs, m.Slug)
+	}
+	if onlyRepo != "" {
+		if _, ok := bySlug[onlyRepo]; !ok {
+			return nil, fmt.Errorf("migrate workspace %s: %q is not a member (members: %s)",
+				ws.Slug, onlyRepo, strings.Join(slugs, ", "))
+		}
+	}
+	if err := root.MigrateCatalog(ctx, migrationsDir, ws.CatalogSchema()); err != nil {
+		return nil, fmt.Errorf("migrate workspace %s: %w", ws.Slug, err)
+	}
+	rep, err := Sync(ctx, root, reg, ws, migrationsDir)
+	if err != nil {
+		return nil, err
+	}
+	for _, slug := range slugs {
+		if onlyRepo != "" && slug != onlyRepo {
+			continue
+		}
+		m := bySlug[slug]
+		if err := root.MigrateInSchema(ctx, migrationsDir, m.StorageSchema); err != nil {
+			return nil, fmt.Errorf("migrate workspace %s: member %s: %w", ws.Slug, slug, err)
+		}
+	}
+	return rep, nil
+}
