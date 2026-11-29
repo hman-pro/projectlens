@@ -1,8 +1,8 @@
 # ProjectLens Operations
 
-Last verified against: `make help`, `cmd/lens`, `internal/mcpserver/tools.go`, `internal/tui/app/keys.go`, `internal/tui/jobs/registry.go`, and `configs/index.yaml` on 2026-11-29 (multi-language changes follow [`specs/001-multi-language-indexing/`](../specs/001-multi-language-indexing/)).
+Last verified against: `make help`, `cmd/lens`, `cmd/lens-mcp`, `cmd/lens-tui`, `internal/mcpserver/tools.go`, `internal/mcpserver/knowledge_tools.go`, `internal/workspace`, `internal/tui/app/keys.go`, `internal/tui/jobs/registry.go`, `configs/index.yaml`, and `configs/workspaces.example.yaml` on 2026-11-30 (multi-language changes follow [`specs/001-multi-language-indexing/`](../specs/001-multi-language-indexing/); workspaces follow [`specs/002-workspaces/`](../specs/002-workspaces/)).
 
-This guide is for daily use: setup, indexing, querying, reporting, TUI operation, MCP server operation, Docker, migrations, and common failures.
+This guide is for daily use: setup, workspaces, indexing, querying, reporting, TUI operation, MCP server operation, Docker, migrations, and common failures.
 
 ## Make Targets Vs CLI Commands
 
@@ -14,8 +14,241 @@ Raw `lens` subcommands are the product surface. Use them directly when you alrea
 |---|---|---|
 | Build everything | `make build` | `go build ./cmd/...` or targeted `go build` |
 | Run index status | `make status` | `lens status [--repo <slug>] [--json]`: per member state, indexed commit vs HEAD, stale, last run, plus the latest workspace run |
-| Incremental reindex | `make reindex REPO=/path/to/repo` | `lens reindex --repo /path/to/repo --db "$PROJECTLENS_DATABASE_URL"` |
+| Incremental reindex of one member | `make reindex WORKSPACE=<ws> REPO=<slug>` | `lens reindex --workspace <ws> --repo <slug>` |
+| Index every member | `make index-all WORKSPACE=<ws>` | `lens index-all --workspace <ws>` |
 | Free-form command | `make cli ARGS="inspect-symbol Foo"` | `lens inspect-symbol Foo` |
+
+## Workspaces
+
+A **workspace** is a named group of repositories, for example the services of one product. Every repository ProjectLens indexes is a **member** of exactly one workspace. A single repository is a one-member workspace; the shipped demo, `projectlens`, is that. Each workspace has a catalog schema `ws_<workspace>` and one schema per member, `ws_<workspace>__<repo>`, in one Postgres database ([architecture](architecture.md#workspace-layer), [internals](internals.md#workspaces-and-storage-schemas)).
+
+ProjectLens 0.1 replaced the old project registry, the `--project`/`--projects`/`--config` flags, the `--repo <path>` flag, the legacy `/mcp` endpoint, and the `public`-schema mode. To move an old setup over, see [Converting From `projects.yaml`](#converting-from-projectsyaml).
+
+### Registry
+
+The registry is `configs/workspaces.yaml`. Start from the example:
+
+```bash
+cp configs/workspaces.example.yaml configs/workspaces.yaml
+```
+
+`lens`, `lens-mcp`, and `lens-tui` look for it in this order:
+
+1. `--registry <path>` (`lens` and `lens-mcp`; `lens-tui` has no flags);
+2. `$PROJECTLENS_REGISTRY`;
+3. `./configs/workspaces.yaml` in the current directory;
+4. `configs/workspaces.yaml` in the checkout the binary was built from (set by `make build`), so the binaries work from inside any member repository.
+
+Format:
+
+```yaml
+database_url: postgres://projectlens:projectlens@localhost:5433/projectlens?sslmode=disable  # optional; never with a real password
+default_workspace: projectlens        # optional
+
+workspaces:
+  - slug: projectlens                 # the demo: a one-repository workspace
+    config_path: index.yaml           # relative to this file's directory
+    repos:
+      - slug: projectlens
+        path: ..                      # the ProjectLens checkout
+
+  - slug: shop
+    root: /Users/me/src/shop          # discover git repositories below it
+    discover:
+      max_depth: 3                    # default 3, range 1-10
+      include: ["**"]                 # doublestar globs, relative to root
+      exclude: ["archive/**"]
+    config_path: /Users/me/src/shop-lens.yaml
+    repos:                            # optional: extra members or overrides
+      - path: /Users/me/src/legacy-billing
+        slug: billing                 # default: the sanitized directory name
+        config_path: billing.yaml     # may change include/exclude, not the embedding model or size
+```
+
+| Key | Meaning |
+|---|---|
+| `database_url` | Optional. See [Database URL](#database-url). |
+| `default_workspace` | Optional. The workspace used when `--workspace` is not passed. Without it, a registry with one workspace uses that one. |
+| `workspaces[].slug` | Lowercase identifier used in flags, URLs, and schema names. Must not contain `__`. |
+| `workspaces[].root` | Optional. Every git repository below it (a directory holding `.git`, as a directory or a file) is a member. The walk stops at the first `.git`, skips hidden directories, `node_modules`, and `vendor`, and does not follow symlinks. |
+| `workspaces[].discover` | Optional `max_depth`, `include`, `exclude` for the walk below `root`. |
+| `workspaces[].config_path` | Optional index config ([Index Configuration](#index-configuration)) for every member. Default: built-in defaults. |
+| `workspaces[].storage_schema` | Optional catalog schema override. Default `ws_<slug>`. |
+| `workspaces[].repos[]` | Optional explicit members: `path` (required), `slug`, `config_path`, `storage_schema`. An entry whose `path` is a discovered repository overrides that member. A workspace needs `root`, `repos`, or both. |
+
+Rules:
+
+- **Relative paths** (`root`, `path`, `config_path`) resolve against the directory that holds the registry file, not the current directory. That is why the example says `path: ..`.
+- **One workspace per repository.** A path that appears in two workspaces is rejected.
+- **Slugs** are unique within a workspace; two members that resolve to the same slug ask you to set `slug:` on one. The repo slugs `mcp` and `workspace` are reserved.
+- **Schema names** must be valid Postgres identifiers of at most 63 bytes and unique across the registry. When a derived name is too long or collides, set `storage_schema:`.
+- **One embedding model per workspace.** A member `config_path` whose embedding model or size differs from the workspace's is rejected.
+
+The registry is validated on every load, including discovery, so these errors surface on the first command.
+
+### Database URL
+
+`database_url` is optional. `lens` uses, in order: `--db`, then `$PROJECTLENS_DATABASE_URL`, then the registry's `database_url`. When none is set, a command that connects fails with an error naming the three sources. `lens-mcp` and `lens-tui` take no `--db`; they use the registry's `database_url` when set, else `$PROJECTLENS_DATABASE_URL`.
+
+> **Secrets:** never put a URL with a real password in `workspaces.yaml`. Keep the URL in the OS keyring and export it only into the process that needs it, for example `export PROJECTLENS_DATABASE_URL="$(security find-generic-password -s projectlens-db -w)"` on macOS or `"$(secret-tool lookup service projectlens-db)"` on Linux. The compose default (`projectlens:projectlens@localhost:5433`) is a local dev credential and is fine in the file. `lens workspace init` writes `database_url` only for a URL without a password, or for that compose default; otherwise it leaves the key out and says so.
+
+### Converting From `projects.yaml`
+
+Any command that finds the old `configs/projects.yaml` format (a top-level `projects:` key), or finds `configs/projects.yaml` where `workspaces.yaml` should be, fails with "the old projects.yaml format; ProjectLens 0.1 uses workspaces" and prints a converted example.
+
+Old:
+
+```yaml
+database_url: postgres://...
+default_project: projectlens
+projects:
+  - slug: projectlens
+    storage_schema: projectlens
+    repo_path: /Users/you/source/projectlens
+    config_path: configs/index.yaml
+```
+
+New (`configs/workspaces.yaml`):
+
+```yaml
+default_workspace: projectlens
+workspaces:
+  - slug: projectlens
+    repos:
+      - slug: projectlens
+        path: /Users/you/source/projectlens
+        config_path: index.yaml        # relative to configs/
+```
+
+Put each old project in the workspace it belongs with: several related projects become members of one workspace, unrelated ones separate workspaces. Drop `database_url` if it holds a password (see the Secrets note). Then:
+
+```bash
+./bin/lens migrate                     # creates ws_<w> and ws_<w>__<r> schemas
+./bin/lens index-all                   # indexes every member into the new schemas
+./bin/lens agent install claude        # in each member repository: rewrites the MCP URL
+```
+
+The old per-project schemas and the `public` schema are no longer read. Knowledge saved there stays there; re-save what matters, or keep an old schema by naming it as the member's `storage_schema:` (then `lens migrate` brings it up to date; `lens workspace prune` will not drop a schema outside `ws_<w>__`). Drop old schemas you no longer need with `DROP SCHEMA <name> CASCADE;`.
+
+### CLI Scope
+
+The root persistent flags of `lens`:
+
+| Flag | Meaning |
+|---|---|
+| `--registry <path>` | Registry file; lookup order above. |
+| `--workspace <slug>` | Workspace. Default: `default_workspace`, else the only workspace, else an error listing them. |
+| `--repo <slug>` | A member slug. The default depends on the command (below). |
+| `--db <url>` | Database URL; see [Database URL](#database-url). |
+
+| Command | Without `--repo` | With `--repo` |
+|---|---|---|
+| `migrate` | Syncs the workspace, then migrates the catalog and every active member schema. | The catalog and that member's schema. |
+| `bootstrap`, `reindex`, `index-all`, `index-history`, `index-datastore`, `index-embed`, `index-summarize`, `index-backfill-provenance` | **Every** active member, in slug order, even when run from inside one member. Syncs first, continues past failures, prints one line per member, records a workspace run, and exits 1 if any member failed. A member whose writer lock is busy is recorded `failed` with reason `locked by …`. | That member only. A busy lock exits 75. `bootstrap` also migrates that member first. |
+| `census` | Every member, one census block each (reads files only; no database). | That member. |
+| `status` | Every member, plus the latest workspace run. | That member. |
+| `inspect-symbol`, `inspect-package`, `report`, `export graph`, `unlock`, `knowledge list/show/delete/search` | The member containing the current directory, else the only member, else an error listing the members. | That member. |
+| `workspace init/sync/list/prune` | See [Workspace Commands](#workspace-commands). | n/a |
+| `agent install/uninstall/status/doctor` | The git repository of the current directory. | That member's directory. See [Agent Setup](#agent-setup). |
+
+A workspace-wide index run prints, last:
+
+```text
+alpha: succeeded
+beta: failed (locked by pid=4242 ...)
+gamma: skipped (missing)
+workspace run 12: failed
+```
+
+Ctrl+C stops the run, records the remaining members as `skipped (interrupted)`, and exits 1.
+
+Exit codes:
+
+| Code | Meaning |
+|---|---|
+| 0 | Success. |
+| 1 | An error, or any member failed in a workspace-wide run. |
+| 75 | Writer lock busy on a single-member run (`--repo`). |
+
+`lens agent` keeps its own codes (usage error 2); see [Agent Setup](#agent-setup).
+
+### Workspace Commands
+
+```bash
+./bin/lens workspace init <slug> --root DIR          # or one or more --path DIR
+./bin/lens workspace sync [--json]
+./bin/lens workspace list [--json]
+./bin/lens workspace prune <repo>
+```
+
+| Command | What it does |
+|---|---|
+| `workspace init <slug> [--root DIR] [--path DIR ...]` | Adds a workspace to the registry (`--registry`, else `$PROJECTLENS_REGISTRY`, else `./configs/workspaces.yaml`), creating the file if needed and keeping other entries and comments. Needs `--root` or at least one `--path`; paths are stored absolute. Then migrates and syncs it. A new file gets `database_url` only as described in the Secrets note. |
+| `workspace sync` | Runs discovery and updates the catalog: inserts new members, marks members it no longer sees as `missing`, reactivates missing members that reappear, and migrates new members' schemas. Never deletes. `migrate`, `workspace init`, and workspace-wide index commands run it for you. |
+| `workspace list` | Every workspace in the registry with its catalog schema and members. Each member shows its schema, path, and status: `active`, `missing` (directory gone; kept until pruned), `undeclared` (an active catalog row no longer declared or discovered; run `sync`), `not_synced` (declared but not in the catalog yet; run `sync` or `migrate`), or `unknown` (catalog unreadable). |
+| `workspace prune <repo>` | Drops a **missing** member's schema and its catalog rows (including its workspace-knowledge anchors). Refuses an active member. |
+
+`--json` shapes:
+
+```json
+{"workspace": "w", "added": ["d"], "missing": ["c"], "reactivated": [], "unchanged": ["a", "b"]}
+```
+
+```json
+{"workspaces": [{"slug": "w", "catalog_schema": "ws_w",
+  "members": [{"repo": "a", "path": "/src/w/a", "storage_schema": "ws_w__a", "status": "active"}]}]}
+```
+
+After `sync` adds members, restart `lens-mcp` so it mounts their endpoints.
+
+### Status
+
+```bash
+./bin/lens status                      # every member of the workspace
+./bin/lens status --repo billing       # one member
+./bin/lens status --json
+```
+
+Each member shows its state (`ready`, `not_indexed`, `not_ready`, `missing`), last indexed time, indexed commit vs HEAD, `dirty`, `stale`, and its last run; the latest workspace run follows. `stale` is `indexed_commit != HEAD` or a dirty working tree, and is omitted for a member that is not indexed.
+
+```json
+{"workspace": "w",
+ "members": [{"repo": "a", "state": "ready", "last_indexed_at": "…", "indexed_commit": "…",
+              "head": "…", "dirty": false, "stale": false,
+              "last_run": {"stage": "code", "status": "completed"}}],
+ "workspace_run": {"id": 1, "command": "index-all", "status": "completed",
+                   "started_at": "…", "completed_at": "…",
+                   "members": {"a": {"outcome": "succeeded"}}}}
+```
+
+Empty fields are omitted (`last_run.error`, `last_run.completed_at`, `workspace_run.completed_at` while running, `members.<repo>.reason`).
+
+### Workspace Knowledge From The CLI
+
+Knowledge commands read one member by default. `--scope workspace` targets the workspace-wide entries in the catalog instead:
+
+```bash
+./bin/lens knowledge list --scope workspace
+./bin/lens knowledge show 42 --scope workspace
+./bin/lens knowledge search --scope workspace --anchor symbol:Greeter
+./bin/lens knowledge search --scope workspace --repo billing --anchor package:internal/tax
+```
+
+`--repo` is rejected with `--scope workspace`, except on `search`, where it narrows the anchor match to that member's anchors. The CLI matches the anchor against the stored refs (the canonical ref saved at capture time, or the ref as given then) and does not resolve it in a member, unlike MCP `search_knowledge`; use the SCIP id for symbols. Capture stays MCP-only (`save_knowledge`).
+
+### Make Targets
+
+Make targets take workspace and member slugs and pass them as `--workspace` and `--repo`:
+
+```bash
+make index-all                          # default workspace, every member
+make index-all WORKSPACE=shop           # every member of shop
+make reindex WORKSPACE=shop REPO=billing
+make status REPO=billing
+make migrate WORKSPACE=shop
+```
+
+Empty `WORKSPACE` uses `default_workspace` (or the only workspace); empty `REPO` means every member for index commands. Every target passes `--db "$PROJECTLENS_DATABASE_URL"`, which defaults to the compose URL.
 
 ## Everyday Commands
 
@@ -23,18 +256,22 @@ Raw `lens` subcommands are the product surface. Use them directly when you alrea
 
 ```bash
 cp .env.example .env
-cd docker && docker compose up -d
-export $(grep -v '^#' .env | xargs)
+make docker-up                                        # Postgres only
+cp configs/workspaces.example.yaml configs/workspaces.yaml
+make build
+./bin/lens migrate
 ```
 
-Required for normal local runs:
+The binaries load `.env` from the current directory. Variables:
 
 | Variable | Purpose |
 |---|---|
-| `PROJECTLENS_REPO_PATH` or `--repo` | Target repository to index (Go, C#, and Python source). The public alpha defaults to indexing this repository (`.`). |
-| `PROJECTLENS_DATABASE_URL` or `--db` | Postgres connection string. Make targets default to `postgres://projectlens:projectlens@localhost:5433/projectlens?sslmode=disable`. |
+| `PROJECTLENS_REGISTRY` or `--registry` | Workspace registry; default `./configs/workspaces.yaml`, then the build checkout's. See [Registry](#registry). |
+| `PROJECTLENS_DATABASE_URL` or `--db` | Postgres connection string; overrides the registry's `database_url`. Make targets default to `postgres://projectlens:projectlens@localhost:5433/projectlens?sslmode=disable`. Keep a real password in the OS keyring, not in a file. |
 | `PROJECTLENS_OLLAMA_ENDPOINT` | Optional, default `http://localhost:11434`. |
-| `PROJECTLENS_CONFIG` or `--config` | Optional config path, default `configs/index.yaml`. |
+| `PROJECTLENS_MCP_PORT` | Optional `lens-mcp` port, default `8484`. |
+
+Which repositories are indexed, and with which index config, comes from the registry, not from environment variables.
 
 ProjectLens is local-first: embeddings come from Ollama and summarization is disabled by default. The public alpha ships no remote provider integrations, so no API keys are required.
 
@@ -73,14 +310,16 @@ runs it as the `smoke` job. An interrupted run (Ctrl-C or timeout) can leave a
 
 ### Index
 
+Each target takes optional `WORKSPACE=<slug>` and `REPO=<member slug>`. Without `REPO`, it runs every member of the workspace ([CLI Scope](#cli-scope)).
+
 ```bash
-make bootstrap REPO=/path/to/repo       # migrations + full initial index
-make reindex REPO=/path/to/repo         # incremental code reindex
-make reindex-full REPO=/path/to/repo    # full code reindex
-make reindex-dry REPO=/path/to/repo     # show changed-file work only
-make index-all REPO=/path/to/repo       # code + datastore + history + summarize + embed
-make index-datastore REPO=/path/to/repo # migrations + SQL references
-make index-history REPO=/path/to/repo   # git history + coupling
+make bootstrap                          # migrations + full initial index, every member
+make reindex REPO=billing               # incremental code reindex of one member
+make reindex-full REPO=billing          # full code reindex
+make reindex-dry REPO=billing           # show changed-file work only
+make index-all                          # code + datastore + history + summarize + embed
+make index-datastore REPO=billing       # migrations + SQL references
+make index-history REPO=billing         # git history + coupling
 make index-embed                        # chunks missing embeddings
 make index-summarize                    # packages missing summaries
 make cli ARGS="index-backfill-provenance" # edge provenance backfill
@@ -89,22 +328,22 @@ make cli ARGS="index-backfill-provenance" # edge provenance backfill
 Raw equivalents:
 
 ```bash
-./bin/lens bootstrap --repo /path/to/repo --db "$PROJECTLENS_DATABASE_URL"
-./bin/lens reindex --repo /path/to/repo --db "$PROJECTLENS_DATABASE_URL"
-./bin/lens reindex --full --repo /path/to/repo --db "$PROJECTLENS_DATABASE_URL"
-./bin/lens reindex --dry-run --repo /path/to/repo --db "$PROJECTLENS_DATABASE_URL"
-./bin/lens index-all --repo /path/to/repo --db "$PROJECTLENS_DATABASE_URL"
-./bin/lens index-history --full --repo /path/to/repo --db "$PROJECTLENS_DATABASE_URL"
-./bin/lens index-backfill-provenance --db "$PROJECTLENS_DATABASE_URL"
+./bin/lens bootstrap
+./bin/lens reindex --repo billing
+./bin/lens reindex --full --repo billing
+./bin/lens reindex --dry-run --repo billing
+./bin/lens index-all --workspace shop
+./bin/lens index-history --full --repo billing
+./bin/lens index-backfill-provenance
 ```
 
-Mutating indexer commands acquire the writer lock: `bootstrap`, `reindex`, `index-datastore`, `index-history`, `index-embed`, `index-summarize`, `index-all`, and `index-backfill-provenance`.
+Mutating indexer commands acquire the member's writer lock: `bootstrap`, `reindex`, `index-datastore`, `index-history`, `index-embed`, `index-summarize`, `index-all`, and `index-backfill-provenance`. Each member has its own lock, so two members can index at the same time.
 
 One code index run covers Go, C#, and Python files together. Go keeps its type-checked `go/packages` + CHA path; C# and Python are parsed with tree-sitter and resolved best-effort from source text (pipeline: [`internals.md`](internals.md#syntax-pipeline-c-and-python)). A failure in one language marks that language `degraded` in the run's metrics and `index_status.languages`; the others still index. Known limitation: if one language's extractor cannot start (status `failed`), syntax edges for all languages are rebuilt without that language's files, so that language has no syntax edges until the next good run. Not covered for C#/Python: cross-service edges (HTTP, gRPC, queues, generated clients), import edges, test code (for any language), SQL or ORM table references from C#/Python code (migration-file schemas still index), `.pyi` stubs, and notebooks.
 
 ### Index Configuration
 
-The `index` and `resolution` blocks of the config file (`configs/index.yaml`, or a project's `config_path`) control which files are indexed and how C#/Python references resolve. Before multi-language support the `index` block was ignored; it now takes effect.
+The `index` and `resolution` blocks of the config file (the workspace's or member's `config_path` in the registry; the demo uses `configs/index.yaml`) control which files are indexed and how C#/Python references resolve. Before multi-language support the `index` block was ignored; it now takes effect.
 
 ```yaml
 index:
@@ -115,7 +354,7 @@ resolution:
   ambiguity_cap: 5
 ```
 
-> **Existing project configs:** if a project's config lists only `"**/*.go"` under `index.include_patterns`, C# and Python files are now filtered out. Add `"**/*.cs"` and `"**/*.py"` to index them.
+> **Existing configs:** if a config lists only `"**/*.go"` under `index.include_patterns`, C# and Python files are now filtered out. Add `"**/*.cs"` and `"**/*.py"` to index them.
 
 | Key | Meaning |
 |---|---|
@@ -137,18 +376,16 @@ Rules worth knowing:
 
 ```bash
 make status
-make cli ARGS="census --repo /path/to/repo"
+make cli ARGS="census --repo billing"
 make cli ARGS="inspect-symbol ReserveInventory"
 make cli ARGS="inspect-package github.com/example/project/pkg/foo"
-make query ARGS='"how does inventory reservation work"'
-make cli ARGS='query "ReserveInventory" --mode lexical'
-make cli ARGS='query "how does inventory reservation work" --mode semantic'
 make cli ARGS="knowledge list --limit 20"
 make cli ARGS="knowledge show 123"
 make cli ARGS='knowledge search --anchor symbol:ReserveInventory'
+make cli ARGS='knowledge list --scope workspace'
 ```
 
-`knowledge search` vector search is MCP-only today; the CLI supports anchor search.
+Read commands target the member containing the current directory, else the only member; pass `--repo <slug>` otherwise ([CLI Scope](#cli-scope)). `knowledge search` vector search is MCP-only today; the CLI supports anchor search. Natural-language code search is MCP-only (`search_code`).
 
 `census` applies the same classifier as indexing (including your `index` config), counts `.go`, `.cs`, and `.py` files, and prints `Total source files` followed by handwritten, test, generated, and excluded counts. Non-UTF-8 or binary files with a source extension are skipped with a warning. `inspect-package` accepts a Go package, C# namespace, or Python module and uses the stored `exported` flag.
 
@@ -226,15 +463,20 @@ lens agent status [claude|codex] [--json] [--assets DIR]
 lens agent doctor [claude|codex] [--json] [--url URL] [--assets DIR]
 ```
 
-Run from inside the target repository. The shared flags `--project` and
-`--projects` select a registered project instead of the current directory.
-`lens agent` never opens the database.
+Run from inside a member repository: install finds the workspace member
+whose path is the repository's git root and writes
+`http://localhost:<port>/<workspace>/<repo>/mcp`. The root flags
+`--workspace` and `--repo` pick a member instead of the current directory,
+and `--registry` names the registry. A repository that belongs to no
+workspace fails with guidance to add it (`root:` or `repos:`) and run
+`lens workspace sync`, or to pass `--url`. `lens agent` never opens the
+database.
 
 | Flag | Commands | Purpose |
 |---|---|---|
 | `--dry-run` | `install`, `uninstall` | Show what would change; write nothing. |
 | `--force` | `install`, `uninstall` | `install`: overwrite items you changed, and take over items lens does not manage. `uninstall`: remove recorded items even if you changed them; it never touches anything lens did not record. Neither writes a tracked file or through a symlink. |
-| `--url` | `install`, `doctor` | MCP server URL (`http` or `https`, with a host; an explicit port must be 1-65535). Default for `install`: derived from the project registry and port. For `doctor`: check this URL instead of the installed one. |
+| `--url` | `install`, `doctor` | MCP server URL (`http` or `https`, with a host; an explicit port must be 1-65535). Default for `install`: derived from the workspace registry and port. For `doctor`: check this URL instead of the installed one. |
 | `--port` | `install` | MCP server port, 1-65535 (default `$PROJECTLENS_MCP_PORT` or 8484). Range-checked even when `--url` is given. |
 | `--assets` | `install`, `status`, `doctor` | Path to the ProjectLens `agent/` directory. Default: the checkout the binary was built from. |
 | `--json` | `status`, `doctor` | Print machine-readable output. |
@@ -290,6 +532,20 @@ make tui
 
 The TUI builds `./bin/lens` and `./bin/lens-tui`, then runs the dashboard. It reads `.env` through the Go autoload path used by the binaries.
 
+The TUI shows one workspace member, picked at start-up; the header shows `workspace/repo`. There is no in-TUI picker yet.
+
+| Variable | Effect |
+|---|---|
+| `WORKSPACE` | Workspace slug. Default: `default_workspace`, else the only workspace. |
+| `REPO` | Member slug. Default: the member containing the current directory, else the first member. |
+| `PROJECTLENS_REGISTRY` | Registry path; default `./configs/workspaces.yaml`, then the build checkout's. |
+
+```bash
+WORKSPACE=shop REPO=billing make tui
+```
+
+Every job it launches passes `--registry`, `--workspace`, `--repo`, and `--db`, so writer-lock and migration behavior match the CLI.
+
 Views:
 
 | View | Purpose |
@@ -343,35 +599,81 @@ TUI operational details:
 ```bash
 make mcp
 # or
-make build-lens-mcp && ./bin/lens-mcp
+make build-lens-mcp && ./bin/lens-mcp [--registry PATH]
 ```
 
-Default endpoint: `http://localhost:8484/mcp`.
+One `lens-mcp` process serves every workspace in the registry (`--registry`, else `$PROJECTLENS_REGISTRY`, then the usual [lookup order](#registry)) on port `$PROJECTLENS_MCP_PORT` (default `8484`). It reports server version `0.1.0-alpha`.
 
-MCP tools, from `internal/mcpserver/tools.go`:
+| Endpoint | Home | Default scope |
+|---|---|---|
+| `http://localhost:8484/<ws>/<repo>/mcp` | `<repo>` | That member. Agents installed in a member repository use this one. |
+| `http://localhost:8484/<ws>/mcp` | none | Every member. |
+
+| Request | Response |
+|---|---|
+| A mounted endpoint | Streamable HTTP MCP. |
+| `/<ws>/...` for a workspace whose catalog cannot be opened (not migrated, database down at start-up) | HTTP 503 with a JSON `hint`: `lens migrate --workspace <ws>`. The other workspaces keep serving. |
+| Anything else, including the old `/mcp` and `/<slug>/mcp` | HTTP 404. |
+
+Endpoints are mounted at start-up for every member in the catalog (active or missing). After `lens workspace sync` adds a member, **restart `lens-mcp`**; until then a call naming it returns "added after the server started; restart lens-mcp". A member that is not ready (schema missing) is logged at start-up and skipped by its calls.
+
+The MCP server is local-only and unauthenticated; do not expose it to a network you do not control.
+
+#### The `repo` Argument
+
+Every tool takes an optional `repo` string:
+
+| `repo` | Scope |
+|---|---|
+| omitted | The home member, or every member on `/<ws>/mcp`. |
+| a member slug | That member only. |
+| `"*"` | Every member. |
+
+- A slug not in the catalog is a tool error: `unknown repo "x"; members: a, b, c`.
+- Fan-out tools (`find_symbol`, `search_code`, `get_package_summary`, `search_knowledge`, `index_status`) return a `scope` object: `requested` (`home`, a slug, or `*`), `members`, `counts` (matches per member before the cap), `skipped` (`{repo, reason}` with reason `missing`, `not_indexed`, `not_ready`, or `error: <msg>`), and `truncated`. Scored lists merge by score; ties go to the home member, then slug order. The cap is the requested count or the tool default.
+- Under `repo: "*"` (or no home), a `not_indexed` member is skipped. Named directly (home or slug), it answers like an unindexed repository always did.
+- Single-member tools (`get_symbol_context`, `get_change_history`, `get_coupling`, `get_table_context`) with `repo: "*"` or no home ask every eligible member: one match returns that member's payload; none returns `not_found` with `scope`; several return `AmbiguousMemberPayload` `{query, ambiguous_repo: true, candidates, hint}`, and the agent should call again with `repo`.
+- Text output tags every hit with its member, `[repo]`; knowledge hits are tagged `[repo]` or `[workspace]`. A cross-member text answer ends with the skipped members and a truncation note when they apply.
+
+MCP tools, from `internal/mcpserver/tools.go` and `internal/mcpserver/knowledge_tools.go`:
 
 | Tool | Purpose |
 |---|---|
 | `find_symbol` | Find a symbol (Go, C#, or Python) by name, optionally filtered by kind and language. |
-| `search_go_context` | Natural-language search for relevant code in any indexed language, optionally filtered by language. The name is kept for compatibility. |
+| `search_code` | Natural-language search for relevant code in any indexed language, optionally filtered by language. Renamed from `search_go_context` in 0.1. |
 | `get_symbol_context` | Symbol, callers, callees, implementors, bases, and derived types. |
 | `get_package_summary` | Purpose, exports, and dependencies of a Go package, C# namespace, or Python module. |
 | `get_table_context` | Table schema plus code readers/writers found by the SQL scanner (`datastore.sql_scan_paths`; C#/Python ORM access is not detected). |
 | `index_status` | Per-member state, indexed commit vs HEAD, `stale`, last run, per-stage freshness and per-language results, the latest workspace run, and provider health. The home member by default; `repo: "*"` (or no home) lists every member, including missing and not-indexed ones. |
 | `get_change_history` | Recent commits for a file or symbol. |
 | `get_coupling` | Files that frequently change with a target file. |
-| `save_knowledge` | Persist durable lessons, conventions, decisions, and similar entries. |
-| `search_knowledge` | Search captured knowledge by query, category, or anchor. |
+| `save_knowledge` | Persist durable lessons, conventions, decisions, and similar entries, for one member (`scope: "repo"`, default) or the whole workspace (`scope: "workspace"`). |
+| `search_knowledge` | Search captured knowledge by query, category, or anchor. Workspace-wide entries are always included. |
 
-Multi-language changes (all additive; contract: [`contracts/mcp-tools.md`](../specs/001-multi-language-indexing/contracts/mcp-tools.md)):
+Workspace changes in 0.1 (breaking; contract: [`contracts/mcp-tools.md`](../specs/002-workspaces/contracts/mcp-tools.md)):
 
 | Tool or field | Change |
 |---|---|
-| `find_symbol`, `search_go_context`, `get_package_summary` | New optional `language` parameter: `go`, `csharp`, or `python`. The payload echoes it as `language`. |
+| Endpoints | `/mcp` and `/<slug>/mcp` are gone; use `/<ws>/<repo>/mcp` or `/<ws>/mcp`. |
+| Every tool | New optional `repo` argument (above). |
+| `search_go_context` | Renamed `search_code`; payload type `SearchCodePayload`. `degradation` stays, and a degraded member's reason is prefixed with its slug. |
+| `SymbolHit` | New `repo` field on every hit. |
+| `find_symbol`, `search_code` | Payload adds `scope`. |
+| `get_package_summary` | Payload becomes `{package_name, language?, packages[], scope}`; each package carries `repo`, home first, then by slug. |
+| `get_symbol_context`, `get_change_history`, `get_coupling`, `get_table_context` | Payload adds `repo`; `scope` when the call fanned out; `AmbiguousMemberPayload` when several members match. |
+| `index_status` | Payload becomes `{workspace, home?, members[], workspace_run?, providers, scope}`. Each member: `repo`, `state` (`ready`, `not_indexed`, `not_ready`, `missing`), `last_indexed_at`, `indexed_commit`, `head`, `dirty`, `stale`, `last_run`, `stages`, `languages`. The home member by default; `repo: "*"` (or no home) lists every member, including missing and not-indexed ones. |
+| `save_knowledge` | New `scope` (`repo` or `workspace`) and `repo` (the owning member; required on `/<ws>/mcp` for repo scope; `"*"` rejected); anchors take an optional `repo`. A repo-scoped entry whose anchors name another member is rejected: "anchors span repos a, b: save with scope workspace". Payload adds `knowledge_scope` and `repo`. |
+| `search_knowledge` | Default scope is the home member plus workspace-wide entries; a slug gives that member plus workspace-wide; `"*"` gives everything. Each entry adds `knowledge_scope` and `repo` (omitted for workspace entries). Payload adds `scope`. |
+
+Multi-language changes (all additive; tool names as of 0.1; contract: [`contracts/mcp-tools.md`](../specs/001-multi-language-indexing/contracts/mcp-tools.md)):
+
+| Tool or field | Change |
+|---|---|
+| `find_symbol`, `search_code`, `get_package_summary` | New optional `language` parameter: `go`, `csharp`, or `python`. The payload echoes it as `language`. |
 | `find_symbol` `kind` | Adds `type`, `class`, `record`, `enum`, `delegate`, `constructor`, `property`, `field`, `event`, `module_var`. |
-| `SymbolHit` (`find_symbol`, `search_go_context`) | New `language` field. |
-| `search_go_context` semantic hits | **Behavior correction:** now returns multiple semantic hits; before, a deduplication bug collapsed them into one. |
-| `search_go_context` routing | snake_case and dotted identifiers (`save_widget`, `Widget.Save`) route to exact-symbol lookup, like Go identifiers, except file names whose last segment is a common extension (`main.go`, `index.yaml`, `Billing.csproj`), which keep semantic + lexical search. In that lookup and in `find_symbol`, a dotted name matches its last segment inside the named type, namespace, or module (`Widget.Save` finds `Save` in `Widget`; `reports.service.build_rows` finds `build_rows` in `reports.service`). |
+| `SymbolHit` (`find_symbol`, `search_code`) | New `language` field. |
+| `search_code` semantic hits | **Behavior correction:** now returns multiple semantic hits; before, a deduplication bug collapsed them into one. |
+| `search_code` routing | snake_case and dotted identifiers (`save_widget`, `Widget.Save`) route to exact-symbol lookup, like Go identifiers, except file names whose last segment is a common extension (`main.go`, `index.yaml`, `Billing.csproj`), which keep semantic + lexical search. In that lookup and in `find_symbol`, a dotted name matches its last segment inside the named type, namespace, or module (`Widget.Save` finds `Save` in `Widget`; `reports.service.build_rows` finds `build_rows` in `reports.service`). |
 | `get_symbol_context` `callers`, `callees` | **Behavior correction:** now `calls` edges only. Before, any symbol-to-symbol edge leaked in, including `implements` and `imports`. Same shape. |
 | `get_symbol_context` `implementors` | Returned for any type with incoming `implements` edges, not only interfaces. |
 | `get_symbol_context` `bases`, `derived` | New: `bases` are targets of outgoing `inherits`/`implements` edges, `derived` are sources of incoming `inherits` edges. `trust.worst_class` covers them. |
@@ -386,135 +688,32 @@ Agent-specific MCP wiring belongs in `docs/AGENT_SETUP.md`.
 
 ### Docker
 
+Docker runs **Postgres only**. ProjectLens itself (`lens`, `lens-mcp`, `lens-tui`) runs on the host, because one process serves repositories from anywhere on disk.
+
 ```bash
-make docker-up
+make docker-up       # postgres (pgvector/pgvector:pg16)
 make docker-logs
 make docker-down
-make docker-build
-make docker-rebuild
-make docker-index
-make docker-clean
+make docker-clean    # DESTRUCTIVE: docker compose down -v, deletes the data volume
 ```
-
-`docker-clean` runs `docker compose down -v` and deletes volumes.
 
 Docker environment:
 
 | Variable | Purpose |
 |---|---|
-| `PROJECTLENS_REPO_PATH` | Host path mounted into containers for indexing. |
 | `PROJECTLENS_DB_PASSWORD` | Postgres password, default `projectlens`. |
 | `PROJECTLENS_DB_PORT` | Host Postgres port, default `5433`. |
-| `PROJECTLENS_MCP_PORT` | Host MCP port, default `8484`. |
-
-### Projects
-
-ProjectLens supports indexing several repositories from a single Postgres
-database by giving each project its own storage schema. The single-process
-MCP server then mounts one endpoint per project under `/{slug}/mcp`.
-
-If no `configs/projects.yaml` is present, ProjectLens runs in legacy
-single-project mode against the `public` schema — `--repo` / `PROJECTLENS_REPO_PATH`
-keep working as before and the MCP server keeps serving `/mcp`.
-
-#### Project registry
-
-The registry lives at `configs/projects.yaml`. The shape (see
-[`configs/projects.example.yaml`](../configs/projects.example.yaml)) is:
-
-```yaml
-database_url: postgres://projectlens:projectlens@localhost:5433/projectlens?sslmode=disable
-default_project: projectlens
-projects:
-  - slug: projectlens              # lowercase URL/CLI identifier
-    storage_schema: projectlens    # Postgres schema (must match ^[a-z][a-z0-9_]*$, not `public`/`pg_*`)
-    repo_path: /Users/you/source/projectlens
-    config_path: configs/index.yaml   # optional; provider/indexing settings
-```
-
-Each project gets its own Postgres schema. `repo_path` and `storage_schema`
-always come from the registry; `config_path` supplies indexing/provider
-settings only, never identity.
-
-Inspect the registry:
-
-```bash
-./bin/lens projects list --projects configs/projects.yaml
-./bin/lens projects validate --projects configs/projects.yaml
-```
-
-`--projects` defaults to `configs/projects.yaml`; pass it only when the
-registry lives elsewhere.
-
-#### Project-aware write commands
-
-Every mutating CLI (`bootstrap`, `reindex`, `index-all`, `index-datastore`,
-`index-history`, `index-embed`, `index-summarize`, `index-backfill-provenance`,
-`migrate`, `unlock`) accepts `--project <slug>`:
-
-```bash
-./bin/lens migrate --project projectlens
-./bin/lens bootstrap --project projectlens
-./bin/lens index-all --project projectlens
-./bin/lens reindex --project projectlens
-```
-
-`--project` and `--repo` are mutually exclusive — the CLI rejects requests
-that pass both. Omit `--project` and skip `configs/projects.yaml` to keep
-the legacy `--repo`/`public` flow.
-
-`lens migrate --project <slug>` creates the schema if missing,
-records `schema_migrations` rows inside that schema, and is idempotent.
-The `pgvector` extension is database-global (lives in `public`); only the
-project tables are schema-local.
-
-#### MCP routing
-
-When `configs/projects.yaml` exists, `lens-mcp` mounts one MCP
-endpoint per project:
-
-```text
-http://localhost:8484/projectlens/mcp
-http://localhost:8484/<slug>/mcp
-```
-
-Without a registry, the server keeps the legacy `http://localhost:8484/mcp`
-mount. Behavior summary:
-
-| Request | Response |
-|---|---|
-| `/{slug}/mcp` where `<slug>` is registered and migrated | Streamable HTTP MCP for that project. |
-| `/{slug}/mcp` where `<slug>` is registered but the storage schema is missing | HTTP 503 with a JSON `hint` pointing at `lens migrate --project <slug>`. |
-| Any other path (unknown slug or stray URL) | HTTP 404. |
-
-A broken project does not prevent the other endpoints from serving.
-
-The MCP server is local-only and unauthenticated; do not expose it to a
-network you do not control.
-
-#### TUI
-
-The TUI honors two environment variables:
-
-| Variable | Effect |
-|---|---|
-| `PROJECTLENS_PROJECT` | Resolves the active project slug. If unset, the TUI falls back to `default_project` from the registry, or to legacy mode when no registry exists. |
-| `PROJECTLENS_PROJECTS` | Overrides the registry path (default `configs/projects.yaml`). |
-
-The TUI threads `--project <slug>` into every job it launches, so writer-
-lock and migration semantics match the CLI path.
 
 ### Migration
 
 ```bash
-make migrate
+make migrate                            # default workspace
+make migrate WORKSPACE=shop
 # or
-./bin/lens migrate --db "$PROJECTLENS_DATABASE_URL"
-# or per project
-./bin/lens migrate --project <slug>
+./bin/lens migrate [--workspace shop] [--repo billing]
 ```
 
-`bootstrap` also applies migrations before indexing. Use `migrate` to catch up an existing database without reindexing. With `--project`, migrations run inside the project's storage schema; without it, the legacy `public` schema is used.
+`migrate` syncs the workspace, migrates the catalog `ws_<w>` (the repository chain `migrations/*.up.sql`, then the catalog chain `migrations/catalog/*.up.sql`), then every active member schema `ws_<w>__<r>` (only `--repo`'s when set). Each schema keeps its own `schema_migrations`, and the run is idempotent. The `pgvector` extension is database-global and created once. `bootstrap`, `workspace init`, and workspace-wide index commands migrate too; use `migrate` to catch up a database without reindexing.
 
 `index-backfill-provenance` is an idempotent post-migration repair command for edge rows that pre-date migration 006 or were written by older/broken producers. It performs partial-field repair via `COALESCE` — rows are touched when **either** `provenance` or `confidence_class` is NULL, and an already-set value on the other column is preserved. Per-edge-type defaults live in `cmd/lens/main.go::edgeProvenanceDefaults`; see `docs/2026-05-22-confidence-and-provenance-design.md` for the design rationale and full vocabulary. Re-runs on a fully-filled set update zero rows.
 
@@ -531,15 +730,20 @@ A non-zero result indicates a writer that is not yet attaching trust fields; add
 
 | Symptom | Check | Fix |
 |---|---|---|
-| Missing repo path | CLI says `repository path required: use --repo flag or set repo_path in config`. | Pass `--repo`, set `PROJECTLENS_REPO_PATH`, or set `repo_path` in config. |
-| DB connection failure | `connecting to database` error. | Start Docker Postgres, verify `PROJECTLENS_DATABASE_URL`, and confirm port `5433` is reachable. |
+| No registry | `no workspaces.yaml found (pass --registry, set PROJECTLENS_REGISTRY, ...)`. | `cp configs/workspaces.example.yaml configs/workspaces.yaml`, or pass `--registry`. See [Registry](#registry). |
+| Old registry format | `... is the old projects.yaml format; ProjectLens 0.1 uses workspaces`. | Convert it: [Converting From `projects.yaml`](#converting-from-projectsyaml). |
+| No database URL | `no database URL: pass --db, set PROJECTLENS_DATABASE_URL, or set database_url in the registry`. | Set one of the three; see [Database URL](#database-url). |
+| Several members, no `--repo` | `several members and the current directory is in none of them: pass --repo (members: ...)`. | Run from inside a member, or pass `--repo <slug>`. |
+| Member not usable | `member X of workspace W is not usable: not_ready: schema ... does not exist`. | `lens migrate --workspace W`. |
+| Unknown repo from an agent | Tool error `unknown repo "x"; members: ...`, or "added after the server started; restart lens-mcp". | Use a listed slug; restart `lens-mcp` after `workspace sync` adds members. |
+| DB connection failure | `connecting to database` error. | Start Docker Postgres (`make docker-up`), verify `PROJECTLENS_DATABASE_URL`, and confirm port `5433` is reachable. |
 | Provider failure | Ollama probe failure or `connection refused` when embedding. | Confirm Ollama is running (`ollama serve`), the configured model is pulled, and `PROJECTLENS_OLLAMA_ENDPOINT` is reachable. |
-| Stale index | `index_status` shows old stage ages, wrong git commit, or dirty/stale state. | Run `make reindex` for code changes or `make index-all` for all stages. |
-| Writer lock busy | Exit code 75 plus `another writer holds the lock: pid=<n> host=<h> cmd="<c>" started=<RFC3339>`. | Wait for the holder to finish. Use `lens unlock --force` only after confirming auto-recovery failed. |
+| Stale index | `index_status` or `lens status` shows a member `stale`, old stage ages, or `not_indexed`. | Run `make reindex REPO=<slug>` for code changes or `make index-all` for all stages and members. |
+| Writer lock busy | Exit code 75 (single member) or `failed (locked by ...)` in a workspace run, plus `another writer holds the lock: pid=<n> host=<h> cmd="<c>" started=<RFC3339>`. | Wait for the holder to finish. Use `lens unlock --force` only after confirming auto-recovery failed. |
 | `make build` fails: `no C compiler found` | `lens` links tree-sitter through cgo. | Install a C compiler: `xcode-select --install` (macOS), `apt install build-essential` (Debian/Ubuntu), `apk add gcc musl-dev` (Alpine). |
-| C# or Python files missing from the index | `lens census` counts them as excluded, or `index_status.languages` lacks the language. | Check `index.include_patterns` in the project config lists `**/*.cs` and `**/*.py`, and that no global exclude covers them. See [Index Configuration](#index-configuration). |
+| C# or Python files missing from the index | `lens census` counts them as excluded, or `index_status.languages` lacks the language. | Check `index.include_patterns` in the member's config lists `**/*.cs` and `**/*.py`, and that no global exclude covers them. See [Index Configuration](#index-configuration). |
 | Missing TUI binary | TUI says `lens binary not found`. | Run `make build-lens`, set `PROJECTLENS_BINARY`, keep `lens` next to `lens-tui`, or add it to `PATH`. |
-| Agent does not use ProjectLens | Agent sees no tools or greps first. | Confirm MCP server is running, agent config points at `/mcp`, and skills/hooks from `docs/AGENT_SETUP.md` are installed. |
+| Agent does not use ProjectLens | Agent sees no tools or greps first. | Confirm MCP server is running, agent config points at `/<ws>/<repo>/mcp` (`lens agent doctor`), and skills/hooks from `docs/AGENT_SETUP.md` are installed. |
 | Edge trust NULLs in report | Edge Trust section shows non-zero `Unknown` column, or the NULL-count psql query above returns > 0. | Run `lens index-backfill-provenance`. If non-zero rows remain, a writer is not attaching trust fields — add it to the writer table in `docs/internals.md`. |
 | Edge CHECK constraint violation | INSERT fails with `edges_confidence_class_check` or `edges_provenance_check`. | A writer is emitting a value outside the documented vocabulary. Fix the writer or extend the CHECK in a new migration (and document the new producer). |
 
@@ -550,6 +754,7 @@ After changing any of these, update the owning doc in the same PR:
 | Changed surface | Owning doc |
 |---|---|
 | Make target or CLI subcommand/flag | `docs/operations.md` |
+| Workspace registry key or lookup rule | `docs/operations.md` |
 | `index` or `resolution` config key | `docs/operations.md` |
 | MCP tool name, parameters, or behavior | `docs/operations.md` and `agent/skills/use-projectlens/SKILL.md` |
 | TUI key, view, action, log, or binary behavior | `docs/operations.md` |
