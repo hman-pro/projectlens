@@ -1,6 +1,6 @@
 # ProjectLens Operations
 
-Last verified against: `make help`, `cmd/lens`, `internal/mcpserver/tools.go`, `internal/tui/app/keys.go`, and `internal/tui/jobs/registry.go` on 2026-06-01.
+Last verified against: `make help`, `cmd/lens`, `internal/mcpserver/tools.go`, `internal/tui/app/keys.go`, `internal/tui/jobs/registry.go`, and `configs/index.yaml` on 2026-11-29 (multi-language changes follow [`specs/001-multi-language-indexing/`](../specs/001-multi-language-indexing/)).
 
 This guide is for daily use: setup, indexing, querying, reporting, TUI operation, MCP server operation, Docker, migrations, and common failures.
 
@@ -31,7 +31,7 @@ Required for normal local runs:
 
 | Variable | Purpose |
 |---|---|
-| `PROJECTLENS_REPO_PATH` or `--repo` | Target Go repository to index. The public alpha defaults to indexing this repository (`.`). |
+| `PROJECTLENS_REPO_PATH` or `--repo` | Target repository to index (Go, C#, and Python source). The public alpha defaults to indexing this repository (`.`). |
 | `PROJECTLENS_DATABASE_URL` or `--db` | Postgres connection string. Make targets default to `postgres://projectlens:projectlens@localhost:5433/projectlens?sslmode=disable`. |
 | `PROJECTLENS_OLLAMA_ENDPOINT` | Optional, default `http://localhost:11434`. |
 | `PROJECTLENS_CONFIG` or `--config` | Optional config path, default `configs/index.yaml`. |
@@ -55,6 +55,8 @@ make clean
 ```
 
 `make install` runs `go install ./cmd/...` into `$GOBIN`.
+
+**C compiler prerequisite.** `lens` links the tree-sitter C# and Python grammars through cgo, so building it (`make build`, `make build-lens`, `make install`, or `go install ./cmd/lens`) needs a C compiler: Xcode Command Line Tools on macOS (`xcode-select --install`), `build-essential` or `gcc` on Debian/Ubuntu, `gcc musl-dev` on Alpine. `make build-lens` checks for one first and prints this hint if it is missing. `lens-mcp` and `lens-tui` stay pure Go (`CGO_ENABLED=0`) and need no compiler; the reason is in [`architecture.md`](architecture.md#parser-seam-and-cgo-boundary). Indexing a C#/Python repository needs no .NET or Python toolchain, and the target is never built or restored.
 
 `make smoke` is the end-to-end check: it builds `bin/lens` and `bin/lens-mcp`,
 creates a throwaway database, runs migrations, indexes the fixture repo in
@@ -95,6 +97,39 @@ Raw equivalents:
 
 Mutating indexer commands acquire the writer lock: `bootstrap`, `reindex`, `index-datastore`, `index-history`, `index-embed`, `index-summarize`, `index-all`, and `index-backfill-provenance`.
 
+One code index run covers Go, C#, and Python files together. Go keeps its type-checked `go/packages` + CHA path; C# and Python are parsed with tree-sitter and resolved best-effort from source text (pipeline: [`internals.md`](internals.md#syntax-pipeline-c-and-python)). A failure in one language marks that language `degraded` in the run's metrics and `index_status.languages`; the others still index. Not covered for C#/Python: cross-service edges (HTTP, gRPC, queues, generated clients), import edges, test code (for any language), SQL or ORM table references from C#/Python code (migration-file schemas still index), `.pyi` stubs, and notebooks.
+
+### Index Configuration
+
+The `index` and `resolution` blocks of the config file (`configs/index.yaml`, or a project's `config_path`) control which files are indexed and how C#/Python references resolve. Before multi-language support the `index` block was ignored; it now takes effect.
+
+```yaml
+index:
+  include_patterns: ["**/*.go", "**/*.cs", "**/*.py"]
+  exclude_patterns: ["**/vendor/**", "**/third_party/**", "**/testdata/**", "**/node_modules/**"]
+  generated_markers: ["Code generated", "DO NOT EDIT", ".pb.go", "_gen.go", "_generated.go", "_grpc.go", "_string.go", "zz_generated"]
+resolution:
+  ambiguity_cap: 5
+```
+
+> **Existing project configs:** if a project's config lists only `"**/*.go"` under `index.include_patterns`, C# and Python files are now filtered out. Add `"**/*.cs"` and `"**/*.py"` to index them.
+
+| Key | Meaning |
+|---|---|
+| `index.include_patterns` | Globs on the slash-separated repo-relative path, with `**` support. A file is indexed only if its extension is `.go`, `.cs`, or `.py` **and** it matches one (when set). Unset: all three extensions. |
+| `index.exclude_patterns` | Globs; replaces the global default list when set. Exclude wins over include. Unset: `**/vendor/**`, `**/third_party/**`, `**/testdata/**`, `**/node_modules/**`, `**/.git/**`, plus hidden directories. |
+| `index.generated_markers` | Substrings; replaces Go's default markers when set. An entry that looks like a filename suffix (`.pb.go`) matches the path; anything else matches the first 512 bytes of the file. Content markers such as `DO NOT EDIT` therefore also apply to C# and Python. |
+| `resolution.ambiguity_cap` | Integer ≥ 1, default 5. A C#/Python reference with 2..cap candidates is stored as one `ambiguous` edge per candidate; more than the cap stores nothing. Invalid values fail config loading. |
+
+Rules worth knowing:
+
+- **User lists are global.** They apply to every language.
+- **Built-in per-language rules always apply on top, to their own language only**, and cannot be turned off: C# excludes `**/bin/**` and `**/obj/**` and treats `*.g.cs`, `*.g.i.cs`, `*.Designer.cs`, `*.AssemblyInfo.cs`, and `<auto-generated` headers as generated; Python excludes `**/.venv/**`, `**/venv/**`, `**/__pycache__/**`, and `**/site-packages/**` and treats `*_pb2.py`, `*_pb2_grpc.py`, `# Generated by`, and `@generated` headers as generated. A Go file under `obj/` or with an `@generated` header is still indexed.
+- **Test code is skipped and not configurable:** Go `*_test.go`; Python `test_*.py`, `*_test.py`, `conftest.py`, and anything under `tests/` or `test/`; C# files under a test project (a `.csproj` named `*.Tests`/`*.Test`, or referencing xunit, nunit, MSTest, or `Microsoft.NET.Test.Sdk`).
+- **Directory pruning:** the census never descends into hidden directories or into directories a global exclude pattern covers. The built-in C#/Python excludes never prune, because a Go file under `bin/` must still be found.
+- **Legacy entries still work:** a pattern with no glob metacharacter, such as `vendor/`, matches as a path-segment substring, as before.
+- **Project boundaries** for resolution come from the tree, not config: the nearest `*.csproj` for C#, the nearest `pyproject.toml`/`setup.py`/`setup.cfg` for Python (module paths are relative to its `src/` when present).
+
 ### Inspect And Query
 
 ```bash
@@ -111,6 +146,8 @@ make cli ARGS='knowledge search --anchor symbol:ReserveInventory'
 ```
 
 `knowledge search` vector search is MCP-only today; the CLI supports anchor search.
+
+`census` applies the same classifier as indexing (including your `index` config), counts `.go`, `.cs`, and `.py` files, and prints `Total source files` followed by handwritten, test, generated, and excluded counts. Non-UTF-8 or binary files with a source extension are skipped with a warning. `inspect-package` accepts a Go package, C# namespace, or Python module and uses the stored `exported` flag.
 
 ### Report And Export
 
@@ -163,7 +200,7 @@ Useful slices:
 
 | Edge filter | Shows |
 |---|---|
-| `calls,implements` | Code dependency shape. |
+| `calls,implements,inherits` | Code dependency shape (`inherits` comes from C#/Python). |
 | `co_changes` | Historical coupling. |
 | `knowledge_about` | Agent memory and knowledge anchors. |
 | `reads_table,writes_table` | Code-to-datastore access, when those edges are present in the export. |
@@ -172,7 +209,7 @@ For docs, pair a Gephi screenshot with a small legend:
 
 | Shape | Edge types |
 |---|---|
-| `symbol -> symbol` | `calls`, `implements`, `imports` |
+| `symbol -> symbol` | `calls`, `implements`, `inherits`, `imports` |
 | `file -> file` | `co_changes` |
 | `symbol -> table` | `reads_table`, `writes_table` |
 | `knowledge -> target` | `knowledge_about` |
@@ -312,16 +349,34 @@ MCP tools, from `internal/mcpserver/tools.go`:
 
 | Tool | Purpose |
 |---|---|
-| `find_symbol` | Find a Go symbol by name, optionally filtered by kind. |
-| `search_go_context` | Natural-language search for relevant Go code. |
-| `get_symbol_context` | Symbol, callers, callees, and implementors. |
-| `get_package_summary` | Package purpose, exports, and dependencies. |
-| `get_table_context` | Table schema plus Go readers/writers. |
-| `index_status` | Per-stage freshness, git state, and provider health. |
+| `find_symbol` | Find a symbol (Go, C#, or Python) by name, optionally filtered by kind and language. |
+| `search_go_context` | Natural-language search for relevant code in any indexed language, optionally filtered by language. The name is kept for compatibility. |
+| `get_symbol_context` | Symbol, callers, callees, implementors, bases, and derived types. |
+| `get_package_summary` | Purpose, exports, and dependencies of a Go package, C# namespace, or Python module. |
+| `get_table_context` | Table schema plus code readers/writers found by the SQL scanner (`datastore.sql_scan_paths`; C#/Python ORM access is not detected). |
+| `index_status` | Per-stage freshness, git state, provider health, and per-language results. |
 | `get_change_history` | Recent commits for a file or symbol. |
 | `get_coupling` | Files that frequently change with a target file. |
 | `save_knowledge` | Persist durable lessons, conventions, decisions, and similar entries. |
 | `search_knowledge` | Search captured knowledge by query, category, or anchor. |
+
+Multi-language changes (all additive; contract: [`contracts/mcp-tools.md`](../specs/001-multi-language-indexing/contracts/mcp-tools.md)):
+
+| Tool or field | Change |
+|---|---|
+| `find_symbol`, `search_go_context`, `get_package_summary` | New optional `language` parameter: `go`, `csharp`, or `python`. The payload echoes it as `language`. |
+| `find_symbol` `kind` | Adds `type`, `class`, `record`, `enum`, `delegate`, `constructor`, `property`, `field`, `event`, `module_var`. |
+| `SymbolHit` (`find_symbol`, `search_go_context`) | New `language` field. |
+| `search_go_context` routing | snake_case and dotted identifiers (`save_widget`, `Widget.Save`) route to exact-symbol lookup, like Go identifiers. |
+| `get_symbol_context` `callers`, `callees` | **Behavior correction:** now `calls` edges only. Before, any symbol-to-symbol edge leaked in, including `implements` and `imports`. Same shape. |
+| `get_symbol_context` `implementors` | Returned for any type with incoming `implements` edges, not only interfaces. |
+| `get_symbol_context` `bases`, `derived` | New: `bases` are targets of outgoing `inherits`/`implements` edges, `derived` are sources of incoming `inherits` edges. `trust.worst_class` covers them. |
+| Relationship hits | C#/Python edges carry `provenance: syntax` and `confidence_class` `inferred` (one candidate) or `ambiguous` (one of 2..cap candidates). |
+| `get_package_summary` `package_name` | Accepts a C# namespace (`Acme.Billing`) or Python dotted module (`billing.service`). Exact match first, then last-segment match. |
+| `index_status` | New top-level `languages` map: `{files, symbols, edges, status, reason?}` per language with files, `status` one of `ok`, `degraded`, `failed`. |
+| `lens report` | The code stage `metrics` (JSON) include `languages`; Markdown adds a per-language line. `lens status` JSON is unchanged. |
+
+`get_change_history`, `get_coupling`, `save_knowledge`, and `search_knowledge` are unchanged and work for C# and Python paths and SCIP ids (`csharp . Acme.Billing . InvoiceService#Charge(Invoice).`).
 
 Agent-specific MCP wiring belongs in `docs/AGENT_SETUP.md`.
 
@@ -350,7 +405,7 @@ Docker environment:
 
 ### Projects
 
-ProjectLens supports indexing several Go repositories from a single Postgres
+ProjectLens supports indexing several repositories from a single Postgres
 database by giving each project its own storage schema. The single-process
 MCP server then mounts one endpoint per project under `/{slug}/mcp`.
 
@@ -477,6 +532,8 @@ A non-zero result indicates a writer that is not yet attaching trust fields; add
 | Provider failure | Ollama probe failure or `connection refused` when embedding. | Confirm Ollama is running (`ollama serve`), the configured model is pulled, and `PROJECTLENS_OLLAMA_ENDPOINT` is reachable. |
 | Stale index | `index_status` shows old stage ages, wrong git commit, or dirty/stale state. | Run `make reindex` for code changes or `make index-all` for all stages. |
 | Writer lock busy | Exit code 75 plus `another writer holds the lock: pid=<n> host=<h> cmd="<c>" started=<RFC3339>`. | Wait for the holder to finish. Use `lens unlock --force` only after confirming auto-recovery failed. |
+| `make build` fails: `no C compiler found` | `lens` links tree-sitter through cgo. | Install a C compiler: `xcode-select --install` (macOS), `apt install build-essential` (Debian/Ubuntu), `apk add gcc musl-dev` (Alpine). |
+| C# or Python files missing from the index | `lens census` counts them as excluded, or `index_status.languages` lacks the language. | Check `index.include_patterns` in the project config lists `**/*.cs` and `**/*.py`, and that no global exclude covers them. See [Index Configuration](#index-configuration). |
 | Missing TUI binary | TUI says `lens binary not found`. | Run `make build-lens`, set `PROJECTLENS_BINARY`, keep `lens` next to `lens-tui`, or add it to `PATH`. |
 | Agent does not use ProjectLens | Agent sees no tools or greps first. | Confirm MCP server is running, agent config points at `/mcp`, and skills/hooks from `docs/AGENT_SETUP.md` are installed. |
 | Edge trust NULLs in report | Edge Trust section shows non-zero `Unknown` column, or the NULL-count psql query above returns > 0. | Run `lens index-backfill-provenance`. If non-zero rows remain, a writer is not attaching trust fields — add it to the writer table in `docs/internals.md`. |
@@ -489,6 +546,7 @@ After changing any of these, update the owning doc in the same PR:
 | Changed surface | Owning doc |
 |---|---|
 | Make target or CLI subcommand/flag | `docs/operations.md` |
+| `index` or `resolution` config key | `docs/operations.md` |
 | MCP tool name, parameters, or behavior | `docs/operations.md` and `agent/skills/use-projectlens/SKILL.md` |
 | TUI key, view, action, log, or binary behavior | `docs/operations.md` |
 | Runtime component or data layer | `docs/architecture.md` |

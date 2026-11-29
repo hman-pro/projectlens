@@ -23,11 +23,24 @@ backlogs should be folded here instead of creating another competing list.
 
 ## Active Tasks
 
-None.
+| Priority | Task | Status | Next Action | Done When |
+|---|---|---|---|---|
+| `P1` | C# and Python code indexing alongside Go (spec 001) | Active | Finish the remaining tasks in [`specs/001-multi-language-indexing/tasks.md`](../specs/001-multi-language-indexing/tasks.md) (smoke coverage, Go regression diff, benchmark, quality gate). | A mixed C#/Python/Go repo indexes in one run with symbols, search, `syntax` call and hierarchy edges, history, and knowledge for every language; Go output is unchanged (SC-005); the spec's success criteria pass. |
 
 ## Next Tasks
 
-None.
+| Priority | Task | Status | Next Action | Done When |
+|---|---|---|---|---|
+| `P0` | Go edge resolution falls back to the first same-named candidate (`matchSymbol` in `internal/indexer/indexer.go`) | Next | When more than one Go symbol matches a name, mark the edges `ambiguous` (as the C#/Python resolver does) or drop them; decide which, with a failing test first. | No Go edge is attached to an arbitrarily chosen candidate, and the change in Go edge counts on ProjectLens itself is recorded. |
+
+## Planned Tasks
+
+| Priority | Task | Status | Next Action | Done When |
+|---|---|---|---|---|
+| `P1` | Cross-service dependency edges (REST, gRPC/`.proto`, queues, OpenAPI clients) — spec 2 | Planned | Write the Spec Kit spec after 001 lands; it depends on 001 and may split by transport. | Agents can see which service calls which endpoint, RPC, or queue across C#, Python, and Go services, with trust labels. |
+| `P2` | Go import edges are nearly all dropped (the package name is looked up as a symbol) | Planned | Resolve `imports` targets to packages instead of symbols, or stop emitting them; confirm with a test on ProjectLens itself. | Go `imports` edges either resolve correctly or are deliberately not produced, with docs matching. |
+| `P2` | Re-anchor knowledge edges to new symbol ids by `scip_symbol` after reindex (anchors dangle when a file changes) | Planned | Design how a reindex re-points `knowledge_about` edges whose symbol row was replaced; orphan-edge cleanup currently keeps them dangling on purpose. | A knowledge entry anchored to a symbol still resolves after its file is edited and reindexed. |
+| `P2` | Integration tests write fixture rows into the `public` schema and never clean them up | Planned | Move integration tests to per-test scratch schemas (`MigrateInSchema`) dropped at the end. | Running `make test-int` twice leaves no fixture rows behind and tests do not depend on leftover state. |
 
 ## Recently Done
 
@@ -276,6 +289,8 @@ These are valuable, but not immediate:
 - PR / review-context ingestion: pull-request descriptions and review comments as
   history context, so agents can answer why a change was made (commit messages
   alone often do not say). Needs schema and privacy design.
+- `P3` Index test code as labelled symbols, for all languages (Go, C#, Python).
+  Today test files are skipped everywhere; spec 001 kept that on purpose.
 
 Additional future-spec inputs:
 
@@ -288,6 +303,8 @@ Additional future-spec inputs:
 2. Done: end-to-end smoke test (`make smoke`, CI `smoke` job).
 3. Revisit Confluence only if external document/context ingestion becomes
    a product priority again.
+4. Active: C# and Python indexing (spec 001), then the Go `matchSymbol` fix,
+   then cross-service dependency edges (spec 2).
 
 ## Planning Boundary
 

@@ -1,26 +1,32 @@
 # ProjectLens Internals
 
-Last verified against: `cmd/lens`, `internal/indexer`, `internal/datastore`, `internal/history`, `internal/mcpserver`, `internal/tui`, `internal/storage`, and `migrations/*.up.sql` on 2026-05-22.
+Last verified against: `cmd/lens`, `internal/indexer`, `internal/syntax`, `internal/datastore`, `internal/history`, `internal/mcpserver`, `internal/tui`, `internal/storage`, and `migrations/*.up.sql` on 2026-11-29 (the multi-language sections follow [`specs/001-multi-language-indexing/`](../specs/001-multi-language-indexing/)).
 
 This guide explains how ProjectLens works under the hood without requiring a code walk.
 
 ## Indexing Pipeline
 
-The core code indexer turns a target Go repository into searchable records and graph edges.
+The core code indexer turns a target repository's Go, C#, and Python source into searchable records and graph edges. Go goes through `go/packages` type information and a CHA call graph; C# and Python go through the tree-sitter syntax pipeline described [below](#syntax-pipeline-c-and-python).
 
 ```mermaid
 flowchart TD
     Cmd["bootstrap / reindex / index-all"] --> Lock["writer lock<br/>mutating commands"]
-    Lock --> Census["census.Walk<br/>discover .go files"]
-    Census --> Classify["classifier<br/>handwritten/test/generated/excluded"]
+    Lock --> Census["census.Walk<br/>discover .go/.cs/.py files"]
+    Census --> Classify["classifier<br/>handwritten/test/generated/excluded<br/>per-language rules"]
     Classify --> Work["work list<br/>changed vs unchanged files"]
     Work --> Git["git state<br/>HEAD commit + checksums"]
     Git --> Parse["parser/go packages<br/>type info + symbols"]
+    Git --> Syntax["syntax/csharp, syntax/python<br/>tree-sitter, all files every run"]
     Parse --> Files["store files"]
-    Parse --> Symbols["store symbols<br/>names, kinds, packages, SCIP IDs"]
+    Syntax --> Files
+    Parse --> Symbols["store symbols<br/>names, kinds, packages, SCIP IDs,<br/>language, exported"]
+    Syntax --> Symbols
+    Symbols --> Orphans["delete orphan edges<br/>(keeps knowledge anchors)"]
     Symbols --> Chunks["symbol chunks<br/>signature + docs + body"]
-    Symbols --> Graph["call/interface graph<br/>calls + implements"]
+    Symbols --> Graph["Go call/interface graph<br/>calls + implements"]
+    Syntax --> Resolve["syntax/resolve<br/>calls + inherits + implements"]
     Graph --> Edges["polymorphic edges"]
+    Resolve --> Edges
     Chunks --> Summaries["file/package summaries"]
     Chunks --> Embeddings["missing chunk embeddings"]
     Edges --> Run["index_runs stage records"]
@@ -31,13 +37,59 @@ flowchart TD
 
 ### Code Stage
 
-1. Census walks the target repo and classifies Go files.
-2. The work list compares file checksums and git state so incremental runs skip unchanged files.
-3. Parsing uses Go package loading and type information to extract symbols and signatures.
-4. Files and symbols are written first because chunks and edges point back to them.
-5. Chunks are symbol-shaped, not arbitrary token windows.
-6. Graph construction emits call and implementation edges.
-7. Summaries and embeddings are generated for missing work, depending on the command and provider configuration.
+1. Census walks the target repo, finds `.go`, `.cs`, and `.py` files, and records C# (`*.csproj`) and Python (`pyproject.toml`, `setup.py`, `setup.cfg`) project markers. It prunes hidden directories and directories a global exclude pattern covers (by default `vendor/`, `third_party/`, `testdata/`, `node_modules/`) without reading them.
+2. The classifier sets each file's language from its extension and marks it handwritten, test, generated, or excluded. The user's `index` config patterns apply to every language; the built-in C# and Python excludes, generated markers, and test rules apply only to files of their own language, so Go classification is unchanged. Rules and syntax: [`operations.md`](operations.md#index-configuration). Test and generated files are dropped from the work list.
+3. The work list compares file checksums and git state so incremental runs skip unchanged files. When any part file of a C# partial type is new, changed, or deleted, every part file of that type joins the work list so canonical ownership is recomputed.
+4. Parsing: Go uses package loading and type information. C# and Python use the tree-sitter extractors, which re-parse **every** C#/Python file on every run (not only changed ones) because resolution needs the full reference set.
+5. Files and symbols are written first because chunks and edges point back to them. Each work file's old symbols are deleted (cascading to chunks and embeddings) and new ones inserted.
+6. Orphan-edge cleanup deletes edges whose symbol endpoint no longer exists, for every provenance except `knowledge`. Knowledge anchors keep dangling, as before, until a re-anchoring feature exists.
+7. Chunks are symbol-shaped in every language, not arbitrary token windows, and stay bounded before embedding.
+8. Graph construction: the Go call graph emits `calls` and `implements` edges and runs only when the census found Go files; if it fails, the Go language is recorded as degraded and the run continues. The syntax resolver replaces all `syntax` edges (see below).
+9. Per-language results are written to the code stage's `index_runs.metrics.languages` (see [Per-language run metrics](#per-language-run-metrics)).
+10. Summaries and embeddings are generated for missing work, depending on the command and provider configuration.
+
+### Syntax Pipeline (C# and Python)
+
+The pipeline lives under `internal/syntax/`. Design detail: [`specs/001-multi-language-indexing/research.md`](../specs/001-multi-language-indexing/research.md) and [`data-model.md`](../specs/001-multi-language-indexing/data-model.md).
+
+| Step | Package | What it does |
+|---|---|---|
+| Extract | `internal/syntax/csharp`, `internal/syntax/python` (cgo) | Walk the tree-sitter syntax tree with an explicit scope stack (namespace, type chain, function chain). Emit language-neutral `parser.Symbol` records and runtime references (`call`, `base`, `import`). ERROR and MISSING subtrees are skipped and their siblings kept, so a file with a syntax error still contributes the symbols that can be recovered. Non-UTF-8 files are skipped with a warning. |
+| Project roots | `internal/syntax` | C# project: the nearest ancestor holding a `*.csproj`. Python root: the nearest ancestor holding `pyproject.toml`, `setup.py`, or `setup.cfg`; module paths are relative to `<root>/src` when the file is under it, otherwise to `<root>`. Files with no marker belong to an implicit repo-level project per language. |
+| Partial types | `internal/syntax` | A C# partial class is one type symbol. The part whose file path sorts first is canonical (`roles = 1`); other parts are stored with `roles = 0`, and members of every part attach to the canonical type. Lookups, search, exported listings, and resolution use only `roles <> 0` rows. |
+| Resolve | `internal/syntax/resolve` (pure Go) | Turns references into `calls`, `inherits`, and `implements` edges with `provenance = 'syntax'`. Each run deletes all `syntax` edges and re-inserts the full result, so unchanged files are re-resolved whenever candidate sets change. |
+
+Symbol identifiers follow SCIP descriptor style (`csharp . Acme.Billing . InvoiceService#Charge(Invoice,decimal).`, `python . billing.service . make_service().`); the full grammar, including overloads, nested scopes, and the `[n]` collision suffix, is in [`contracts/scip-ids.md`](../specs/001-multi-language-indexing/contracts/scip-ids.md). The `exported` flag is `public` (with every enclosing type public) for C#, and "no leading underscore, or listed in a literal `__all__`" for Python.
+
+Not recorded in this pipeline: import edges (imports are only a narrowing input), test code, SQL or ORM datastore references from C#/Python code, and cross-service dependencies (HTTP, gRPC, queues, generated clients).
+
+#### Resolution rules
+
+For each reference, candidates narrow in this order. The **first** step that yields at least one candidate decides the set; later steps are not consulted.
+
+| Step | `narrowed_by` | Candidates |
+|---|---|---|
+| 1 | `class` | For `self.`/`this.`/`base.`/`super()` and unqualified member calls: members of the enclosing class and its known bases (transitively). |
+| 2 | `file` | Symbols with that name declared in the same file. |
+| 3 | `module` | Same Python module or same C# namespace. |
+| 4 | `import` | Symbols in modules or namespaces the file imports (Python `alias.name` and `from m import name` resolve directly). |
+| 5 | `project` | Symbols with that name anywhere in the same project. |
+
+Every step is filtered to the same language **and** the same project; there is no step beyond the project, so a syntax edge never crosses a language or project boundary. A qualifier naming a type (`Foo.Bar()`) first narrows to members of `Foo`. Call references match callable kinds (method, func, constructor, delegate); base references match type kinds.
+
+| Candidates after narrowing | Stored |
+|---|---|
+| exactly 1 | one edge, `confidence_class = 'inferred'`, `confidence = 0.8` |
+| 2 to `resolution.ambiguity_cap` (default 5) | one edge per candidate, each `ambiguous`, `confidence = 0.8 / n` |
+| 0, or more than the cap | nothing |
+
+Each syntax edge's `properties` carries `{"candidates": n, "narrowed_by": "<step>"}`, so its trust is auditable. Edge types: `calls` (method/function to method/function/constructor), `inherits` (class to base class; every Python base), and `implements` (C# class, struct, or record to an interface, decided by the target symbol's kind).
+
+Go edges keep their `callgraph`/`parser` provenance; their symbol lookups are now scoped to `language = 'go'`, so a Go edge can never resolve to a C# or Python symbol. Go's first-candidate fallback inside that scope is unchanged and tracked in [`tasks.md`](tasks.md).
+
+#### Per-language run metrics
+
+The code stage's `index_runs.metrics` gains `languages: {<lang>: {files, symbols, edges, status, reason?}}`, with `status` one of `ok`, `degraded`, `failed`. Languages with zero files are omitted. MCP `index_status` exposes it as top-level `languages`, `lens report` renders a per-language line, and the TUI runs panel shows it generically. A repository with no supported source files completes and says so instead of reporting a silent success.
 
 ### Datastore Stage
 
@@ -99,10 +151,10 @@ Every edge carries two text-enum axes alongside the numeric `confidence` score:
 
 | Column | Vocabulary | Meaning |
 |---|---|---|
-| `provenance` | `parser`, `callgraph`, `sql_scanner`, `history`, `knowledge`, `docs` | Which producer wrote the edge. |
+| `provenance` | `parser`, `callgraph`, `sql_scanner`, `history`, `knowledge`, `docs`, `syntax` | Which producer wrote the edge. |
 | `confidence_class` | `extracted`, `inferred`, `ambiguous` | Graphify-style epistemic strength of the claim. |
 
-Both are CHECK-constrained (migrations 006 and 007). Adding a new producer requires extending the `provenance` CHECK in the same migration that adds the writer.
+Both are CHECK-constrained (migrations 006 and 007; 010 added `syntax`). Adding a new producer requires extending the `provenance` CHECK in the same migration that adds the writer.
 
 Writers and their defaults (see `cmd/lens/main.go::edgeProvenanceDefaults` and per-package writer code):
 
@@ -110,6 +162,7 @@ Writers and their defaults (see `cmd/lens/main.go::edgeProvenanceDefaults` and p
 |---|---|---|---|
 | `internal/indexer/indexer.go::edgeProvenance` | `calls` | `callgraph` | `inferred` |
 | `internal/indexer/indexer.go::edgeProvenance` | `implements`, `imports` | `parser` | `extracted` |
+| `internal/syntax/resolve` (via the indexer's syntax resolve step) | `calls`, `inherits`, `implements` (C#/Python) | `syntax` | `inferred` (1 candidate) or `ambiguous` (2..cap) |
 | `internal/history/indexer.go` | `co_changes` | `history` | `inferred` |
 | `internal/datastore/indexer.go` | `reads_table`, `writes_table` | `sql_scanner` | `extracted` |
 | `internal/storage/knowledge.go` | `knowledge_about` | `knowledge` | `extracted` |
@@ -123,10 +176,10 @@ Writers and their defaults (see `cmd/lens/main.go::edgeProvenanceDefaults` and p
 | Table | Contents |
 |---|---|
 | `files` | Indexed source files, package names, checksums, classification flags, line counts, heuristic summaries, commit SHA. |
-| `symbols` | Go symbols with kind, package, receiver, signature, docs, line span, checksum, SCIP symbol, and role bits. |
+| `symbols` | Go, C#, and Python symbols with language, kind, package (Go package, C# namespace, or Python module), receiver, signature, docs, line span, checksum, SCIP symbol, exported flag, and role bits. |
 | `chunks` | Searchable text units for code and knowledge; `source_type` distinguishes code, knowledge, migration, docs, and future content. |
 | `embeddings` | Halfvec embeddings keyed by chunk and model version. |
-| `summaries` | Package summaries keyed by package name. |
+| `summaries` | Package summaries keyed by `(language, package_name)`. |
 | `edges` | Polymorphic graph relationships. |
 | `index_runs` | Per-stage run status, commit, processed counts, timings. Migration 008 added `error_text`, `provider_embed`, `provider_summarize`, and a `metrics JSONB` column for per-stage detail. `files_processed` continues to carry a representative count per stage as a TUI compatibility shim; rich detail lives in `metrics`. Provider strings come from each client's role-specific `Identity()` method (see `internal/providers/identity`) — config is intent, the client is truth. `error_text` is sanitized (Bearer tokens, `sk-*`, `Authorization:`, Postgres URL passwords) and truncated to 4 KB. |
 | `git_refs` | Branch to commit mapping. |
@@ -137,6 +190,20 @@ Writers and their defaults (see `cmd/lens/main.go::edgeProvenanceDefaults` and p
 | `knowledge_entries` | Durable lessons, conventions, how-tos, decisions, and domain notes captured by agents. |
 | `index_locks` | Advisory-lock holder metadata for mutating indexer commands. |
 | `schema_migrations` | Applied migration tracker created by the storage migrator. |
+
+### Multi-language columns (added in migration 010)
+
+Migration 010 (`migrations/010_multi_language.up.sql`) adds no tables:
+
+| Table | Change |
+|---|---|
+| `symbols` | `language TEXT NOT NULL DEFAULT 'go'` (`go`, `csharp`, `python`) and index `(language, name)` for language-scoped lookups. |
+| `symbols` | `exported BOOLEAN NOT NULL DEFAULT false`, backfilled for existing (Go) rows with `name ~ '^[[:upper:]]'`. Every export check reads this flag instead of testing the first letter. |
+| `symbols` | `roles` default raised from 0 to 1, and existing rows backfilled with `GREATEST(roles, 1)`, because lookups now filter `roles <> 0` (0 marks a non-canonical C# partial part). |
+| `summaries` | `language TEXT NOT NULL DEFAULT 'go'`; `UNIQUE(package_name)` becomes `UNIQUE(language, package_name)`, since a Python module and a Go package can share a name. |
+| `edges` | `edges_provenance_check` also allows `'syntax'`. |
+
+`files.language` already existed (001) and is now set to `go`, `csharp`, or `python`. No references table is stored: the syntax pipeline re-parses every C#/Python file each run. The `.down.sql` deletes `syntax` edges and non-Go symbols and summaries before restoring the old constraints.
 
 ### Context graph tables (added in migration 009)
 
@@ -157,7 +224,7 @@ APIs only; importers, edge writers, native chunk linkage, and the
 
 ## Per-Project Schema Isolation
 
-ProjectLens can host multiple Go repositories in one Postgres database by
+ProjectLens can host multiple repositories in one Postgres database by
 giving each project its own storage schema. The mechanics live in three
 places:
 
@@ -233,12 +300,12 @@ Tool behavior:
 
 | Tool | Internal path |
 |---|---|
-| `find_symbol` | Symbol lexical lookup, optional kind filter. |
-| `search_go_context` | Retrieval router across indexed code and available context. |
-| `get_symbol_context` | Symbol lookup plus callers, callees, implementors, related knowledge. Edge-bearing hits carry `provenance` + `confidence_class`; payload includes top-level `Trust.worst_class`. |
-| `get_package_summary` | Summary and exported symbol lookup plus related knowledge. |
+| `find_symbol` | Symbol lexical lookup, optional kind and language filters. |
+| `search_go_context` | Retrieval router across indexed code (all languages) and available context, optional language filter. Identifier-only queries, including snake_case and dotted names, route to exact-symbol lookup. |
+| `get_symbol_context` | Symbol lookup plus callers and callees (`calls` edges only), implementors (any type with incoming `implements`), bases (outgoing `inherits`/`implements`), derived (incoming `inherits`), and related knowledge. Edge-bearing hits carry `provenance` + `confidence_class`; payload includes top-level `Trust.worst_class`. |
+| `get_package_summary` | Summary and exported symbol lookup (stored `exported` flag) for a Go package, C# namespace, or Python module, plus related knowledge. Exact match first, then last-segment match, within the optional language filter. |
 | `get_table_context` | Datastore table lookup plus reader/writer edge resolution. Edge hits carry `provenance` + `confidence_class`; payload includes `Trust.worst_class`. |
-| `index_status` | Index state, git state, and provider probes. |
+| `index_status` | Index state, git state, provider probes, and per-language results from the latest code run. |
 | `get_change_history` | File or symbol history lookup. |
 | `get_coupling` | Co-change file coupling lookup. Entries carry `provenance` + `confidence_class`; payload includes `Trust.worst_class`. |
 | `save_knowledge` | Knowledge row, chunk, and anchor-edge write. |

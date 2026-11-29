@@ -454,6 +454,12 @@ Do not copy these Graphify choices directly:
 
 - Making `graph.json` the canonical store. ProjectLens needs DB state.
 - Broad multi-language/media support before the Go/Postgres path is excellent.
+  *Update 2026-11-29:* reversed for C# and Python. The primary user's
+  codebases are C#/Python, so spec 001 adds them deliberately, best-effort
+  from tree-sitter syntax with `syntax` provenance and `inferred`/`ambiguous`
+  labels, while Go stays on `go/packages` + CHA. Media and other languages
+  remain out of scope. See
+  [`specs/001-multi-language-indexing/spec.md`](../specs/001-multi-language-indexing/spec.md).
 - Generic graph-only MCP as the primary agent API. ProjectLens's task-shaped tools are better.
 - LLM-derived semantic edges as a substitute for deterministic parser/datastore/history edges.
 - Huge agent/platform matrix before core install commands are solid for Claude and Codex.
