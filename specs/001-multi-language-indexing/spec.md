@@ -308,8 +308,9 @@ retrieve a knowledge entry anchored to a C# symbol and to a Python symbol.
   project or language boundary.
 - **SC-004**: Two consecutive full re-indexes of an unchanged repository produce identical
   symbol identifiers (100% match).
-- **SC-005**: Indexing ProjectLens itself (Go only) produces the same files, symbols, and
-  relationships before and after this feature (zero differences).
+- **SC-005**: Indexing ProjectLens itself produces the same Go files, Go symbols, and Go
+  relationships before and after this feature (zero differences). Its few Python helper
+  scripts are newly indexed, which is expected.
 - **SC-006**: Code-stage indexing of a mixed C#/Python repository of about 3,000 source files
   completes in under 5 minutes on a typical developer laptop, excluding embedding generation
   (target confirmed in clarification).
