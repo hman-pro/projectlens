@@ -389,14 +389,49 @@ func TestIntegration_Workspace(t *testing.T) {
 		}
 	})
 
-	t.Run("one-member tools", func(t *testing.T) {
-		st, _ := wsCall[indexStatusPayload](t, w, "gamma", "index_status", nil)
-		if st.Repo != "gamma" || st.Stages["code"].Status != "completed" {
+	t.Run("index_status", func(t *testing.T) {
+		st, _ := wsCall[IndexStatusPayload](t, w, "gamma", "index_status", nil)
+		if len(st.Members) != 1 || st.Members[0].Repo != "gamma" || st.Members[0].State != "ready" ||
+			st.Members[0].Stages["code"].Status != "completed" || st.Members[0].IndexedCommit != "sha-gamma" {
 			t.Fatalf("index_status = %+v", st)
 		}
-		res := wsRaw(t, w, "", "index_status", nil)
-		if !res.IsError || !strings.Contains(resultText(res), "name one member with repo") {
-			t.Fatalf("index_status without home: %q", resultText(res))
+		// No home lists every member: no tool error any more.
+		all, text := wsCall[IndexStatusPayload](t, w, "", "index_status", nil)
+		if all.Workspace != "acme" || len(all.Members) != 4 || all.Scope.Requested != "*" {
+			t.Fatalf("index_status without home = %+v", all)
+		}
+		if !strings.Contains(text, "omega missing") {
+			t.Fatalf("text lacks the missing member:\n%s", text)
+		}
+
+		// A member with no code run is listed as not_indexed.
+		empty := memberSchema("empty")
+		schemas = append(schemas, empty)
+		if err := root.MigrateInSchema(ctx, "../../migrations", empty); err != nil {
+			t.Fatal(err)
+		}
+		edb, err := storage.ConnectScoped(ctx, url, empty, storage.PoolOptions{MaxConns: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer edb.Close()
+		w2 := NewWorkspaceFromParts("acme", catalog, []MemberParts{
+			{Slug: "alpha", StorageSchema: memberSchema("alpha"), DB: dbs["alpha"]},
+			{Slug: "beta", StorageSchema: memberSchema("beta"), DB: dbs["beta"]},
+			{Slug: "empty", StorageSchema: empty, DB: edb},
+		}, fixedEmbedder{})
+		star, _ := wsCall[IndexStatusPayload](t, w2, "beta", "index_status", map[string]any{"repo": "*"})
+		got := map[string]string{}
+		var order []string
+		for _, m := range star.Members {
+			got[m.Repo] = m.State
+			order = append(order, m.Repo)
+		}
+		if len(got) != 3 || got["alpha"] != "ready" || got["beta"] != "ready" || got["empty"] != "not_indexed" {
+			t.Fatalf("states = %v", got)
+		}
+		if strings.Join(order, ",") != "beta,alpha,empty" {
+			t.Fatalf("order = %v, want home first then slug", order)
 		}
 	})
 

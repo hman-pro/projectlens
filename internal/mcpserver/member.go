@@ -91,6 +91,9 @@ func (m *member) probeProviders(ctx context.Context) []ProviderHealth {
 // gitHeadAndDirty returns the member's HEAD SHA and whether its working tree
 // has uncommitted changes. Empty SHA when git is not reachable.
 func (m *member) gitHeadAndDirty(ctx context.Context) (string, bool) {
+	if m.inspector == nil {
+		return "", false
+	}
 	gs := m.inspector.GitHeadAndDirty(ctx)
 	return gs.Head, gs.Dirty
 }

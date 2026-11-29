@@ -263,7 +263,6 @@ func TestFanOutHonorsCancelledContext(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	cancel()
-	time.Sleep(20 * time.Millisecond) // let the waiters observe ctx.Done
 	close(release)
 	outs := <-done
 	var answered, cancelled int
@@ -277,7 +276,10 @@ func TestFanOutHonorsCancelledContext(t *testing.T) {
 			t.Errorf("%s: unexpected reason %q", o.repo, o.reason)
 		}
 	}
-	if answered != fanOutLimit || cancelled != 4 {
-		t.Fatalf("answered=%d cancelled=%d, want %d and 4", answered, cancelled, fanOutLimit)
+	// A waiter that has not yet observed ctx.Done when the busy slots free
+	// may still win one; none may be lost, and the running ones always answer.
+	if answered < fanOutLimit || cancelled > 4 || answered+cancelled != fanOutLimit+4 {
+		t.Fatalf("answered=%d cancelled=%d, want >=%d answered, <=4 cancelled, all %d accounted for",
+			answered, cancelled, fanOutLimit, fanOutLimit+4)
 	}
 }

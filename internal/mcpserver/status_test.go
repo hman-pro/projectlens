@@ -1,0 +1,99 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/mark3labs/mcp-go/mcp"
+
+	"github.com/hman-pro/projectlens/internal/workspace"
+)
+
+func statusWorkspace() *Workspace {
+	gone := &member{slug: "gone", notReady: "missing"}
+	unready := &member{slug: "unready", notReady: "not_ready: no config"}
+	a := &member{slug: "a", notReady: "missing"}
+	return newWorkspace("w", []*member{unready, a, gone}, nil)
+}
+
+func callIndexStatus(t *testing.T, w *Workspace, home string, args map[string]any) (*mcp.CallToolResult, IndexStatusPayload) {
+	t.Helper()
+	res, err := w.handleIndexStatus(context.Background(),
+		mcp.CallToolRequest{Params: mcp.CallToolParams{Name: "index_status", Arguments: args}}, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p IndexStatusPayload
+	if !res.IsError {
+		raw, _ := json.Marshal(res.StructuredContent)
+		if err := json.Unmarshal(raw, &p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return res, p
+}
+
+// No home and no repo lists every member, including missing and not-ready
+// ones (FR-022), sorted by slug.
+func TestIndexStatusWorkspaceListsEveryMember(t *testing.T) {
+	res, p := callIndexStatus(t, statusWorkspace(), "", nil)
+	if res.IsError {
+		t.Fatalf("tool error: %v", res.Content)
+	}
+	var got []string
+	for _, m := range p.Members {
+		got = append(got, m.Repo+"="+m.State)
+	}
+	if strings.Join(got, ",") != "a=missing,gone=missing,unready=not_ready" {
+		t.Fatalf("members = %v", got)
+	}
+	if p.Workspace != "w" || p.Home != "" || p.Scope == nil || p.Scope.Requested != "*" {
+		t.Fatalf("payload = %+v scope %+v", p, p.Scope)
+	}
+	if p.Providers == nil {
+		t.Fatal("providers must be an empty list, not null")
+	}
+}
+
+// With a home, the default scope is that member alone; "*" is everyone,
+// home first.
+func TestIndexStatusHomeScopes(t *testing.T) {
+	w := statusWorkspace()
+	_, p := callIndexStatus(t, w, "unready", nil)
+	if len(p.Members) != 1 || p.Members[0].Repo != "unready" || p.Home != "unready" || p.Scope.Requested != "home" {
+		t.Fatalf("home scope = %+v", p)
+	}
+	_, p = callIndexStatus(t, w, "unready", map[string]any{"repo": "*"})
+	if len(p.Members) != 3 || p.Members[0].Repo != "unready" {
+		t.Fatalf("* scope = %+v", p.Members)
+	}
+	res, _ := callIndexStatus(t, w, "", map[string]any{"repo": "nope"})
+	if !res.IsError {
+		t.Fatal("unknown repo must be a tool error")
+	}
+}
+
+func TestRenderIndexStatusLines(t *testing.T) {
+	no := false
+	p := IndexStatusPayload{Workspace: "w", Members: []workspace.MemberStatus{
+		{Repo: "a", State: "ready", IndexedCommit: "1234567890", Head: "1234567890", Stale: &no,
+			LastRun: &workspace.LastRun{Stage: "code", Status: "completed"}},
+		{Repo: "b", State: "not_indexed", Head: "abcdef0123",
+			LastRun: &workspace.LastRun{Stage: "code", Status: "failed", Error: "boom"}},
+		{Repo: "c", State: "missing"},
+	}, WorkspaceRun: &workspace.WorkspaceRunView{ID: 3, Command: "index-all", Status: "failed",
+		Members: map[string]workspace.MemberOutcomeView{"a": {Outcome: "succeeded"}, "b": {Outcome: "failed"}}}}
+	text := renderIndexStatus(p)
+	for _, want := range []string{
+		"a ready indexed=1234567 head=1234567 stale=false last_run=completed",
+		"b not_indexed indexed= head=abcdef0 last_run=failed (boom)",
+		"c missing\n",
+		"workspace run 3: index-all failed (b=failed)",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text lacks %q:\n%s", want, text)
+		}
+	}
+}

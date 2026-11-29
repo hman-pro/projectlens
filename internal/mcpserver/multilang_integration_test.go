@@ -322,7 +322,11 @@ func TestIntegration_MultiLanguageTools(t *testing.T) {
 	})
 
 	t.Run("index_status languages", func(t *testing.T) {
-		p, res := call[indexStatusPayload](t, srv.handleIndexStatus, nil)
+		st, res := call[IndexStatusPayload](t, srv.handleIndexStatus, nil)
+		if len(st.Members) != 1 {
+			t.Fatalf("members = %+v", st.Members)
+		}
+		p := st.Members[0]
 		for _, lang := range []string{"go", "csharp", "python"} {
 			ls, ok := p.Languages[lang]
 			if !ok {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -246,85 +245,6 @@ func newMigrateCmd() *cobra.Command {
 			return nil
 		},
 	}
-}
-
-func newStatusCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "status",
-		Short: "Show index status for every member (or --repo)",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := cmd.Context()
-			if ctx == nil {
-				ctx = context.Background()
-			}
-			out := cmd.OutOrStdout()
-			sc, err := loadScope(cmd)
-			if err != nil {
-				return err
-			}
-			if sc.Repo != "" {
-				slug, err := sc.memberSlug()
-				if err != nil {
-					return err
-				}
-				cs, err := openNamedMember(ctx, sc, slug)
-				if err != nil {
-					return err
-				}
-				defer cs.Close()
-				return printMemberStatus(ctx, out, cs.Slug(), cs.StorageSchema(), cs.DB(), "")
-			}
-			rt, err := workspace.Open(ctx, sc.Registry, sc.Workspace)
-			if err != nil {
-				return err
-			}
-			defer rt.Close()
-			fmt.Fprintf(out, "workspace: %s\n", sc.Workspace.Slug)
-			for _, slug := range rt.Order {
-				m := rt.Members[slug]
-				fmt.Fprintln(out)
-				if err := printMemberStatus(ctx, out, slug, m.StorageSchema, m.DB, m.NotReady); err != nil {
-					return err
-				}
-			}
-			return nil
-		},
-	}
-}
-
-// printMemberStatus prints one member's status block, headed `repo: <slug>`.
-// A nil db prints notReady instead.
-func printMemberStatus(ctx context.Context, out io.Writer, slug, schema string, db *storage.DB, notReady string) error {
-	fmt.Fprintf(out, "repo: %s (storage_schema=%s)\n", slug, schema)
-	if db == nil {
-		fmt.Fprintf(out, "Not ready: %s\n", notReady)
-		return nil
-	}
-	run, err := db.GetLatestRun(ctx)
-	if err != nil {
-		return fmt.Errorf("getting latest run for %s: %w", slug, err)
-	}
-	if run == nil {
-		fmt.Fprintln(out, "No index runs found. Run 'lens bootstrap' first.")
-		return nil
-	}
-
-	ts := run.StartedAt.UTC().Format("2006-01-02 15:04:05 UTC")
-	commit := run.CommitSHA
-	if len(commit) > 7 {
-		commit = commit[:7]
-	}
-	fmt.Fprintln(out, "ProjectLens Status")
-	fmt.Fprintln(out, "─────────────────")
-	fmt.Fprintf(out, "Last indexed:     %s\n", ts)
-	fmt.Fprintf(out, "Commit:           %s\n", commit)
-	fmt.Fprintf(out, "Stage:            %s\n", run.Stage)
-	fmt.Fprintf(out, "Files processed:  %d\n", run.FilesProcessed)
-	fmt.Fprintf(out, "Symbols:          %d\n", run.SymbolsExtracted)
-	fmt.Fprintf(out, "Edges:            %d\n", run.EdgesCreated)
-	fmt.Fprintf(out, "Status:           %s\n", run.Status)
-	fmt.Fprintf(out, "Staleness:        %s\n", formatStaleness(run.StartedAt))
-	return nil
 }
 
 func newInspectSymbolCmd() *cobra.Command {
@@ -873,34 +793,6 @@ func findMigrationsDir() string {
 	}
 	// Default to "migrations" — Migrate will fail with a clear error if missing.
 	return "migrations"
-}
-
-// formatStaleness returns a human-readable string describing how long ago a
-// timestamp was, e.g. "2 hours ago" or "3 days ago".
-func formatStaleness(t time.Time) string {
-	d := time.Since(t)
-	switch {
-	case d < time.Minute:
-		return "just now"
-	case d < time.Hour:
-		mins := int(d.Minutes())
-		if mins == 1 {
-			return "1 minute ago"
-		}
-		return fmt.Sprintf("%d minutes ago", mins)
-	case d < 24*time.Hour:
-		hours := int(d.Hours())
-		if hours == 1 {
-			return "1 hour ago"
-		}
-		return fmt.Sprintf("%d hours ago", hours)
-	default:
-		days := int(d.Hours() / 24)
-		if days == 1 {
-			return "1 day ago"
-		}
-		return fmt.Sprintf("%d days ago", days)
-	}
 }
 
 // printStats formats and prints indexing statistics.

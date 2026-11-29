@@ -280,7 +280,7 @@ payload — text is for humans, fields are for you.
 | `get_table_context` | `TableContextPayload` | `columns[]`, `read_by[]`, `written_by[]` (each carries an evidence span) |
 | `get_change_history` | `ChangeHistoryPayload` | `target_kind` ∈ `file\|symbol`, `evidence` (set when symbol), `records[]` |
 | `get_coupling` | `CouplingPayload` | `coupled[].strength`, `min_strength` |
-| `index_status` | `indexStatusPayload` | `stages` map, `git`, `providers[].state` ∈ `reachable\|configured\|not_configured\|error`, `languages{<lang>:{files,symbols,edges,status,reason}}` |
+| `index_status` | `IndexStatusPayload` | `workspace`, `home?`, `members[]` (`repo`, `state` ∈ `ready\|missing\|not_indexed\|not_ready`, `indexed_commit`, `head`, `dirty`, `stale` (ready only), `last_run`, `stages`, `languages`), `workspace_run?`, `providers[].state` ∈ `reachable\|configured\|not_configured\|error`, `scope`; `repo: "*"` or no home lists every member |
 | `save_knowledge` | `SaveKnowledgePayload` | `id`, `embedded`, `deduped`, `anchors_resolved`, `anchors_unresolved[]` |
 | `search_knowledge` | `SearchKnowledgePayload` | `entries[].matched_via` ∈ `vector\|anchor\|both` |
 

@@ -354,7 +354,7 @@ MCP tools, from `internal/mcpserver/tools.go`:
 | `get_symbol_context` | Symbol, callers, callees, implementors, bases, and derived types. |
 | `get_package_summary` | Purpose, exports, and dependencies of a Go package, C# namespace, or Python module. |
 | `get_table_context` | Table schema plus code readers/writers found by the SQL scanner (`datastore.sql_scan_paths`; C#/Python ORM access is not detected). |
-| `index_status` | Per-stage freshness, git state, provider health, and per-language results. |
+| `index_status` | Per-member state, indexed commit vs HEAD, `stale`, last run, per-stage freshness and per-language results, the latest workspace run, and provider health. The home member by default; `repo: "*"` (or no home) lists every member, including missing and not-indexed ones. |
 | `get_change_history` | Recent commits for a file or symbol. |
 | `get_coupling` | Files that frequently change with a target file. |
 | `save_knowledge` | Persist durable lessons, conventions, decisions, and similar entries. |

@@ -374,8 +374,8 @@ func TestIntegration_IndexStatus(t *testing.T) {
 	if !strings.Contains(text, "Status") {
 		t.Errorf("expected status info, got: %s", truncateForLog(text))
 	}
-	if !strings.Contains(text, "Files") && !strings.Contains(text, "files") {
-		t.Errorf("expected file count in status, got: %s", truncateForLog(text))
+	if !strings.Contains(text, " ready ") && !strings.Contains(text, " not_indexed ") {
+		t.Errorf("expected a member line, got: %s", truncateForLog(text))
 	}
 	t.Logf("index status:\n%s", truncateForLog(text))
 }
@@ -391,7 +391,7 @@ func TestIntegration_IndexStatus_StructuredProviders(t *testing.T) {
 	if result.StructuredContent == nil {
 		t.Fatal("expected StructuredContent on index_status, got nil")
 	}
-	var payload indexStatusPayload
+	var payload IndexStatusPayload
 	raw, err := json.Marshal(result.StructuredContent)
 	if err != nil {
 		t.Fatalf("marshal structured: %v", err)

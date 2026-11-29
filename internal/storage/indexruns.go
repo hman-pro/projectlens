@@ -3,9 +3,12 @@ package storage
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // RunProviders identifies the embedding and summarization providers used
@@ -309,4 +312,20 @@ func (db *DB) HasCompletedCodeRun(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("storage: has completed code run: %w", err)
 	}
 	return ok, nil
+}
+
+// GetLatestCompletedCodeRun returns the most recent completed code-stage
+// run, or nil, nil when there is none. Its commit_sha is the member's
+// indexed commit (research R13).
+func (db *DB) GetLatestCompletedCodeRun(ctx context.Context) (*IndexRunRecord, error) {
+	query := `SELECT ` + indexRunSelectCols + `
+		FROM index_runs WHERE stage = 'code' AND status = 'completed' ORDER BY id DESC LIMIT 1`
+	r := &IndexRunRecord{}
+	if err := scanIndexRun(db.Pool.QueryRow(ctx, query), r); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("storage: get latest completed code run: %w", err)
+	}
+	return r, nil
 }

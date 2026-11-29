@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/hman-pro/projectlens/internal/workspace"
 )
 
 func TestEvidenceSpanJSONShape(t *testing.T) {
@@ -265,12 +267,12 @@ func TestLanguageStatusJSONKeys(t *testing.T) {
 }
 
 func TestIndexStatusPayloadJSONKeys(t *testing.T) {
-	p := indexStatusPayload{
-		Repo: "demo", ProjectSlug: "demo", StorageSchema: "demo", Stages: map[string]StageFreshness{},
-		Languages: map[string]LanguageStatus{"go": {Files: 1, Status: "ok"}},
+	full := IndexStatusPayload{
+		Workspace: "w", Home: "a", Members: []workspace.MemberStatus{}, Providers: []ProviderHealth{},
+		WorkspaceRun: &workspace.WorkspaceRunView{ID: 1}, Scope: fullScope(),
 	}
-	assertKeys(t, "populated indexStatusPayload", p,
-		"repo", "project_slug", "storage_schema", "stages", "git", "providers", "languages")
-	assertKeys(t, "indexStatusPayload without languages", indexStatusPayload{Stages: map[string]StageFreshness{}},
-		"stages", "git", "providers")
+	assertKeys(t, "full IndexStatusPayload", full,
+		"workspace", "home", "members", "workspace_run", "providers", "scope")
+	assertKeys(t, "IndexStatusPayload without home and run", IndexStatusPayload{},
+		"workspace", "members", "providers", "scope")
 }

@@ -200,14 +200,14 @@ indexed in its own schema, and the summary reports each one.
 
 ## Phase 5: User Story 3: freshness per member (P2)
 
-- [ ] T032 [P] [US3] Write failing unit tests in `internal/mcpserver/status_test.go` for
+- [x] T032 [P] [US3] Write failing unit tests in `internal/mcpserver/status_test.go` for
   `memberStatus`. Cover the data-model.md `MemberStatus.state` values
   (`ready|missing|not_indexed|not_ready`), stale = indexed commit ≠ HEAD or dirty (R13), stale
   omitted unless ready, and `last_run` showing a failed run's error.
-- [ ] T033 [US3] Implement the `index_status` fan-out payload `{workspace, home, members[],
+- [x] T033 [US3] Implement the `index_status` fan-out payload `{workspace, home, members[],
   workspace_run, providers, scope}` in `internal/mcpserver/handlers.go` and `types.go`, listing
   missing and not-indexed members (FR-022, FR-022a). T032 passes. Add a key-set test.
-- [ ] T034 [US3] Implement `lens status` (all members, or `--repo`) with `--json` per
+- [x] T034 [US3] Implement `lens status` (all members, or `--repo`) with `--json` per
   contracts/cli.md in `cmd/lens/main.go`, reusing a shared status builder in
   `internal/workspace/status.go`, which `mcpserver` also uses. Add a key-set test in
   `cmd/lens/status_test.go`.

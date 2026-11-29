@@ -1,0 +1,75 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/hman-pro/projectlens/internal/workspace"
+)
+
+func keysOf(t *testing.T, raw []byte) string {
+	t.Helper()
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	var ks []string
+	for k := range m {
+		ks = append(ks, k)
+	}
+	sort.Strings(ks)
+	return strings.Join(ks, ",")
+}
+
+func TestStatusReportJSONKeys(t *testing.T) {
+	no := false
+	full := statusReport{Workspace: "w",
+		Members: []workspace.MemberStatus{{Repo: "a", State: "ready", Stale: &no,
+			LastRun: &workspace.LastRun{Stage: "code", Status: "completed"}}},
+		WorkspaceRun: &workspace.WorkspaceRunView{ID: 1, Command: "index-all", Status: "completed",
+			StartedAt: "x", CompletedAt: "y", Members: map[string]workspace.MemberOutcomeView{"a": {Outcome: "succeeded"}}}}
+	raw, _ := json.Marshal(full)
+	if got, want := keysOf(t, raw), "members,workspace,workspace_run"; got != want {
+		t.Errorf("report keys = %s, want %s", got, want)
+	}
+	var back struct {
+		Members      []json.RawMessage `json:"members"`
+		WorkspaceRun json.RawMessage   `json:"workspace_run"`
+	}
+	_ = json.Unmarshal(raw, &back)
+	if got, want := keysOf(t, back.Members[0]), "dirty,last_run,repo,stale,state"; got != want {
+		t.Errorf("member keys = %s, want %s", got, want)
+	}
+	if got, want := keysOf(t, back.WorkspaceRun), "command,completed_at,id,members,started_at,status"; got != want {
+		t.Errorf("workspace_run keys = %s, want %s", got, want)
+	}
+	raw, _ = json.Marshal(statusReport{Workspace: "w", Members: []workspace.MemberStatus{}})
+	if got, want := keysOf(t, raw), "members,workspace"; got != want {
+		t.Errorf("report without a run keys = %s, want %s", got, want)
+	}
+}
+
+func TestRenderStatusReport(t *testing.T) {
+	yes := true
+	var b bytes.Buffer
+	renderStatusReport(&b, statusReport{Workspace: "w", Members: []workspace.MemberStatus{
+		{Repo: "a", State: "ready", IndexedCommit: "1234567890", LastIndexedAt: "t", Head: "abcdef0123", Stale: &yes,
+			LastRun: &workspace.LastRun{Stage: "code", Status: "completed"}},
+		{Repo: "b", State: "not_indexed", LastRun: &workspace.LastRun{Stage: "code", Status: "failed", Error: "boom"}},
+		{Repo: "c", State: "missing"},
+	}, WorkspaceRun: &workspace.WorkspaceRunView{ID: 2, Command: "reindex", Status: "failed",
+		Members: map[string]workspace.MemberOutcomeView{"b": {Outcome: "failed", Reason: "boom"}}}})
+	out := b.String()
+	for _, want := range []string{
+		"repo: a  [ready]", "indexed commit: 1234567", "stale:         true",
+		"repo: b  [not_indexed]", "code failed (boom)", "repo: c  [missing]",
+		"workspace run 2: reindex failed", "b: failed (boom)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+}

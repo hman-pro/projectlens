@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"github.com/hman-pro/projectlens/internal/indexstate"
 	"github.com/hman-pro/projectlens/internal/retrieval"
+	"github.com/hman-pro/projectlens/internal/workspace"
 )
 
 // ProviderHealth reports the state of one configured provider.
@@ -237,14 +238,7 @@ type PackageSummaryListPayload struct {
 // Status is "ok", "degraded" or "failed"; Reason explains a non-ok status.
 // DroppedEdges counts resolved C#/Python edges skipped because an endpoint's
 // identifier is declared by more than one file; omitted when zero.
-type LanguageStatus struct {
-	Files        int    `json:"files"`
-	Symbols      int    `json:"symbols"`
-	Edges        int    `json:"edges"`
-	Status       string `json:"status"`
-	Reason       string `json:"reason,omitempty"`
-	DroppedEdges int    `json:"dropped_edges,omitempty"`
-}
+type LanguageStatus = workspace.LanguageStatus
 
 // TableColumn is one column from a datastore_tables.columns JSON blob.
 type TableColumn struct {
@@ -370,4 +364,16 @@ type SearchKnowledgePayload struct {
 	Query   string         `json:"query,omitempty"`
 	Total   int            `json:"total"`
 	Entries []KnowledgeHit `json:"entries"`
+}
+
+// IndexStatusPayload is the index_status result: every resolved member's
+// freshness (listed even when missing, not ready or not indexed, FR-022),
+// the latest workspace run, and one provider probe.
+type IndexStatusPayload struct {
+	Workspace    string                      `json:"workspace"`
+	Home         string                      `json:"home,omitempty"`
+	Members      []workspace.MemberStatus    `json:"members"`
+	WorkspaceRun *workspace.WorkspaceRunView `json:"workspace_run,omitempty"`
+	Providers    []ProviderHealth            `json:"providers"`
+	Scope        *ScopeReport                `json:"scope"`
 }

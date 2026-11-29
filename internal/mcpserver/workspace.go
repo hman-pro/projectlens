@@ -28,6 +28,8 @@ type Workspace struct {
 	// catalogRepos lists the catalog's member slugs now, to tell an unknown
 	// slug from one added after start-up (FR-021). nil skips the check.
 	catalogRepos func(context.Context) ([]string, error)
+	// catalog serves the latest workspace run; nil omits it.
+	catalog *storage.DB
 }
 
 // newWorkspace assembles a Workspace from built members.
@@ -68,7 +70,9 @@ func NewWorkspaceFromParts(slug string, catalog *storage.DB, parts []MemberParts
 			return out, nil
 		}
 	}
-	return newWorkspace(slug, members, repos)
+	w := newWorkspace(slug, members, repos)
+	w.catalog = catalog
+	return w
 }
 
 // NewWorkspace builds a Workspace from an opened workspace runtime: one
@@ -533,7 +537,7 @@ func (w *Workspace) handleGetCoupling(ctx context.Context, req mcp.CallToolReque
 // --- tools that act on one member until their workspace forms land -------
 
 // oneMember resolves repo for a tool that needs exactly one member
-// (index_status until U4; save_knowledge and search_knowledge until U5).
+// (save_knowledge and search_knowledge until U5).
 func (w *Workspace) oneMember(ctx context.Context, req mcp.CallToolRequest, home, tool string) (*member, *mcp.CallToolResult) {
 	res, err := w.resolve(ctx, home, req.GetString("repo", ""))
 	if err != nil {
@@ -550,15 +554,41 @@ func (w *Workspace) oneMember(ctx context.Context, req mcp.CallToolRequest, home
 }
 
 func (w *Workspace) handleIndexStatus(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
-	m, errResult := w.oneMember(ctx, req, home, "index_status")
-	if errResult != nil {
-		return errResult, nil
-	}
-	p, text, err := m.indexStatus(ctx)
+	res, err := w.resolve(ctx, home, req.GetString("repo", ""))
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	return mcp.NewToolResultStructured(p, text), nil
+	payload := IndexStatusPayload{Workspace: w.slug, Home: home, Members: []workspace.MemberStatus{}}
+	var skipped []SkippedMember
+	var prober *member
+	for _, m := range res.targets {
+		st, err := m.status(ctx)
+		if err != nil {
+			if res.single {
+				return mcp.NewToolResultError("index_status: " + err.Error()), nil
+			}
+			// Still listed, so the member is not silently absent.
+			st = workspace.MemberStatus{Repo: m.slug, State: workspace.StateNotReady}
+			skipped = append(skipped, SkippedMember{Repo: m.slug, Reason: "error: " + err.Error()})
+		}
+		payload.Members = append(payload.Members, st)
+		if prober == nil && st.State != workspace.StateMissing && st.State != workspace.StateNotReady {
+			prober = m
+		}
+	}
+	payload.Providers = []ProviderHealth{}
+	if prober != nil {
+		payload.Providers = prober.probeProviders(ctx)
+	}
+	if w.catalog != nil {
+		run, err := workspace.LatestWorkspaceRunView(ctx, w.catalog)
+		if err != nil {
+			skipped = append(skipped, SkippedMember{Repo: "workspace_run", Reason: "error: " + err.Error()})
+		}
+		payload.WorkspaceRun = run
+	}
+	payload.Scope = scopeFor(res, nil, skipped, false)
+	return mcp.NewToolResultStructured(payload, renderIndexStatus(payload)), nil
 }
 
 func (w *Workspace) handleSaveKnowledge(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
