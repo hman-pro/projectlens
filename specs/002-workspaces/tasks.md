@@ -307,7 +307,7 @@ indexed in its own schema, and the summary reports each one.
 - [X] T048 Delete `internal/projects/registry.go`, `runtime.go`, their tests,
   `internal/projects/testdata/` and `configs/projects.example.yaml`. Keep `identifier.go`.
   `grep -rn "projects\.\(LoadRegistry\|Resolve\|Registry\)"` must return nothing.
-- [ ] T049 SC-007 parity: index ProjectLens with a `main` build (single project) and with this branch (the one-member demo workspace) against fresh schemas, and compare the files, symbols, chunks and edges counts from `lens report --format json`; they must be equal. Then run the full gate: `make build test vet`, `go vet -tags integration ./...`,
+- [X] T049 SC-007 parity: index ProjectLens with a `main` build (single project) and with this branch (the one-member demo workspace) against fresh schemas, and compare the files, symbols, chunks and edges counts from `lens report --format json`; they must be equal. Then run the full gate: `make build test vet`, `go vet -tags integration ./...`,
   `go vet -tags smoke ./...`, `make test-int`, `make smoke`, and `CGO_ENABLED=0 go build
   ./cmd/lens-mcp ./cmd/lens-tui`. Walk through quickstart.md §2–§4 by hand.
 
