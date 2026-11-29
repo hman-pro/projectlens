@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 
 	"gopkg.in/yaml.v3"
@@ -15,6 +16,44 @@ type Config struct {
 	Summarization SummarizationConfig `yaml:"summarization"`
 	Datastore     DatastoreConfig     `yaml:"datastore"`
 	History       HistoryConfig       `yaml:"history"`
+	Resolution    ResolutionConfig    `yaml:"resolution"`
+}
+
+// DefaultAmbiguityCap is the default resolution.ambiguity_cap.
+const DefaultAmbiguityCap = 5
+
+// ResolutionConfig controls syntax-based reference resolution for C# and
+// Python (contracts/config.md § resolution).
+type ResolutionConfig struct {
+	// AmbiguityCap is the most candidates a reference may resolve to and
+	// still be stored, as one "ambiguous" edge per candidate. It is at least
+	// 1; an unset key means DefaultAmbiguityCap.
+	AmbiguityCap int `yaml:"ambiguity_cap"`
+}
+
+// UnmarshalYAML tells an unset ambiguity_cap (default) from an explicit
+// invalid value (error).
+func (r *ResolutionConfig) UnmarshalYAML(node *yaml.Node) error {
+	var raw struct {
+		AmbiguityCap yaml.Node `yaml:"ambiguity_cap"`
+	}
+	if err := node.Decode(&raw); err != nil {
+		return fmt.Errorf("decoding resolution: %w", err)
+	}
+	if raw.AmbiguityCap.Kind == 0 { // key absent
+		r.AmbiguityCap = DefaultAmbiguityCap
+		return nil
+	}
+	// yaml.v3 would truncate 2.5 into an int, so require an !!int scalar.
+	var n int
+	if raw.AmbiguityCap.ShortTag() != "!!int" || raw.AmbiguityCap.Decode(&n) != nil {
+		return fmt.Errorf("resolution.ambiguity_cap must be an integer >= 1, got %q", raw.AmbiguityCap.Value)
+	}
+	if n < 1 {
+		return fmt.Errorf("resolution.ambiguity_cap must be an integer >= 1, got %d", n)
+	}
+	r.AmbiguityCap = n
+	return nil
 }
 
 // DatastoreConfig controls datastore indexing: migration discovery and SQL scanning.
@@ -73,7 +112,7 @@ func Load(path string) (*Config, error) {
 
 	var cfg Config
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("parsing config %s: %w", path, err)
 	}
 
 	applyEnvAndDefaults(&cfg)
@@ -115,6 +154,11 @@ func applyEnvAndDefaults(cfg *Config) {
 	}
 	if cfg.History.CouplingMaxFiles == 0 {
 		cfg.History.CouplingMaxFiles = 20
+	}
+	if cfg.Resolution.AmbiguityCap == 0 {
+		// Unset (no resolution block); explicit values are validated in
+		// ResolutionConfig.UnmarshalYAML.
+		cfg.Resolution.AmbiguityCap = DefaultAmbiguityCap
 	}
 
 	if v := os.Getenv("PROJECTLENS_DATABASE_URL"); v != "" {

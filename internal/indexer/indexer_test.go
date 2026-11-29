@@ -158,12 +158,21 @@ func TestGitOutputOnNonGitDir(t *testing.T) {
 }
 
 func TestNewIndexer(t *testing.T) {
-	idx := New(nil, nil, nil, "/tmp/repo", defaultTestConfig())
+	idx := New(nil, nil, nil, "/tmp/repo", defaultTestConfig(), Options{})
 	if idx.repo != "/tmp/repo" {
 		t.Errorf("repo = %q, want /tmp/repo", idx.repo)
 	}
 	if idx.db != nil {
 		t.Error("expected nil db")
+	}
+}
+
+func TestNewIndexer_AmbiguityCap(t *testing.T) {
+	if got := New(nil, nil, nil, "/tmp/repo", defaultTestConfig(), Options{AmbiguityCap: 3}).ambiguityCap; got != 3 {
+		t.Errorf("ambiguityCap = %d, want 3", got)
+	}
+	if got := New(nil, nil, nil, "/tmp/repo", defaultTestConfig(), Options{}).ambiguityCap; got != 5 {
+		t.Errorf("ambiguityCap = %d, want 5 (default when unset)", got)
 	}
 }
 
@@ -181,7 +190,7 @@ func TestEmptyRepoProducesZeroStats(t *testing.T) {
 	// + work-list portion by checking that Run returns an error about the DB
 	// being nil — that's expected. Instead, just verify that creating an
 	// Indexer and running DryRun on an empty repo works.
-	idx := New(nil, nil, nil, tmp, defaultTestConfig())
+	idx := New(nil, nil, nil, tmp, defaultTestConfig(), Options{})
 
 	// Census should work fine on an empty repo with no .go files.
 	// We can't call Run because it needs a real DB, but we can at least

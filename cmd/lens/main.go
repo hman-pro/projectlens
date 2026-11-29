@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -86,13 +87,17 @@ func newCensusCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			repoPath, _ := cmd.Flags().GetString("repo")
 
-			// Fall back to config's RepoPath if --repo not provided.
-			if repoPath == "" {
-				cfgPath, _ := cmd.Flags().GetString("config")
-				cfg, err := config.Load(cfgPath)
-				if err != nil {
+			// The index block decides what the census counts. With --repo
+			// and no config file, fall back to the built-in defaults.
+			cfgPath, _ := cmd.Flags().GetString("config")
+			cfg, err := config.Load(cfgPath)
+			if err != nil {
+				if repoPath == "" || !errors.Is(err, fs.ErrNotExist) {
 					return fmt.Errorf("loading config: %w", err)
 				}
+				cfg = config.NewWithDefaults()
+			}
+			if repoPath == "" {
 				repoPath = cfg.RepoPath
 			}
 
@@ -100,14 +105,17 @@ func newCensusCmd() *cobra.Command {
 				return fmt.Errorf("repository path required: use --repo flag or set repo_path in config")
 			}
 
-			result, err := census.Walk(repoPath, classifier.DefaultConfig())
+			result, err := census.Walk(repoPath, classifier.FromIndexConfig(cfg.Index))
 			if err != nil {
 				return err
+			}
+			for _, s := range result.Skipped {
+				logger.Warn("skipping source file", "path", s.RelPath, "reason", s.Reason)
 			}
 
 			fmt.Printf("Repository Census: %s\n", repoPath)
 			fmt.Println("─────────────────────────────────")
-			fmt.Printf("Total .go files:  %6d\n", result.Total)
+			fmt.Printf("Total source files: %4d\n", result.Total)
 			fmt.Printf("Handwritten:      %6d\n", result.Handwritten)
 			fmt.Printf("Test:             %6d\n", result.Test)
 			fmt.Printf("Generated:        %6d\n", result.Generated)
@@ -131,7 +139,7 @@ func newBootstrapCmd() *cobra.Command {
 				return fmt.Errorf("initializing providers: %w", err)
 			}
 
-			idx := indexer.New(db, embedder, summarizer, repoPath, classifier.DefaultConfig())
+			idx := indexer.New(db, embedder, summarizer, repoPath, classifier.FromIndexConfig(cfg.Index), indexerOptions(cfg))
 			stats, err := idx.Run(ctx, true)
 			if err != nil {
 				return fmt.Errorf("bootstrap indexing: %w", err)
@@ -157,7 +165,7 @@ func newReindexCmd() *cobra.Command {
 				return fmt.Errorf("initializing providers: %w", err)
 			}
 
-			idx := indexer.New(db, embedder, summarizer, repoPath, classifier.DefaultConfig())
+			idx := indexer.New(db, embedder, summarizer, repoPath, classifier.FromIndexConfig(cfg.Index), indexerOptions(cfg))
 
 			dryRun, _ := c.Flags().GetBool("dry-run")
 			if dryRun {
@@ -683,7 +691,7 @@ func newIndexAllCmd() *cobra.Command {
 			// Stage 1: Code
 			logger.Stage("Stage 1: Code")
 			full, _ := c.Flags().GetBool("full")
-			idx := indexer.New(db, nil, nil, repoPath, classifier.DefaultConfig())
+			idx := indexer.New(db, nil, nil, repoPath, classifier.FromIndexConfig(cfg.Index), indexerOptions(cfg))
 			if _, err := idx.Run(ctx, full); err != nil {
 				return fmt.Errorf("code indexing: %w", err)
 			}
@@ -788,6 +796,11 @@ func buildProviders(cfg *config.Config) (embeddings.Embedder, summaries.PackageS
 		return nil, nil, fmt.Errorf("only ollama summarization is supported; got %q", cfg.Summarization.Provider)
 	}
 	return embedder, ollama.NewSummarizer(cfg.Summarization.Endpoint, cfg.Summarization.Model), nil
+}
+
+// indexerOptions maps config settings the indexer consumes.
+func indexerOptions(cfg *config.Config) indexer.Options {
+	return indexer.Options{AmbiguityCap: cfg.Resolution.AmbiguityCap}
 }
 
 // loadCmdConfig loads configuration and resolves the repo path from flags.

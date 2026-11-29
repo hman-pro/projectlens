@@ -13,6 +13,7 @@ import (
 	"github.com/hman-pro/projectlens/internal/census"
 	"github.com/hman-pro/projectlens/internal/chunks"
 	"github.com/hman-pro/projectlens/internal/classifier"
+	"github.com/hman-pro/projectlens/internal/config"
 	"github.com/hman-pro/projectlens/internal/embeddings"
 	"github.com/hman-pro/projectlens/internal/gitenv"
 	"github.com/hman-pro/projectlens/internal/graph"
@@ -30,6 +31,7 @@ type Indexer struct {
 	summarizer        summaries.PackageSummarizer
 	repo              string // path to the target repo
 	cfg               classifier.Config
+	ambiguityCap      int    // max candidates stored as ambiguous syntax edges
 	embedIdentity     string // captured from embedder.EmbedIdentity() at construction
 	summarizeIdentity string // captured from summarizer.SummaryIdentity()
 }
@@ -44,15 +46,27 @@ type Stats struct {
 	ChunksEmbedded     int
 }
 
+// Options carries optional indexer settings. The zero value uses defaults.
+type Options struct {
+	// AmbiguityCap is resolution.ambiguity_cap: the most candidates a C# or
+	// Python reference may resolve to and still be stored as ambiguous edges.
+	// Values below 1 mean config.DefaultAmbiguityCap.
+	AmbiguityCap int
+}
+
 // New creates an Indexer. The embedder and summarizer may be nil if embedding
 // and summarization should be skipped (e.g. dry-run or tests).
-func New(db *storage.DB, embedder embeddings.Embedder, summarizer summaries.PackageSummarizer, repoPath string, cfg classifier.Config) *Indexer {
+func New(db *storage.DB, embedder embeddings.Embedder, summarizer summaries.PackageSummarizer, repoPath string, cfg classifier.Config, opts Options) *Indexer {
 	idx := &Indexer{
-		db:         db,
-		embedder:   embedder,
-		summarizer: summarizer,
-		repo:       repoPath,
-		cfg:        cfg,
+		db:           db,
+		embedder:     embedder,
+		summarizer:   summarizer,
+		repo:         repoPath,
+		cfg:          cfg,
+		ambiguityCap: opts.AmbiguityCap,
+	}
+	if idx.ambiguityCap < 1 {
+		idx.ambiguityCap = config.DefaultAmbiguityCap
 	}
 	if embedder != nil {
 		idx.embedIdentity = embedder.EmbedIdentity().String()
