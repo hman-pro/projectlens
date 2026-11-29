@@ -66,16 +66,16 @@ consumer has moved (T048). Each phase ends with `make build test vet` passing.
 - [X] T009 Implement `internal/storage/catalog.go` (repos, workspace runs, member anchors) and
   `(*storage.DB).MigrateCatalog(ctx, migrationsDir, schema)`, which runs the repo chain and then
   `catalog/` in the schema, so that T008 passes.
-- [ ] T010 Write a failing integration test in `internal/workspace/runtime_integration_test.go`
+- [X] T010 Write a failing integration test in `internal/workspace/runtime_integration_test.go`
   for `Open(ctx, reg, ws)`. It opens the catalog pool (MaxConns 4) and one pool per catalog member
   (MaxConns 2, idle 60s, R5). A member whose schema is missing gets `DB == nil` and a `NotReady`
   reason. `Close` releases every pool.
-- [ ] T011 Implement `internal/workspace/runtime.go` (`Runtime`, `MemberRuntime`, `Open`,
+- [X] T011 Implement `internal/workspace/runtime.go` (`Runtime`, `MemberRuntime`, `Open`,
   `OpenMember`, member config loading with workspace defaults) so that T010 passes.
-- [ ] T012 Write a failing integration test in `internal/workspace/sync_integration_test.go`.
+- [X] T012 Write a failing integration test in `internal/workspace/sync_integration_test.go`.
   Cover added, missing (directory gone or no longer declared, per clarification 3), reactivated
   and unchanged members, migration of new member schemas, and that data is never deleted (FR-006).
-- [ ] T013 Implement `internal/workspace/sync.go` (`Sync(ctx, root *storage.DB, reg, ws,
+- [X] T013 Implement `internal/workspace/sync.go` (`Sync(ctx, root *storage.DB, reg, ws,
   migrationsDir) (SyncReport, error)`) and `Migrate`, which migrates the catalog plus every active
   member, so that T012 passes.
 
