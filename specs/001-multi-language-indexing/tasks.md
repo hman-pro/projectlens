@@ -32,7 +32,7 @@ Smoke tests use `//go:build smoke`.
   - `docker/Dockerfile`: `apk add --no-cache git gcc musl-dev`, `CGO_ENABLED=1` for `./cmd/lens`, keep `CGO_ENABLED=0` for `./cmd/lens-mcp`.
   - `.github/workflows/ci.yml`: job-level `CGO_ENABLED: "1"` on both jobs, plus a guard step `CGO_ENABLED=0 go build ./cmd/lens-mcp ./cmd/lens-tui`.
   - `Makefile`: the `build` target fails with a clear message when no C compiler (`cc`) is found.
-- [ ] T003 [P] Extend the fixture `testdata/smoke-repo/` (quickstart §3):
+- [X] T003 [P] Extend the fixture `testdata/smoke-repo/` (quickstart §3):
   - **C# project** `services/billing/Billing.csproj` + `.cs` files under namespace `Acme.Billing` (file names include `InvoiceService.cs`, `IRepo.cs`, `Repos.cs`, `ServiceBase.cs`, `Ledger.cs`, `Ledger.Posting.cs`, `Notifiers.cs`, `Broken.cs`):
     - interface `IRepo`, implemented by `SqlRepo` and `MemRepo`
     - base class `ServiceBase`, derived class `InvoiceService`
