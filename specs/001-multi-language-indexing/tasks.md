@@ -33,7 +33,7 @@ Smoke tests use `//go:build smoke`.
   - `.github/workflows/ci.yml`: job-level `CGO_ENABLED: "1"` on both jobs, plus a guard step `CGO_ENABLED=0 go build ./cmd/lens-mcp ./cmd/lens-tui`.
   - `Makefile`: the `build` target fails with a clear message when no C compiler (`cc`) is found.
 - [ ] T003 [P] Extend the fixture `testdata/smoke-repo/` (quickstart §3):
-  - **C# project** `services/billing/Billing.csproj` + `.cs` files under namespace `Acme.Billing`:
+  - **C# project** `services/billing/Billing.csproj` + `.cs` files under namespace `Acme.Billing` (file names include `InvoiceService.cs`, `IRepo.cs`, `Repos.cs`, `ServiceBase.cs`, `Ledger.cs`, `Ledger.Posting.cs`, `Notifiers.cs`, `Broken.cs`):
     - interface `IRepo`, implemented by `SqlRepo` and `MemRepo`
     - base class `ServiceBase`, derived class `InvoiceService`
     - `InvoiceService.Charge(Invoice)` and `Charge(Invoice, decimal)` overloads
@@ -113,7 +113,8 @@ Smoke tests use `//go:build smoke`.
   - mark `.cs` files under test projects as `IsTest`
   - add `Language` and `Project` to `FileEntry`
   - set `PackageName` per language (Go package clause; C# left for the extractor; Python module path)
-- [ ] T016 Add `Resolution.AmbiguityCap` to `internal/config/config.go` (default 5, error when < 1), with tests in `internal/config/config_test.go`. Add the `resolution` block to `configs/index.yaml`. In `cmd/lens/main.go`, replace `classifier.DefaultConfig()` at the census, bootstrap, reindex and index-all call sites with `classifier.FromIndexConfig(cfg.Index)`, and pass the cap into the indexer through an options struct on `indexer.New`.
+  - skip files that are not valid UTF-8 (or contain NUL bytes) with a logged warning (spec Edge Cases)
+- [ ] T016 Add `Resolution.AmbiguityCap` to `internal/config/config.go` (default 5, error when < 1), with tests in `internal/config/config_test.go`. In `configs/index.yaml`, set `index.include_patterns` to `**/*.go`, `**/*.cs`, `**/*.py`, set `exclude_patterns`/`generated_markers` to the contracts/config.md lists, and add the `resolution` block (without this the shipped config would exclude every C#/Python file once patterns take effect). In `cmd/lens/main.go`, replace `classifier.DefaultConfig()` at the census, bootstrap, reindex and index-all call sites with `classifier.FromIndexConfig(cfg.Index)`, and pass the cap into the indexer through an options struct on `indexer.New`.
 
 **Checkpoint**: schema, storage, classifier, census and config are ready. Go behaviour is unchanged (`make test` is green).
 
@@ -187,7 +188,7 @@ Smoke tests use `//go:build smoke`.
   - `internal/mcpserver/tools.go`: language params on find_symbol, search_go_context and get_package_summary; extended `kind` enum; language-neutral descriptions, including get_table_context
   - `internal/mcpserver/types.go`: `SymbolHit.Language` and the payload `language` fields
   - `internal/mcpserver/handlers.go`: apply the filters; `get_package_summary` resolves namespace/module through `ResolvePackageName(language, …)`; the `get_symbol_context` SCIP lookup passes the target's language; `index_status` returns `languages` from the latest code-run metrics
-- [ ] T031 [US1] Add a per-language line under the code stage in `internal/report/markdown.go` (JSON already carries `metrics.languages`), with a test in `internal/report/markdown_test.go`.
+- [ ] T031 [US1] Add a per-language line under the code stage in `internal/report/markdown.go` (JSON already carries `metrics.languages`); write the test first in `internal/report/markdown_test.go`.
 - [ ] T032 [US1] Extend `internal/smoketest/smoke_test.go` and `helpers_test.go` with the US1 checks from quickstart §3:
   - index_status `languages`
   - find_symbol for C#/Python with the language filter
@@ -208,18 +209,18 @@ Smoke tests use `//go:build smoke`.
 
 ### Tests (write first, must fail)
 
-- [ ] T033 [P] [US2] In `internal/syntax/csharp/extractor_test.go`, add call-reference tests: `Foo()`, `this.Foo()`, `base.Foo()`, `obj.Foo()`, `Type.Foo()` and `new Type()` (constructor). The tests check qualifiers, the enclosing symbol and the line, plus `using` imports (including alias `using X = A.B;`) (data-model.md § Reference).
-- [ ] T034 [P] [US2] In `internal/syntax/python/extractor_test.go`, add call-reference tests: `foo()`, `self.foo()`, `super().foo()`, `mod.foo()` and `Class()`, plus `import a.b as c` and `from m import x as y` import refs.
+- [ ] T033 [P] [US2] In `internal/syntax/csharp/extractor_test.go`, add call-reference tests: `Foo()`, `this.Foo()`, `base.Foo()`, `obj.Foo()`, `Type.Foo()` and `new Type()` (constructor). The tests check qualifiers, the enclosing symbol and the line, plus `using` imports (including alias `using X = A.B;`) and `base` references from the type base list (class plus interfaces, generic bases) (data-model.md § Reference).
+- [ ] T034 [P] [US2] In `internal/syntax/python/extractor_test.go`, add call-reference tests: `foo()`, `self.foo()`, `super().foo()`, `mod.foo()` and `Class()`, plus `import a.b as c` and `from m import x as y` import refs, and `base` references from class bases (`Base`, `mod.Base`).
 - [ ] T035 [P] [US2] Write unit tests in `internal/syntax/resolve/resolve_test.go` covering each narrowing step (class+bases, file, module/namespace, import, project; the first non-empty step wins), the outcomes (1 → inferred, 2..cap → ambiguous rows, >cap or 0 → none), cross-project and cross-language isolation, callable-kind filtering, `confidence` (0.8, 0.8/n) and `properties` (`candidates`, `narrowed_by`), and deterministic output order (data-model.md § Relationship, § Resolution algorithm; research R13).
 - [ ] T036 [P] [US2] Write integration tests in `internal/storage/edges_integration_test.go`: `GetCallers` and `GetCallees` return only `edge_type='calls'` (research R7), and `GetSymbolIDsByLanguage` returns a `(scip, roles=1) → id` map.
 
 ### Implementation
 
-- [ ] T037 [US2] Implement call and import references in `internal/syntax/csharp/extractor.go` so T033 passes.
-- [ ] T038 [US2] Implement call and import references in `internal/syntax/python/extractor.go` so T034 passes.
+- [ ] T037 [US2] Implement call, import, and base references in `internal/syntax/csharp/extractor.go` so T033 passes.
+- [ ] T038 [US2] Implement call, import, and base references in `internal/syntax/python/extractor.go` so T034 passes.
 - [ ] T039 [US2] Implement the resolver in `internal/syntax/resolve/resolve.go` (pure Go) so T035 passes. API: `Resolve(files []syntax.FileResult, cap int) []Edge`, where `Edge` holds source and target SCIP, language, `edge_type`, class, confidence and properties.
 - [ ] T040 [US2] Implement the storage changes so T036 passes: the `calls`-only filter in `GetCallers`/`GetCallees` and `GetSymbolIDsByLanguage(ctx, language)` in `internal/storage/edges.go` and `internal/storage/symbols.go`.
-- [ ] T041 [US2] Add the resolve step to `internal/indexer/indexer.go`: delete `provenance='syntax'` edges, map SCIP → id per language, call `resolve.Resolve` with the configured cap, and `InsertEdges` with `provenance='syntax'`. Fold the counts into the per-language metrics. Extend T020's integration test with inferred, ambiguous and over-cap assertions on the fixture.
+- [ ] T041 [US2] Add the resolve step to `internal/indexer/indexer.go`: delete `provenance='syntax'` edges, map SCIP → id per language, call `resolve.Resolve` with the configured cap, and `InsertEdges` with `provenance='syntax'`. Fold the counts into the per-language metrics. Test first: extend T020's integration test with inferred, ambiguous and over-cap assertions on the fixture, plus an incremental scenario (FR-027): add a second `build_rows` inside `reports`, delete one `.cs` file, run `Run(full=false)`, then assert the previously inferred edge becomes ambiguous, edges of deleted symbols are gone, and unchanged files' edges are re-resolved.
 - [ ] T042 [US2] Extend the smoke test (`internal/smoketest/smoke_test.go`) with the US2 checks:
   - the `ComputeTax` caller is `inferred`/`syntax`
   - `Render` yields 2 `ambiguous` callees
@@ -236,8 +237,8 @@ Smoke tests use `//go:build smoke`.
 
 **Independent Test**: smoke US3 checks (quickstart §3 implementors, derived and bases rows).
 
-- [ ] T043 [P] [US3] Add base-reference tests to both extractor test files: the C# base list (class plus interfaces, generic bases) and Python class bases (`Base`, `mod.Base`). Add resolver tests in `internal/syntax/resolve/resolve_test.go`: a base targeting an interface → `implements`, otherwise → `inherits`; Python bases → `inherits`; candidates are type kinds only (data-model.md § Relationship.edge_type).
-- [ ] T044 [US3] Implement `base` references in `internal/syntax/csharp/extractor.go` and `internal/syntax/python/extractor.go`, and `inherits`/`implements` classification in `internal/syntax/resolve/resolve.go`, so T043 passes. Base-class transitive lookup for narrowing step 1 uses these refs.
+- [ ] T043 [P] [US3] Add resolver tests for `base` refs (extracted in US2) in `internal/syntax/resolve/resolve_test.go`: a base targeting an interface → `implements`, otherwise → `inherits`; Python bases → `inherits`; candidates are type kinds only (data-model.md § Relationship.edge_type).
+- [ ] T044 [US3] Implement `inherits`/`implements` edge emission for `base` refs in `internal/syntax/resolve/resolve.go` so T043 passes (US2 already uses base refs for narrowing step 1).
 - [ ] T045 [US3] Wire hierarchies through storage, retrieval and MCP (test first in `internal/storage/edges_integration_test.go` and `internal/mcpserver/handlers_integration_test.go`):
   - `GetBases` (outgoing `inherits` + `implements`) and `GetDerived` (incoming `inherits`)
   - `GetImplementors` for any type kind
@@ -268,7 +269,7 @@ Smoke tests use `//go:build smoke`.
 - [ ] T048 [P] Update the docs (constitution VI):
   - `docs/internals.md`: migration 010 tables and columns, the syntax pipeline, the resolution rules and the trust labels
   - `docs/architecture.md`: the parser seam and the cgo boundary
-  - `docs/operations.md`: the `index` and `resolution` config, the MCP param and field changes (including callers/callees now `calls`-only), and the C compiler prerequisite for building `lens`
+  - `docs/operations.md`: the `index` and `resolution` config, the MCP param and field changes (including callers/callees now `calls`-only), the C compiler prerequisite for building `lens`, and that a project config listing only `**/*.go` in `index.include_patterns` must add `**/*.cs`/`**/*.py` (patterns now take effect)
 - [ ] T049 [P] Update the agent assets (constitution VIII):
   - `agent/skills/use-projectlens/SKILL.md`: supported languages, the language filter, and how to read `provenance: syntax` / `ambiguous`; drop "non-Go out of scope"
   - `agent/claude/settings-snippet.json`: hook text, drop "ignore if non-Go"
