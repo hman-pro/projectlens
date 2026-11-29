@@ -59,7 +59,7 @@ The pipeline lives under `internal/syntax/`. Design detail: [`specs/001-multi-la
 | Partial types | `internal/syntax` | A C# partial class is one type symbol. The part whose file path sorts first is canonical (`roles = 1`); other parts are stored with `roles = 0`, and members of every part attach to the canonical type. Lookups, search, exported listings, and resolution use only `roles <> 0` rows. |
 | Resolve | `internal/syntax/resolve` (pure Go) | Turns references into `calls`, `inherits`, and `implements` edges with `provenance = 'syntax'`. Each run deletes all `syntax` edges and re-inserts the full result, so unchanged files are re-resolved whenever candidate sets change. |
 
-Symbol identifiers follow SCIP descriptor style (`csharp . Acme.Billing . InvoiceService#Charge(Invoice,decimal).`, `python . billing.service . make_service().`); the full grammar, including overloads, nested scopes, and the `[n]` collision suffix, is in [`contracts/scip-ids.md`](../specs/001-multi-language-indexing/contracts/scip-ids.md). The `exported` flag is `public` (with every enclosing type public) for C#, and "no leading underscore, or listed in a literal `__all__`" for Python.
+Symbol identifiers follow SCIP descriptor style, with the project key in the manager slot so identifiers stay unique across projects (`csharp services/billing/Billing.csproj Acme.Billing . InvoiceService#Charge(Invoice,decimal).`, `python services/billing billing.service . make_service().`; files outside any project use `.`); the full grammar, including overloads, nested scopes, and the `[n]` collision suffix, is in [`contracts/scip-ids.md`](../specs/001-multi-language-indexing/contracts/scip-ids.md). The `exported` flag is `public` (with every enclosing type public) for C#, and "no leading underscore, or listed in a literal `__all__`" for Python.
 
 Not recorded in this pipeline: import edges (imports are only a narrowing input), test code, SQL or ORM datastore references from C#/Python code, and cross-service dependencies (HTTP, gRPC, queues, generated clients).
 
@@ -89,7 +89,7 @@ Go edges keep their `callgraph`/`parser` provenance; their symbol lookups are no
 
 #### Per-language run metrics
 
-The code stage's `index_runs.metrics` gains `languages: {<lang>: {files, symbols, edges, status, reason?}}`, with `status` one of `ok`, `degraded`, `failed`. Languages with zero files are omitted. MCP `index_status` exposes it as top-level `languages`, `lens report` renders a per-language line, and the TUI runs panel shows it generically. A repository with no supported source files completes and says so instead of reporting a silent success.
+The code stage's `index_runs.metrics` gains `languages: {<lang>: {files, symbols, edges, status, reason?, dropped_edges?}}`, with `status` one of `ok`, `degraded`, `failed`. `dropped_edges` appears only when nonzero: resolved C#/Python edges skipped because an endpoint's SCIP id is declared by more than one file (for example `app.py` and `app/__init__.py` in one project). Languages with zero files are omitted. MCP `index_status` exposes it as top-level `languages`, `lens report` renders a per-language line, and the TUI runs panel shows it generically. A repository with no supported source files completes and says so instead of reporting a silent success.
 
 ### Datastore Stage
 

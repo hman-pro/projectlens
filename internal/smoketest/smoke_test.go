@@ -445,15 +445,15 @@ func checkMultiLangHistoryKnowledge(t *testing.T, c *client.Client, db string) {
 	}
 
 	// Check the SCIP ids the index actually produced before anchoring to them.
-	const csScip = "csharp . Acme.Billing . InvoiceService#Charge(Invoice)."
+	const csScip = "csharp services/billing/Billing.csproj Acme.Billing . InvoiceService#Charge(Invoice)."
 	chargeScips := queryStrings(t, db, `SELECT s.scip_symbol FROM symbols s JOIN files f ON f.id = s.file_id
 		WHERE s.name = 'Charge' AND f.path = $1 AND s.roles <> 0 ORDER BY 1`, csFile)
 	if !slices.Contains(chargeScips, csScip) {
 		t.Fatalf("Charge scip_symbols = %v, want %q", chargeScips, csScip)
 	}
 	pyScip := symbolContext(t, c, "make_report", "python").ScipSymbol
-	if pyScip != "python . reports.service . make_report()." {
-		t.Fatalf("make_report scip_symbol = %q, want %q", pyScip, "python . reports.service . make_report().")
+	if pyScip != "python services/reports reports.service . make_report()." {
+		t.Fatalf("make_report scip_symbol = %q, want %q", pyScip, "python services/reports reports.service . make_report().")
 	}
 
 	for i, scip := range []string{csScip, pyScip} {

@@ -26,8 +26,8 @@ import (
 // written. Embedding and summarization are off (nil providers).
 
 const (
-	csBilling = "csharp . Acme.Billing . "
-	pyReports = "python . reports.service . "
+	csBilling = "csharp services/billing/Billing.csproj Acme.Billing . "
+	pyReports = "python services/reports reports.service . "
 )
 
 // scratchIndexDB migrates a fresh schema and returns a pool pinned to it.
@@ -295,7 +295,7 @@ func TestIndexer_Polyglot(t *testing.T) {
 		pyReports + "SalesReport#|python|reports.service|true|1|services/reports/reports/service.py",
 		pyReports + "BaseReport#|python|reports.service|false|1|services/reports/reports/service.py",
 		pyReports + "_private_helper().|python|reports.service|false|1|services/reports/reports/service.py",
-		"python . reports.util . save().|python|reports.util|true|1|services/reports/reports/util.py",
+		"python services/reports reports.util . save().|python|reports.util|true|1|services/reports/reports/util.py",
 		"go . widget . NewWidget|go|widget|true|1|widget/widget.go",
 		"go . widget . SQLStore.Save()|go|widget|true|1|widget/widget.go",
 	} {
@@ -327,7 +327,7 @@ func TestIndexer_Polyglot(t *testing.T) {
 			t.Errorf("Notify (6 candidates > cap 5) produced edge %q", e)
 		}
 	}
-	if got := edgesFrom(edges, pyReports+"make_report().", "calls"); !contains(got, "python . reports.util . save(). calls inferred 1 import") {
+	if got := edgesFrom(edges, pyReports+"make_report().", "calls"); !contains(got, "python services/reports reports.util . save(). calls inferred 1 import") {
 		t.Errorf("make_report save edge missing: %v", got)
 	}
 	if got := edgesFrom(edges, csBilling+"SqlRepo#", "implements"); !reflect.DeepEqual(got, []string{csBilling + "IRepo# implements inferred 1 module"}) {
@@ -669,4 +669,63 @@ func diffLines(want, got []string) string {
 		return "(same lines, different order or multiplicity)"
 	}
 	return strings.Join(out, "\n")
+}
+
+// tempRepo writes files (repo-relative path → body) into a new temp git repo
+// and commits them.
+func tempRepo(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for rel, body := range files {
+		writeFile(t, filepath.Join(dir, filepath.FromSlash(rel)), body)
+	}
+	runGit(t, dir, "init", "-q", "-b", "main")
+	commitAll(t, dir, "fixture")
+	return dir
+}
+
+// TestIndexer_SameModuleInTwoProjects is FR-011 across projects: svc/a and
+// svc/b each hold app/main.py where run() calls load(). The project key in
+// the SCIP manager slot keeps the ids distinct, so both edges are stored
+// (inferred) and none is dropped as a shared id.
+func TestIndexer_SameModuleInTwoProjects(t *testing.T) {
+	db := scratchIndexDB(t, "ix_twoproj")
+	src := "def load():\n    return 1\n\n\ndef run():\n    return load()\n"
+	repo := tempRepo(t, map[string]string{
+		"svc/a/pyproject.toml": "[project]\nname = \"a\"\n",
+		"svc/a/app/main.py":    src,
+		"svc/b/pyproject.toml": "[project]\nname = \"b\"\n",
+		"svc/b/app/main.py":    src,
+	})
+	runIndexer(t, db, repo, true)
+
+	want := []string{
+		"python svc/a app.main . run(). -> python svc/a app.main . load(). calls inferred 1 file",
+		"python svc/b app.main . run(). -> python svc/b app.main . load(). calls inferred 1 file",
+	}
+	if got := syntaxEdges(t, db); !reflect.DeepEqual(got, want) {
+		t.Errorf("syntax edges =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if st := langStatus(t, codeLanguages(t, db), "python"); st["dropped_edges"] != nil {
+		t.Errorf("languages.python = %v, want no dropped_edges", st)
+	}
+}
+
+// TestIndexer_DroppedEdgesAreCounted: app.py and app/__init__.py in one
+// project both map to module app, so both declare python . app . helper().
+// Edges touching that shared id are dropped, and the drop is visible as
+// metrics.languages.python.dropped_edges.
+func TestIndexer_DroppedEdgesAreCounted(t *testing.T) {
+	db := scratchIndexDB(t, "ix_dropped")
+	repo := tempRepo(t, map[string]string{
+		"app.py":          "def helper():\n    return 1\n",
+		"app/__init__.py": "def helper():\n    return 2\n",
+		"caller.py":       "from app import helper\n\n\ndef go():\n    return helper()\n",
+	})
+	runIndexer(t, db, repo, true)
+
+	st := langStatus(t, codeLanguages(t, db), "python")
+	if n, _ := st["dropped_edges"].(float64); n < 1 {
+		t.Errorf("languages.python = %v, want dropped_edges >= 1", st)
+	}
 }

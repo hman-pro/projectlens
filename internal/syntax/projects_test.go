@@ -246,3 +246,21 @@ func TestIsProjectMarker(t *testing.T) {
 		}
 	}
 }
+
+func TestScipManager(t *testing.T) {
+	tests := []struct {
+		p    Project
+		want string
+	}{
+		{Project{Language: "csharp"}, "."},
+		{Project{Language: "python", Key: "", Root: ""}, "."},
+		{Project{Language: "csharp", Key: "services/billing/Billing.csproj"}, "services/billing/Billing.csproj"},
+		{Project{Language: "python", Key: "services/reports"}, "services/reports"},
+		{Project{Language: "csharp", Key: "My App/My App.csproj"}, "My%20App/My%20App.csproj"},
+	}
+	for _, tt := range tests {
+		if got := ScipManager(tt.p); got != tt.want {
+			t.Errorf("ScipManager(%+v) = %q, want %q", tt.p, got, tt.want)
+		}
+	}
+}

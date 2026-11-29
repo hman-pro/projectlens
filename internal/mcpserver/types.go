@@ -175,12 +175,15 @@ type PackageSummaryPayload struct {
 // LanguageStatus is one language's result in the latest code run, as
 // exposed by index_status.languages (contracts/mcp-tools.md § index_status).
 // Status is "ok", "degraded" or "failed"; Reason explains a non-ok status.
+// DroppedEdges counts resolved C#/Python edges skipped because an endpoint's
+// identifier is declared by more than one file; omitted when zero.
 type LanguageStatus struct {
-	Files   int    `json:"files"`
-	Symbols int    `json:"symbols"`
-	Edges   int    `json:"edges"`
-	Status  string `json:"status"`
-	Reason  string `json:"reason,omitempty"`
+	Files        int    `json:"files"`
+	Symbols      int    `json:"symbols"`
+	Edges        int    `json:"edges"`
+	Status       string `json:"status"`
+	Reason       string `json:"reason,omitempty"`
+	DroppedEdges int    `json:"dropped_edges,omitempty"`
 }
 
 // TableColumn is one column from a datastore_tables.columns JSON blob.

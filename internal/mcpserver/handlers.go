@@ -609,9 +609,10 @@ func languagesFromMetrics(metrics map[string]any) map[string]LanguageStatus {
 			continue
 		}
 		ls := LanguageStatus{
-			Files:   metricInt(m["files"]),
-			Symbols: metricInt(m["symbols"]),
-			Edges:   metricInt(m["edges"]),
+			Files:        metricInt(m["files"]),
+			Symbols:      metricInt(m["symbols"]),
+			Edges:        metricInt(m["edges"]),
+			DroppedEdges: metricInt(m["dropped_edges"]),
 		}
 		ls.Status, _ = m["status"].(string)
 		ls.Reason, _ = m["reason"].(string)
@@ -656,6 +657,9 @@ func renderLanguages(b *strings.Builder, langs map[string]LanguageStatus) {
 	for _, lang := range names {
 		ls := langs[lang]
 		fmt.Fprintf(b, "  %s: status=%s files=%d symbols=%d edges=%d", lang, ls.Status, ls.Files, ls.Symbols, ls.Edges)
+		if ls.DroppedEdges > 0 {
+			fmt.Fprintf(b, " dropped_edges=%d", ls.DroppedEdges)
+		}
 		if ls.Reason != "" {
 			fmt.Fprintf(b, " (%s)", ls.Reason)
 		}

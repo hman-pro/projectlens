@@ -184,6 +184,8 @@ func TestLanguageStatusJSONShape(t *testing.T) {
 			`{"files":3,"symbols":12,"edges":4,"status":"ok"}`},
 		{"degraded carries reason", LanguageStatus{Files: 1, Status: "degraded", Reason: "go/packages: broken.go"},
 			`{"files":1,"symbols":0,"edges":0,"status":"degraded","reason":"go/packages: broken.go"}`},
+		{"dropped edges shown when nonzero", LanguageStatus{Files: 2, Symbols: 5, Edges: 1, Status: "ok", DroppedEdges: 3},
+			`{"files":2,"symbols":5,"edges":1,"status":"ok","dropped_edges":3}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -196,6 +198,13 @@ func TestLanguageStatusJSONShape(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLanguageStatusJSONKeys(t *testing.T) {
+	assertKeys(t, "ok LanguageStatus", LanguageStatus{Files: 1, Status: "ok"},
+		"files", "symbols", "edges", "status")
+	assertKeys(t, "full LanguageStatus", LanguageStatus{Files: 1, Status: "degraded", Reason: "r", DroppedEdges: 2},
+		"files", "symbols", "edges", "status", "reason", "dropped_edges")
 }
 
 func TestIndexStatusPayloadJSONKeys(t *testing.T) {

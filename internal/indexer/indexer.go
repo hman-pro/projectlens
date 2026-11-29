@@ -113,8 +113,11 @@ type languageResult struct {
 	Files   int
 	Symbols int
 	Edges   int
-	Status  string // statusOK when empty
-	Reason  string
+	// DroppedEdges counts resolved syntax edges skipped because an endpoint's
+	// SCIP id is declared by more than one file (sharedScips).
+	DroppedEdges int
+	Status       string // statusOK when empty
+	Reason       string
 }
 
 // degrade marks the language degraded (or failed) with reason, keeping the
@@ -126,8 +129,8 @@ func (r *languageResult) degrade(status, reason string) {
 }
 
 // languageMetrics renders metrics.languages: per language its files,
-// symbols, edges and status, plus reason when set. Languages with no files
-// are omitted (FR-028, research R11).
+// symbols, edges and status, plus reason and dropped_edges when set.
+// Languages with no files are omitted (FR-028, research R11).
 func languageMetrics(results map[string]*languageResult) map[string]any {
 	out := make(map[string]any, len(results))
 	for lang, r := range results {
@@ -141,6 +144,9 @@ func languageMetrics(results map[string]*languageResult) map[string]any {
 		m := map[string]any{"files": r.Files, "symbols": r.Symbols, "edges": r.Edges, "status": status}
 		if r.Reason != "" {
 			m["reason"] = r.Reason
+		}
+		if r.DroppedEdges > 0 {
+			m["dropped_edges"] = r.DroppedEdges
 		}
 		out[lang] = m
 	}
@@ -474,9 +480,14 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 	if len(syntaxFiles) > 0 {
 		logger.Step("Step 9: Resolve C# and Python")
 		stepStart = time.Now()
-		n, err := idx.resolveSyntaxEdges(ctx, syntaxFiles)
+		n, dropped, err := idx.resolveSyntaxEdges(ctx, syntaxFiles)
 		if err != nil {
 			return nil, err
+		}
+		for lang, d := range dropped {
+			if r := langs[lang]; r != nil {
+				r.DroppedEdges = d
+			}
 		}
 		stats.EdgesCreated += n
 		logger.Info("created syntax edges", "count", n, "elapsed", time.Since(stepStart).Round(time.Millisecond))
@@ -888,17 +899,18 @@ func (idx *Indexer) storeGoEdges(ctx context.Context, graphResult *graph.BuildRe
 // step 4), so unchanged files are re-resolved whenever candidate sets
 // change (FR-027). SCIP ids are mapped to stored definition rows per
 // language; an edge whose endpoint has no row, or whose SCIP id is declared
-// by more than one file, is skipped. Returns the number of edges stored.
-func (idx *Indexer) resolveSyntaxEdges(ctx context.Context, files []syntax.FileResult) (int, error) {
+// by more than one file, is skipped. Returns the number of edges stored and,
+// per language, the number skipped for a shared SCIP id.
+func (idx *Indexer) resolveSyntaxEdges(ctx context.Context, files []syntax.FileResult) (int, map[string]int, error) {
 	if _, err := idx.db.DeleteEdgesByProvenance(ctx, "syntax"); err != nil {
-		return 0, fmt.Errorf("indexer: delete syntax edges: %w", err)
+		return 0, nil, fmt.Errorf("indexer: delete syntax edges: %w", err)
 	}
 
 	ids := map[string]map[string]int64{}
 	for _, lang := range []string{classifier.LangCSharp, classifier.LangPython} {
 		m, err := idx.db.GetSymbolIDsByLanguage(ctx, lang)
 		if err != nil {
-			return 0, fmt.Errorf("indexer: symbol ids for %s: %w", lang, err)
+			return 0, nil, fmt.Errorf("indexer: symbol ids for %s: %w", lang, err)
 		}
 		ids[lang] = m
 	}
@@ -906,9 +918,11 @@ func (idx *Indexer) resolveSyntaxEdges(ctx context.Context, files []syntax.FileR
 
 	var records []storage.EdgeRecord
 	unmapped, collided := 0, 0
+	dropped := map[string]int{}
 	for _, e := range resolve.Resolve(files, idx.ambiguityCap) {
 		if shared[e.Language][e.SourceScip] || shared[e.Language][e.TargetScip] {
 			collided++
+			dropped[e.Language]++
 			continue
 		}
 		src, okS := ids[e.Language][e.SourceScip]
@@ -919,7 +933,7 @@ func (idx *Indexer) resolveSyntaxEdges(ctx context.Context, files []syntax.FileR
 		}
 		props, err := json.Marshal(map[string]any{"candidates": e.Candidates, "narrowed_by": e.NarrowedBy})
 		if err != nil {
-			return 0, fmt.Errorf("indexer: edge properties: %w", err)
+			return 0, nil, fmt.Errorf("indexer: edge properties: %w", err)
 		}
 		conf := e.Confidence
 		records = append(records, storage.EdgeRecord{
@@ -938,9 +952,9 @@ func (idx *Indexer) resolveSyntaxEdges(ctx context.Context, files []syntax.FileR
 		logger.Info("skipped syntax edges", "no_symbol_row", unmapped, "shared_scip", collided)
 	}
 	if err := idx.db.InsertEdges(ctx, records); err != nil {
-		return 0, fmt.Errorf("indexer: insert syntax edges: %w", err)
+		return 0, nil, fmt.Errorf("indexer: insert syntax edges: %w", err)
 	}
-	return len(records), nil
+	return len(records), dropped, nil
 }
 
 // sharedScips returns, per language, the SCIP ids that more than one file

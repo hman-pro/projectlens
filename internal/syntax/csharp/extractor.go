@@ -68,7 +68,7 @@ func (e *Extractor) Extract(fc syntax.FileContext, src []byte) (syntax.FileResul
 		partial: make(map[string]bool),
 	}
 	root := tree.RootNode()
-	w.walk(root, scope{from: -1})
+	w.walk(root, scope{manager: syntax.ScipManager(fc.Project), from: -1})
 
 	res := syntax.FileResult{
 		Path:     fc.RelPath,
@@ -94,9 +94,10 @@ type typeFrame struct {
 // scope is the walker's position: namespace, enclosing types and the index of
 // the innermost enclosing symbol (the FromSymbol of references found here).
 type scope struct {
-	ns    string
-	types []typeFrame
-	from  int
+	manager string // SCIP manager slot: project key or "." (syntax.ScipManager)
+	ns      string
+	types   []typeFrame
+	from    int
 }
 
 func (s scope) withType(f typeFrame) scope {
@@ -114,14 +115,14 @@ func (s scope) receiver() string {
 	return strings.Join(names, ".")
 }
 
-// scipPrefix is "csharp . <ns or _> . <Outer#Inner#...>".
+// scipPrefix is "csharp <manager> <ns or _> . <Outer#Inner#...>".
 func (s scope) scipPrefix() string {
 	ns := s.ns
 	if ns == "" {
 		ns = "_"
 	}
 	var b strings.Builder
-	b.WriteString(Language + " . " + ns + " . ")
+	b.WriteString(Language + " " + s.manager + " " + ns + " . ")
 	for _, t := range s.types {
 		b.WriteString(t.desc)
 	}

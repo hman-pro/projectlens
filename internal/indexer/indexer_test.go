@@ -296,7 +296,8 @@ func TestLanguageMetrics(t *testing.T) {
 	got := languageMetrics(map[string]*languageResult{
 		"go":     {Files: 2, Symbols: 7, Edges: 3, Status: statusDegraded, Reason: "parse: broken.go"},
 		"csharp": {Files: 10, Symbols: 40, Edges: 12},
-		"python": {Files: 0, Symbols: 0, Edges: 0},
+		"python": {Files: 3, Symbols: 5, Edges: 1, DroppedEdges: 2},
+		"other":  {Files: 0, Symbols: 0, Edges: 0},
 	})
 	want := map[string]any{
 		"go": map[string]any{
@@ -304,6 +305,10 @@ func TestLanguageMetrics(t *testing.T) {
 		},
 		"csharp": map[string]any{
 			"files": 10, "symbols": 40, "edges": 12, "status": "ok",
+		},
+		// dropped_edges appears only when nonzero.
+		"python": map[string]any{
+			"files": 3, "symbols": 5, "edges": 1, "status": "ok", "dropped_edges": 2,
 		},
 	}
 	if !reflect.DeepEqual(got, want) {

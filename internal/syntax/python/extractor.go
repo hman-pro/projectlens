@@ -88,7 +88,7 @@ func (e *Extractor) Extract(fc syntax.FileContext, src []byte) (syntax.FileResul
 		fc:         fc,
 		cursor:     cursor,
 		res:        &res,
-		scipPrefix: "python . " + scipPkg + " . ",
+		scipPrefix: "python " + syntax.ScipManager(fc.Project) + " " + scipPkg + " . ",
 		scipSeen:   make(map[string]int),
 		moduleVars: make(map[string]bool),
 	}

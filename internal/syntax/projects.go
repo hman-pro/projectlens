@@ -156,3 +156,14 @@ func cleanDir(d string) string {
 	}
 	return d
 }
+
+// ScipManager returns the manager slot of a C#/Python SCIP identifier
+// (contracts/scip-ids.md): the project key with spaces escaped as %20, or
+// "." for the implicit root project (Key ""). It keeps identifiers unique
+// across projects that reuse a namespace or module path (FR-011).
+func ScipManager(p Project) string {
+	if p.Key == "" {
+		return "."
+	}
+	return strings.ReplaceAll(p.Key, " ", "%20")
+}

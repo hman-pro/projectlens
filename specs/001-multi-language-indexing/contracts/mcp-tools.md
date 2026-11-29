@@ -78,7 +78,9 @@ latest `code` stage run's `metrics.languages`:
 ```
 
 `LanguageStatus` fields: `files`, `symbols`, `edges`, `status` (`ok` | `degraded` |
-`failed`), `reason,omitempty`. Languages with zero files are omitted.
+`failed`), `reason,omitempty`, `dropped_edges,omitempty` (C#/Python edges skipped because
+an endpoint's SCIP id is declared by more than one file; additive, present only when
+nonzero). Languages with zero files are omitted.
 
 ## Unchanged
 

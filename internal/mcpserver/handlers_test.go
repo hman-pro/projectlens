@@ -58,6 +58,7 @@ func TestLanguagesFromMetrics(t *testing.T) {
 			"go":     map[string]any{"files": float64(2), "symbols": float64(9), "edges": float64(3), "status": "ok"},
 			"csharp": map[string]any{"files": float64(3), "symbols": float64(20), "edges": float64(7), "status": "degraded", "reason": "parse errors"},
 			"python": map[string]any{"files": float64(0), "symbols": float64(0), "edges": float64(0), "status": "ok"},
+			"ruby":   map[string]any{"files": float64(1), "symbols": float64(2), "edges": float64(0), "status": "ok", "dropped_edges": float64(4)},
 			"bogus":  "not a map",
 		},
 	}
@@ -65,6 +66,7 @@ func TestLanguagesFromMetrics(t *testing.T) {
 	want := map[string]LanguageStatus{
 		"go":     {Files: 2, Symbols: 9, Edges: 3, Status: "ok"},
 		"csharp": {Files: 3, Symbols: 20, Edges: 7, Status: "degraded", Reason: "parse errors"},
+		"ruby":   {Files: 1, Symbols: 2, Status: "ok", DroppedEdges: 4},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("languages = %+v, want %+v", got, want)
@@ -87,14 +89,14 @@ func TestLanguagesFromMetrics(t *testing.T) {
 func TestRenderLanguages(t *testing.T) {
 	var b strings.Builder
 	renderLanguages(&b, map[string]LanguageStatus{
-		"python": {Files: 1, Symbols: 4, Edges: 0, Status: "ok"},
+		"python": {Files: 1, Symbols: 4, Edges: 0, Status: "ok", DroppedEdges: 2},
 		"csharp": {Files: 3, Symbols: 20, Edges: 7, Status: "degraded", Reason: "parse errors"},
 		"go":     {Files: 2, Symbols: 9, Edges: 3, Status: "ok"},
 	})
 	want := "\nLanguages:\n" +
 		"  go: status=ok files=2 symbols=9 edges=3\n" +
 		"  csharp: status=degraded files=3 symbols=20 edges=7 (parse errors)\n" +
-		"  python: status=ok files=1 symbols=4 edges=0\n"
+		"  python: status=ok files=1 symbols=4 edges=0 dropped_edges=2\n"
 	if got := b.String(); got != want {
 		t.Errorf("renderLanguages:\n got: %q\nwant: %q", got, want)
 	}

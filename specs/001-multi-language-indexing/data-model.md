@@ -103,7 +103,12 @@ Bounds name resolution (FR-015, FR-017).
 
 Validation:
 
-- `scip_symbol` is unique among `roles = 1` symbols of one language in one repo (FR-011).
+- `scip_symbol` is unique among `roles = 1` symbols of one language in one repo (FR-011),
+  across projects too: C# and Python identifiers carry the project key in the SCIP manager
+  slot (`contracts/scip-ids.md`), so two projects reusing a namespace or module path do not
+  collide. Ids that still collide across files (for example `app.py` and
+  `app/__init__.py` in one project) have their edges skipped and counted as
+  `dropped_edges` in the code run's `metrics.languages`.
   When a declaration would collide (for example, the same `def` twice in one module, or
   `#if` branches in C#), occurrences after the first get the suffix `[2]`, `[3]`, … in
   source order.

@@ -83,7 +83,7 @@ public delegate void Handler(int x);
 `
 	res := extract(t, "src/App/Kinds.cs", src)
 
-	const p = "csharp . Acme.Kinds . "
+	const p = "csharp src/App/App.csproj Acme.Kinds . "
 	want := []struct{ scip, kind, name, receiver string }{
 		{p + "C#", "class", "C", ""},
 		{p + "C#F1.", "field", "F1", "C"},
@@ -138,35 +138,35 @@ func TestExtract_Namespaces(t *testing.T) {
 			src:     "namespace A.B { public class X { } }",
 			filePkg: "A.B",
 			want:    map[string]string{"X": "A.B"},
-			scip:    "csharp . A.B . X#",
+			scip:    "csharp src/App/App.csproj A.B . X#",
 		},
 		{
 			name:    "file scoped",
 			src:     "using System;\nnamespace A.B;\npublic class X { }\n",
 			filePkg: "A.B",
 			want:    map[string]string{"X": "A.B"},
-			scip:    "csharp . A.B . X#",
+			scip:    "csharp src/App/App.csproj A.B . X#",
 		},
 		{
 			name:    "nested and qualified",
 			src:     "namespace A { class X { } namespace B.C { class Y { } } }",
 			filePkg: "A",
 			want:    map[string]string{"X": "A", "Y": "A.B.C"},
-			scip:    "csharp . A.B.C . Y#",
+			scip:    "csharp src/App/App.csproj A.B.C . Y#",
 		},
 		{
 			name:    "multiple",
 			src:     "namespace One { class X { } }\nnamespace Two { class Y { } }",
 			filePkg: "One",
 			want:    map[string]string{"X": "One", "Y": "Two"},
-			scip:    "csharp . Two . Y#",
+			scip:    "csharp src/App/App.csproj Two . Y#",
 		},
 		{
 			name:    "global",
 			src:     "class Program { static void Main(string[] args) { } }",
 			filePkg: "",
 			want:    map[string]string{"Program": "", "Main": ""},
-			scip:    "csharp . _ . Program#Main(string[]).",
+			scip:    "csharp src/App/App.csproj _ . Program#Main(string[]).",
 		},
 	}
 	for _, tt := range tests {
@@ -202,11 +202,11 @@ public class Outer
 `
 	res := extract(t, "a.cs", src)
 	tests := []struct{ scip, receiver string }{
-		{"csharp . N . Outer#", ""},
-		{"csharp . N . Outer#Inner#", "Outer"},
-		{"csharp . N . Outer#Inner#Deep#", "Outer.Inner"},
-		{"csharp . N . Outer#Inner#Deep#Go().", "Outer.Inner.Deep"},
-		{"csharp . N . Outer#Inner#Value.", "Outer.Inner"},
+		{"csharp src/App/App.csproj N . Outer#", ""},
+		{"csharp src/App/App.csproj N . Outer#Inner#", "Outer"},
+		{"csharp src/App/App.csproj N . Outer#Inner#Deep#", "Outer.Inner"},
+		{"csharp src/App/App.csproj N . Outer#Inner#Deep#Go().", "Outer.Inner.Deep"},
+		{"csharp src/App/App.csproj N . Outer#Inner#Value.", "Outer.Inner"},
 	}
 	for _, tt := range tests {
 		if got := byScip(t, res, tt.scip).Receiver; got != tt.receiver {
@@ -231,25 +231,25 @@ public delegate void Callback<T>(T value);
 `
 	res := extract(t, "a.cs", src)
 	want := []string{
-		"csharp . N . Repo`2#",
-		"csharp . N . Repo`2#.ctor().",
-		"csharp . N . Repo`2#.ctor(T).",
-		"csharp . N . Repo`2#Get(int).",
-		"csharp . N . Repo`2#Get(string).",
-		"csharp . N . Repo`2#Map`1(T).",
+		"csharp src/App/App.csproj N . Repo`2#",
+		"csharp src/App/App.csproj N . Repo`2#.ctor().",
+		"csharp src/App/App.csproj N . Repo`2#.ctor(T).",
+		"csharp src/App/App.csproj N . Repo`2#Get(int).",
+		"csharp src/App/App.csproj N . Repo`2#Get(string).",
+		"csharp src/App/App.csproj N . Repo`2#Map`1(T).",
 		// Parameter modifiers (ref, out, in, params, this) are dropped; types
 		// are kept as written with whitespace removed.
-		"csharp . N . Repo`2#All(int,string,long,int[]).",
-		"csharp . N . Repo`2#Ext(Repo<T,U>,int?,Dictionary<string,List<int>>,(stringId,decimalAmount)).",
-		"csharp . N . Callback`1#",
+		"csharp src/App/App.csproj N . Repo`2#All(int,string,long,int[]).",
+		"csharp src/App/App.csproj N . Repo`2#Ext(Repo<T,U>,int?,Dictionary<string,List<int>>,(stringId,decimalAmount)).",
+		"csharp src/App/App.csproj N . Callback`1#",
 	}
 	if got := scips(res); !reflect.DeepEqual(got, want) {
 		t.Errorf("scips =\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
-	if got := byScip(t, res, "csharp . N . Repo`2#").Name; got != "Repo" {
+	if got := byScip(t, res, "csharp src/App/App.csproj N . Repo`2#").Name; got != "Repo" {
 		t.Errorf("generic type Name = %q, want Repo (arity only in Scip)", got)
 	}
-	if got := byScip(t, res, "csharp . N . Repo`2#Get(int).").Receiver; got != "Repo" {
+	if got := byScip(t, res, "csharp src/App/App.csproj N . Repo`2#Get(int).").Receiver; got != "Repo" {
 		t.Errorf("member receiver = %q, want Repo", got)
 	}
 }
@@ -329,16 +329,16 @@ public interface IFoo { void N(); }
 	tests := []struct {
 		scip, signature, doc string
 	}{
-		{"csharp . N . Repo`1#", "public sealed partial class Repo<T> : Base<T>, IFoo where T : class",
+		{"csharp src/App/App.csproj N . Repo`1#", "public sealed partial class Repo<T> : Base<T>, IFoo where T : class",
 			"<summary>Stores things.</summary>\n  indented second line"},
-		{"csharp . N . Repo`1#Charge(Invoice,decimal).", "public decimal Charge( Invoice invoice, decimal tax)", ""},
-		{"csharp . N . Repo`1#Q.", "public int Q", ""},
-		{"csharp . N . Repo`1#Count.", "public int Count", "<summary>Count.</summary>"},
-		{"csharp . N . Repo`1#_a.", "private readonly int _a", ""},
-		{"csharp . N . Repo`1#_b.", "private readonly int _b", ""},
-		{"csharp . N . Repo`1#.ctor(int).", "public Repo(int a) : base(a)", ""},
-		{"csharp . N . Invoice#", "public record Invoice(string Id, decimal Amount)", ""},
-		{"csharp . N . IFoo#N().", "void N()", ""},
+		{"csharp src/App/App.csproj N . Repo`1#Charge(Invoice,decimal).", "public decimal Charge( Invoice invoice, decimal tax)", ""},
+		{"csharp src/App/App.csproj N . Repo`1#Q.", "public int Q", ""},
+		{"csharp src/App/App.csproj N . Repo`1#Count.", "public int Count", "<summary>Count.</summary>"},
+		{"csharp src/App/App.csproj N . Repo`1#_a.", "private readonly int _a", ""},
+		{"csharp src/App/App.csproj N . Repo`1#_b.", "private readonly int _b", ""},
+		{"csharp src/App/App.csproj N . Repo`1#.ctor(int).", "public Repo(int a) : base(a)", ""},
+		{"csharp src/App/App.csproj N . Invoice#", "public record Invoice(string Id, decimal Amount)", ""},
+		{"csharp src/App/App.csproj N . IFoo#N().", "void N()", ""},
 	}
 	for _, tt := range tests {
 		s := byScip(t, res, tt.scip)
@@ -359,9 +359,9 @@ func TestExtract_BodyAndLines(t *testing.T) {
 		start, end int
 		body       string
 	}{
-		{"csharp . N . A#", 3, 10, "public class A\n{\n    private int _x, _y;\n\n    public void M()\n    {\n    }\n}"},
-		{"csharp . N . A#_y.", 5, 5, "private int _x, _y;"},
-		{"csharp . N . A#M().", 7, 9, "public void M()\n    {\n    }"},
+		{"csharp src/App/App.csproj N . A#", 3, 10, "public class A\n{\n    private int _x, _y;\n\n    public void M()\n    {\n    }\n}"},
+		{"csharp src/App/App.csproj N . A#_y.", 5, 5, "private int _x, _y;"},
+		{"csharp src/App/App.csproj N . A#M().", 7, 9, "public void M()\n    {\n    }"},
 	}
 	for _, tt := range tests {
 		s := byScip(t, res, tt.scip)
@@ -393,17 +393,17 @@ public class Plain { }
 	for _, s := range parts {
 		// Parts share the canonical identifier (no [n] suffix); partial.go
 		// picks the canonical one.
-		if !s.Partial || s.Scip != "csharp . N . Ledger#" || s.Roles != 1 {
+		if !s.Partial || s.Scip != "csharp src/App/App.csproj N . Ledger#" || s.Roles != 1 {
 			t.Errorf("part = partial %v scip %q roles %d", s.Partial, s.Scip, s.Roles)
 		}
 	}
-	if byScip(t, res, "csharp . N . Plain#").Partial {
+	if byScip(t, res, "csharp src/App/App.csproj N . Plain#").Partial {
 		t.Error("Plain flagged partial")
 	}
-	if byScip(t, res, "csharp . N . Ledger#A().").Partial {
+	if byScip(t, res, "csharp src/App/App.csproj N . Ledger#A().").Partial {
 		t.Error("member flagged partial")
 	}
-	byScip(t, res, "csharp . N . Ledger#B().")
+	byScip(t, res, "csharp src/App/App.csproj N . Ledger#B().")
 }
 
 // TestExtract_PartialMembers checks FR-011 for partial methods and
@@ -426,8 +426,8 @@ public partial class Ledger
     public partial string Name => "ledger";
 }
 `
-	const onPost = "csharp . N . Ledger#OnPost(decimal)."
-	const name = "csharp . N . Ledger#Name."
+	const onPost = "csharp src/App/App.csproj N . Ledger#OnPost(decimal)."
+	const name = "csharp src/App/App.csproj N . Ledger#Name."
 	a := extract(t, "Ledger.cs", declSrc)
 	b := extract(t, "Ledger.Impl.cs", implSrc)
 	for _, res := range []syntax.FileResult{a, b} {
@@ -437,7 +437,7 @@ public partial class Ledger
 			}
 		}
 	}
-	if byScip(t, a, "csharp . N . Ledger#Plain().").Partial {
+	if byScip(t, a, "csharp src/App/App.csproj N . Ledger#Plain().").Partial {
 		t.Error("non-partial member flagged partial")
 	}
 
@@ -460,7 +460,7 @@ public partial class Ledger
 
 	files := []syntax.FileResult{b, a}
 	syntax.CanonicalizePartials(files)
-	for _, scip := range []string{onPost, name, "csharp . N . Ledger#"} {
+	for _, scip := range []string{onPost, name, "csharp src/App/App.csproj N . Ledger#"} {
 		defs := 0
 		for _, f := range files {
 			for _, s := range f.Symbols {
@@ -489,10 +489,10 @@ public class A
 `
 	res := extract(t, "a.cs", src)
 	want := []string{
-		"csharp . N . A#",
-		"csharp . N . A#M().",
-		"csharp . N . A#M().[2]",
-		"csharp . N . A#M().[3]",
+		"csharp src/App/App.csproj N . A#",
+		"csharp src/App/App.csproj N . A#M().",
+		"csharp src/App/App.csproj N . A#M().[2]",
+		"csharp src/App/App.csproj N . A#M().[3]",
 	}
 	if got := scips(res); !reflect.DeepEqual(got, want) {
 		t.Errorf("scips = %v, want %v", got, want)
@@ -510,8 +510,8 @@ public class Half
     }
 `
 	res := extract(t, "a.cs", src)
-	byScip(t, res, "csharp . N . Good#")
-	byScip(t, res, "csharp . N . Good#Fine().")
+	byScip(t, res, "csharp src/App/App.csproj N . Good#")
+	byScip(t, res, "csharp src/App/App.csproj N . Good#Fine().")
 	if res.ErrorNodes == 0 {
 		t.Error("ErrorNodes = 0, want > 0")
 	}
@@ -558,11 +558,11 @@ public class C : B
 		}
 		got = append(got, call{from, r.Name, r.Qualifier, r.IsConstructor, r.Line})
 	}
-	const m = "csharp . N . C#M(Other)."
+	const m = "csharp src/App/App.csproj N . C#M(Other)."
 	want := []call{
-		{"csharp . N . C#_n.", "Seed", "", false, 5},
-		{"csharp . N . C#P.", "Compute", "", false, 6},
-		{"csharp . N . C#.ctor().", "Init", "", false, 7},
+		{"csharp src/App/App.csproj N . C#_n.", "Seed", "", false, 5},
+		{"csharp src/App/App.csproj N . C#P.", "Compute", "", false, 6},
+		{"csharp src/App/App.csproj N . C#.ctor().", "Init", "", false, 7},
 		{m, "Foo", "", false, 10},
 		{m, "Foo", "this", false, 11},
 		{m, "Foo", "base", false, 12},
@@ -640,13 +640,13 @@ public enum E : byte { One }
 		}
 	}
 	want := []base{
-		{"csharp . N . C#", "ServiceBase", ""},
-		{"csharp . N . C#", "IRepo", ""},
-		{"csharp . N . C#", "IList", ""},
-		{"csharp . N . C#", "IThing", "Acme.Core"},
-		{"csharp . N . C#Nested#", "Base", ""},
-		{"csharp . N . IX#", "IY", ""},
-		{"csharp . N . R#", "RBase", ""},
+		{"csharp src/App/App.csproj N . C#", "ServiceBase", ""},
+		{"csharp src/App/App.csproj N . C#", "IRepo", ""},
+		{"csharp src/App/App.csproj N . C#", "IList", ""},
+		{"csharp src/App/App.csproj N . C#", "IThing", "Acme.Core"},
+		{"csharp src/App/App.csproj N . C#Nested#", "Base", ""},
+		{"csharp src/App/App.csproj N . IX#", "IY", ""},
+		{"csharp src/App/App.csproj N . R#", "RBase", ""},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("bases =\n  %+v\nwant\n  %+v", got, want)
@@ -711,16 +711,16 @@ func TestExtract_BillingFixture(t *testing.T) {
 	if svc.Package != "Acme.Billing" {
 		t.Errorf("InvoiceService.cs package = %q", svc.Package)
 	}
-	cls := byScip(t, svc, "csharp . Acme.Billing . InvoiceService#")
+	cls := byScip(t, svc, "csharp services/billing/Billing.csproj Acme.Billing . InvoiceService#")
 	if cls.Kind != "class" || !cls.Exported || cls.Package != "Acme.Billing" {
 		t.Errorf("InvoiceService = kind %q exported %v pkg %q", cls.Kind, cls.Exported, cls.Package)
 	}
 	if !strings.Contains(cls.DocComment, "Charges invoices") {
 		t.Errorf("InvoiceService doc = %q", cls.DocComment)
 	}
-	charge1 := byScip(t, svc, "csharp . Acme.Billing . InvoiceService#Charge(Invoice).")
-	charge2 := byScip(t, svc, "csharp . Acme.Billing . InvoiceService#Charge(Invoice,decimal).")
-	byScip(t, svc, "csharp . Acme.Billing . InvoiceService#.ctor(IRepo,Ledger,List<object>).")
+	charge1 := byScip(t, svc, "csharp services/billing/Billing.csproj Acme.Billing . InvoiceService#Charge(Invoice).")
+	charge2 := byScip(t, svc, "csharp services/billing/Billing.csproj Acme.Billing . InvoiceService#Charge(Invoice,decimal).")
+	byScip(t, svc, "csharp services/billing/Billing.csproj Acme.Billing . InvoiceService#.ctor(IRepo,Ledger,List<object>).")
 
 	// Call references from the Charge overloads and Publish.
 	calls := map[string]map[string]bool{} // from scip -> called names
@@ -739,13 +739,13 @@ func TestExtract_BillingFixture(t *testing.T) {
 	if !calls[charge2.Scip]["Post"] || !calls[charge2.Scip]["Save"] {
 		t.Errorf("Charge(Invoice,decimal) calls = %v, want Post and Save", calls[charge2.Scip])
 	}
-	publish := "csharp . Acme.Billing . InvoiceService#Publish(Invoice,string)."
+	publish := "csharp services/billing/Billing.csproj Acme.Billing . InvoiceService#Publish(Invoice,string)."
 	for _, n := range []string{"Render", "Notify", "PickView"} {
 		if !calls[publish][n] {
 			t.Errorf("Publish calls = %v, missing %s", calls[publish], n)
 		}
 	}
-	pick := "csharp . Acme.Billing . InvoiceService#PickView(string)."
+	pick := "csharp services/billing/Billing.csproj Acme.Billing . InvoiceService#PickView(string)."
 	var ctors []string
 	for _, r := range svc.Refs {
 		if r.IsConstructor && r.FromSymbol >= 0 && svc.Symbols[r.FromSymbol].Scip == pick {
@@ -777,28 +777,28 @@ func TestExtract_BillingFixture(t *testing.T) {
 	}
 
 	// IRepo uses a block namespace.
-	if s := byScip(t, results["IRepo.cs"], "csharp . Acme.Billing . IRepo#Save(Invoice)."); !s.Exported {
+	if s := byScip(t, results["IRepo.cs"], "csharp services/billing/Billing.csproj Acme.Billing . IRepo#Save(Invoice)."); !s.Exported {
 		t.Error("IRepo.Save not exported (interface members are implicitly public)")
 	}
 
 	// Ledger parts are flagged partial and share one identifier.
 	for _, f := range []string{"Ledger.cs", "Ledger.Posting.cs"} {
-		if s := byScip(t, results[f], "csharp . Acme.Billing . Ledger#"); !s.Partial {
+		if s := byScip(t, results[f], "csharp services/billing/Billing.csproj Acme.Billing . Ledger#"); !s.Partial {
 			t.Errorf("%s Ledger not partial", f)
 		}
 	}
-	byScip(t, results["Ledger.Posting.cs"], "csharp . Acme.Billing . Ledger#Post(Invoice,decimal).")
+	byScip(t, results["Ledger.Posting.cs"], "csharp services/billing/Billing.csproj Acme.Billing . Ledger#Post(Invoice,decimal).")
 
 	// Broken.cs keeps RefundPolicy and reports its error nodes.
 	broken := results["Broken.cs"]
-	byScip(t, broken, "csharp . Acme.Billing . RefundPolicy#")
-	byScip(t, broken, "csharp . Acme.Billing . RefundPolicy#IsRefundable(Invoice).")
+	byScip(t, broken, "csharp services/billing/Billing.csproj Acme.Billing . RefundPolicy#")
+	byScip(t, broken, "csharp services/billing/Billing.csproj Acme.Billing . RefundPolicy#IsRefundable(Invoice).")
 	if broken.ErrorNodes == 0 {
 		t.Error("Broken.cs ErrorNodes = 0")
 	}
 
 	// Record and Notify fan-out.
-	if s := byScip(t, results["Invoice.cs"], "csharp . Acme.Billing . Invoice#"); s.Kind != "record" {
+	if s := byScip(t, results["Invoice.cs"], "csharp services/billing/Billing.csproj Acme.Billing . Invoice#"); s.Kind != "record" {
 		t.Errorf("Invoice kind = %q", s.Kind)
 	}
 	if n := len(byName(results["Notifiers.cs"], "Notify")); n != 6 {
@@ -817,6 +817,31 @@ func TestExtract_BillingFixture(t *testing.T) {
 				t.Errorf("duplicate scip %s in %s and %s", s.Scip, prev, res.Path)
 			}
 			seen[s.Scip] = res.Path
+		}
+	}
+}
+
+// TestScipManagerSlotCarriesProject pins FR-011 across projects: the project
+// key fills the manager slot (spaces escaped), and the implicit root project
+// keeps ".".
+func TestScipManagerSlotCarriesProject(t *testing.T) {
+	src := []byte("namespace N; public class A { public void Run() {} }")
+	cases := []struct {
+		project syntax.Project
+		want    []string
+	}{
+		{syntax.Project{Language: "csharp"}, []string{"csharp . N . A#", "csharp . N . A#Run()."}},
+		{testProject, []string{"csharp src/App/App.csproj N . A#", "csharp src/App/App.csproj N . A#Run()."}},
+		{syntax.Project{Language: "csharp", Key: "My App/My App.csproj", Root: "My App"},
+			[]string{"csharp My%20App/My%20App.csproj N . A#", "csharp My%20App/My%20App.csproj N . A#Run()."}},
+	}
+	for _, c := range cases {
+		res, err := newExtractor(t).Extract(syntax.FileContext{RelPath: "x/A.cs", Project: c.project}, src)
+		if err != nil {
+			t.Fatalf("Extract: %v", err)
+		}
+		if got := scips(res); strings.Join(got, "|") != strings.Join(c.want, "|") {
+			t.Errorf("project %q: scips = %v, want %v", c.project.Key, got, c.want)
 		}
 	}
 }

@@ -120,7 +120,7 @@ func TestExtractKindsReceiversAndScip(t *testing.T) {
 		scip, name, kind, receiver string
 		start, end                 int
 	}
-	p := "python . billing.service . "
+	p := "python svc billing.service . "
 	wants := []want{
 		{p + "MAX.", "MAX", "module_var", "", 4, 4},
 		{p + "LIMIT.", "LIMIT", "module_var", "", 5, 5},
@@ -158,11 +158,11 @@ func TestExtractKindsReceiversAndScip(t *testing.T) {
 func TestExtractBodyCoversDefinition(t *testing.T) {
 	res := extract(t, "svc/m.py", "m", kindsSrc)
 	syms := bySCIP(t, res)
-	total := mustSym(t, syms, "python . m . Invoice#total().")
+	total := mustSym(t, syms, "python svc m . Invoice#total().")
 	if total.Body != "def total(self):\n        return 1" {
 		t.Errorf("Body = %q", total.Body)
 	}
-	limit := mustSym(t, syms, "python . m . LIMIT.")
+	limit := mustSym(t, syms, "python svc m . LIMIT.")
 	if limit.Signature != "LIMIT: int = 10" || limit.Body != "LIMIT: int = 10" {
 		t.Errorf("module var Signature/Body = %q / %q", limit.Signature, limit.Body)
 	}
@@ -200,7 +200,7 @@ const docSrc = `class Box(Base, metaclass=Meta):
 func TestExtractDocstringsSignaturesAndSetterCollision(t *testing.T) {
 	res := extract(t, "svc/box.py", "box", docSrc)
 	syms := bySCIP(t, res)
-	p := "python . box . "
+	p := "python svc box . "
 
 	box := mustSym(t, syms, p+"Box#")
 	if box.Signature != "class Box(Base, metaclass=Meta)" {
@@ -241,7 +241,7 @@ func TestExtractDocstringsSignaturesAndSetterCollision(t *testing.T) {
 func TestExtractRedefinitionCollisions(t *testing.T) {
 	src := "def f():\n    pass\n\n\ndef f():\n    pass\n\n\nasync def f():\n    pass\n\nX = 1\nX = 2\n"
 	res := extract(t, "svc/c.py", "c", src)
-	want := []string{"python . c . f().", "python . c . f().[2]", "python . c . f().[3]", "python . c . X."}
+	want := []string{"python svc c . f().", "python svc c . f().[2]", "python svc c . f().[3]", "python svc c . X."}
 	if got := scips(res); strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("scips = %v, want %v", got, want)
 	}
@@ -420,9 +420,9 @@ def after():
 		t.Errorf("ErrorNodes = %d, want >= 1", res.ErrorNodes)
 	}
 	syms := bySCIP(t, res)
-	mustSym(t, syms, "python . broken . good().")
-	mustSym(t, syms, "python . broken . after().")
-	if _, ok := syms["python . broken . Broken#"]; ok {
+	mustSym(t, syms, "python svc broken . good().")
+	mustSym(t, syms, "python svc broken . after().")
+	if _, ok := syms["python svc broken . Broken#"]; ok {
 		t.Errorf("class inside an ERROR subtree was extracted")
 	}
 }
@@ -432,7 +432,7 @@ func TestEmptyModuleUsesPlaceholderPackage(t *testing.T) {
 	if res.Package != "" {
 		t.Errorf("Package = %q, want empty", res.Package)
 	}
-	if got := scips(res); len(got) != 1 || got[0] != "python . _ . f()." {
+	if got := scips(res); len(got) != 1 || got[0] != "python svc _ . f()." {
 		t.Errorf("scips = %v", got)
 	}
 }
@@ -555,7 +555,7 @@ func compareRefs(t *testing.T, got, want []refKey) {
 
 func TestCallReferences(t *testing.T) {
 	res := extract(t, "svc/pkg/sub/mod.py", "pkg.sub.mod", refsSrc)
-	p := "python . pkg.sub.mod . "
+	p := "python svc pkg.sub.mod . "
 	top, svc, run, inner := p+"top().", p+"Svc#", p+"Svc#run().", p+"Svc#run().inner()."
 	want := []refKey{
 		{Kind: "call", From: top, Name: "foo", Line: 11},
@@ -577,7 +577,7 @@ func TestCallReferences(t *testing.T) {
 
 func TestBaseReferences(t *testing.T) {
 	res := extract(t, "svc/pkg/sub/mod.py", "pkg.sub.mod", refsSrc)
-	svc := "python . pkg.sub.mod . Svc#"
+	svc := "python svc pkg.sub.mod . Svc#"
 	want := []refKey{
 		{Kind: "base", From: svc, Name: "Base", Line: 19},
 		{Kind: "base", From: svc, Name: "Base2", Qualifier: "mod", Line: 19},
@@ -665,7 +665,7 @@ func TestFixtureReportsService(t *testing.T) {
 		t.Fatalf("Package = %q", res.Package)
 	}
 	syms := bySCIP(t, res)
-	p := "python . reports.service . "
+	p := "python services/reports reports.service . "
 	for scip, exported := range map[string]bool{
 		p + "SalesReport#":         true,
 		p + "make_report().":       true,
@@ -730,24 +730,48 @@ func TestFixtureReportsService(t *testing.T) {
 func TestFixtureReportsUtilAndNotify(t *testing.T) {
 	util := extractFixture(t, "services/reports/reports/util.py")
 	if got := scips(util); strings.Join(got, "|") !=
-		"python . reports.util . save().|python . reports.util . charge()." {
+		"python services/reports reports.util . save().|python services/reports reports.util . charge()." {
 		t.Errorf("util scips = %v", got)
 	}
 
 	send := extractFixture(t, "services/notify/notify/send.py")
 	syms := bySCIP(t, send)
-	sendSym := mustSym(t, syms, "python . notify.send . send().")
+	sendSym := mustSym(t, syms, "python services/notify notify.send . send().")
 	if sendSym.Project != "services/notify" || !sendSym.Exported {
 		t.Errorf("send symbol = %+v", sendSym)
 	}
 	calls := refKeys(t, send, syntax.RefCall)
-	from := "python . notify.send . send()."
+	from := "python services/notify notify.send . send()."
 	for _, want := range []refKey{
 		{Kind: "call", From: from, Name: "save", Line: 21},
 		{Kind: "call", From: from, Name: "build_rows", Line: 21},
 	} {
 		if !hasRef(calls, want) {
 			t.Errorf("missing call ref %+v in %+v", want, calls)
+		}
+	}
+}
+
+// TestScipManagerSlotCarriesProject pins FR-011 across projects: the project
+// key fills the manager slot (spaces escaped), and the implicit root project
+// keeps ".".
+func TestScipManagerSlotCarriesProject(t *testing.T) {
+	src := []byte("def run():\n    pass\n")
+	cases := []struct {
+		project syntax.Project
+		want    string
+	}{
+		{syntax.Project{Language: "python"}, "python . app.main . run()."},
+		{syntax.Project{Language: "python", Key: "svc/a", Root: "svc/a"}, "python svc/a app.main . run()."},
+		{syntax.Project{Language: "python", Key: "my svc", Root: "my svc"}, "python my%20svc app.main . run()."},
+	}
+	for _, c := range cases {
+		res, err := newExtractor(t).Extract(syntax.FileContext{RelPath: "x/app/main.py", Project: c.project, Module: "app.main"}, src)
+		if err != nil {
+			t.Fatalf("Extract: %v", err)
+		}
+		if got := scips(res); len(got) != 1 || got[0] != c.want {
+			t.Errorf("project %q: scips = %v, want [%s]", c.project.Key, got, c.want)
 		}
 	}
 }

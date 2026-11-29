@@ -373,10 +373,10 @@ Multi-language changes (all additive; contract: [`contracts/mcp-tools.md`](../sp
 | `get_symbol_context` `bases`, `derived` | New: `bases` are targets of outgoing `inherits`/`implements` edges, `derived` are sources of incoming `inherits` edges. `trust.worst_class` covers them. |
 | Relationship hits | C#/Python edges carry `provenance: syntax` and `confidence_class` `inferred` (one candidate) or `ambiguous` (one of 2..cap candidates). |
 | `get_package_summary` `package_name` | Accepts a C# namespace (`Acme.Billing`) or Python dotted module (`billing.service`). Exact match first, then last-segment match. |
-| `index_status` | New top-level `languages` map: `{files, symbols, edges, status, reason?}` per language with files, `status` one of `ok`, `degraded`, `failed`. |
+| `index_status` | New top-level `languages` map: `{files, symbols, edges, status, reason?, dropped_edges?}` per language with files, `status` one of `ok`, `degraded`, `failed`; `dropped_edges` (only when nonzero) counts C#/Python edges skipped because two files declare the same SCIP id. |
 | `lens report` | The code stage `metrics` (JSON) include `languages`; Markdown adds a per-language line. `lens status` JSON is unchanged. |
 
-`get_change_history`, `get_coupling`, `save_knowledge`, and `search_knowledge` are unchanged and work for C# and Python paths and SCIP ids (`csharp . Acme.Billing . InvoiceService#Charge(Invoice).`).
+`get_change_history`, `get_coupling`, `save_knowledge`, and `search_knowledge` are unchanged and work for C# and Python paths and SCIP ids (`csharp services/billing/Billing.csproj Acme.Billing . InvoiceService#Charge(Invoice).`).
 
 Agent-specific MCP wiring belongs in `docs/AGENT_SETUP.md`.
 

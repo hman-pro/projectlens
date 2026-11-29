@@ -323,5 +323,5 @@ second body differs even slightly).
   - `ambiguous: N matches — use SCIP id` — the short name is shared by
     multiple symbols. Look up the SCIP id (e.g.
     `go . core/funding . Match` or
-    `csharp . Acme.Billing . InvoiceService#Charge(Invoice).`) via
+    `csharp services/billing/Billing.csproj Acme.Billing . InvoiceService#Charge(Invoice).`) via
     `get_symbol_context` and re-anchor.
