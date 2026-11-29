@@ -298,3 +298,15 @@ func (db *DB) GetGitRef(ctx context.Context, branch string) (*GitRefRecord, erro
 	}
 	return r, nil
 }
+
+// HasCompletedCodeRun reports whether the schema has at least one completed
+// code-stage run, i.e. whether it holds a usable code index. A run in
+// progress does not hide an earlier completed one.
+func (db *DB) HasCompletedCodeRun(ctx context.Context) (bool, error) {
+	var ok bool
+	if err := db.Pool.QueryRow(ctx,
+		`SELECT EXISTS(SELECT 1 FROM index_runs WHERE stage = 'code' AND status = 'completed')`).Scan(&ok); err != nil {
+		return false, fmt.Errorf("storage: has completed code run: %w", err)
+	}
+	return ok, nil
+}
