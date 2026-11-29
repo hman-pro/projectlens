@@ -28,7 +28,7 @@ Smoke tests use `//go:build smoke`.
   - `go get github.com/tree-sitter/go-tree-sitter@v0.25.0 github.com/tree-sitter/tree-sitter-c-sharp@v0.24.0 github.com/tree-sitter/tree-sitter-python@v0.25.0 github.com/bmatcuk/doublestar/v4` (research R1, R8).
   - Create `internal/syntax/doc.go`, `internal/syntax/csharp/doc.go`, `internal/syntax/python/doc.go` and `internal/syntax/resolve/doc.go`, each with a package comment stating the cgo boundary from research R2.
   - Run `go mod tidy`, then `make build`.
-- [ ] T002 [P] Make the build cgo-aware for `lens` only (research R12):
+- [X] T002 [P] Make the build cgo-aware for `lens` only (research R12):
   - `docker/Dockerfile`: `apk add --no-cache git gcc musl-dev`, `CGO_ENABLED=1` for `./cmd/lens`, keep `CGO_ENABLED=0` for `./cmd/lens-mcp`.
   - `.github/workflows/ci.yml`: job-level `CGO_ENABLED: "1"` on both jobs, plus a guard step `CGO_ENABLED=0 go build ./cmd/lens-mcp ./cmd/lens-tui`.
   - `Makefile`: the `build` target fails with a clear message when no C compiler (`cc`) is found.
