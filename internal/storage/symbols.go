@@ -91,12 +91,15 @@ func (db *DB) InsertSymbols(ctx context.Context, symbols []SymbolRecord) error {
 }
 
 // GetSymbolByName returns the definition symbols (roles <> 0) matching name
-// in the given language. An empty language matches every language.
+// in the given language, lowest id first. An empty language matches every
+// language. The id order keeps Go edge matching (first candidate in the
+// package wins) deterministic across runs (SC-005).
 func (db *DB) GetSymbolByName(ctx context.Context, language, name string) ([]SymbolRecord, error) {
 	const query = `
 		SELECT ` + symbolColumns + `
 		FROM symbols
 		WHERE name = $1 AND roles <> 0 AND ($2 = '' OR language = $2)
+		ORDER BY id
 	`
 	return db.scanSymbols(ctx, query, name, language)
 }

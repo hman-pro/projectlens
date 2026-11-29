@@ -154,6 +154,39 @@ func TestGetSymbolByNameScopesLanguageAndRoles(t *testing.T) {
 	}
 }
 
+// TestGetSymbolByNameReturnsLowestIDFirst pins the candidate order Go edge
+// matching depends on (SC-005): rows come back in id order even when the
+// physical and index order differ (giving C the lowest id writes its tuple
+// last, so a plain scan would return A, B, C).
+func TestGetSymbolByNameReturnsLowestIDFirst(t *testing.T) {
+	_, db, _ := migrateScratchSchema(t, "ml_byname_order", findMigrationsDirForTest(t))
+	ctx := context.Background()
+	recv := func(s string) *string { return &s }
+	seedLanguageSymbols(t, db, []storage.SymbolRecord{
+		{Name: "Validate", PackageName: "storage", Receiver: recv("A"), Language: "go", Exported: true, Roles: 1},
+		{Name: "Validate", PackageName: "storage", Receiver: recv("B"), Language: "go", Exported: true, Roles: 1},
+		{Name: "Validate", PackageName: "storage", Receiver: recv("C"), Language: "go", Exported: true, Roles: 1},
+	})
+	if _, err := db.Pool.Exec(ctx, `UPDATE symbols SET id = id - 1000000 WHERE receiver = 'C'`); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	recs, err := db.GetSymbolByName(ctx, "go", "Validate")
+	if err != nil {
+		t.Fatalf("GetSymbolByName: %v", err)
+	}
+	if len(recs) != 3 {
+		t.Fatalf("got %d rows, want 3", len(recs))
+	}
+	for i := 1; i < len(recs); i++ {
+		if recs[i-1].ID >= recs[i].ID {
+			t.Fatalf("rows not in id order: id %d before id %d", recs[i-1].ID, recs[i].ID)
+		}
+	}
+	if recs[0].Receiver == nil || *recs[0].Receiver != "C" {
+		t.Errorf("first row is not the lowest-id symbol (receiver C)")
+	}
+}
+
 func TestPackageListingsUseExportedAndSkipRoleZero(t *testing.T) {
 	_, db, _ := migrateScratchSchema(t, "ml_pkg", findMigrationsDirForTest(t))
 	ctx := context.Background()

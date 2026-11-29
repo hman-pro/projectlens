@@ -31,7 +31,7 @@ backlogs should be folded here instead of creating another competing list.
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
-| `P0` | Go edge resolution falls back to the first same-named candidate (`matchSymbol` in `internal/indexer/indexer.go`) | Next | When more than one Go symbol matches a name, mark the edges `ambiguous` (as the C#/Python resolver does) or drop them; decide which, with a failing test first. | No Go edge is attached to an arbitrarily chosen candidate, and the change in Go edge counts on ProjectLens itself is recorded. |
+| `P0` | Go edge resolution falls back to the first same-named candidate (`matchSymbol` in `internal/indexer/indexer.go`) | Next | When more than one Go symbol matches a name, mark the edges `ambiguous` (as the C#/Python resolver does) or drop them; decide which, with a failing test first. Also, graph.Edge drops the method receiver (cleanFuncName), so same-named methods in one package (e.g. storage KnowledgeEntry.Validate vs KnowledgeListFilters.Validate) are indistinguishable; carry the receiver and match on it. | No Go edge is attached to an arbitrarily chosen candidate, and the change in Go edge counts on ProjectLens itself is recorded. |
 
 ## Planned Tasks
 
