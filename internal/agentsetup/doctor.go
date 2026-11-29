@@ -43,7 +43,7 @@ const (
 	checkAgentWillLoad    = "agent-will-load"
 	checkLensOnPath       = "lens-on-path"
 	nextAssets            = "pass --assets <path-to-projectlens>/agent"
-	nextStartServer       = "start the server: make mcp (or make docker-up)"
+	nextStartServer       = "start Postgres with make docker-up, then run lens-mcp on the host (make mcp)"
 	nextToolsMismatch     = "rebuild and restart the server, or check the URL points at ProjectLens"
 	nextDuplicateHooks    = "delete the ProjectLens hook entries from " + claudeSharedSettings + " (they are installed in .claude/settings.local.json)"
 	claudeSharedSettings  = ".claude/settings.json"
@@ -269,9 +269,9 @@ func serverReachable(ctx context.Context, d DoctorDeps, u string) Check {
 	case status == http.StatusNotFound:
 		c.Result, c.Detail = CheckFail, fmt.Sprintf("%s: HTTP 404", u)
 		if ws, repo := urlMember(u); ws != "" {
-			c.Next = ws + "/" + repo + " is not in the workspace registry; run: lens workspace sync --workspace " + ws
+			c.Next = ws + "/" + repo + " is not in the workspace registry; run: lens workspace sync --workspace " + ws + ", then restart lens-mcp"
 		} else {
-			c.Next = u + " is not served; check the URL against `lens workspace status`"
+			c.Next = u + " is not served; check the URL against `lens workspace list`"
 		}
 	case status == http.StatusServiceUnavailable:
 		c.Result, c.Detail = CheckFail, fmt.Sprintf("%s: HTTP 503", u)

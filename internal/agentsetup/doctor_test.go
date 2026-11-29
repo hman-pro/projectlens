@@ -118,7 +118,7 @@ func TestDoctor_ConnectionRefused(t *testing.T) {
 	e := doctorSetup(t, AgentClaude, url)
 	cs := e.run(t, []Agent{AgentClaude}, DoctorOpts{}, DoctorDeps{ExpectedTools: []string{"a"}})
 	r := checkNamed(t, cs, "server-reachable", "")
-	if r.Result != "fail" || !strings.Contains(r.Next, "start the server") {
+	if r.Result != "fail" || r.Next != "start Postgres with make docker-up, then run lens-mcp on the host (make mcp)" {
 		t.Errorf("server-reachable = %+v", r)
 	}
 	if got := checkNamed(t, cs, "tools-match", "").Result; got != "skipped" {
@@ -134,7 +134,16 @@ func TestDoctor_SlugNotRegistered(t *testing.T) {
 	e := doctorSetup(t, AgentClaude, "http://localhost:8080/acme/shop/mcp")
 	cs := e.run(t, []Agent{AgentClaude}, DoctorOpts{}, DoctorDeps{HTTPGet: stubGet(404)})
 	r := checkNamed(t, cs, "server-reachable", "")
-	if r.Result != "fail" || !strings.Contains(r.Next, "not in the workspace registry") || !strings.Contains(r.Next, "acme/shop") {
+	if r.Result != "fail" || r.Next != "acme/shop is not in the workspace registry; run: lens workspace sync --workspace acme, then restart lens-mcp" {
+		t.Errorf("got %+v", r)
+	}
+}
+
+func TestDoctor_UnservedURLPointsAtWorkspaceList(t *testing.T) {
+	e := doctorSetup(t, AgentClaude, "http://localhost:8080/elsewhere")
+	cs := e.run(t, []Agent{AgentClaude}, DoctorOpts{}, DoctorDeps{HTTPGet: stubGet(404)})
+	r := checkNamed(t, cs, "server-reachable", "")
+	if r.Result != "fail" || r.Next != "http://localhost:8080/elsewhere is not served; check the URL against `lens workspace list`" {
 		t.Errorf("got %+v", r)
 	}
 }
