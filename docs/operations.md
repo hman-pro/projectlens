@@ -248,7 +248,7 @@ make status REPO=billing
 make migrate WORKSPACE=shop
 ```
 
-Empty `WORKSPACE` uses `default_workspace` (or the only workspace); empty `REPO` means every member for index commands. Every target passes `--db "$(PROJECTLENS_DATABASE_URL)"`, which defaults to the compose URL, so under `make` the registry's `database_url` is ignored. Set `PROJECTLENS_DATABASE_URL` in `.env` (or the environment) to point `make` at another database.
+Empty `WORKSPACE` uses `default_workspace` (or the only workspace); empty `REPO` means every member for index commands. The Makefile exports `PROJECTLENS_DATABASE_URL` (default: the compose URL) to every recipe through the environment, never on a command line, so the URL stays out of make's echo and `ps`. Under `make` the registry's `database_url` is therefore ignored. Set `PROJECTLENS_DATABASE_URL` in `.env` (or the environment) to point `make` at another database.
 
 ## Everyday Commands
 
@@ -544,7 +544,7 @@ The TUI shows one workspace member, picked at start-up; the header shows `worksp
 WORKSPACE=shop REPO=billing make tui
 ```
 
-Every job it launches passes `--registry`, `--workspace`, `--repo`, and `--db`, so writer-lock and migration behavior match the CLI.
+Every job it launches passes `--registry`, `--workspace`, and `--repo`, and sets `PROJECTLENS_DATABASE_URL` in the child's environment (not `--db`, so a password never shows in argv, `ps`, or the job header), so writer-lock and migration behavior match the CLI.
 
 Views:
 

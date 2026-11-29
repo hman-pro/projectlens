@@ -11,7 +11,9 @@ TUI := $(BIN_DIR)/lens-tui
 export
 
 # Single source of truth for the database URL. PROJECTLENS_DATABASE_URL from
-# .env wins; otherwise fall back to the local-defaults compose URL.
+# .env wins; otherwise fall back to the local-defaults compose URL. The bare
+# `export` above hands it to every recipe through the environment, so recipes
+# never put it on a command line (make would echo it, and ps would show it).
 PROJECTLENS_DATABASE_URL ?= postgres://projectlens:projectlens@localhost:5433/projectlens?sslmode=disable
 # Workspace and member slugs from configs/workspaces.yaml. Empty WORKSPACE uses
 # default_workspace (or the only workspace); empty REPO runs every member.
@@ -76,7 +78,7 @@ test-int: ## Run integration tests (requires DB)
 	go test -tags integration ./...
 
 smoke: build ## End-to-end smoke test: migrate, index fixture, call every MCP tool (requires DB)
-	PROJECTLENS_DATABASE_URL="$(PROJECTLENS_DATABASE_URL)" go test -tags smoke -count=1 -timeout 5m ./internal/smoketest/
+	go test -tags smoke -count=1 -timeout 5m ./internal/smoketest/
 
 # ────────────────────────────────────────────────────────────────────
 # Run binaries (always builds first, then execs from ./bin/)
@@ -102,34 +104,34 @@ cli: build-lens ## Run the CLI (use ARGS="...")
         graph-export graph-gephi understand-dashboard
 
 bootstrap: build-lens ## Bootstrap (init DB + full index)
-	./$(CLI) bootstrap $(SCOPE) --db "$(PROJECTLENS_DATABASE_URL)"
+	./$(CLI) bootstrap $(SCOPE)
 
 reindex: build-lens ## Incremental reindex
-	./$(CLI) reindex $(SCOPE) --db "$(PROJECTLENS_DATABASE_URL)"
+	./$(CLI) reindex $(SCOPE)
 
 reindex-full: build-lens ## Full reindex
-	./$(CLI) reindex --full $(SCOPE) --db "$(PROJECTLENS_DATABASE_URL)"
+	./$(CLI) reindex --full $(SCOPE)
 
 reindex-dry: build-lens ## Dry-run reindex
-	./$(CLI) reindex --dry-run $(SCOPE) --db "$(PROJECTLENS_DATABASE_URL)"
+	./$(CLI) reindex --dry-run $(SCOPE)
 
 status: build-lens ## Show index status
-	./$(CLI) status $(SCOPE) --db "$(PROJECTLENS_DATABASE_URL)"
+	./$(CLI) status $(SCOPE)
 
 index-all: build-lens ## Run all indexing stages
-	./$(CLI) index-all $(SCOPE) --db "$(PROJECTLENS_DATABASE_URL)"
+	./$(CLI) index-all $(SCOPE)
 
 index-history: build-lens ## Index git history + coupling
-	./$(CLI) index-history $(SCOPE) --db "$(PROJECTLENS_DATABASE_URL)"
+	./$(CLI) index-history $(SCOPE)
 
 index-datastore: build-lens ## Index migrations + SQL
-	./$(CLI) index-datastore $(SCOPE) --db "$(PROJECTLENS_DATABASE_URL)"
+	./$(CLI) index-datastore $(SCOPE)
 
 index-embed: build-lens ## Embed missing chunks
-	./$(CLI) index-embed $(SCOPE) --db "$(PROJECTLENS_DATABASE_URL)"
+	./$(CLI) index-embed $(SCOPE)
 
 index-summarize: build-lens ## Summarize missing packages
-	./$(CLI) index-summarize $(SCOPE) --db "$(PROJECTLENS_DATABASE_URL)"
+	./$(CLI) index-summarize $(SCOPE)
 
 # Graph export and conversion
 GRAPH_JSON   ?= projectlens-graph.json
@@ -139,7 +141,7 @@ GRAPH_FORMAT ?= graphml
 PYTHON       ?= python3
 
 graph-export: build-lens ## Export graph JSON (GRAPH_JSON, GRAPH_EDGES=all|calls,implements,...)
-	./$(CLI) export graph $(SCOPE) --edges $(GRAPH_EDGES) --out "$(GRAPH_JSON)" --db "$(PROJECTLENS_DATABASE_URL)"
+	./$(CLI) export graph $(SCOPE) --edges $(GRAPH_EDGES) --out "$(GRAPH_JSON)"
 
 graph-gephi: ## Convert graph JSON to GraphML/GEXF for Gephi (GRAPH_JSON, GRAPH_OUT, GRAPH_FORMAT, EDGES)
 	$(PYTHON) scripts/graph_to_gephi.py "$(GRAPH_JSON)" -o "$(GRAPH_OUT)" -f $(GRAPH_FORMAT) $(if $(EDGES),-e $(EDGES))
@@ -185,4 +187,4 @@ docker-clean: ## Stop and delete volumes (DESTRUCTIVE)
 .PHONY: migrate
 
 migrate: build-lens ## Sync the workspace and apply pending SQL migrations (uses lens migrate)
-	./$(CLI) migrate $(SCOPE) --db "$(PROJECTLENS_DATABASE_URL)"
+	./$(CLI) migrate $(SCOPE)

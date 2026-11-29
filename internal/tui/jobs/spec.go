@@ -61,7 +61,7 @@ func (s Spec) Valid() bool {
 // currently rendering.
 type RunnerTarget struct {
 	BinaryPath   string
-	DatabaseURL  string // child gets --db when non-empty
+	DatabaseURL  string // child gets PROJECTLENS_DATABASE_URL when non-empty
 	RegistryPath string // child gets --registry when non-empty
 	Workspace    string // child gets --workspace when non-empty
 	Repo         string // child gets --repo (member slug) when non-empty

@@ -18,8 +18,10 @@ func TestEverySpec_BuildArgsContainsExplicitTarget(t *testing.T) {
 	for _, s := range jobs.DefaultRegistry(testCfg()) {
 		t.Run(s.Name, func(t *testing.T) {
 			args := jobs.BuildArgs(s, target)
+			if slices.Contains(args, "--db") || slices.Contains(args, target.DatabaseURL) {
+				t.Errorf("argv carries the database URL: %v", args)
+			}
 			for _, want := range []string{
-				"--db", target.DatabaseURL,
 				"--registry", target.RegistryPath,
 				"--workspace", target.Workspace,
 				"--repo", target.Repo,

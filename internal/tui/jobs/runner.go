@@ -184,7 +184,7 @@ func (r *Runner) run(spec Spec) {
 	r.mu.Unlock()
 
 	cmd := exec.CommandContext(ctx, r.target.BinaryPath, argv...)
-	cmd.Env = os.Environ()
+	cmd.Env = ChildEnv(os.Environ(), r.target)
 	setPgid(cmd)
 	stdout, _ := cmd.StdoutPipe()
 	stderr, _ := cmd.StderrPipe()

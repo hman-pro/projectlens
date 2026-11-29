@@ -77,6 +77,45 @@ func TestRunner_StartExecutesAndCompletes(t *testing.T) {
 	}
 }
 
+func TestRunner_PassesDatabaseURLInEnvNotArgv(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PROJECTLENS_TUI_RUNS_DIR", dir)
+	t.Setenv("PROJECTLENS_DATABASE_URL", "postgres://inherited")
+	got := make(chan tea.Msg, 64)
+	send := func(m tea.Msg) { got <- m }
+	const url = "postgres://u:s3cret@h:5432/d"
+	r := jobs.NewRunner(jobs.RunnerTarget{BinaryPath: "/bin/sh", DatabaseURL: url}, send)
+	spec := jobs.Spec{
+		Key: 'X', Name: "env",
+		Args:      []string{"-c", `echo "url=$PROJECTLENS_DATABASE_URL"`},
+		Confirm:   jobs.ConfirmYesNo,
+		Preflight: func(_ context.Context, _ store.Store) (int, string, error) { return 0, "", nil },
+		Headline:  func(int, string) string { return "" },
+	}
+	if err := r.Start(spec); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case msg := <-got:
+			switch m := msg.(type) {
+			case jobs.JobStartedMsg:
+				if strings.Contains(strings.Join(m.Argv, " "), "s3cret") {
+					t.Errorf("argv carries the password: %v", m.Argv)
+				}
+			case jobs.JobCompletedMsg:
+				if !strings.Contains(strings.Join(m.Tail, "\n"), "url="+url) {
+					t.Errorf("child env lacks the target URL: %v", m.Tail)
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("timeout waiting for JobCompletedMsg")
+		}
+	}
+}
+
 func TestRunner_CancelStopsLongRunningJob(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PROJECTLENS_TUI_RUNS_DIR", dir)
