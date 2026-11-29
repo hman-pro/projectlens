@@ -21,12 +21,14 @@ type Chunk struct {
 //
 // Content format:
 //
-//	// Package {package} — {first line of packageDoc if available}
+//	// {Unit} {package} — {first line of packageDoc if available}
 //
 //	{doc comment if present}
 //	{signature}
 //	{body}
 //
+// Unit names the symbol's language unit: "Package" for Go (and symbols with
+// no language), "Namespace" for C#, "Module" for Python.
 // If packageDoc is empty, the package line is omitted.
 // If the symbol has no doc comment, that section is omitted.
 func Create(sym parser.Symbol, packageDoc string) Chunk {
@@ -35,7 +37,7 @@ func Create(sym parser.Symbol, packageDoc string) Chunk {
 	// Package line (only if packageDoc is non-empty).
 	if packageDoc != "" {
 		firstLine := firstLineOf(packageDoc)
-		parts = append(parts, "// Package "+sym.Package+" — "+firstLine)
+		parts = append(parts, "// "+unitLabel(sym.Language)+" "+sym.Package+" — "+firstLine)
 		parts = append(parts, "") // blank separator
 	}
 
@@ -72,6 +74,18 @@ func CreateBatch(symbols []parser.Symbol, packageDoc string) []Chunk {
 		chunks[i] = Create(sym, packageDoc)
 	}
 	return chunks
+}
+
+// unitLabel names the package-level unit of a language for chunk headers.
+func unitLabel(language string) string {
+	switch language {
+	case "csharp":
+		return "Namespace"
+	case "python":
+		return "Module"
+	default:
+		return "Package"
+	}
 }
 
 // firstLineOf returns the first non-empty line from s.
