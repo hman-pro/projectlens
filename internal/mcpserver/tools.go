@@ -147,7 +147,7 @@ func getTableContextTool() mcp.Tool {
 // indexStatusTool defines the index_status tool.
 func indexStatusTool() mcp.Tool {
 	return mcp.NewTool("index_status",
-		mcp.WithDescription("Check per-stage freshness, current git HEAD/dirty state, and embedder health for the ProjectLens index. Returns a human-readable summary plus a fenced ```json``` block with fields stages.<stage>.{status, age_minutes, completed_at, files_processed}, git.{head, dirty}, providers, and languages.<lang>.{files, symbols, edges, status, reason} from the latest code run."),
+		mcp.WithDescription("Check index freshness per workspace member: state, indexed commit vs git HEAD, staleness, last run, per-stage freshness, per-language results, the latest workspace run, and provider health. The home member by default; repo \"*\" lists every member, including missing and not-indexed ones. Returns a human-readable summary plus structured content with fields workspace, home, members[].{repo, state, indexed_commit, head, dirty, stale, last_run, stages.<stage>.{status, age_minutes, completed_at, files_processed}, languages.<lang>.{files, symbols, edges, status, reason}}, workspace_run, providers, and scope."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 		repoParam(),
