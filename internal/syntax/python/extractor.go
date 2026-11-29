@@ -1,0 +1,894 @@
+package python
+
+import (
+	"errors"
+	"fmt"
+	"path"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	sitter "github.com/tree-sitter/go-tree-sitter"
+	tspython "github.com/tree-sitter/tree-sitter-python/bindings/go"
+
+	"github.com/hman-pro/projectlens/internal/parser"
+	"github.com/hman-pro/projectlens/internal/syntax"
+)
+
+// Language is the language name this extractor reports.
+const Language = "python"
+
+// Symbol kinds (data-model.md § Symbol).
+const (
+	KindClass     = "class"
+	KindFunc      = "func"
+	KindMethod    = "method"
+	KindModuleVar = "module_var"
+)
+
+// maxValueLen bounds the right-hand side shown in a module variable's
+// Signature; Body always keeps the full statement.
+const maxValueLen = 120
+
+// Extractor parses Python files with tree-sitter. It owns one parser and is
+// not safe for concurrent use (research R12); create one per goroutine and
+// Close it.
+type Extractor struct {
+	parser *sitter.Parser
+}
+
+var _ syntax.Extractor = (*Extractor)(nil)
+
+// New returns an Extractor with its own tree-sitter parser.
+func New() (*Extractor, error) {
+	p := sitter.NewParser()
+	if err := p.SetLanguage(sitter.NewLanguage(tspython.Language())); err != nil {
+		p.Close()
+		return nil, fmt.Errorf("python extractor: set language: %w", err)
+	}
+	return &Extractor{parser: p}, nil
+}
+
+// Language returns "python".
+func (e *Extractor) Language() string { return Language }
+
+// Close frees the parser. It is safe to call more than once; Extract fails
+// after Close.
+func (e *Extractor) Close() {
+	if e.parser != nil {
+		e.parser.Close()
+		e.parser = nil
+	}
+}
+
+// Extract parses one Python file and returns its symbols and references.
+// Syntax errors do not fail the call: ERROR and MISSING subtrees are skipped
+// and counted in FileResult.ErrorNodes, and their siblings are still read.
+func (e *Extractor) Extract(fc syntax.FileContext, src []byte) (syntax.FileResult, error) {
+	res := syntax.FileResult{Path: fc.RelPath, Language: Language, Package: fc.Module}
+	if e.parser == nil {
+		return res, errors.New("python extractor: Extract called after Close")
+	}
+	tree := e.parser.Parse(src, nil)
+	if tree == nil {
+		return res, fmt.Errorf("python extractor: parse %s: no tree", fc.RelPath)
+	}
+	defer tree.Close()
+
+	root := tree.RootNode()
+	cursor := root.Walk()
+	defer cursor.Close()
+
+	scipPkg := fc.Module
+	if scipPkg == "" {
+		scipPkg = "_" // a project-root __init__.py has no module path
+	}
+	w := &walker{
+		src:        src,
+		fc:         fc,
+		cursor:     cursor,
+		res:        &res,
+		scipPrefix: "python . " + scipPkg + " . ",
+		scipSeen:   make(map[string]int),
+		moduleVars: make(map[string]bool),
+	}
+	w.walk(root)
+	w.applyExported()
+	return res, nil
+}
+
+// scope is one entry of the class/function nesting stack.
+type scope struct {
+	isClass bool
+	name    string
+	desc    string // SCIP descriptor chain up to and including this scope, without collision suffixes
+	sym     int    // index into FileResult.Symbols
+}
+
+// symMeta carries per-symbol facts the export pass needs.
+type symMeta struct {
+	parent int  // enclosing symbol index, -1 at module level
+	inFunc bool // some enclosing scope is a function
+	isAll  bool // the __all__ module variable itself
+}
+
+// allState records how the module binds __all__.
+type allState struct {
+	assigned bool            // one plain assignment seen
+	literal  bool            // that assignment was a list/tuple of plain strings
+	dynamic  bool            // any other binding or mutation of __all__
+	names    map[string]bool // the literal's names
+}
+
+type walker struct {
+	src        []byte
+	fc         syntax.FileContext
+	cursor     *sitter.TreeCursor
+	res        *syntax.FileResult
+	scipPrefix string
+	scipSeen   map[string]int
+	moduleVars map[string]bool
+	scopes     []scope
+	meta       []symMeta
+	all        allState
+}
+
+// --- traversal ---
+
+func (w *walker) walk(n *sitter.Node) {
+	if n.IsError() || n.IsMissing() {
+		w.res.ErrorNodes++
+		return
+	}
+	switch n.Kind() {
+	case "decorated_definition":
+		w.decorated(n)
+		return
+	case "function_definition":
+		w.function(n, n, nil)
+		return
+	case "class_definition":
+		w.class(n, n, nil)
+		return
+	case "import_statement":
+		w.importStatement(n)
+	case "import_from_statement":
+		w.importFrom(n)
+	case "call":
+		w.call(n)
+		return
+	case "assignment":
+		if len(w.scopes) == 0 {
+			w.moduleAssignment(n)
+		}
+	case "augmented_assignment":
+		if len(w.scopes) == 0 && w.isAllIdent(n.ChildByFieldName("left")) {
+			w.all.dynamic = true
+		}
+	}
+	w.walkChildren(n, nil)
+}
+
+// walkChildren walks every child of n except skip.
+func (w *walker) walkChildren(n, skip *sitter.Node) {
+	children := n.Children(w.cursor)
+	for i := range children {
+		c := &children[i]
+		if skip != nil && c.Id() == skip.Id() {
+			continue
+		}
+		w.walk(c)
+	}
+}
+
+func (w *walker) decorated(n *sitter.Node) {
+	def := n.ChildByFieldName("definition")
+	var decorators []string
+	children := n.Children(w.cursor)
+	for i := range children {
+		c := &children[i]
+		if def != nil && c.Id() == def.Id() {
+			continue
+		}
+		if c.Kind() == "decorator" && !c.HasError() {
+			if name := decoratorName(c, w.src); name != "" {
+				decorators = append(decorators, "@"+name)
+			}
+		}
+		w.walk(c) // calls in decorator arguments belong to the enclosing scope
+	}
+	switch {
+	case def == nil:
+	case def.IsError() || def.IsMissing():
+		w.walk(def)
+	case def.Kind() == "function_definition":
+		w.function(def, n, decorators)
+	case def.Kind() == "class_definition":
+		w.class(def, n, decorators)
+	default:
+		w.walk(def)
+	}
+}
+
+// function handles a def; span is the def or its decorated_definition.
+func (w *walker) function(def, span *sitter.Node, decorators []string) {
+	body := def.ChildByFieldName("body")
+	w.walkChildren(def, body) // parameters (defaults), annotations, error counting
+
+	name := identText(def.ChildByFieldName("name"), w.src)
+	if name == "" {
+		if body != nil {
+			w.walk(body)
+		}
+		return
+	}
+	kind := KindFunc
+	if top := w.top(); top != nil && top.isClass {
+		kind = KindMethod
+	}
+	desc := w.parentDesc() + name + "()."
+	idx := w.addSymbol(name, kind, desc, def, span, body, decorators)
+	if body != nil {
+		w.push(scope{name: name, desc: desc, sym: idx})
+		w.walk(body)
+		w.pop()
+	}
+}
+
+// class handles a class; span is the class or its decorated_definition.
+func (w *walker) class(def, span *sitter.Node, decorators []string) {
+	body := def.ChildByFieldName("body")
+	name := identText(def.ChildByFieldName("name"), w.src)
+	var idx = -1
+	desc := w.parentDesc() + name + "#"
+	if name != "" {
+		idx = w.addSymbol(name, KindClass, desc, def, span, body, decorators)
+		w.baseRefs(def.ChildByFieldName("superclasses"), idx)
+	}
+	w.walkChildren(def, body) // calls in the bases, error counting
+	if body == nil {
+		return
+	}
+	if idx < 0 {
+		w.walk(body)
+		return
+	}
+	w.push(scope{isClass: true, name: name, desc: desc, sym: idx})
+	w.walk(body)
+	w.pop()
+}
+
+// moduleAssignment records plain identifier targets of a module-level
+// assignment as module variables and tracks __all__.
+func (w *walker) moduleAssignment(n *sitter.Node) {
+	left := n.ChildByFieldName("left")
+	if left == nil || left.Kind() != "identifier" {
+		return
+	}
+	name := left.Utf8Text(w.src)
+	if name == "__all__" {
+		w.trackAll(n.ChildByFieldName("right"))
+	}
+	if w.moduleVars[name] {
+		return // a reassignment, not a new declaration
+	}
+	w.moduleVars[name] = true
+
+	sig := name
+	if typ := n.ChildByFieldName("type"); typ != nil {
+		sig += ": " + collapse(typ.Utf8Text(w.src))
+	}
+	if right := n.ChildByFieldName("right"); right != nil {
+		sig += " = " + truncate(tidyHeader(collapse(right.Utf8Text(w.src))), maxValueLen)
+	}
+	sym := w.newSymbol(name, KindModuleVar, w.scip(name+"."), n)
+	sym.Signature = sig
+	w.res.Symbols = append(w.res.Symbols, sym)
+	w.meta = append(w.meta, symMeta{parent: -1, isAll: name == "__all__"})
+}
+
+// --- symbols ---
+
+func (w *walker) addSymbol(name, kind, desc string, def, span, body *sitter.Node, decorators []string) int {
+	sym := w.newSymbol(name, kind, w.scip(desc), span)
+	sig := w.header(def)
+	if len(decorators) > 0 {
+		sig = strings.Join(decorators, " ") + " " + sig
+	}
+	sym.Signature = sig
+	sym.DocComment = w.docstring(body)
+
+	m := symMeta{parent: -1}
+	if top := w.top(); top != nil {
+		m.parent = top.sym
+	}
+	for _, s := range w.scopes {
+		if !s.isClass {
+			m.inFunc = true
+		}
+	}
+	w.res.Symbols = append(w.res.Symbols, sym)
+	w.meta = append(w.meta, m)
+	return len(w.res.Symbols) - 1
+}
+
+func (w *walker) newSymbol(name, kind, scip string, span *sitter.Node) parser.Symbol {
+	return parser.Symbol{
+		Name:      name,
+		Kind:      kind,
+		Package:   w.fc.Module,
+		Receiver:  w.receiver(),
+		Body:      span.Utf8Text(w.src),
+		LineStart: int(span.StartPosition().Row) + 1,
+		LineEnd:   int(span.EndPosition().Row) + 1,
+		FilePath:  w.fc.RelPath,
+		Language:  Language,
+		Scip:      scip,
+		Roles:     1,
+		Project:   w.fc.Project.Key,
+	}
+}
+
+// scip returns the full identifier for desc, adding [n] to the second and
+// later occurrences in this file (contracts/scip-ids.md § Collisions).
+func (w *walker) scip(desc string) string {
+	id := w.scipPrefix + desc
+	w.scipSeen[id]++
+	if n := w.scipSeen[id]; n > 1 {
+		return fmt.Sprintf("%s[%d]", id, n)
+	}
+	return id
+}
+
+// header returns the def/class line as written up to its ':', with comments
+// dropped and whitespace collapsed.
+func (w *walker) header(def *sitter.Node) string {
+	end := def.EndByte()
+	children := def.Children(w.cursor)
+	for i := range children {
+		c := &children[i]
+		if c.Kind() == ":" && !c.IsNamed() {
+			end = c.StartByte()
+		}
+		if c.Kind() == "block" {
+			break
+		}
+	}
+	start := def.StartByte()
+	text := string(w.src[start:end])
+	if strings.Contains(text, "#") {
+		text = w.stripComments(def, start, end)
+	}
+	return tidyHeader(collapse(text))
+}
+
+// stripComments returns src[start:end] without the comment nodes under n.
+func (w *walker) stripComments(n *sitter.Node, start, end uint) string {
+	var comments [][2]uint
+	var collect func(*sitter.Node)
+	collect = func(x *sitter.Node) {
+		if x.EndByte() <= start || x.StartByte() >= end {
+			return
+		}
+		if x.Kind() == "comment" {
+			comments = append(comments, [2]uint{x.StartByte(), x.EndByte()})
+			return
+		}
+		children := x.Children(w.cursor)
+		for i := range children {
+			collect(&children[i])
+		}
+	}
+	collect(n)
+	var b strings.Builder
+	pos := start
+	for _, c := range comments {
+		if c[0] > pos {
+			b.Write(w.src[pos:c[0]])
+		}
+		pos = max(pos, c[1])
+	}
+	if pos < end {
+		b.Write(w.src[pos:end])
+	}
+	return b.String()
+}
+
+// docstring returns the cleaned docstring of a def/class body, or "".
+func (w *walker) docstring(body *sitter.Node) string {
+	if body == nil {
+		return ""
+	}
+	children := body.NamedChildren(w.cursor)
+	for i := range children {
+		c := &children[i]
+		if c.Kind() == "comment" {
+			continue
+		}
+		if c.Kind() != "expression_statement" || c.NamedChildCount() != 1 {
+			return ""
+		}
+		str := c.NamedChild(0)
+		if str.Kind() != "string" {
+			return ""
+		}
+		content, ok := w.stringContent(str)
+		if !ok {
+			return ""
+		}
+		return cleandoc(content)
+	}
+	return ""
+}
+
+// stringContent returns the text between a string's quotes. ok is false for
+// f-strings with interpolations and for malformed strings.
+func (w *walker) stringContent(str *sitter.Node) (string, bool) {
+	var startEnd, endStart uint
+	var haveStart, haveEnd bool
+	children := str.Children(w.cursor)
+	for i := range children {
+		c := &children[i]
+		switch c.Kind() {
+		case "string_start":
+			startEnd, haveStart = c.EndByte(), true
+		case "string_end":
+			endStart, haveEnd = c.StartByte(), true
+		case "interpolation":
+			return "", false
+		}
+	}
+	if !haveStart || !haveEnd || endStart < startEnd {
+		return "", false
+	}
+	return string(w.src[startEnd:endStart]), true
+}
+
+// --- references ---
+
+func (w *walker) call(n *sitter.Node) {
+	fn := n.ChildByFieldName("function")
+	if fn == nil {
+		w.walkChildren(n, nil)
+		return
+	}
+	w.callRef(fn)
+	w.walkChildren(n, fn) // arguments
+
+	switch fn.Kind() {
+	case "identifier":
+	case "attribute":
+		obj := fn.ChildByFieldName("object")
+		if len(w.scopes) == 0 && w.isAllIdent(obj) {
+			w.all.dynamic = true // __all__.extend(...), __all__.append(...)
+		}
+		if obj != nil && !isSuperCall(obj, w.src) {
+			w.walkChildren(fn, nil)
+		} else if obj != nil {
+			w.walkChildren(obj, obj.ChildByFieldName("function")) // super(...) arguments
+		}
+	default:
+		w.walk(fn)
+	}
+}
+
+func (w *walker) callRef(fn *sitter.Node) {
+	var nameNode *sitter.Node
+	qualifier := ""
+	switch fn.Kind() {
+	case "identifier":
+		nameNode = fn
+	case "attribute":
+		nameNode = fn.ChildByFieldName("attribute")
+		obj := fn.ChildByFieldName("object")
+		switch {
+		case obj == nil:
+		case isSuperCall(obj, w.src):
+			qualifier = "super()"
+		case obj.Kind() == "identifier" && obj.Utf8Text(w.src) == "cls":
+			qualifier = "self" // a classmethod's receiver resolves like self
+		default:
+			qualifier, _ = dottedName(obj, w.src)
+		}
+	default:
+		return
+	}
+	name := identText(nameNode, w.src)
+	if name == "" {
+		return
+	}
+	r, _ := utf8.DecodeRuneInString(name)
+	w.res.Refs = append(w.res.Refs, syntax.Reference{
+		Kind:          syntax.RefCall,
+		FromSymbol:    w.fromSymbol(),
+		Name:          name,
+		Qualifier:     qualifier,
+		IsConstructor: unicode.IsUpper(r),
+		Line:          int(nameNode.StartPosition().Row) + 1,
+	})
+}
+
+// baseRefs records one base reference per positional class argument that is
+// a dotted name (or a subscripted one, such as Generic[T]).
+func (w *walker) baseRefs(args *sitter.Node, classIdx int) {
+	if args == nil {
+		return
+	}
+	children := args.NamedChildren(w.cursor)
+	for i := range children {
+		c := &children[i]
+		target := c
+		if c.Kind() == "subscript" {
+			target = c.ChildByFieldName("value")
+		}
+		if target == nil {
+			continue
+		}
+		dotted, ok := dottedName(target, w.src)
+		if !ok {
+			continue // keyword_argument, *splat, calls, errors
+		}
+		qualifier, name := "", dotted
+		if i := strings.LastIndexByte(dotted, '.'); i >= 0 {
+			qualifier, name = dotted[:i], dotted[i+1:]
+		}
+		w.res.Refs = append(w.res.Refs, syntax.Reference{
+			Kind:       syntax.RefBase,
+			FromSymbol: classIdx,
+			Name:       name,
+			Qualifier:  qualifier,
+			Line:       int(c.StartPosition().Row) + 1,
+		})
+	}
+}
+
+func (w *walker) importStatement(n *sitter.Node) {
+	line := int(n.StartPosition().Row) + 1
+	for _, c := range n.ChildrenByFieldName("name", w.cursor) {
+		switch c.Kind() {
+		case "dotted_name":
+			mod, ok := dottedName(&c, w.src)
+			if !ok {
+				continue
+			}
+			top, _, _ := strings.Cut(mod, ".")
+			w.addImport(top, mod, "", line)
+		case "aliased_import":
+			mod, ok := dottedName(c.ChildByFieldName("name"), w.src)
+			alias := identText(c.ChildByFieldName("alias"), w.src)
+			if ok && alias != "" {
+				w.addImport(alias, mod, "", line)
+			}
+		}
+	}
+}
+
+func (w *walker) importFrom(n *sitter.Node) {
+	modNode := n.ChildByFieldName("module_name")
+	if modNode == nil {
+		return
+	}
+	var module string
+	switch modNode.Kind() {
+	case "dotted_name":
+		m, ok := dottedName(modNode, w.src)
+		if !ok {
+			return
+		}
+		module = m
+	case "relative_import":
+		module = w.resolveRelative(modNode)
+	default:
+		return
+	}
+	line := int(n.StartPosition().Row) + 1
+	children := n.Children(w.cursor)
+	for i := range children {
+		if children[i].Kind() == "wildcard_import" {
+			w.addImport("*", module, "", line)
+			return
+		}
+	}
+	for _, c := range n.ChildrenByFieldName("name", w.cursor) {
+		switch c.Kind() {
+		case "dotted_name":
+			member, ok := dottedName(&c, w.src)
+			if ok {
+				w.addImport(member, module, member, line)
+			}
+		case "aliased_import":
+			member, ok := dottedName(c.ChildByFieldName("name"), w.src)
+			alias := identText(c.ChildByFieldName("alias"), w.src)
+			if ok && alias != "" {
+				w.addImport(alias, module, member, line)
+			}
+		}
+	}
+}
+
+func (w *walker) addImport(name, imported, member string, line int) {
+	w.res.Refs = append(w.res.Refs, syntax.Reference{
+		Kind:       syntax.RefImport,
+		FromSymbol: -1,
+		Name:       name,
+		Imported:   imported,
+		Member:     member,
+		Line:       line,
+	})
+}
+
+// resolveRelative turns `.`, `..sub` etc. into an absolute dotted module path
+// using the file's own module. The package of a module is the module minus its
+// last segment, except in an __init__.py, which is its package. Levels above
+// the project root are clamped at the root.
+func (w *walker) resolveRelative(rel *sitter.Node) string {
+	dots := 0
+	sub := ""
+	children := rel.Children(w.cursor)
+	for i := range children {
+		c := &children[i]
+		switch c.Kind() {
+		case "import_prefix":
+			dots = strings.Count(c.Utf8Text(w.src), ".")
+		case "dotted_name":
+			sub, _ = dottedName(c, w.src)
+		}
+	}
+	var parts []string
+	if w.fc.Module != "" {
+		parts = strings.Split(w.fc.Module, ".")
+	}
+	if path.Base(w.fc.RelPath) != "__init__.py" && len(parts) > 0 {
+		parts = parts[:len(parts)-1]
+	}
+	up := min(max(dots-1, 0), len(parts))
+	parts = parts[:len(parts)-up]
+	if sub != "" {
+		parts = append(parts, sub)
+	}
+	return strings.Join(parts, ".")
+}
+
+// --- __all__ and export rules ---
+
+func (w *walker) isAllIdent(n *sitter.Node) bool {
+	return n != nil && n.Kind() == "identifier" && n.Utf8Text(w.src) == "__all__"
+}
+
+// trackAll records a module-level `__all__ = <rhs>`. Only a single
+// assignment of a list or tuple of plain string literals counts as literal.
+func (w *walker) trackAll(rhs *sitter.Node) {
+	if w.all.assigned {
+		w.all.dynamic = true
+		return
+	}
+	w.all.assigned = true
+	if rhs == nil || (rhs.Kind() != "list" && rhs.Kind() != "tuple") {
+		w.all.dynamic = true
+		return
+	}
+	names := make(map[string]bool)
+	elems := rhs.NamedChildren(w.cursor)
+	for i := range elems {
+		e := &elems[i]
+		if e.Kind() == "comment" {
+			continue
+		}
+		if e.Kind() != "string" {
+			w.all.dynamic = true
+			return
+		}
+		s, ok := w.stringContent(e)
+		if !ok {
+			w.all.dynamic = true
+			return
+		}
+		names[s] = true
+	}
+	w.all.literal = true
+	w.all.names = names
+}
+
+// applyExported sets Symbol.Exported once the whole module (and so its
+// __all__) has been read. Symbols are in source order, so a class is always
+// decided before its members.
+func (w *walker) applyExported() {
+	useAll := w.all.literal && !w.all.dynamic
+	for i := range w.res.Symbols {
+		s := &w.res.Symbols[i]
+		m := w.meta[i]
+		switch {
+		case m.isAll, m.inFunc:
+			s.Exported = false
+		case m.parent == -1:
+			if useAll {
+				s.Exported = w.all.names[s.Name]
+			} else {
+				s.Exported = !strings.HasPrefix(s.Name, "_")
+			}
+		default:
+			s.Exported = w.res.Symbols[m.parent].Exported && memberExported(s.Name)
+		}
+	}
+}
+
+// memberExported applies the underscore rule to a class member. Dunder names
+// (__init__, __repr__) are part of the class's public protocol and count as
+// exported; other leading-underscore names, including name-mangled __x, do
+// not.
+func memberExported(name string) bool {
+	if isDunder(name) {
+		return true
+	}
+	return !strings.HasPrefix(name, "_")
+}
+
+func isDunder(name string) bool {
+	return len(name) > 4 && strings.HasPrefix(name, "__") && strings.HasSuffix(name, "__")
+}
+
+// --- scope helpers ---
+
+func (w *walker) push(s scope) { w.scopes = append(w.scopes, s) }
+func (w *walker) pop()         { w.scopes = w.scopes[:len(w.scopes)-1] }
+
+func (w *walker) top() *scope {
+	if len(w.scopes) == 0 {
+		return nil
+	}
+	return &w.scopes[len(w.scopes)-1]
+}
+
+func (w *walker) parentDesc() string {
+	if top := w.top(); top != nil {
+		return top.desc
+	}
+	return ""
+}
+
+// receiver is the enclosing class chain ("Outer.Inner"); function scopes are
+// skipped, so a nested function keeps its method's class chain.
+func (w *walker) receiver() string {
+	var names []string
+	for _, s := range w.scopes {
+		if s.isClass {
+			names = append(names, s.name)
+		}
+	}
+	return strings.Join(names, ".")
+}
+
+// fromSymbol is the innermost enclosing symbol, -1 at module level.
+func (w *walker) fromSymbol() int {
+	if top := w.top(); top != nil {
+		return top.sym
+	}
+	return -1
+}
+
+// --- node and text helpers ---
+
+// identText returns the text of a valid identifier node, or "".
+func identText(n *sitter.Node, src []byte) string {
+	if n == nil || n.IsMissing() || n.IsError() || n.Kind() != "identifier" {
+		return ""
+	}
+	return n.Utf8Text(src)
+}
+
+// dottedName returns "a.b.c" for an identifier, an attribute chain of
+// identifiers, or a dotted_name node.
+func dottedName(n *sitter.Node, src []byte) (string, bool) {
+	if n == nil || n.HasError() {
+		return "", false
+	}
+	switch n.Kind() {
+	case "identifier":
+		return n.Utf8Text(src), true
+	case "attribute":
+		obj, ok := dottedName(n.ChildByFieldName("object"), src)
+		attr := identText(n.ChildByFieldName("attribute"), src)
+		if !ok || attr == "" {
+			return "", false
+		}
+		return obj + "." + attr, true
+	case "dotted_name":
+		var parts []string
+		for i := uint(0); i < n.NamedChildCount(); i++ {
+			id := identText(n.NamedChild(i), src)
+			if id == "" {
+				return "", false
+			}
+			parts = append(parts, id)
+		}
+		return strings.Join(parts, "."), len(parts) > 0
+	}
+	return "", false
+}
+
+// isSuperCall reports whether n is a `super(...)` call.
+func isSuperCall(n *sitter.Node, src []byte) bool {
+	if n == nil || n.Kind() != "call" {
+		return false
+	}
+	return identText(n.ChildByFieldName("function"), src) == "super"
+}
+
+// decoratorName returns a decorator's expression without call arguments:
+// "property", "value.setter", "app.route" for @app.route("/").
+func decoratorName(dec *sitter.Node, src []byte) string {
+	for i := uint(0); i < dec.NamedChildCount(); i++ {
+		c := dec.NamedChild(i)
+		if c.Kind() == "comment" {
+			continue
+		}
+		if c.Kind() == "call" {
+			if fn := c.ChildByFieldName("function"); fn != nil {
+				c = fn
+			}
+		}
+		return collapse(c.Utf8Text(src))
+	}
+	return ""
+}
+
+// collapse replaces every whitespace run with one space and trims the ends.
+func collapse(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// tidyHeader removes the spaces collapse leaves inside brackets of text that
+// was split over several lines (a def header, a multi-line list value).
+func tidyHeader(s string) string {
+	r := strings.NewReplacer("( ", "(", " )", ")", "[ ", "[", " ]", "]")
+	return r.Replace(s)
+}
+
+// truncate shortens s to at most n bytes on a rune boundary, adding "...".
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	cut := n
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "..."
+}
+
+// cleandoc dedents a docstring like Python's inspect.cleandoc: the first
+// line is left-trimmed, the common indentation of the other lines is removed,
+// and leading and trailing blank lines are dropped.
+func cleandoc(s string) string {
+	lines := strings.Split(strings.ReplaceAll(s, "\t", "        "), "\n")
+	margin := -1
+	for _, l := range lines[1:] {
+		trimmed := strings.TrimLeft(l, " ")
+		if trimmed == "" {
+			continue
+		}
+		if ind := len(l) - len(trimmed); margin < 0 || ind < margin {
+			margin = ind
+		}
+	}
+	lines[0] = strings.TrimLeft(lines[0], " ")
+	if margin > 0 {
+		for i := 1; i < len(lines); i++ {
+			if len(lines[i]) >= margin {
+				lines[i] = lines[i][margin:]
+			} else {
+				lines[i] = strings.TrimLeft(lines[i], " ")
+			}
+		}
+	}
+	for i := range lines {
+		lines[i] = strings.TrimRight(lines[i], " \r")
+	}
+	for len(lines) > 0 && lines[0] == "" {
+		lines = lines[1:]
+	}
+	for len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return strings.Join(lines, "\n")
+}
