@@ -1,12 +1,12 @@
 package storage
 
 import (
-	"time"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestReadMigrationFiles(t *testing.T) {

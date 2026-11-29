@@ -79,40 +79,32 @@ func (db *DB) ListRepos(ctx context.Context) ([]RepoRecord, error) {
 // it was missing. The result says whether the row was added, reactivated or
 // merely refreshed.
 func (db *DB) UpsertRepoSeen(ctx context.Context, slug, path, schema string) (RepoChange, error) {
-	tx, err := db.Pool.BeginTx(ctx, pgx.TxOptions{})
+	// One atomic statement, so concurrent syncs cannot collide on the insert.
+	// xmax = 0 identifies a freshly inserted row; prev is the status as the
+	// statement started.
+	var (
+		inserted bool
+		prev     *string
+	)
+	err := db.Pool.QueryRow(ctx, `
+		WITH prev AS (SELECT status FROM repos WHERE slug = $1)
+		INSERT INTO repos (slug, path, storage_schema, status)
+		VALUES ($1, $2, $3, 'active')
+		ON CONFLICT (slug) DO UPDATE
+		   SET path = EXCLUDED.path, storage_schema = EXCLUDED.storage_schema,
+		       status = 'active', last_seen_at = now(), missing_since = NULL
+		RETURNING (xmax = 0), (SELECT status FROM prev)`,
+		slug, path, schema).Scan(&inserted, &prev)
 	if err != nil {
-		return "", fmt.Errorf("storage: upsert repo: begin: %w", err)
+		return "", fmt.Errorf("storage: upsert repo %s: %w", slug, err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	var prev string
-	err = tx.QueryRow(ctx, `SELECT status FROM repos WHERE slug = $1 FOR UPDATE`, slug).Scan(&prev)
-	change := RepoUnchanged
 	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		change = RepoAdded
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO repos (slug, path, storage_schema, status) VALUES ($1, $2, $3, 'active')`,
-			slug, path, schema); err != nil {
-			return "", fmt.Errorf("storage: insert repo %s: %w", slug, err)
-		}
-	case err != nil:
-		return "", fmt.Errorf("storage: lookup repo %s: %w", slug, err)
-	default:
-		if prev == "missing" {
-			change = RepoReactivated
-		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE repos SET path = $2, storage_schema = $3, status = 'active',
-			       last_seen_at = now(), missing_since = NULL
-			WHERE slug = $1`, slug, path, schema); err != nil {
-			return "", fmt.Errorf("storage: update repo %s: %w", slug, err)
-		}
+	case inserted:
+		return RepoAdded, nil
+	case prev != nil && *prev == "missing":
+		return RepoReactivated, nil
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return "", fmt.Errorf("storage: upsert repo %s: commit: %w", slug, err)
-	}
-	return change, nil
+	return RepoUnchanged, nil
 }
 
 // MarkRepoMissing sets an active repo to missing. An already-missing repo
