@@ -300,11 +300,11 @@ indexed in its own schema, and the summary reports each one.
     the source-of-truth row for the registry, and "tools.go + knowledge_tools.go";
   - `docs/tasks.md` rows;
   - `.env.example`.
-- [ ] T047 Port the remaining integration tests that used `projects.Registry`/`Resolve`
+- [X] T047 Port the remaining integration tests that used `projects.Registry`/`Resolve`
   (`internal/projects/runtime_integration_test.go`,
   `internal/mcpserver/multi_project_integration_test.go`) to `internal/workspace` equivalents, or
   delete them where `workspace_integration_test.go` supersedes them.
-- [ ] T048 Delete `internal/projects/registry.go`, `runtime.go`, their tests,
+- [X] T048 Delete `internal/projects/registry.go`, `runtime.go`, their tests,
   `internal/projects/testdata/` and `configs/projects.example.yaml`. Keep `identifier.go`.
   `grep -rn "projects\.\(LoadRegistry\|Resolve\|Registry\)"` must return nothing.
 - [ ] T049 SC-007 parity: index ProjectLens with a `main` build (single project) and with this branch (the one-member demo workspace) against fresh schemas, and compare the files, symbols, chunks and edges counts from `lens report --format json`; they must be equal. Then run the full gate: `make build test vet`, `go vet -tags integration ./...`,
