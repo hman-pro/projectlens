@@ -283,7 +283,7 @@ indexed in its own schema, and the summary reports each one.
     `search_code`).
 
   Update `helpers_test.go` (`writeRegistry`, `startMCP` with `PROJECTLENS_REGISTRY`).
-- [ ] T045 Add the SC-008 performance test `internal/mcpserver/workspace_perf_integration_test.go`,
+- [x] T045 Add the SC-008 performance test `internal/mcpserver/workspace_perf_integration_test.go`,
   gated by `PROJECTLENS_PERF=1` (R19): 20 schemas × 500 files, timing `find_symbol` and
   `search_code` with `repo: "*"`. Run it locally and record the numbers for the PR.
 - [ ] T046 Docs (constitution VI/VIII):
