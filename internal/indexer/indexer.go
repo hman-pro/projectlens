@@ -218,7 +218,7 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 	}
 
 	// ── Step 3: Determine work list ─────────────────────────────────────
-	work, deleted, err := idx.workList(ctx, full, candidates, partialParts, unstored)
+	work, deleted, err := idx.workList(ctx, full, candidates, syntaxByPath, partialParts, unstored)
 	if err != nil {
 		return nil, err
 	}
@@ -736,13 +736,16 @@ var (
 )
 
 // workList selects the files to (re)store. Full runs take every candidate;
-// incremental runs take new and changed files. Either way every other part
+// incremental runs take new and changed files, plus C#/Python files whose
+// checksum is unchanged but whose package or definition SCIP ids differ from
+// the stored ones (a project marker was added, moved or removed). Either way
+// every other part
 // file of a C# partial type with a part in the work list, or in a deleted
 // file, is added so canonical ownership is recomputed (data-model.md
 // § Lifecycle step 2), and stored files that are no longer candidates are
 // deleted. Paths in unstored are never selected. It returns the work list
 // and the number of stale file rows deleted.
-func (idx *Indexer) workList(ctx context.Context, full bool, candidates []census.FileEntry, partialParts map[string][]string, unstored map[string]bool) ([]workItem, int64, error) {
+func (idx *Indexer) workList(ctx context.Context, full bool, candidates []census.FileEntry, syntaxByPath map[string]*syntax.FileResult, partialParts map[string][]string, unstored map[string]bool) ([]workItem, int64, error) {
 	var work []workItem
 	inWork := map[string]bool{}
 	byPath := make(map[string]census.FileEntry, len(candidates))
@@ -759,7 +762,8 @@ func (idx *Indexer) workList(ctx context.Context, full bool, candidates []census
 		work = append(work, workItem{entry: c, isNew: isNew})
 	}
 
-	var newCount, changedCount int
+	var newCount, changedCount, reidCount int
+	var unchangedSyntax []string // C#/Python paths with an unchanged checksum
 	for _, c := range candidates {
 		if full {
 			add(c, true)
@@ -775,6 +779,29 @@ func (idx *Indexer) workList(ctx context.Context, full bool, candidates []census
 		} else if existing.Checksum != c.Checksum {
 			add(c, false)
 			changedCount++
+		} else if c.Language == classifier.LangCSharp || c.Language == classifier.LangPython {
+			unchangedSyntax = append(unchangedSyntax, c.RelPath)
+		}
+	}
+
+	// Identifier changes without a content change: a project marker moves a
+	// file to another project or module path, which changes its package and
+	// SCIP ids (contracts/scip-ids.md § Stability).
+	if len(unchangedSyntax) > 0 {
+		stored, err := idx.db.GetScipsByFilePaths(ctx, unchangedSyntax)
+		if err != nil {
+			return nil, 0, fmt.Errorf("indexer: stored identifiers: %w", err)
+		}
+		for _, p := range unchangedSyntax {
+			fr := syntaxByPath[filepath.ToSlash(p)]
+			st, ok := stored[p]
+			if fr == nil || !ok {
+				continue
+			}
+			if fr.Package != st.Package || !equalStrings(definitionScips(fr), st.Scips) {
+				add(byPath[p], false)
+				reidCount++
+			}
 		}
 	}
 
@@ -821,7 +848,8 @@ func (idx *Indexer) workList(ctx context.Context, full bool, candidates []census
 				expanded++
 			}
 		}
-		logger.Info("work list", "files", len(work), "new", newCount, "changed", changedCount, "partial_parts", expanded)
+		logger.Info("work list", "files", len(work), "new", newCount, "changed", changedCount,
+			"identifiers_changed", reidCount, "partial_parts", expanded)
 	} else {
 		logger.Info("work list", "files", len(work), "mode", "full reindex")
 	}
@@ -835,6 +863,31 @@ func (idx *Indexer) workList(ctx context.Context, full bool, candidates []census
 		logger.Info("deleted stale files", "count", deleted)
 	}
 	return work, deleted, nil
+}
+
+// definitionScips returns the sorted SCIP ids of fr's roles = 1 symbols, the
+// set GetScipsByFilePaths returns for the stored file.
+func definitionScips(fr *syntax.FileResult) []string {
+	out := []string{}
+	for _, s := range fr.Symbols {
+		if s.Roles == 1 && s.Scip != "" {
+			out = append(out, s.Scip)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // parseGo loads every Go package with go/packages, logging progress while

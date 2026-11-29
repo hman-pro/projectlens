@@ -178,9 +178,11 @@ kinds. A qualifier naming a type (`Foo.Bar()`) first narrows candidates to membe
 ## Lifecycle (per index run)
 
 1. **Census:** classify every file. Parse **all** C#/Python files (cheap) and Go as today.
-2. **Work list:** new or changed checksum (as today). Also include every part file of a C#
-   partial type when any part file is new, changed, or deleted, so canonical ownership is
-   recomputed.
+2. **Work list:** new or changed checksum (as today). Also include C#/Python files whose
+   checksum is unchanged but whose parsed package or sorted `roles = 1` SCIP ids differ from
+   the stored ones (a project marker was added, moved or removed; FR-027), and every part
+   file of a C# partial type when any part file is new, changed, or deleted, so canonical
+   ownership is recomputed.
 3. **Store:** for each work file, delete its symbols (this cascades to chunks and
    embeddings) and insert new ones. Then delete **orphan edges**: edges whose symbol
    endpoint no longer exists, for every provenance except knowledge (FR-027). Knowledge

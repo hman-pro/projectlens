@@ -455,3 +455,43 @@ func TestGetSummaryByPackagePrefersGo(t *testing.T) {
 		t.Fatalf("GetSummaryByPackage(util) without Go = %+v, want csharp", got)
 	}
 }
+
+// TestGetScipsByFilePaths returns, per stored path, its package name and the
+// sorted roles = 1 SCIP ids; unknown paths are absent and roles = 0 rows are
+// left out. The indexer compares this with a fresh parse to catch identifier
+// changes caused by project markers (FR-027).
+func TestGetScipsByFilePaths(t *testing.T) {
+	_, db, _ := migrateScratchSchema(t, "ml_scips", findMigrationsDirForTest(t))
+	ctx := context.Background()
+	scip := func(s string) *string { return &s }
+	seedLanguageSymbols(t, db, []storage.SymbolRecord{
+		{Name: "b", PackageName: "m", Language: "python", Roles: 1, ScipSymbol: scip("python . m . b().")},
+		{Name: "a", PackageName: "m", Language: "python", Roles: 1, ScipSymbol: scip("python . m . a().")},
+		{Name: "L", PackageName: "N", Language: "csharp", Roles: 0, ScipSymbol: scip("csharp . N . L#")},
+	})
+	if _, err := db.UpsertFile(ctx, &storage.FileRecord{Path: "empty.py", PackageName: "empty", Checksum: "x", Language: "python", CommitSHA: "c"}); err != nil {
+		t.Fatalf("upsert empty file: %v", err)
+	}
+
+	got, err := db.GetScipsByFilePaths(ctx, []string{"src/python.file", "src/csharp.file", "empty.py", "missing.py"})
+	if err != nil {
+		t.Fatalf("GetScipsByFilePaths: %v", err)
+	}
+	want := map[string]storage.FileScips{
+		"src/python.file": {Package: "p", Scips: []string{"python . m . a().", "python . m . b()."}},
+		"src/csharp.file": {Package: "p", Scips: []string{}},
+		"empty.py":        {Package: "empty", Scips: []string{}},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for p, w := range want {
+		g, ok := got[p]
+		if !ok || g.Package != w.Package || !equalStrings(g.Scips, w.Scips) {
+			t.Errorf("%s = %+v, want %+v", p, g, w)
+		}
+	}
+	if got, err := db.GetScipsByFilePaths(ctx, nil); err != nil || len(got) != 0 {
+		t.Errorf("GetScipsByFilePaths(nil) = %v, %v; want empty", got, err)
+	}
+}

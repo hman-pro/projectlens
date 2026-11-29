@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -351,6 +352,49 @@ func (db *DB) PartialSiblingPaths(ctx context.Context, paths []string) ([]string
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("storage: partial sibling paths: %w", err)
+	}
+	return out, nil
+}
+
+// FileScips is a stored file's package name and its sorted (byte-wise)
+// roles = 1 SCIP ids.
+type FileScips struct {
+	Package string
+	Scips   []string
+}
+
+// GetScipsByFilePaths returns, for each of paths that has a files row, its
+// package name and roles = 1 SCIP ids. The indexer compares this with a fresh
+// parse to re-store files whose identifiers changed without a checksum change
+// (a project marker added, moved or removed; FR-027).
+func (db *DB) GetScipsByFilePaths(ctx context.Context, paths []string) (map[string]FileScips, error) {
+	out := make(map[string]FileScips)
+	if len(paths) == 0 {
+		return out, nil
+	}
+	const query = `
+		SELECT f.path, f.package_name,
+		       COALESCE(array_agg(s.scip_symbol) FILTER (WHERE s.roles = 1 AND s.scip_symbol IS NOT NULL), '{}')
+		FROM files f
+		LEFT JOIN symbols s ON s.file_id = f.id
+		WHERE f.path = ANY($1)
+		GROUP BY f.id, f.path, f.package_name`
+	rows, err := db.Pool.Query(ctx, query, paths)
+	if err != nil {
+		return nil, fmt.Errorf("storage: scips by file paths: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var path string
+		var fs FileScips
+		if err := rows.Scan(&path, &fs.Package, &fs.Scips); err != nil {
+			return nil, fmt.Errorf("storage: scips by file paths: scan: %w", err)
+		}
+		sort.Strings(fs.Scips)
+		out[path] = fs
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: scips by file paths: %w", err)
 	}
 	return out, nil
 }

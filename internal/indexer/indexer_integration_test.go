@@ -729,3 +729,56 @@ func TestIndexer_DroppedEdgesAreCounted(t *testing.T) {
 		t.Errorf("languages.python = %v, want dropped_edges >= 1", st)
 	}
 }
+
+// TestIndexer_MarkerChangeRestoresFiles is FR-027 for project markers:
+// removing services/reports/pyproject.toml changes the module paths and SCIP
+// ids of every reports file without changing any checksum. An incremental
+// run must re-store those files, so packages, symbols and edges match a
+// fresh full run; adding the marker back restores the original rows.
+func TestIndexer_MarkerChangeRestoresFiles(t *testing.T) {
+	db := scratchIndexDB(t, "ix_marker")
+	repo := fixtureRepo(t, nil)
+	runIndexer(t, db, repo, true)
+
+	marker := filepath.Join(repo, "services/reports/pyproject.toml")
+	body, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkgOf := func(path string) []string {
+		return queryStrings(t, db, `SELECT package_name FROM files WHERE path = $1`, path)
+	}
+	const service = "services/reports/reports/service.py"
+	edgeCount := func(d *storage.DB) int {
+		return len(queryStrings(t, d, `SELECT id::text FROM edges`))
+	}
+
+	removeAll(t, repo, "services/reports/pyproject.toml")
+	commitAll(t, repo, "drop reports marker")
+	runIndexer(t, db, repo, false)
+	if got := pkgOf(service); !reflect.DeepEqual(got, []string{"services.reports.reports.service"}) {
+		t.Errorf("service.py package after removing the marker = %v", got)
+	}
+	if got := queryStrings(t, db, `SELECT scip_symbol FROM symbols WHERE name = 'make_report'`); !reflect.DeepEqual(got, []string{"python . services.reports.reports.service . make_report()."}) {
+		t.Errorf("make_report scip after removing the marker = %v", got)
+	}
+	fresh := scratchIndexDB(t, "ix_marker_fresh")
+	runIndexer(t, fresh, repo, true)
+	if a, b := edgeCount(fresh), edgeCount(db); a != b {
+		t.Errorf("edge count after marker removal = %d, fresh full run = %d", b, a)
+	}
+	assertNoOrphanEdges(t, db)
+	assertMatchesFullRun(t, db, repo)
+
+	writeFile(t, marker, string(body))
+	commitAll(t, repo, "restore reports marker")
+	runIndexer(t, db, repo, false)
+	if got := pkgOf(service); !reflect.DeepEqual(got, []string{"reports.service"}) {
+		t.Errorf("service.py package after restoring the marker = %v", got)
+	}
+	if got := queryStrings(t, db, `SELECT scip_symbol FROM symbols WHERE name = 'make_report'`); !reflect.DeepEqual(got, []string{pyReports + "make_report()."}) {
+		t.Errorf("make_report scip after restoring the marker = %v", got)
+	}
+	assertNoOrphanEdges(t, db)
+	assertMatchesFullRun(t, db, repo)
+}
