@@ -97,7 +97,7 @@ cli: build-lens ## Run the CLI (use ARGS="...")
 # Indexer shortcuts (optional WORKSPACE=<slug> and REPO=<member slug>; no REPO
 # means every member of the workspace)
 # ────────────────────────────────────────────────────────────────────
-.PHONY: bootstrap reindex reindex-full reindex-dry status query \
+.PHONY: bootstrap reindex reindex-full reindex-dry status \
         index-all index-history index-datastore index-embed index-summarize \
         graph-export graph-gephi understand-dashboard
 
@@ -115,10 +115,6 @@ reindex-dry: build-lens ## Dry-run reindex
 
 status: build-lens ## Show index status
 	./$(CLI) status $(SCOPE) --db "$(PROJECTLENS_DATABASE_URL)"
-
-# Use ARGS="ReserveInventory" for a custom query.
-query: build-lens ## Run a retrieval query (ARGS="...")
-	./$(CLI) query $(ARGS) --db "$(PROJECTLENS_DATABASE_URL)"
 
 index-all: build-lens ## Run all indexing stages
 	./$(CLI) index-all $(SCOPE) --db "$(PROJECTLENS_DATABASE_URL)"
