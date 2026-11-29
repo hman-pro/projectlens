@@ -99,6 +99,11 @@ func TestKnowledgeWorkspaceScope(t *testing.T) {
 			t.Fatalf("%v:\n%s", args, out)
 		}
 	}
+	// Inside member alpha's directory, no --repo still searches every member.
+	t.Chdir(filepath.Join(dir, "src", "alpha"))
+	if out := run("knowledge", "search", "--scope", "workspace", "--anchor", "symbol:Charge"); !strings.Contains(out, "#"+id+" ") {
+		t.Fatalf("workspace anchor search from alpha's directory was narrowed:\n%s", out)
+	}
 	if out := run("--repo", "alpha", "knowledge", "search", "--scope", "workspace", "--anchor", "symbol:Charge"); strings.TrimSpace(out) != "" {
 		t.Fatalf("anchor in beta found under --repo alpha:\n%s", out)
 	}

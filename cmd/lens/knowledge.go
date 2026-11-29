@@ -35,10 +35,17 @@ func addScopeFlag(cmd *cobra.Command, scope *string) {
 		`"repo": the member's entries (--repo, else the member containing the current directory); "workspace": the workspace-wide entries in the catalog`)
 }
 
-// checkKnowledgeScope rejects a --scope value before any I/O.
-func checkKnowledgeScope(scope string) error {
+// checkKnowledgeScope rejects a bad --scope value before any I/O, and an
+// explicit --repo under --scope workspace unless the command uses it
+// (search --anchor narrows to one member's anchors).
+func checkKnowledgeScope(cmd *cobra.Command, scope string, repoApplies bool) error {
 	if scope != knowledgeScopeRepo && scope != knowledgeScopeWorkspace {
 		return fmt.Errorf("--scope must be %q or %q, got %q", knowledgeScopeRepo, knowledgeScopeWorkspace, scope)
+	}
+	if scope == knowledgeScopeWorkspace && !repoApplies {
+		if f := cmd.Flag("repo"); f != nil && f.Changed {
+			return fmt.Errorf("--repo does not apply to --scope workspace: workspace entries belong to no member")
+		}
 	}
 	return nil
 }
@@ -53,10 +60,8 @@ type knowledgeTarget struct {
 
 // openKnowledge opens the store --scope selects. The repo scope opens the
 // member (see pickMember); the workspace scope opens only the catalog.
+// The caller has run checkKnowledgeScope.
 func openKnowledge(ctx context.Context, cmd *cobra.Command, scopeFlag string) (*knowledgeTarget, error) {
-	if err := checkKnowledgeScope(scopeFlag); err != nil {
-		return nil, err
-	}
 	if scopeFlag == knowledgeScopeRepo {
 		cs, err := openMember(ctx, cmd)
 		if err != nil {
@@ -82,7 +87,7 @@ func newKnowledgeListCmd() *cobra.Command {
 		Use:   "list",
 		Short: "List knowledge entries (most recent first)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := checkKnowledgeScope(scopeFlag); err != nil {
+			if err := checkKnowledgeScope(cmd, scopeFlag, false); err != nil {
 				return err
 			}
 			ctx := context.Background()
@@ -123,7 +128,7 @@ func newKnowledgeShowCmd() *cobra.Command {
 		Short: "Print a knowledge entry as JSON",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := checkKnowledgeScope(scopeFlag); err != nil {
+			if err := checkKnowledgeScope(cmd, scopeFlag, false); err != nil {
 				return err
 			}
 			id, err := strconv.ParseInt(args[0], 10, 64)
@@ -161,7 +166,7 @@ func newKnowledgeDeleteCmd() *cobra.Command {
 		Short: "Delete a knowledge entry (and its chunk + anchors)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := checkKnowledgeScope(scopeFlag); err != nil {
+			if err := checkKnowledgeScope(cmd, scopeFlag, false); err != nil {
 				return err
 			}
 			id, err := strconv.ParseInt(args[0], 10, 64)
@@ -200,7 +205,7 @@ func newKnowledgeSearchCmd() *cobra.Command {
 		Short: "Search knowledge by query and/or anchor",
 		Args:  cobra.MinimumNArgs(0),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := checkKnowledgeScope(scopeFlag); err != nil {
+			if err := checkKnowledgeScope(cmd, scopeFlag, true); err != nil {
 				return err
 			}
 			query := strings.Join(args, " ")
@@ -246,7 +251,9 @@ func newKnowledgeSearchCmd() *cobra.Command {
 }
 
 // workspaceAnchorEntries finds workspace entries anchored to a in repo, or
-// in any catalog member when repo is empty. The ref matches the canonical
+// in any catalog member when repo is empty. repo is the explicit --repo only
+// (loadScope never fills it from the current directory), so a search from
+// inside a member still covers every member. The ref matches the canonical
 // ref stored at save time (the SCIP id for symbols) or the ref as given
 // then; unlike search_knowledge, the CLI does not resolve it in the member.
 func workspaceAnchorEntries(ctx context.Context, cat *storage.DB, repo string, a storage.AnchorRequest, limit int) ([]storage.KnowledgeEntry, error) {
