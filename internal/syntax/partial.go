@@ -2,15 +2,15 @@ package syntax
 
 import "sort"
 
-// CanonicalizePartials picks the canonical part of every C# partial type
-// across files (data-model.md § Symbol, roles). Type symbols with Partial set
-// are grouped by Scip, which already carries the language scheme. In each
-// group the part whose file path sorts first keeps Roles=1 (within one file,
-// the first in source order) and every other part gets Roles=0. The symbols
-// are updated in place. Members are left alone: their Scip already names the
-// shared type descriptor.
+// CanonicalizePartials picks the canonical part of every C# partial type,
+// method and property across files (data-model.md § Symbol, roles; FR-011).
+// Symbols with Partial set are grouped by Scip, which already carries the
+// language scheme. In each group the part whose file path sorts first keeps
+// Roles=1 (within one file, the first in source order) and every other part
+// gets Roles=0. The symbols are updated in place. Ordinary members are left
+// alone: their Scip already names the shared type descriptor.
 //
-// It returns, per partial type Scip, the sorted, de-duplicated paths of every
+// It returns, per partial Scip, the sorted, de-duplicated paths of every
 // file holding a part, so the indexer can re-store all part files when any of
 // them is new, changed or deleted.
 func CanonicalizePartials(files []FileResult) map[string][]string {

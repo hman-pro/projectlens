@@ -406,6 +406,75 @@ public class Plain { }
 	byScip(t, res, "csharp . N . Ledger#B().")
 }
 
+// TestExtract_PartialMembers checks FR-011 for partial methods and
+// properties: the defining and implementing declarations share one SCIP id
+// (no [n] suffix), carry Partial, and CanonicalizePartials keeps exactly one
+// of them as the definition (roles = 1), even across files.
+func TestExtract_PartialMembers(t *testing.T) {
+	declSrc := `namespace N;
+public partial class Ledger
+{
+    partial void OnPost(decimal amount);
+    public partial string Name { get; }
+    public void Plain() { }
+}
+`
+	implSrc := `namespace N;
+public partial class Ledger
+{
+    partial void OnPost(decimal amount) { }
+    public partial string Name => "ledger";
+}
+`
+	const onPost = "csharp . N . Ledger#OnPost(decimal)."
+	const name = "csharp . N . Ledger#Name."
+	a := extract(t, "Ledger.cs", declSrc)
+	b := extract(t, "Ledger.Impl.cs", implSrc)
+	for _, res := range []syntax.FileResult{a, b} {
+		for _, scip := range []string{onPost, name} {
+			if s := byScip(t, res, scip); !s.Partial {
+				t.Errorf("%s: %s not flagged partial", res.Path, scip)
+			}
+		}
+	}
+	if byScip(t, a, "csharp . N . Ledger#Plain().").Partial {
+		t.Error("non-partial member flagged partial")
+	}
+
+	// Both parts in one file: shared identifier, no [n] suffix.
+	both := extract(t, "Both.cs", `namespace N;
+public partial class Ledger
+{
+    partial void OnPost(decimal amount);
+    partial void OnPost(decimal amount) { }
+}
+`)
+	if got := len(byName(both, "OnPost")); got != 2 {
+		t.Fatalf("OnPost declarations = %d, want 2", got)
+	}
+	for _, s := range byName(both, "OnPost") {
+		if s.Scip != onPost {
+			t.Errorf("in-file part scip = %q, want %q", s.Scip, onPost)
+		}
+	}
+
+	files := []syntax.FileResult{b, a}
+	syntax.CanonicalizePartials(files)
+	for _, scip := range []string{onPost, name, "csharp . N . Ledger#"} {
+		defs := 0
+		for _, f := range files {
+			for _, s := range f.Symbols {
+				if s.Scip == scip && s.Roles != 0 {
+					defs++
+				}
+			}
+		}
+		if defs != 1 {
+			t.Errorf("%s: %d definitions after CanonicalizePartials, want 1", scip, defs)
+		}
+	}
+}
+
 func TestExtract_CollisionSuffix(t *testing.T) {
 	src := `namespace N;
 public class A

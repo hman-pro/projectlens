@@ -149,7 +149,7 @@ type walker struct {
 	symbols []parser.Symbol
 	refs    []syntax.Reference
 	seen    map[string]int  // Scip -> occurrences so far, for the [n] suffix
-	partial map[string]bool // Scips first declared as a partial type
+	partial map[string]bool // Scips first declared as a partial type or member
 }
 
 var typeKinds = map[string]string{
@@ -201,7 +201,10 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 			return
 		}
 		desc := name.Utf8Text(w.src) + arity(typeParams(n)) + "(" + w.paramTypes(n) + ")."
-		idx := w.addSymbol(n, sc, name.Utf8Text(w.src), "method", sc.scipPrefix()+desc, false)
+		// A partial method's defining and implementing declarations share
+		// one identifier; CanonicalizePartials keeps one as the definition.
+		partial := hasModifier(n, w.src, "partial")
+		idx := w.addSymbol(n, sc, name.Utf8Text(w.src), "method", sc.scipPrefix()+desc, partial)
 		sc.from = idx
 		w.walkChildren(n, sc)
 	case "constructor_declaration":
@@ -222,7 +225,8 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 		if kind == "event_declaration" {
 			symKind = "event"
 		}
-		idx := w.addSymbol(n, sc, name.Utf8Text(w.src), symKind, sc.scipPrefix()+name.Utf8Text(w.src)+".", false)
+		partial := hasModifier(n, w.src, "partial") // C# 13 partial property
+		idx := w.addSymbol(n, sc, name.Utf8Text(w.src), symKind, sc.scipPrefix()+name.Utf8Text(w.src)+".", partial)
 		sc.from = idx
 		w.walkChildren(n, sc)
 	case "field_declaration", "event_field_declaration":
