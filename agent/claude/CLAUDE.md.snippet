@@ -19,7 +19,9 @@ tool-picker, and workflows live in the bundled skill:
 
 ### Install in your repo
 
-Run from the repository:
+Run from the repository. It must be a member of a ProjectLens workspace
+(`configs/workspaces.yaml` in the ProjectLens checkout); the server URL is
+`http://localhost:8484/<workspace>/<repo>/mcp`.
 
 ```bash
 lens agent install claude

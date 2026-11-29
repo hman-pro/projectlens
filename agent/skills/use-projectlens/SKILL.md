@@ -5,10 +5,11 @@ description: MANDATORY — call the ProjectLens MCP tools BEFORE Read/Grep/Glob 
 
 # Use ProjectLens First
 
-This repo has a local intelligence service — **ProjectLens** — running at
-`http://localhost:8484/mcp`. It has already parsed every Go, C#, and Python
-symbol, every database table, every git commit, and every saved lesson into a
-searchable graph. **Querying it is faster, cheaper, and more accurate than re-discovering
+This repo has a local intelligence service — **ProjectLens** — served by the
+`projectlens` MCP server at `http://localhost:8484/<workspace>/<repo>/mcp`.
+It has already parsed every Go, C#, and Python symbol, every database table,
+every git commit, and every saved lesson into a searchable graph — for this
+repository and for the other repositories in its **workspace**. **Querying it is faster, cheaper, and more accurate than re-discovering
 the codebase with Read/Grep/Glob.**
 
 ## The rule
@@ -49,7 +50,7 @@ Got the answer?
 | Question pattern | Tool |
 |---|---|
 | "Where is `<name>`?" / "Find symbol X" | `find_symbol` |
-| "How does X work?" / "How is Y handled?" (natural language) | `search_go_context` |
+| "How does X work?" / "How is Y handled?" (natural language) | `search_code` |
 | "What calls X? What does X call? Who implements interface I? What does class C extend, and what extends it?" | `get_symbol_context` |
 | "What does package / namespace / module P do? What does it export?" | `get_package_summary` |
 | "Which code reads/writes table T? What columns does T have?" | `get_table_context` |
@@ -60,17 +61,47 @@ Got the answer?
 | "Remember that …" / "Save this lesson" | `save_knowledge` |
 
 Knowledge anchored to a symbol or package auto-surfaces inside
-`get_symbol_context`, `get_package_summary`, and `search_go_context` — no
+`get_symbol_context`, `get_package_summary`, and `search_code` — no
 extra call needed.
+
+## Workspaces and the `repo` argument
+
+This repository is the session's **home**: one member of a workspace of
+repositories. Every tool takes an optional `repo` argument:
+
+| `repo` | Searches |
+|---|---|
+| omitted | The home repository only. |
+| a member slug, e.g. `"billing"` | That repository only. |
+| `"*"` | Every repository in the workspace. |
+
+- **Default to home.** Most questions are about this repository.
+- **Name a member** when the question is about another service ("how does
+  billing compute tax?").
+- **Use `"*"`** for "who else defines / uses / calls X" across services, or
+  when the home repository has no match for something that should exist.
+- Every hit carries `repo`; the text tags hits `[repo]`. Quote the
+  repository with the location.
+- **Read `scope`** on fan-out results: `scope.skipped[]` lists members that
+  were not searched (`missing`, `not_indexed`, `not_ready`, `error: …`), and
+  `scope.truncated: true` means the merged list was cut — `scope.counts`
+  gives matches per member; narrow with `repo`. Never call an answer complete
+  while members were skipped.
+- **`ambiguous_repo: true`** (`AmbiguousMemberPayload`) means the name exists
+  in several members (`candidates[]`). Call again with `repo` set to one of
+  them; do not guess.
+- An unknown slug returns an error listing the members. "added after the
+  server started" means the user must restart `lens-mcp`.
+- **Before trusting a cross-repo answer**, call `index_status` with
+  `repo: "*"` once and check each member's `state` and `stale`.
 
 ## Languages and trust labels
 
-ProjectLens indexes **Go, C#, and Python**. Every tool works for all three;
-`search_go_context` keeps its name but searches every language.
+ProjectLens indexes **Go, C#, and Python**. Every tool works for all three.
 
 - **Filter by language** when a name is likely shared across languages: pass
   `language: "go" | "csharp" | "python"` to `find_symbol`,
-  `search_go_context`, or `get_package_summary`. Every symbol hit carries
+  `search_code`, or `get_package_summary`. Every symbol hit carries
   `language`.
 - **"Package" means** a Go package, a C# namespace (`Acme.Billing`), or a
   Python dotted module (`billing.service`).
@@ -92,7 +123,7 @@ text, **best-effort**, and carry `provenance: syntax`. Read the
 | `inferred` | Exactly one candidate matched after narrowing (class → file → module/namespace → imports → project). | Trust it for discovery; it can still miss dynamic dispatch. |
 | `ambiguous` | One of N same-named candidates (N ≤ 5 by default); every candidate is listed. | **Verify** by reading the call site before stating which one is called. |
 
-Syntax edges never cross languages or projects. A call with zero candidates,
+Syntax edges never cross languages, projects, or repositories. A call with zero candidates,
 or more candidates than the cap, stores **no** edge — so an empty `callers`
 list for a C#/Python symbol means "none resolved", not "proven unused". Say
 so when it matters.
@@ -110,8 +141,9 @@ These are the recurring shapes. Follow them — don't reinvent.
 
 > "Where is supplier funding approval implemented?"
 
-1. `find_symbol` for the obvious name. If miss, `search_go_context` with the
-   natural-language description.
+1. `find_symbol` for the obvious name. If miss, `search_code` with the
+   natural-language description. Still nothing, and it may live in another
+   service: repeat with `repo: "*"`.
 2. `get_symbol_context` on the hit → callers, callees, implementors.
 3. `get_package_summary` on its package → role in the system.
 4. Open the top 1–2 files only to verify specifics.
@@ -121,7 +153,7 @@ These are the recurring shapes. Follow them — don't reinvent.
 
 > "Why is TestSupplierFundingApproval failing?"
 
-1. `search_go_context` with the test name or behavior.
+1. `search_code` with the test name or behavior.
 2. `get_symbol_context` on the production symbol under test → dependencies.
 3. `get_package_summary` on the test's package.
 4. Read the test file + the production file.
@@ -138,7 +170,10 @@ These are the recurring shapes. Follow them — don't reinvent.
    sites behind `ambiguous` hits before counting them.
 3. `get_package_summary` for each affected package (cap at 5).
 4. `get_coupling` on the file → other files that historically change with it.
-5. Summarize:
+5. For an exported or shared name, `find_symbol` with `repo: "*"` → other
+   services that define or reference the same name. Cross-service calls
+   (HTTP, gRPC, queues) are not edges, so treat this as a lead, not proof.
+6. Summarize:
    - Direct callers that would break
    - Implementors and derived types that need updating
    - Packages that depend on this package
@@ -178,7 +213,8 @@ These are the failure modes to avoid:
   prose docs, `.pyi` stubs, or notebooks — use Read/Grep.
 - **Test code** (any language) — it is not indexed; Read/Grep it.
 - **Cross-service dependencies** (HTTP, gRPC, queues, generated clients) and
-  **imports** — not recorded as edges; Read/Grep them.
+  **imports** — not recorded as edges; use `repo: "*"` to find same-named
+  symbols, then Read/Grep the call sites.
 - **Database access from C#/Python** (SQL or ORM) — `get_table_context`
   lists table columns, but its readers/writers come from the SQL scanner,
   not C#/Python ORM code.
@@ -191,7 +227,8 @@ ProjectLens is for **discovery and context**, not for code manipulation.
 
 Before any **high-impact** task — change-impact estimate, multi-file
 refactor, data-flow audit, migration planning, deep debug of unfamiliar
-code — call `index_status` once at the start of the turn. One cheap MCP
+code — call `index_status` once at the start of the turn (with `repo: "*"`
+when the task spans repositories). One cheap MCP
 call beats building a long answer on stale facts.
 
 Skip the proactive check for:
@@ -199,12 +236,15 @@ Skip the proactive check for:
 - Questions that don't depend on the graph being fresh (definitions
   rarely move between hours).
 
-Treat the index as stale and surface that to the user when any of:
-- `stages.code.age_minutes` > 60, OR
-- `git.dirty == true` AND the question is about current state, OR
+Treat the index as stale and surface that to the user when, for a member
+the question is about, any of:
+- `members[].stale == true` (indexed commit differs from HEAD, or the tree
+  is dirty) AND the question is about current state, OR
+- `members[].state` is `not_indexed`, `not_ready`, or `missing`, OR
+- `members[].stages.code.age_minutes` > 60, OR
 - any `providers[].state` is `error` or `not_configured`, OR
-- `languages.<lang>.status` is `degraded` or `failed` for the language the
-  question is about (the `reason` field says why).
+- `members[].languages.<lang>.status` is `degraded` or `failed` for the
+  language the question is about (the `reason` field says why).
 
 Suggest `make reindex` (incremental) or `make index-all` (full) and
 stop building on the stale answer.
@@ -213,8 +253,8 @@ stop building on the stale answer.
 
 Mutating indexer commands (`bootstrap`, `reindex`, `index-datastore`,
 `index-history`, `index-embed`, `index-summarize`, `index-all`) take a
-single Postgres advisory lock. Read-only commands and the MCP server
-bypass it.
+Postgres advisory lock per repository. Read-only commands and the MCP
+server bypass it.
 
 If the user asks you to run a mutating command and it exits with code
 **75** plus a line like:
@@ -241,29 +281,34 @@ confirmation.
 If a query returns nothing for an obviously-present symbol, or returns a
 deleted file:
 
-1. Call `index_status`. It returns a human-readable summary plus a typed
+1. If the symbol may live in another repository, retry with `repo: "*"`.
+2. Call `index_status`. It returns a human-readable summary plus a typed
    `structuredContent` payload with this shape:
 
    ```json
    {
-     "stages": {
-       "code":      {"stage":"code","status":"completed","age_minutes":12.3, ...},
-       "summarize": {"stage":"summarize","status":"completed","age_minutes":5.0, ...},
-       "embed":     {"stage":"embed","status":"completed","age_minutes":4.8, ...}
-     },
-     "git": {"head":"<sha>","dirty":false},
+     "workspace": "shop",
+     "home": "billing",
+     "members": [
+       {"repo":"billing","state":"ready","indexed_commit":"<sha>","head":"<sha>",
+        "dirty":false,"stale":false,
+        "last_run":{"stage":"embed","status":"completed"},
+        "stages":{"code":{"stage":"code","status":"completed","age_minutes":12.3, ...}},
+        "languages":{"go":{"files":120,"symbols":900,"edges":2100,"status":"ok"}}}
+     ],
+     "workspace_run": {"id":7,"command":"index-all","status":"completed", ...},
      "providers": [
-       {"role":"embedder","provider":"ollama","state":"reachable"},
-       {"role":"summarizer","provider":"anthropic","state":"configured"}
-     ]
+       {"role":"embedder","provider":"ollama","state":"reachable"}
+     ],
+     "scope": {"requested":"home","members":["billing"],"counts":{},"truncated":false}
    }
    ```
 
-2. If `stages.code.age_minutes` is large (e.g. > 60), or `git.dirty` is
-   `true`, or any `providers[].state` is `error` / `not_configured`, tell
-   the user the index looks stale/degraded and suggest `make reindex` (or
-   `index-all` for a full rebuild). Do not silently fall back to grep and
-   pretend the answer is authoritative.
+3. If a member is `stale`, not `ready`, its `stages.code.age_minutes` is
+   large (e.g. > 60), or any `providers[].state` is `error` /
+   `not_configured`, tell the user the index looks stale/degraded and
+   suggest `make reindex` (or `index-all` for a full rebuild). Do not
+   silently fall back to grep and pretend the answer is authoritative.
 
 ## Structured fields
 
@@ -273,16 +318,21 @@ payload — text is for humans, fields are for you.
 
 | Tool | Payload type | Notable fields |
 |------|--------------|----------------|
-| `find_symbol` | `FindSymbolPayload` | `hits[].evidence{file_path,line_start,line_end}`, `hits[].language` |
-| `search_go_context` | `SearchGoContextPayload` | `degradation{degraded,reason,fallback}`, `hits[].evidence`, `hits[].language` |
-| `get_symbol_context` | `SymbolContextPayload` | `target.evidence`, `scip_symbol`, `callers[]`, `callees[]`, `implementors[]`, `bases[]`, `derived[]` (each with `provenance`, `confidence_class`), `trust.worst_class` |
-| `get_package_summary` | `PackageSummaryPayload` | `generated_at`, `age_minutes`, `stale`, `exported_symbols[]` |
-| `get_table_context` | `TableContextPayload` | `columns[]`, `read_by[]`, `written_by[]` (each carries an evidence span) |
-| `get_change_history` | `ChangeHistoryPayload` | `target_kind` ∈ `file\|symbol`, `evidence` (set when symbol), `records[]` |
-| `get_coupling` | `CouplingPayload` | `coupled[].strength`, `min_strength` |
+| `find_symbol` | `FindSymbolPayload` | `hits[].repo`, `hits[].evidence{file_path,line_start,line_end}`, `hits[].language`, `scope` |
+| `search_code` | `SearchCodePayload` | `hits[].repo`, `degradation{degraded,reason,fallback}`, `hits[].evidence`, `hits[].language`, `scope` |
+| `get_symbol_context` | `SymbolContextPayload` | `repo`, `target.evidence`, `scip_symbol`, `callers[]`, `callees[]`, `implementors[]`, `bases[]`, `derived[]` (each with `provenance`, `confidence_class`), `trust.worst_class` |
+| `get_package_summary` | `PackageSummaryListPayload` | `packages[]` (each: `repo`, `generated_at`, `age_minutes`, `stale`, `exported_symbols[]`), home first; `scope` |
+| `get_table_context` | `TableContextPayload` | `repo`, `columns[]`, `read_by[]`, `written_by[]` (each carries an evidence span) |
+| `get_change_history` | `ChangeHistoryPayload` | `repo`, `target_kind` ∈ `file\|symbol`, `evidence` (set when symbol), `records[]` |
+| `get_coupling` | `CouplingPayload` | `repo`, `coupled[].strength`, `min_strength` |
 | `index_status` | `IndexStatusPayload` | `workspace`, `home?`, `members[]` (`repo`, `state` ∈ `ready\|missing\|not_indexed\|not_ready`, `indexed_commit`, `head`, `dirty`, `stale` (ready only), `last_run`, `stages`, `languages`), `workspace_run?`, `providers[].state` ∈ `reachable\|configured\|not_configured\|error`, `scope`; `repo: "*"` or no home lists every member |
-| `save_knowledge` | `SaveKnowledgePayload` | `id`, `embedded`, `deduped`, `anchors_resolved`, `anchors_unresolved[]` |
-| `search_knowledge` | `SearchKnowledgePayload` | `entries[].matched_via` ∈ `vector\|anchor\|both` |
+| `save_knowledge` | `SaveKnowledgePayload` | `knowledge_scope`, `repo`, `id`, `embedded`, `deduped`, `anchors_resolved`, `anchors_unresolved[]` |
+| `search_knowledge` | `SearchKnowledgePayload` | `entries[].knowledge_scope` ∈ `repo\|workspace`, `entries[].repo` (repo entries), `entries[].matched_via` ∈ `vector\|anchor\|both`, `scope` |
+
+The four single-repository tools (`get_symbol_context`, `get_change_history`,
+`get_coupling`, `get_table_context`) given `repo: "*"` return the one
+member that has the target, `not_found` with `scope`, or
+`AmbiguousMemberPayload` (`ambiguous_repo`, `candidates[]`, `hint`).
 
 **`degradation.degraded == true`** means the result is best-effort — a backend
 was unavailable (e.g. the embedder). Either ask the user before acting on it

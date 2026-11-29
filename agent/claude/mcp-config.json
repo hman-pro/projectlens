@@ -2,7 +2,7 @@
   "mcpServers": {
     "projectlens": {
       "type": "http",
-      "url": "http://localhost:8484/mcp"
+      "url": "http://localhost:8484/projectlens/projectlens/mcp"
     }
   }
 }
