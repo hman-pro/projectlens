@@ -147,7 +147,7 @@ Smoke tests use `//go:build smoke`.
   - setter collision `[2]`
   - a syntax error recovers its siblings
 - [X] T019 [P] [US1] Write unit tests in `internal/syntax/partial_test.go`. Given several `FileResult`s containing parts of one partial type, the part with the first-sorted path keeps `Roles=1`, the others get `Roles=0`, and every part file is returned for work-list expansion (data-model.md Symbol.roles; spec Clarifications Q2).
-- [ ] T020 [P] [US1] Write integration test `internal/indexer/indexer_integration_test.go` (`//go:build integration`). It copies `testdata/smoke-repo` to a temp git repo, runs `Indexer.Run(full)`, and asserts:
+- [X] T020 [P] [US1] Write integration test `internal/indexer/indexer_integration_test.go` (`//go:build integration`). It copies `testdata/smoke-repo` to a temp git repo, runs `Indexer.Run(full)`, and asserts:
   - C# and Python files and symbols are stored with `language`, `scip_symbol`, `exported`, `package_name` and `roles`
   - the excluded fixture paths are absent
   - Go symbols in `main.go` and `widget/` are unchanged
@@ -166,13 +166,13 @@ Smoke tests use `//go:build smoke`.
   - leave `Refs` empty for now (US2)
 - [X] T024 [US1] Implement the Python tree walker in `internal/syntax/python/extractor.go` (cgo) so T018 passes. Same rules as T023; leave `Refs` empty for now.
 - [X] T025 [US1] Implement `internal/syntax/partial.go` so T019 passes.
-- [ ] T026 [US1] Wire languages into `internal/indexer/indexer.go` so T020 passes (data-model.md § Lifecycle):
+- [X] T026 [US1] Wire languages into `internal/indexer/indexer.go` so T020 passes (data-model.md § Lifecycle):
   - **Parse:** parse **all** census `.cs`/`.py` files with the extractors, every run (research R4).
   - **Gate Go:** run `parser.Parse` and `graph.Build` only when Go files exist; on error, record Go as degraded and continue (FR-003).
   - **Work list:** expand with partial part files.
   - **Store:** for work files, write `files.language` and `package_name` plus the symbols (`Language`, `Exported`, `Scip`, `Roles`). Run `DeleteOrphanSymbolEdges` after the symbol deletes.
   - **Chunk:** build chunks for the new symbols through `chunks.CreateBatch`. The chunk header must be language-neutral: `// Package` for Go, `// Namespace` for C#, `// Module` for Python.
-- [ ] T027 [US1] Add per-language run metrics and the "no supported files" outcome in `internal/indexer/indexer.go` (FR-028; research R11):
+- [X] T027 [US1] Add per-language run metrics and the "no supported files" outcome in `internal/indexer/indexer.go` (FR-028; research R11):
   - code-stage metrics get `languages.{lang}.{files,symbols,edges,status,reason}`
   - a repo with zero supported files completes with an explicit "no supported source files found" message and status
   - add unit tests for the metrics builder in `internal/indexer/indexer_test.go`
@@ -220,7 +220,7 @@ Smoke tests use `//go:build smoke`.
 - [X] T038 [US2] Implement call, import, and base references in `internal/syntax/python/extractor.go` so T034 passes.
 - [X] T039 [US2] Implement the resolver in `internal/syntax/resolve/resolve.go` (pure Go) so T035 passes. API: `Resolve(files []syntax.FileResult, cap int) []Edge`, where `Edge` holds source and target SCIP, language, `edge_type`, class, confidence and properties.
 - [X] T040 [US2] Implement the storage changes so T036 passes: the `calls`-only filter in `GetCallers`/`GetCallees` and `GetSymbolIDsByLanguage(ctx, language)` in `internal/storage/edges.go` and `internal/storage/symbols.go`.
-- [ ] T041 [US2] Add the resolve step to `internal/indexer/indexer.go`: delete `provenance='syntax'` edges, map SCIP → id per language, call `resolve.Resolve` with the configured cap, and `InsertEdges` with `provenance='syntax'`. Fold the counts into the per-language metrics. Test first: extend T020's integration test with inferred, ambiguous and over-cap assertions on the fixture, plus an incremental scenario (FR-027): add a second `build_rows` inside `reports`, delete one `.cs` file, run `Run(full=false)`, then assert the previously inferred edge becomes ambiguous, edges of deleted symbols are gone, and unchanged files' edges are re-resolved.
+- [X] T041 [US2] Add the resolve step to `internal/indexer/indexer.go`: delete `provenance='syntax'` edges, map SCIP → id per language, call `resolve.Resolve` with the configured cap, and `InsertEdges` with `provenance='syntax'`. Fold the counts into the per-language metrics. Test first: extend T020's integration test with inferred, ambiguous and over-cap assertions on the fixture, plus an incremental scenario (FR-027): add a second `build_rows` inside `reports`, delete one `.cs` file, run `Run(full=false)`, then assert the previously inferred edge becomes ambiguous, edges of deleted symbols are gone, and unchanged files' edges are re-resolved.
 - [ ] T042 [US2] Extend the smoke test (`internal/smoketest/smoke_test.go`) with the US2 checks:
   - the `ComputeTax` caller is `inferred`/`syntax`
   - `Render` yields 2 `ambiguous` callees

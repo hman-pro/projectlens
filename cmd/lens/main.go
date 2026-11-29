@@ -887,4 +887,7 @@ func printStats(s *indexer.Stats) {
 	fmt.Printf("Edges created:        %d\n", s.EdgesCreated)
 	fmt.Printf("Packages summarized:  %d\n", s.PackagesSummarized)
 	fmt.Printf("Chunks embedded:      %d\n", s.ChunksEmbedded)
+	if s.Outcome != "" {
+		fmt.Printf("Outcome:              %s\n", s.Outcome)
+	}
 }

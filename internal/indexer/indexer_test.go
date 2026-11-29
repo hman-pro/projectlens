@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/hman-pro/projectlens/internal/census"
@@ -287,31 +288,55 @@ func TestToSymbolRecord(t *testing.T) {
 	}
 }
 
-func TestGoCandidates_IgnoresNonGoTestAndGenerated(t *testing.T) {
+// TestLanguageMetrics checks the code-stage metrics.languages shape (T027,
+// contracts/mcp-tools.md § index_status): one entry per language with
+// files, symbols, edges and status; reason only when set; languages with no
+// files omitted.
+func TestLanguageMetrics(t *testing.T) {
+	got := languageMetrics(map[string]*languageResult{
+		"go":     {Files: 2, Symbols: 7, Edges: 3, Status: statusDegraded, Reason: "parse: broken.go"},
+		"csharp": {Files: 10, Symbols: 40, Edges: 12},
+		"python": {Files: 0, Symbols: 0, Edges: 0},
+	})
+	want := map[string]any{
+		"go": map[string]any{
+			"files": 2, "symbols": 7, "edges": 3, "status": "degraded", "reason": "parse: broken.go",
+		},
+		"csharp": map[string]any{
+			"files": 10, "symbols": 40, "edges": 12, "status": "ok",
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("languageMetrics = %#v, want %#v", got, want)
+	}
+	if got := languageMetrics(nil); len(got) != 0 {
+		t.Errorf("languageMetrics(nil) = %v, want empty", got)
+	}
+}
+
+// TestSupportedCandidates checks the multi-language work-list filter:
+// handwritten Go, C# and Python files, never tests, generated files or
+// unknown languages.
+func TestSupportedCandidates(t *testing.T) {
 	entry := func(rel, lang string, isTest, isGen bool) census.FileEntry {
-		return census.FileEntry{
-			RelPath:  rel,
-			Language: lang,
-			Classification: classifier.Classification{
-				Language: lang, IsTest: isTest, IsGenerated: isGen,
-			},
-		}
+		return census.FileEntry{RelPath: rel, Language: lang,
+			Classification: classifier.Classification{Language: lang, IsTest: isTest, IsGenerated: isGen}}
 	}
 	files := []census.FileEntry{
 		entry("main.go", "go", false, false),
 		entry("main_test.go", "go", true, false),
-		entry("x.pb.go", "go", false, true),
 		entry("svc/Invoice.cs", "csharp", false, false),
+		entry("svc/Api.g.cs", "csharp", false, true),
 		entry("svc/reports/service.py", "python", false, false),
-		entry("pkg/a.go", "go", false, false),
+		entry("svc/tests/test_x.py", "python", true, false),
+		entry("README.md", "", false, false),
 	}
-	got := goCandidates(files)
 	var paths []string
-	for _, f := range got {
+	for _, f := range supportedCandidates(files) {
 		paths = append(paths, f.RelPath)
 	}
-	want := []string{"main.go", "pkg/a.go"}
-	if len(paths) != len(want) || paths[0] != want[0] || paths[1] != want[1] {
-		t.Errorf("goCandidates = %v, want %v", paths, want)
+	want := []string{"main.go", "svc/Invoice.cs", "svc/reports/service.py"}
+	if !reflect.DeepEqual(paths, want) {
+		t.Errorf("supportedCandidates = %v, want %v", paths, want)
 	}
 }
