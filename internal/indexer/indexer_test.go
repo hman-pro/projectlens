@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/hman-pro/projectlens/internal/census"
 	"github.com/hman-pro/projectlens/internal/classifier"
 	"github.com/hman-pro/projectlens/internal/gitenv"
 	"github.com/hman-pro/projectlens/internal/parser"
@@ -274,5 +275,34 @@ func TestToSymbolRecord(t *testing.T) {
 	}
 	if !rec.Exported || rec.DocComment == nil || *rec.DocComment != "Run runs." {
 		t.Fatalf("exported/doc: %+v", rec)
+	}
+}
+
+func TestGoCandidates_IgnoresNonGoTestAndGenerated(t *testing.T) {
+	entry := func(rel, lang string, isTest, isGen bool) census.FileEntry {
+		return census.FileEntry{
+			RelPath:  rel,
+			Language: lang,
+			Classification: classifier.Classification{
+				Language: lang, IsTest: isTest, IsGenerated: isGen,
+			},
+		}
+	}
+	files := []census.FileEntry{
+		entry("main.go", "go", false, false),
+		entry("main_test.go", "go", true, false),
+		entry("x.pb.go", "go", false, true),
+		entry("svc/Invoice.cs", "csharp", false, false),
+		entry("svc/reports/service.py", "python", false, false),
+		entry("pkg/a.go", "go", false, false),
+	}
+	got := goCandidates(files)
+	var paths []string
+	for _, f := range got {
+		paths = append(paths, f.RelPath)
+	}
+	want := []string{"main.go", "pkg/a.go"}
+	if len(paths) != len(want) || paths[0] != want[0] || paths[1] != want[1] {
+		t.Errorf("goCandidates = %v, want %v", paths, want)
 	}
 }

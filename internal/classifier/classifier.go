@@ -142,6 +142,34 @@ func matchAny(patterns []string, p string) bool {
 	return false
 }
 
+// ExcludesDir reports whether one exclude pattern covers every path under the
+// repo-relative directory dir, so the census can prune it without reading it.
+// It probes synthetic descendants at depths 1 to 3; the NUL name cannot occur
+// in a real path or a substring pattern, so only patterns that match any name
+// (globs with "*" or "**") or that already match the directory part qualify.
+func ExcludesDir(dir string, cfg Config) bool {
+	const probe = "\x00"
+	d := filepath.ToSlash(dir)
+	probes := []string{
+		d + "/" + probe,
+		d + "/" + probe + "/" + probe,
+		d + "/" + probe + "/" + probe + "/" + probe,
+	}
+	for _, pattern := range cfg.ExcludePatterns {
+		all := true
+		for _, p := range probes {
+			if !matchPattern(pattern, p) {
+				all = false
+				break
+			}
+		}
+		if all {
+			return true
+		}
+	}
+	return false
+}
+
 // ClassifyPath classifies a file based on its path alone. A file is excluded
 // when its language is unsupported, when it matches no include pattern (if
 // any are set), or when it matches an exclude pattern; exclusion wins.

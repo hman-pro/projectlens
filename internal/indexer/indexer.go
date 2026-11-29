@@ -88,16 +88,11 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 		"generated", censusResult.Generated,
 		"excluded", censusResult.Excluded,
 		"elapsed", time.Since(stepStart).Round(time.Millisecond))
+	logSkipped(censusResult.Skipped)
 
 	// ── Step 2: Determine work list ─────────────────────────────────────
-	// Only handwritten, non-test, non-generated files are candidates.
-	var candidates []census.FileEntry
-	for _, f := range censusResult.Files {
-		if f.Classification.IsTest || f.Classification.IsGenerated {
-			continue
-		}
-		candidates = append(candidates, f)
-	}
+	// Only handwritten, non-test, non-generated Go files are candidates.
+	candidates := goCandidates(censusResult.Files)
 
 	var work []workItem
 	if full {
@@ -547,14 +542,9 @@ func (idx *Indexer) DryRun(ctx context.Context) error {
 
 	fmt.Printf("Census: %d handwritten, %d test, %d generated, %d excluded\n",
 		censusResult.Handwritten, censusResult.Test, censusResult.Generated, censusResult.Excluded)
+	logSkipped(censusResult.Skipped)
 
-	var candidates []census.FileEntry
-	for _, f := range censusResult.Files {
-		if f.Classification.IsTest || f.Classification.IsGenerated {
-			continue
-		}
-		candidates = append(candidates, f)
-	}
+	candidates := goCandidates(censusResult.Files)
 
 	var newFiles, changedFiles, unchangedFiles int
 	for _, c := range candidates {
@@ -575,6 +565,27 @@ func (idx *Indexer) DryRun(ctx context.Context) error {
 
 	fmt.Printf("\nSummary: %d new, %d changed, %d unchanged\n", newFiles, changedFiles, unchangedFiles)
 	return nil
+}
+
+// goCandidates returns the handwritten (non-test, non-generated) Go files.
+// The census also returns C# and Python files; the code stage ignores them
+// until the multi-language extractors are wired in.
+func goCandidates(files []census.FileEntry) []census.FileEntry {
+	var out []census.FileEntry
+	for _, f := range files {
+		if f.Language != classifier.LangGo || f.Classification.IsTest || f.Classification.IsGenerated {
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+// logSkipped warns about source files the census could not read as text.
+func logSkipped(skipped []census.SkippedFile) {
+	for _, s := range skipped {
+		logger.Warn("skipping source file", "path", s.RelPath, "reason", s.Reason)
+	}
 }
 
 // gitOutput runs a git command in the repo directory and returns trimmed stdout.

@@ -602,3 +602,40 @@ func TestFromIndexConfig(t *testing.T) {
 		}
 	})
 }
+
+func TestExcludesDir(t *testing.T) {
+	def := DefaultConfig()
+	tests := []struct {
+		name string
+		cfg  Config
+		dir  string
+		want bool
+	}{
+		{"glob vendor", def, "vendor", true},
+		{"nested glob vendor", def, "svc/vendor", true},
+		{"bin", def, "services/billing/bin", true},
+		{"obj", def, "services/billing/obj", true},
+		{"venv", def, "venv", true},
+		{"pycache", def, "pkg/__pycache__", true},
+		{"site-packages", def, "lib/python3.12/site-packages", true},
+		{"node_modules", def, "web/node_modules", true},
+		{"testdata", def, "internal/x/testdata", true},
+		{"hidden via pattern", def, "a/.cache", true},
+		{"ordinary dir", def, "internal/census", false},
+		{"binary is not bin", def, "binary", false},
+		{"legacy substring", Config{ExcludePatterns: []string{"vendor/"}}, "a/vendor", true},
+		{"legacy substring miss", Config{ExcludePatterns: []string{"vendor/"}}, "a/vend", false},
+		// A file pattern must not prune the directory that holds the files.
+		{"file glob", Config{ExcludePatterns: []string{"**/*_test.go"}}, "pkg", false},
+		// A pattern that only covers direct children must not prune deeper files.
+		{"single level", Config{ExcludePatterns: []string{"gen/*"}}, "gen", false},
+		{"no patterns", Config{}, "vendor", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ExcludesDir(tt.dir, tt.cfg); got != tt.want {
+				t.Errorf("ExcludesDir(%q) = %v, want %v", tt.dir, got, tt.want)
+			}
+		})
+	}
+}

@@ -106,7 +106,7 @@ Smoke tests use `//go:build smoke`.
   - `.pyi`/`.ipynb` count as unsupported
   - reference: contracts/config.md, data-model.md § SourceFile
 - [X] T014 Implement the classifier changes in `internal/classifier/classifier.go` so T013 passes: `Config.IncludePatterns`, `FromIndexConfig(config.IndexConfig) Config` (empty keys fall back to defaults), an extended `DefaultConfig()`, and doublestar matching.
-- [ ] T015 Update the census in `internal/census/census.go` (test first in `internal/census/census_test.go`):
+- [X] T015 Update the census in `internal/census/census.go` (test first in `internal/census/census_test.go`):
   - walk `.go`, `.cs` and `.py`
   - prune hidden and excluded directories during the walk
   - collect project marker paths and build the `ProjectIndex` (T012)
