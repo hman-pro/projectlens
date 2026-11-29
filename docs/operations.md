@@ -97,7 +97,7 @@ Raw equivalents:
 
 Mutating indexer commands acquire the writer lock: `bootstrap`, `reindex`, `index-datastore`, `index-history`, `index-embed`, `index-summarize`, `index-all`, and `index-backfill-provenance`.
 
-One code index run covers Go, C#, and Python files together. Go keeps its type-checked `go/packages` + CHA path; C# and Python are parsed with tree-sitter and resolved best-effort from source text (pipeline: [`internals.md`](internals.md#syntax-pipeline-c-and-python)). A failure in one language marks that language `degraded` in the run's metrics and `index_status.languages`; the others still index. Not covered for C#/Python: cross-service edges (HTTP, gRPC, queues, generated clients), import edges, test code (for any language), SQL or ORM table references from C#/Python code (migration-file schemas still index), `.pyi` stubs, and notebooks.
+One code index run covers Go, C#, and Python files together. Go keeps its type-checked `go/packages` + CHA path; C# and Python are parsed with tree-sitter and resolved best-effort from source text (pipeline: [`internals.md`](internals.md#syntax-pipeline-c-and-python)). A failure in one language marks that language `degraded` in the run's metrics and `index_status.languages`; the others still index. Known limitation: if one language's extractor cannot start (status `failed`), syntax edges for all languages are rebuilt without that language's files, so that language has no syntax edges until the next good run. Not covered for C#/Python: cross-service edges (HTTP, gRPC, queues, generated clients), import edges, test code (for any language), SQL or ORM table references from C#/Python code (migration-file schemas still index), `.pyi` stubs, and notebooks.
 
 ### Index Configuration
 
@@ -128,7 +128,7 @@ Rules worth knowing:
 - **Test code is skipped and not configurable:** Go `*_test.go`; Python `test_*.py`, `*_test.py`, `conftest.py`, and anything under `tests/` or `test/`; C# files under a test project (a `.csproj` named `*.Tests`/`*.Test`, or referencing xunit, nunit, MSTest, or `Microsoft.NET.Test.Sdk`).
 - **Directory pruning:** the census never descends into hidden directories or into directories a global exclude pattern covers. The built-in C#/Python excludes never prune, because a Go file under `bin/` must still be found.
 - **Legacy entries still work:** a pattern with no glob metacharacter, such as `vendor/`, matches as a path-segment substring, as before.
-- **Project boundaries** for resolution come from the tree, not config: the nearest `*.csproj` for C#, the nearest `pyproject.toml`/`setup.py`/`setup.cfg` for Python (module paths are relative to its `src/` when present).
+- **Project boundaries** for resolution come from the tree, not config: the nearest `*.csproj` for C#, the nearest `pyproject.toml`/`setup.py`/`setup.cfg` for Python (module paths are relative to its `src/` when present). `setup.py` is read only as a project marker; it is not indexed as Python source.
 
 ### Inspect And Query
 
@@ -367,6 +367,7 @@ Multi-language changes (all additive; contract: [`contracts/mcp-tools.md`](../sp
 | `find_symbol`, `search_go_context`, `get_package_summary` | New optional `language` parameter: `go`, `csharp`, or `python`. The payload echoes it as `language`. |
 | `find_symbol` `kind` | Adds `type`, `class`, `record`, `enum`, `delegate`, `constructor`, `property`, `field`, `event`, `module_var`. |
 | `SymbolHit` (`find_symbol`, `search_go_context`) | New `language` field. |
+| `search_go_context` semantic hits | **Behavior correction:** now returns multiple semantic hits; before, a deduplication bug collapsed them into one. |
 | `search_go_context` routing | snake_case and dotted identifiers (`save_widget`, `Widget.Save`) route to exact-symbol lookup, like Go identifiers, except file names whose last segment is a common extension (`main.go`, `index.yaml`, `Billing.csproj`), which keep semantic + lexical search. In that lookup and in `find_symbol`, a dotted name matches its last segment inside the named type, namespace, or module (`Widget.Save` finds `Save` in `Widget`; `reports.service.build_rows` finds `build_rows` in `reports.service`). |
 | `get_symbol_context` `callers`, `callees` | **Behavior correction:** now `calls` edges only. Before, any symbol-to-symbol edge leaked in, including `implements` and `imports`. Same shape. |
 | `get_symbol_context` `implementors` | Returned for any type with incoming `implements` edges, not only interfaces. |
