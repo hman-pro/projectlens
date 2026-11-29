@@ -188,7 +188,7 @@ Smoke tests use `//go:build smoke`.
   - `internal/mcpserver/tools.go`: language params on find_symbol, search_go_context and get_package_summary; extended `kind` enum; language-neutral descriptions, including get_table_context
   - `internal/mcpserver/types.go`: `SymbolHit.Language` and the payload `language` fields
   - `internal/mcpserver/handlers.go`: apply the filters; `get_package_summary` resolves namespace/module through `ResolvePackageName(language, …)`; the `get_symbol_context` SCIP lookup passes the target's language; `index_status` returns `languages` from the latest code-run metrics
-- [ ] T031 [US1] Add a per-language line under the code stage in `internal/report/markdown.go` (JSON already carries `metrics.languages`); write the test first in `internal/report/markdown_test.go`.
+- [X] T031 [US1] Add a per-language line under the code stage in `internal/report/markdown.go` (JSON already carries `metrics.languages`); write the test first in `internal/report/markdown_test.go`.
 - [ ] T032 [US1] Extend `internal/smoketest/smoke_test.go` and `helpers_test.go` with the US1 checks from quickstart §3:
   - index_status `languages`
   - find_symbol for C#/Python with the language filter

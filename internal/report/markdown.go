@@ -68,6 +68,9 @@ func (MarkdownRenderer) Render(w io.Writer, r *Report) error {
 		errCell := formatError(st.Error)
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s |\n",
 			s, st.Status, lastRun, age, provider, metrics, errCell)
+		if s == "code" {
+			writeLanguageRows(&b, st.Metrics)
+		}
 	}
 	b.WriteString("\n")
 
@@ -212,14 +215,18 @@ func formatStageProviders(p StageProviders) string {
 }
 
 // formatMetrics renders the metrics map as sorted "key=value" pairs joined by
-// spaces. Returns "-" when the map is nil or empty.
+// spaces. Returns "-" when the map is nil or empty. The code stage's
+// "languages" map is rendered as its own rows (writeLanguageRows), not here.
 func formatMetrics(m map[string]any) string {
-	if len(m) == 0 {
-		return "-"
-	}
 	keys := make([]string, 0, len(m))
 	for k := range m {
+		if k == "languages" {
+			continue
+		}
 		keys = append(keys, k)
+	}
+	if len(keys) == 0 {
+		return "-"
 	}
 	sort.Strings(keys)
 	parts := make([]string, len(keys))
@@ -227,6 +234,46 @@ func formatMetrics(m map[string]any) string {
 		parts[i] = fmt.Sprintf("%s=%v", k, m[k])
 	}
 	return strings.Join(parts, " ")
+}
+
+// writeLanguageRows renders the code stage's metrics.languages as one table
+// row per language right under the code row: Go first, then by name
+// (FR-028). Entries that are not objects are skipped.
+func writeLanguageRows(b *strings.Builder, metrics map[string]any) {
+	langs, _ := metrics["languages"].(map[string]any)
+	names := make([]string, 0, len(langs))
+	for lang := range langs {
+		names = append(names, lang)
+	}
+	sort.Slice(names, func(i, j int) bool {
+		if (names[i] == "go") != (names[j] == "go") {
+			return names[i] == "go"
+		}
+		return names[i] < names[j]
+	})
+	for _, lang := range names {
+		m, ok := langs[lang].(map[string]any)
+		if !ok {
+			continue
+		}
+		status, _ := m["status"].(string)
+		reason, _ := m["reason"].(string)
+		counts := fmt.Sprintf("files=%v symbols=%v edges=%v", metricNumber(m["files"]), metricNumber(m["symbols"]), metricNumber(m["edges"]))
+		fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s |\n",
+			"code · "+lang, status, "", "", "", counts, formatError(reason))
+	}
+}
+
+// metricNumber renders a JSON number from metrics (float64 after a JSONB
+// round trip, int when built in memory) without a fractional part.
+func metricNumber(v any) any {
+	if f, ok := v.(float64); ok && f == math.Trunc(f) {
+		return int64(f)
+	}
+	if v == nil {
+		return 0
+	}
+	return v
 }
 
 // formatError truncates error text to 200 chars with an ellipsis suffix.
