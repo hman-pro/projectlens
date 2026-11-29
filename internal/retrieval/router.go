@@ -305,7 +305,7 @@ func (r *Router) queryPackageOverview(ctx context.Context, query string, topK in
 
 	// Try to get the package summary. This is informational; we don't fail
 	// the whole query if it's not found.
-	summary, _ := r.db.GetSummaryByPackage(ctx, pkg)
+	summary, _ := r.db.GetSummaryByPackage(ctx, "", pkg)
 	if summary != nil {
 		// Insert a synthetic result for the summary.
 		results = append(results, SearchResult{

@@ -33,17 +33,7 @@ func SummarizeMissing(ctx context.Context, db *storage.DB, summarizer summaries.
 		return Stats{}, fmt.Errorf("summarize: get existing summaries: %w", err)
 	}
 
-	existingSet := make(map[string]bool, len(existing))
-	for _, name := range existing {
-		existingSet[name] = true
-	}
-
-	var missing []string
-	for _, pkg := range allPackages {
-		if !existingSet[pkg] {
-			missing = append(missing, pkg)
-		}
-	}
+	missing := missingPackages(allPackages, existing)
 
 	if len(missing) == 0 {
 		logger.Info("all packages already have summaries — nothing to do")
@@ -53,10 +43,11 @@ func SummarizeMissing(ctx context.Context, db *storage.DB, summarizer summaries.
 	logger.Info("found packages missing summaries", "count", len(missing))
 
 	summarized := 0
-	for i, pkgName := range missing {
-		logger.Progress("summarizing packages", i+1, len(missing), "package", pkgName)
+	for i, key := range missing {
+		pkgName := key.Package
+		logger.Progress("summarizing packages", i+1, len(missing), "language", key.Language, "package", pkgName)
 
-		syms, err := db.GetSymbolsByPackage(ctx, pkgName)
+		syms, err := db.GetSymbolsByPackage(ctx, key.Language, pkgName)
 		if err != nil {
 			logger.Warn("could not get symbols", "package", pkgName, "err", err)
 			continue
@@ -66,7 +57,7 @@ func SummarizeMissing(ctx context.Context, db *storage.DB, summarizer summaries.
 
 		if len(sigs) == 0 {
 			rec := &storage.SummaryRecord{
-				Language:     "go",
+				Language:     key.Language,
 				PackageName:  pkgName,
 				SummaryText:  "Package has no exported symbols.",
 				ModelVersion: "heuristic",
@@ -84,7 +75,7 @@ func SummarizeMissing(ctx context.Context, db *storage.DB, summarizer summaries.
 		}
 
 		rec := &storage.SummaryRecord{
-			Language:     "go",
+			Language:     key.Language,
 			PackageName:  pkgName,
 			SummaryText:  summary,
 			ModelVersion: "llm",
@@ -101,6 +92,22 @@ func SummarizeMissing(ctx context.Context, db *storage.DB, summarizer summaries.
 		Packages:  len(allPackages),
 		Summaries: summarized,
 	}, nil
+}
+
+// missingPackages returns the (language, package) pairs in all that have no
+// summary in existing, in all's order.
+func missingPackages(all, existing []storage.PackageKey) []storage.PackageKey {
+	have := make(map[storage.PackageKey]bool, len(existing))
+	for _, k := range existing {
+		have[k] = true
+	}
+	var missing []storage.PackageKey
+	for _, k := range all {
+		if !have[k] {
+			missing = append(missing, k)
+		}
+	}
+	return missing
 }
 
 // exportedSignatures returns the signatures of the symbols stored as

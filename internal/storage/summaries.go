@@ -2,8 +2,11 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // SummaryRecord maps to a row in the summaries table.
@@ -39,40 +42,30 @@ func (db *DB) UpsertSummary(ctx context.Context, s *SummaryRecord) error {
 	return nil
 }
 
-// GetAllSummaryPackageNames returns all package names that have summaries.
-func (db *DB) GetAllSummaryPackageNames(ctx context.Context) ([]string, error) {
-	const query = `SELECT package_name FROM summaries ORDER BY package_name`
-	rows, err := db.Pool.Query(ctx, query)
-	if err != nil {
-		return nil, fmt.Errorf("storage: get summary package names: %w", err)
-	}
-	defer rows.Close()
-	var names []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, fmt.Errorf("storage: scan summary package name: %w", err)
-		}
-		names = append(names, name)
-	}
-	return names, rows.Err()
+// GetAllSummaryPackageNames returns every (language, package) pair that has
+// a summary, ordered by language then package.
+func (db *DB) GetAllSummaryPackageNames(ctx context.Context) ([]PackageKey, error) {
+	const query = `SELECT language, package_name FROM summaries ORDER BY language, package_name`
+	return db.scanPackageKeys(ctx, query, "get summary package names")
 }
 
-// GetSummaryByPackage retrieves the summary for a package.
-// Returns nil, nil if no row is found.
-func (db *DB) GetSummaryByPackage(ctx context.Context, packageName string) (*SummaryRecord, error) {
+// GetSummaryByPackage retrieves the summary for a package of language. With
+// language "" any language matches and a Go summary wins a shared name
+// (then language order), as before this feature. Returns nil, nil if no
+// row is found.
+func (db *DB) GetSummaryByPackage(ctx context.Context, language, packageName string) (*SummaryRecord, error) {
 	const query = `
 		SELECT id, language, package_name, summary_text, model_version, generated_at
-		FROM summaries WHERE package_name = $1
+		FROM summaries WHERE package_name = $1 AND ($2 = '' OR language = $2)
 		ORDER BY (language = 'go') DESC, language
 		LIMIT 1
 	`
 	s := &SummaryRecord{}
-	err := db.Pool.QueryRow(ctx, query, packageName).Scan(
+	err := db.Pool.QueryRow(ctx, query, packageName, language).Scan(
 		&s.ID, &s.Language, &s.PackageName, &s.SummaryText, &s.ModelVersion, &s.GeneratedAt,
 	)
 	if err != nil {
-		if err.Error() == "no rows in result set" {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("storage: get summary by package: %w", err)

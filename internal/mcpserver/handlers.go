@@ -263,7 +263,7 @@ func (s *Server) handleGetPackageSummary(ctx context.Context, req mcp.CallToolRe
 	fmt.Fprintf(&b, "Package: %s\n", pkgName)
 
 	// Get LLM summary.
-	summary, err := s.db.GetSummaryByPackage(ctx, pkgName)
+	summary, err := s.db.GetSummaryByPackage(ctx, "", pkgName)
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("get_package_summary: failed to get summary", err), nil
 	}
@@ -284,13 +284,13 @@ func (s *Server) handleGetPackageSummary(ctx context.Context, req mcp.CallToolRe
 	// Get exported symbols. Filter and cap in SQL so the cap cannot hide
 	// exports behind unexported names.
 	const exportedLimit = 500
-	symbols, err := s.db.GetExportedSymbolsByPackageLimited(ctx, pkgName, exportedLimit)
+	symbols, err := s.db.GetExportedSymbolsByPackageLimited(ctx, "", pkgName, exportedLimit)
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("get_package_summary: failed to get symbols", err), nil
 	}
 
 	if len(symbols) > 0 {
-		totalExported, err := s.db.CountSymbolsByPackage(ctx, pkgName)
+		totalExported, err := s.db.CountSymbolsByPackage(ctx, "", pkgName)
 		if err != nil {
 			return mcp.NewToolResultErrorFromErr("get_package_summary: failed to count symbols", err), nil
 		}

@@ -109,8 +109,9 @@ func (db *DB) InsertEdges(ctx context.Context, edges []EdgeRecord) error {
 	return nil
 }
 
-// GetCallers returns symbols that call the given symbol (incoming edges where
-// the target is symbolID).
+// GetCallers returns symbols that call the given symbol: incoming
+// edge_type = 'calls' edges. Hierarchy and import edges are not calls
+// (research R7); GetBases, GetDerived and GetImplementors report those.
 func (db *DB) GetCallers(ctx context.Context, symbolID int64) ([]EdgeResult, error) {
 	const query = `
 		SELECT e.id, e.edge_type, s.id, s.name, s.kind, s.package_name,
@@ -121,13 +122,14 @@ func (db *DB) GetCallers(ctx context.Context, symbolID int64) ([]EdgeResult, err
 		JOIN files f ON f.id = s.file_id
 		WHERE e.target_type = 'symbol' AND e.target_id = $1
 		  AND e.source_type = 'symbol'
+		  AND e.edge_type = 'calls'
 		ORDER BY s.name
 	`
 	return db.scanEdgeResults(ctx, query, symbolID)
 }
 
-// GetCallees returns symbols that the given symbol calls (outgoing edges where
-// the source is symbolID).
+// GetCallees returns symbols that the given symbol calls: outgoing
+// edge_type = 'calls' edges (research R7).
 func (db *DB) GetCallees(ctx context.Context, symbolID int64) ([]EdgeResult, error) {
 	const query = `
 		SELECT e.id, e.edge_type, s.id, s.name, s.kind, s.package_name,
@@ -138,14 +140,16 @@ func (db *DB) GetCallees(ctx context.Context, symbolID int64) ([]EdgeResult, err
 		JOIN files f ON f.id = s.file_id
 		WHERE e.source_type = 'symbol' AND e.source_id = $1
 		  AND e.target_type = 'symbol'
+		  AND e.edge_type = 'calls'
 		ORDER BY s.name
 	`
 	return db.scanEdgeResults(ctx, query, symbolID)
 }
 
-// GetImplementors returns symbols that implement the given interface symbol.
-// It looks for edges with edge_type = 'implements' where the target is the
-// interface symbol.
+// GetImplementors returns symbols that implement the given symbol: the
+// sources of incoming edge_type = 'implements' edges. It makes no
+// assumption about the target's kind (a Go or C# interface, or any other
+// symbol an implements edge points at).
 func (db *DB) GetImplementors(ctx context.Context, symbolID int64) ([]EdgeResult, error) {
 	const query = `
 		SELECT e.id, e.edge_type, s.id, s.name, s.kind, s.package_name,
@@ -157,6 +161,44 @@ func (db *DB) GetImplementors(ctx context.Context, symbolID int64) ([]EdgeResult
 		WHERE e.target_type = 'symbol' AND e.target_id = $1
 		  AND e.source_type = 'symbol'
 		  AND e.edge_type = 'implements'
+		ORDER BY s.name
+	`
+	return db.scanEdgeResults(ctx, query, symbolID)
+}
+
+// GetBases returns the symbol's direct base types: the targets of its
+// outgoing 'inherits' and 'implements' edges (US3). Each row carries the
+// edge type, so callers can tell a base class from an interface.
+func (db *DB) GetBases(ctx context.Context, symbolID int64) ([]EdgeResult, error) {
+	const query = `
+		SELECT e.id, e.edge_type, s.id, s.name, s.kind, s.package_name,
+		       f.path, s.line_start, s.line_end,
+		       COALESCE(e.provenance, ''), COALESCE(e.confidence_class, '')
+		FROM edges e
+		JOIN symbols s ON s.id = e.target_id
+		JOIN files f ON f.id = s.file_id
+		WHERE e.source_type = 'symbol' AND e.source_id = $1
+		  AND e.target_type = 'symbol'
+		  AND e.edge_type IN ('inherits', 'implements')
+		ORDER BY s.name, e.edge_type
+	`
+	return db.scanEdgeResults(ctx, query, symbolID)
+}
+
+// GetDerived returns the types that directly inherit from the given symbol:
+// the sources of its incoming 'inherits' edges (US3). Implementations of an
+// interface are reported by GetImplementors instead.
+func (db *DB) GetDerived(ctx context.Context, symbolID int64) ([]EdgeResult, error) {
+	const query = `
+		SELECT e.id, e.edge_type, s.id, s.name, s.kind, s.package_name,
+		       f.path, s.line_start, s.line_end,
+		       COALESCE(e.provenance, ''), COALESCE(e.confidence_class, '')
+		FROM edges e
+		JOIN symbols s ON s.id = e.source_id
+		JOIN files f ON f.id = s.file_id
+		WHERE e.target_type = 'symbol' AND e.target_id = $1
+		  AND e.source_type = 'symbol'
+		  AND e.edge_type = 'inherits'
 		ORDER BY s.name
 	`
 	return db.scanEdgeResults(ctx, query, symbolID)

@@ -28,3 +28,24 @@ func TestExportedSignatures(t *testing.T) {
 		}
 	}
 }
+
+// TestMissingPackages checks that summaries are keyed by (language,
+// package): a Go "util" summary does not cover a Python "util" module.
+func TestMissingPackages(t *testing.T) {
+	all := []storage.PackageKey{
+		{Language: "go", Package: "util"},
+		{Language: "python", Package: "util"},
+		{Language: "csharp", Package: "Acme.Billing"},
+	}
+	existing := []storage.PackageKey{{Language: "go", Package: "util"}}
+	got := missingPackages(all, existing)
+	want := []storage.PackageKey{{Language: "python", Package: "util"}, {Language: "csharp", Package: "Acme.Billing"}}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("missing[%d] = %v, want %v", i, got[i], want[i])
+		}
+	}
+}

@@ -442,7 +442,7 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 		// Skip packages that already have summaries.
 		skipped := 0
 		for pkgName := range pkgSymMap {
-			existing, _ := idx.db.GetSummaryByPackage(ctx, pkgName)
+			existing, _ := idx.db.GetSummaryByPackage(ctx, "go", pkgName)
 			if existing != nil {
 				delete(pkgSymMap, pkgName)
 				skipped++

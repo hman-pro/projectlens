@@ -533,10 +533,15 @@ func (db *DB) resolveAnchor(ctx context.Context, a AnchorRequest) (int64, bool, 
 	}
 }
 
+// resolveSymbolAnchor resolves a symbol anchor among definition rows
+// (roles <> 0), so a non-canonical C# partial part is never an anchor
+// target. An exact scip_symbol match wins in any language; otherwise the
+// ref is tried as a bare name across every language, and resolves only
+// when exactly one definition has it.
 func (db *DB) resolveSymbolAnchor(ctx context.Context, ref string) (int64, bool, string, error) {
 	var id int64
 	err := db.Pool.QueryRow(ctx,
-		`SELECT id FROM symbols WHERE scip_symbol = $1 LIMIT 1`, ref).Scan(&id)
+		`SELECT id FROM symbols WHERE scip_symbol = $1 AND roles <> 0 ORDER BY id LIMIT 1`, ref).Scan(&id)
 	if err == nil {
 		return id, true, "", nil
 	}
@@ -547,7 +552,7 @@ func (db *DB) resolveSymbolAnchor(ctx context.Context, ref string) (int64, bool,
 	// LIMIT 2 is enough to distinguish unambiguous from ambiguous; COUNT(*)
 	// runs only on the ambiguous path so the unambiguous fast path stays cheap.
 	rows, err := db.Pool.Query(ctx,
-		`SELECT id FROM symbols WHERE name = $1 LIMIT 2`, ref)
+		`SELECT id FROM symbols WHERE name = $1 AND roles <> 0 LIMIT 2`, ref)
 	if err != nil {
 		return 0, false, "", err
 	}
@@ -571,7 +576,7 @@ func (db *DB) resolveSymbolAnchor(ctx context.Context, ref string) (int64, bool,
 	}
 	var n int
 	if err := db.Pool.QueryRow(ctx,
-		`SELECT COUNT(*) FROM symbols WHERE name = $1`, ref).Scan(&n); err != nil {
+		`SELECT COUNT(*) FROM symbols WHERE name = $1 AND roles <> 0`, ref).Scan(&n); err != nil {
 		return 0, false, "", err
 	}
 	return 0, false, fmt.Sprintf("ambiguous: %d matches — use SCIP id", n), nil

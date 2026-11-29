@@ -403,12 +403,12 @@ func newInspectPackageCmd() *cobra.Command {
 			defer cs.Close()
 			db := cs.DB()
 
-			summary, err := db.GetSummaryByPackage(ctx, packageName)
+			summary, err := db.GetSummaryByPackage(ctx, "", packageName)
 			if err != nil {
 				return fmt.Errorf("getting package summary: %w", err)
 			}
 
-			symbols, err := db.GetSymbolsByPackage(ctx, packageName)
+			symbols, err := db.GetSymbolsByPackage(ctx, "", packageName)
 			if err != nil {
 				return fmt.Errorf("getting package symbols: %w", err)
 			}

@@ -98,7 +98,7 @@ func GetPackageDeps(ctx context.Context, db *storage.DB, packageName string) ([]
 		return nil, fmt.Errorf("retrieval: get package deps: packageName must not be empty")
 	}
 
-	symbols, err := db.GetSymbolsByPackage(ctx, packageName)
+	symbols, err := db.GetSymbolsByPackage(ctx, "", packageName)
 	if err != nil {
 		return nil, fmt.Errorf("retrieval: get package deps: list symbols: %w", err)
 	}

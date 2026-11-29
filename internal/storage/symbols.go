@@ -110,42 +110,49 @@ func (db *DB) GetSymbolsByFileID(ctx context.Context, fileID int64) ([]SymbolRec
 	return db.scanSymbols(ctx, query, fileID)
 }
 
+// packageOrder sorts package listings by name within a language and, when
+// several languages share a package name (language ""), puts Go rows first,
+// so callers that pass no language see the pre-feature Go view at the top.
+const packageOrder = `ORDER BY (language = 'go') DESC, language, name`
+
 // GetSymbolsByPackage returns all definition symbols (roles <> 0) in the
-// given package.
-func (db *DB) GetSymbolsByPackage(ctx context.Context, packageName string) ([]SymbolRecord, error) {
+// given package of language ("" = any language, Go first).
+func (db *DB) GetSymbolsByPackage(ctx context.Context, language, packageName string) ([]SymbolRecord, error) {
 	const query = `
 		SELECT ` + symbolColumns + `
-		FROM symbols WHERE package_name = $1 AND roles <> 0 ORDER BY name
-	`
-	return db.scanSymbols(ctx, query, packageName)
+		FROM symbols
+		WHERE package_name = $1 AND roles <> 0 AND ($2 = '' OR language = $2)
+		` + packageOrder
+	return db.scanSymbols(ctx, query, packageName, language)
 }
 
 // GetExportedSymbolsByPackageLimited returns up to `limit` exported
-// definition symbols in the given package. Exported is the stored per-language
-// flag (symbols.exported). Filtering in SQL avoids the trap where a
-// post-fetch cap truncates exported names hidden behind many unexported
-// ones in the result set.
-func (db *DB) GetExportedSymbolsByPackageLimited(ctx context.Context, packageName string, limit int) ([]SymbolRecord, error) {
+// definition symbols in the given package of language ("" = any language,
+// Go first). Exported is the stored per-language flag (symbols.exported).
+// Filtering in SQL avoids the trap where a post-fetch cap truncates
+// exported names hidden behind many unexported ones in the result set.
+func (db *DB) GetExportedSymbolsByPackageLimited(ctx context.Context, language, packageName string, limit int) ([]SymbolRecord, error) {
 	if limit <= 0 {
 		limit = 500
 	}
 	const query = `
 		SELECT ` + symbolColumns + `
 		FROM symbols
-		WHERE package_name = $1 AND exported AND roles <> 0
-		ORDER BY name LIMIT $2
-	`
-	return db.scanSymbols(ctx, query, packageName, limit)
+		WHERE package_name = $1 AND exported AND roles <> 0 AND ($3 = '' OR language = $3)
+		` + packageOrder + ` LIMIT $2`
+	return db.scanSymbols(ctx, query, packageName, limit, language)
 }
 
 // CountSymbolsByPackage returns the exported definition-symbol count for a
-// package, matching GetExportedSymbolsByPackageLimited's filter. Used by
-// callers that surface a truncation flag alongside a capped result list.
-func (db *DB) CountSymbolsByPackage(ctx context.Context, packageName string) (int, error) {
+// package of language ("" = any language), matching
+// GetExportedSymbolsByPackageLimited's filter. Used by callers that surface
+// a truncation flag alongside a capped result list.
+func (db *DB) CountSymbolsByPackage(ctx context.Context, language, packageName string) (int, error) {
 	var n int
 	err := db.Pool.QueryRow(ctx,
-		`SELECT COUNT(*) FROM symbols WHERE package_name = $1 AND exported AND roles <> 0`,
-		packageName).Scan(&n)
+		`SELECT COUNT(*) FROM symbols
+		 WHERE package_name = $1 AND exported AND roles <> 0 AND ($2 = '' OR language = $2)`,
+		packageName, language).Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("storage: count exported symbols by package: %w", err)
 	}
@@ -234,23 +241,115 @@ func (db *DB) DeleteSymbolsByFileID(ctx context.Context, fileID int64) error {
 	return nil
 }
 
-// GetDistinctPackageNames returns all unique package names from the symbols table.
-func (db *DB) GetDistinctPackageNames(ctx context.Context) ([]string, error) {
-	const query = `SELECT DISTINCT package_name FROM symbols ORDER BY package_name`
+// PackageKey identifies a summary unit: a Go package, C# namespace or
+// Python module within its language. A Go package and a Python module may
+// share a short name, so the language is part of the key.
+type PackageKey struct {
+	Language string `json:"language"`
+	Package  string `json:"package"`
+}
+
+// GetDistinctPackageNames returns every (language, package) pair that has a
+// definition symbol (roles <> 0), ordered by language then package.
+func (db *DB) GetDistinctPackageNames(ctx context.Context) ([]PackageKey, error) {
+	const query = `
+		SELECT DISTINCT language, package_name FROM symbols
+		WHERE roles <> 0
+		ORDER BY language, package_name`
+	return db.scanPackageKeys(ctx, query, "get distinct package names")
+}
+
+// scanPackageKeys runs a two-column (language, package_name) query.
+func (db *DB) scanPackageKeys(ctx context.Context, query, what string) ([]PackageKey, error) {
 	rows, err := db.Pool.Query(ctx, query)
 	if err != nil {
-		return nil, fmt.Errorf("storage: get distinct package names: %w", err)
+		return nil, fmt.Errorf("storage: %s: %w", what, err)
 	}
 	defer rows.Close()
-	var names []string
+	var keys []PackageKey
 	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, fmt.Errorf("storage: scan package name: %w", err)
+		var k PackageKey
+		if err := rows.Scan(&k.Language, &k.Package); err != nil {
+			return nil, fmt.Errorf("storage: %s: scan: %w", what, err)
 		}
-		names = append(names, name)
+		keys = append(keys, k)
 	}
-	return names, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: %s: %w", what, err)
+	}
+	return keys, nil
+}
+
+// GetSymbolIDsByLanguage maps scip_symbol → symbol id for the definition
+// rows (roles = 1) of one language; rows without a SCIP id are skipped. The
+// syntax resolver uses it to turn SCIP-addressed edges into symbol ids. SCIP
+// ids are unique per language among roles = 1 rows (FR-011); should two rows
+// still share one, the lowest id wins so the result is deterministic.
+func (db *DB) GetSymbolIDsByLanguage(ctx context.Context, language string) (map[string]int64, error) {
+	rows, err := db.Pool.Query(ctx,
+		`SELECT scip_symbol, MIN(id) FROM symbols
+		 WHERE language = $1 AND roles = 1 AND scip_symbol IS NOT NULL
+		 GROUP BY scip_symbol`, language)
+	if err != nil {
+		return nil, fmt.Errorf("storage: symbol ids by language: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[string]int64)
+	for rows.Next() {
+		var scip string
+		var id int64
+		if err := rows.Scan(&scip, &id); err != nil {
+			return nil, fmt.Errorf("storage: symbol ids by language: scan: %w", err)
+		}
+		out[scip] = id
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: symbol ids by language: %w", err)
+	}
+	return out, nil
+}
+
+// PartialSiblingPaths returns, sorted, the paths of the other files that
+// hold a part of a C# type declared in one of paths: files with a C# type
+// symbol (class, struct, record, interface) whose scip_symbol equals one
+// declared in paths, in any role. The input paths themselves are excluded.
+// The indexer uses it to re-store every part file of a partial type when a
+// part file changes or is deleted, so canonical ownership (roles) is
+// recomputed (data-model.md § Lifecycle step 2). Call it before the stored
+// rows of deleted files are removed.
+func (db *DB) PartialSiblingPaths(ctx context.Context, paths []string) ([]string, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	const query = `
+		SELECT DISTINCT f2.path
+		FROM files f1
+		JOIN symbols s1 ON s1.file_id = f1.id
+		JOIN symbols s2 ON s2.scip_symbol = s1.scip_symbol AND s2.language = s1.language
+		JOIN files f2 ON f2.id = s2.file_id
+		WHERE f1.path = ANY($1)
+		  AND s1.language = 'csharp'
+		  AND s1.kind IN ('class', 'struct', 'record', 'interface')
+		  AND s2.kind = s1.kind
+		  AND f2.path <> ALL($1)
+		ORDER BY f2.path`
+	rows, err := db.Pool.Query(ctx, query, paths)
+	if err != nil {
+		return nil, fmt.Errorf("storage: partial sibling paths: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, fmt.Errorf("storage: partial sibling paths: scan: %w", err)
+		}
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: partial sibling paths: %w", err)
+	}
+	return out, nil
 }
 
 // scanSymbols is a helper that executes a query and scans rows into SymbolRecord slices.

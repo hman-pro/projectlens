@@ -4,6 +4,7 @@ package storage_test
 
 import (
 	"context"
+	"reflect"
 	"sort"
 	"testing"
 
@@ -164,7 +165,7 @@ func TestPackageListingsUseExportedAndSkipRoleZero(t *testing.T) {
 		{Name: "Ledger", PackageName: "reports", Language: "csharp", Exported: true, Roles: 0},
 	})
 
-	all, err := db.GetSymbolsByPackage(ctx, "reports")
+	all, err := db.GetSymbolsByPackage(ctx, "", "reports")
 	if err != nil {
 		t.Fatalf("GetSymbolsByPackage: %v", err)
 	}
@@ -172,7 +173,7 @@ func TestPackageListingsUseExportedAndSkipRoleZero(t *testing.T) {
 		t.Errorf("GetSymbolsByPackage: got %v, want %v", got, want)
 	}
 
-	exp, err := db.GetExportedSymbolsByPackageLimited(ctx, "reports", 10)
+	exp, err := db.GetExportedSymbolsByPackageLimited(ctx, "", "reports", 10)
 	if err != nil {
 		t.Fatalf("GetExportedSymbolsByPackageLimited: %v", err)
 	}
@@ -180,12 +181,114 @@ func TestPackageListingsUseExportedAndSkipRoleZero(t *testing.T) {
 		t.Errorf("GetExportedSymbolsByPackageLimited: got %v, want %v", got, want)
 	}
 
-	n, err := db.CountSymbolsByPackage(ctx, "reports")
+	n, err := db.CountSymbolsByPackage(ctx, "", "reports")
 	if err != nil {
 		t.Fatalf("CountSymbolsByPackage: %v", err)
 	}
 	if n != 1 {
 		t.Errorf("CountSymbolsByPackage: got %d, want 1", n)
+	}
+}
+
+// TestPackageListingsScopeLanguage checks the language argument of the
+// package listings: a Go package and a Python module can share a short
+// name ("util"), and a language-scoped listing returns only its rows. ""
+// means any language.
+func TestPackageListingsScopeLanguage(t *testing.T) {
+	_, db, _ := migrateScratchSchema(t, "ml_pkglang", findMigrationsDirForTest(t))
+	ctx := context.Background()
+	seedLanguageSymbols(t, db, []storage.SymbolRecord{
+		{Name: "Join", PackageName: "util", Language: "go", Exported: true, Roles: 1},
+		{Name: "split", PackageName: "util", Language: "go", Exported: false, Roles: 1},
+		{Name: "save", PackageName: "util", Language: "python", Exported: true, Roles: 1},
+		{Name: "Save", PackageName: "util", Language: "csharp", Exported: true, Roles: 1},
+		{Name: "Other", PackageName: "other", Language: "go", Exported: true, Roles: 1},
+	})
+
+	cases := []struct {
+		lang         string
+		all, exp     []string
+		exportedSize int
+	}{
+		{"go", []string{"go:Join", "go:split"}, []string{"go:Join"}, 1},
+		{"python", []string{"python:save"}, []string{"python:save"}, 1},
+		{"csharp", []string{"csharp:Save"}, []string{"csharp:Save"}, 1},
+		{"ruby", []string{}, []string{}, 0},
+		{"", []string{"csharp:Save", "go:Join", "go:split", "python:save"},
+			[]string{"csharp:Save", "go:Join", "python:save"}, 3},
+	}
+	for _, c := range cases {
+		all, err := db.GetSymbolsByPackage(ctx, c.lang, "util")
+		if err != nil {
+			t.Fatalf("GetSymbolsByPackage(%q): %v", c.lang, err)
+		}
+		if got := symbolNames(all); !equalStrings(got, c.all) {
+			t.Errorf("GetSymbolsByPackage(%q) = %v, want %v", c.lang, got, c.all)
+		}
+		exp, err := db.GetExportedSymbolsByPackageLimited(ctx, c.lang, "util", 10)
+		if err != nil {
+			t.Fatalf("GetExportedSymbolsByPackageLimited(%q): %v", c.lang, err)
+		}
+		if got := symbolNames(exp); !equalStrings(got, c.exp) {
+			t.Errorf("GetExportedSymbolsByPackageLimited(%q) = %v, want %v", c.lang, got, c.exp)
+		}
+		n, err := db.CountSymbolsByPackage(ctx, c.lang, "util")
+		if err != nil {
+			t.Fatalf("CountSymbolsByPackage(%q): %v", c.lang, err)
+		}
+		if n != c.exportedSize {
+			t.Errorf("CountSymbolsByPackage(%q) = %d, want %d", c.lang, n, c.exportedSize)
+		}
+	}
+
+	// With no language, Go rows come first (callers that pass "" keep the
+	// pre-feature Go view at the top of a capped list).
+	capped, err := db.GetExportedSymbolsByPackageLimited(ctx, "", "util", 1)
+	if err != nil {
+		t.Fatalf("GetExportedSymbolsByPackageLimited capped: %v", err)
+	}
+	if got := symbolNames(capped); !equalStrings(got, []string{"go:Join"}) {
+		t.Errorf("capped any-language listing = %v, want [go:Join]", got)
+	}
+}
+
+// TestDistinctPackageKeys checks that the package and summary listings
+// return (language, package) pairs, so a Go package and a Python module
+// with the same short name are separate summary units. roles = 0 rows do
+// not create a package.
+func TestDistinctPackageKeys(t *testing.T) {
+	_, db, _ := migrateScratchSchema(t, "ml_pkgkeys", findMigrationsDirForTest(t))
+	ctx := context.Background()
+	seedLanguageSymbols(t, db, []storage.SymbolRecord{
+		{Name: "Join", PackageName: "util", Language: "go", Exported: true, Roles: 1},
+		{Name: "Run", PackageName: "app", Language: "go", Exported: true, Roles: 1},
+		{Name: "save", PackageName: "util", Language: "python", Exported: true, Roles: 1},
+		{Name: "Ledger", PackageName: "Acme.Hidden", Language: "csharp", Exported: true, Roles: 0},
+	})
+	keys, err := db.GetDistinctPackageNames(ctx)
+	if err != nil {
+		t.Fatalf("GetDistinctPackageNames: %v", err)
+	}
+	want := []storage.PackageKey{{Language: "go", Package: "app"}, {Language: "go", Package: "util"}, {Language: "python", Package: "util"}}
+	if !reflect.DeepEqual(keys, want) {
+		t.Errorf("GetDistinctPackageNames = %v, want %v", keys, want)
+	}
+
+	for _, s := range []storage.SummaryRecord{
+		{Language: "python", PackageName: "util", SummaryText: "py", ModelVersion: "heuristic"},
+		{Language: "go", PackageName: "util", SummaryText: "go", ModelVersion: "heuristic"},
+	} {
+		s := s
+		if err := db.UpsertSummary(ctx, &s); err != nil {
+			t.Fatalf("UpsertSummary: %v", err)
+		}
+	}
+	sums, err := db.GetAllSummaryPackageNames(ctx)
+	if err != nil {
+		t.Fatalf("GetAllSummaryPackageNames: %v", err)
+	}
+	if want := []storage.PackageKey{{Language: "go", Package: "util"}, {Language: "python", Package: "util"}}; !reflect.DeepEqual(sums, want) {
+		t.Errorf("GetAllSummaryPackageNames = %v, want %v", sums, want)
 	}
 }
 
@@ -286,19 +389,32 @@ func TestGetSummaryByPackagePrefersGo(t *testing.T) {
 		}
 	}
 
-	got, err := db.GetSummaryByPackage(ctx, "util")
+	got, err := db.GetSummaryByPackage(ctx, "", "util")
 	if err != nil {
 		t.Fatalf("GetSummaryByPackage: %v", err)
 	}
 	if got == nil || got.Language != "go" || got.SummaryText != "go" {
 		t.Fatalf("GetSummaryByPackage(util) = %+v, want the Go summary", got)
 	}
+	// A language picks that language's row.
+	for _, lang := range []string{"python", "csharp", "go"} {
+		got, err := db.GetSummaryByPackage(ctx, lang, "util")
+		if err != nil {
+			t.Fatalf("GetSummaryByPackage(%s): %v", lang, err)
+		}
+		if got == nil || got.Language != lang {
+			t.Fatalf("GetSummaryByPackage(%s, util) = %+v", lang, got)
+		}
+	}
+	if got, err := db.GetSummaryByPackage(ctx, "ruby", "util"); err != nil || got != nil {
+		t.Fatalf("GetSummaryByPackage(ruby, util) = %+v, %v; want nil, nil", got, err)
+	}
 
 	// With no Go row, the result is still deterministic (language order).
 	if _, err := db.Pool.Exec(ctx, `DELETE FROM summaries WHERE language = 'go'`); err != nil {
 		t.Fatalf("delete go summary: %v", err)
 	}
-	got, err = db.GetSummaryByPackage(ctx, "util")
+	got, err = db.GetSummaryByPackage(ctx, "", "util")
 	if err != nil {
 		t.Fatalf("GetSummaryByPackage: %v", err)
 	}
