@@ -38,6 +38,10 @@ DELETE FROM symbols WHERE language <> 'go';
 
 DROP INDEX IF EXISTS idx_symbols_language_name;
 
+-- The roles backfill is not reversed (1 is correct for Go definitions); only
+-- the 002 default comes back.
+ALTER TABLE symbols ALTER COLUMN roles SET DEFAULT 0;
+
 ALTER TABLE symbols
     DROP COLUMN IF EXISTS exported,
     DROP COLUMN IF EXISTS language;

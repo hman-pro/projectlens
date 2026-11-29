@@ -178,6 +178,16 @@ func TestMigration010MultiLanguage(t *testing.T) {
 			t.Fatalf("seed symbol %s: %v", name, err)
 		}
 	}
+	// Migration 002 added roles with DEFAULT 0, so real pre-010 Go rows can
+	// have roles = 0 (FR-026); 010 must backfill them to 1. The Unicode name
+	// checks that the exported backfill is not ASCII-only.
+	for _, name := range []string{"Legacy", "Äpfel"} {
+		if _, err := db.Pool.Exec(ctx,
+			`INSERT INTO symbols(file_id, name, kind, package_name, signature, line_start, line_end, checksum)
+			 VALUES ($1, $2, 'func', 'a', '', 1, 1, 'x')`, fileID, name); err != nil {
+			t.Fatalf("seed roles-0 symbol %s: %v", name, err)
+		}
+	}
 	if _, err := db.Pool.Exec(ctx,
 		`INSERT INTO summaries(package_name, summary_text, model_version) VALUES ('a', 's', 'heuristic')`); err != nil {
 		t.Fatalf("seed summary: %v", err)
@@ -193,7 +203,7 @@ func TestMigration010MultiLanguage(t *testing.T) {
 			t.Fatalf("symbols.%s missing after 010", col)
 		}
 	}
-	rows, err := db.Pool.Query(ctx, `SELECT name, language, exported FROM symbols ORDER BY name`)
+	rows, err := db.Pool.Query(ctx, `SELECT name, language, exported, roles FROM symbols ORDER BY name`)
 	if err != nil {
 		t.Fatalf("read symbols: %v", err)
 	}
@@ -201,14 +211,40 @@ func TestMigration010MultiLanguage(t *testing.T) {
 	for rows.Next() {
 		var name, lang string
 		var exp bool
-		if err := rows.Scan(&name, &lang, &exp); err != nil {
+		var roles int
+		if err := rows.Scan(&name, &lang, &exp, &roles); err != nil {
 			t.Fatalf("scan: %v", err)
 		}
-		got[name] = fmt.Sprintf("%s/%v", lang, exp)
+		got[name] = fmt.Sprintf("%s/%v/%d", lang, exp, roles)
 	}
 	rows.Close()
-	if got["Exported"] != "go/true" || got["unexported"] != "go/false" {
-		t.Fatalf("backfill: got %v, want Exported=go/true unexported=go/false", got)
+	wantBackfill := map[string]string{
+		"Exported":   "go/true/1",
+		"unexported": "go/false/1",
+		"Legacy":     "go/true/1",
+		"Äpfel":      "go/true/1",
+	}
+	for name, want := range wantBackfill {
+		if got[name] != want {
+			t.Errorf("backfill %s: got %q, want %q", name, got[name], want)
+		}
+	}
+	if t.Failed() {
+		t.FailNow()
+	}
+	// The backfilled roles-0 row is visible to the roles <> 0 lookups.
+	if recs, err := db.GetSymbolByName(ctx, "go", "Legacy"); err != nil || len(recs) != 1 {
+		t.Fatalf("GetSymbolByName(go, Legacy) after 010: %d rows, err %v; want 1", len(recs), err)
+	}
+	// New rows that omit roles default to 1 (a definition).
+	var defRoles int
+	if err := db.Pool.QueryRow(ctx,
+		`INSERT INTO symbols(file_id, name, kind, package_name, signature, line_start, line_end, checksum)
+		 VALUES ($1, 'Defaulted', 'func', 'a', '', 1, 1, 'x') RETURNING roles`, fileID).Scan(&defRoles); err != nil {
+		t.Fatalf("insert without roles: %v", err)
+	}
+	if defRoles != 1 {
+		t.Fatalf("roles default after 010 = %d, want 1", defRoles)
 	}
 	var idx int
 	if err := db.Pool.QueryRow(ctx,
@@ -276,8 +312,8 @@ func TestMigration010MultiLanguage(t *testing.T) {
 	if err := db.Pool.QueryRow(ctx, `SELECT count(*) FROM summaries`).Scan(&nSummaries); err != nil {
 		t.Fatal(err)
 	}
-	if nSyms != 2 || nSyntax != 0 || nSummaries != 1 {
-		t.Fatalf("after down: symbols=%d (want 2 Go) syntax edges=%d (want 0) summaries=%d (want 1 Go)",
+	if nSyms != 5 || nSyntax != 0 || nSummaries != 1 {
+		t.Fatalf("after down: symbols=%d (want 5 Go) syntax edges=%d (want 0) summaries=%d (want 1 Go)",
 			nSyms, nSyntax, nSummaries)
 	}
 	_, err = db.Pool.Exec(ctx,
@@ -300,5 +336,15 @@ func TestMigration010MultiLanguage(t *testing.T) {
 		`SELECT count(*) FROM pg_indexes WHERE schemaname = $1 AND indexname = 'idx_symbols_language_name'`,
 		schema).Scan(&idx); err != nil || idx != 0 {
 		t.Fatalf("after down: idx_symbols_language_name count=%d err=%v", idx, err)
+	}
+	var rolesDefault string
+	if err := db.Pool.QueryRow(ctx,
+		`SELECT column_default FROM information_schema.columns
+		 WHERE table_schema = $1 AND table_name = 'symbols' AND column_name = 'roles'`,
+		schema).Scan(&rolesDefault); err != nil {
+		t.Fatalf("after down: roles default: %v", err)
+	}
+	if rolesDefault != "0" {
+		t.Fatalf("after down: roles default = %q, want 0 (the 002 default)", rolesDefault)
 	}
 }

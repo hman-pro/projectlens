@@ -2,12 +2,22 @@
 -- See specs/001-multi-language-indexing/data-model.md § Migration 010.
 
 -- Symbols: language scope and a stored export flag. Existing rows are Go, so
--- the language default is correct and the backfill uses Go's export rule.
+-- the language default is correct and the backfill uses Go's export rule
+-- (first letter upper case, Unicode-aware like unicode.IsUpper).
+--
+-- roles: 002 added the column with DEFAULT 0, so older Go rows can hold 0.
+-- Lookups now filter on roles <> 0 (0 marks a non-canonical C# partial part),
+-- so every existing row, all Go definitions, is raised to at least 1, and new
+-- rows default to a definition.
 ALTER TABLE symbols
     ADD COLUMN language TEXT NOT NULL DEFAULT 'go',
     ADD COLUMN exported BOOLEAN NOT NULL DEFAULT false;
 
-UPDATE symbols SET exported = (name ~ '^[A-Z]');
+UPDATE symbols
+SET exported = (name ~ '^[[:upper:]]'),
+    roles = GREATEST(roles, 1);
+
+ALTER TABLE symbols ALTER COLUMN roles SET DEFAULT 1;
 
 CREATE INDEX idx_symbols_language_name ON symbols(language, name);
 

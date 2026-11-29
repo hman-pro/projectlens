@@ -9,7 +9,8 @@ types or derived at runtime.
 | Table | Change | Backfill | Why |
 |---|---|---|---|
 | `symbols` | `ADD COLUMN language TEXT NOT NULL DEFAULT 'go'` | Existing rows are Go, so the default is correct | FR-010, FR-017, FR-019: language-scoped lookups and filters |
-| `symbols` | `ADD COLUMN exported BOOLEAN NOT NULL DEFAULT false` | `UPDATE symbols SET exported = (name ~ '^[A-Z]')` | FR-012: one stored export flag replaces the capital-letter rule at ~6 call sites |
+| `symbols` | `ADD COLUMN exported BOOLEAN NOT NULL DEFAULT false` | `exported = (name ~ '^[[:upper:]]')` (Unicode-aware, like Go's `unicode.IsUpper`) | FR-012: one stored export flag replaces the capital-letter rule at ~6 call sites |
+| `symbols` | `ALTER COLUMN roles SET DEFAULT 1` (was `0` since 002) | `roles = GREATEST(roles, 1)` in the same `UPDATE` | FR-026: 002's default left older Go rows at `roles = 0`, which the new `roles <> 0` filters would hide |
 | `symbols` | `CREATE INDEX idx_symbols_language_name ON symbols(language, name)` | n/a | Hot path for language-scoped `GetSymbolByName` |
 | `summaries` | `ADD COLUMN language TEXT NOT NULL DEFAULT 'go'`; replace `UNIQUE(package_name)` with `UNIQUE(language, package_name)` | Existing rows are Go | A Python module and a Go package can share a short name |
 | `edges` | Replace `edges_provenance_check` so that it also allows `'syntax'` | n/a | Constitution III: new producer, same migration |
@@ -29,7 +30,8 @@ Not added on purpose:
 
 The `.down.sql` reverses this in the opposite order. Before restoring the old provenance
 CHECK and `UNIQUE(package_name)`, it deletes `syntax` edges and non-Go summaries and
-symbols, because the old constraints would reject those rows.
+symbols, because the old constraints would reject those rows. It restores the `roles`
+default of `0` but keeps the backfilled values (`1` is correct for Go definitions).
 
 ## Entities
 
@@ -83,7 +85,7 @@ Bounds name resolution (FR-015, FR-017).
 | `doc_comment` | as today | `///` XML doc comment text | docstring |
 | `exported` | first letter is upper case | `public` (nested: `public` and every enclosing type is public) | name has no leading `_`. When the module has a literal `__all__`, the module's top-level names are exported only if listed there. Members of exported classes follow the underscore rule |
 | `scip_symbol` | unchanged `go . <dir> . <Name>` | see `contracts/scip-ids.md` | see `contracts/scip-ids.md` |
-| `roles` | 1 | 1 for a definition; 0 for a non-canonical partial-class part (see below) | 1 |
+| `roles` | 1 (column default; older rows backfilled by migration 010) | 1 for a definition; 0 for a non-canonical partial-class part (see below) | 1 |
 
 Validation:
 
@@ -97,7 +99,8 @@ Validation:
   sorts first is the canonical type symbol (`roles = 1`); the other parts are kept with
   `roles = 0` and their members attach to the canonical type through `receiver` and
   `scip_symbol`. Lookups, search, exported listings, and resolution use only `roles <> 0`.
-  Go rows have `roles = 1`, so Go results do not change.
+  Go rows have `roles = 1` (migration 010 backfills older rows that 002's default left at
+  `0`), so Go results do not change.
 
 ### Reference (runtime only, produced by the C#/Python extractors)
 
