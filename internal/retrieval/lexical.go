@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/hman-pro/projectlens/internal/storage"
@@ -147,18 +148,28 @@ func lexicalExactMatch(ctx context.Context, db *storage.DB, query, language stri
 	return scanLexicalRows(ctx, db, q, 10.0, language, query)
 }
 
+// likeEscaper escapes the LIKE metacharacters of user input, for patterns
+// used with ESCAPE '\'.
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+// escapeLike makes s match literally inside a LIKE/ILIKE pattern: "_private"
+// must not match "xprivate".
+func escapeLike(s string) string {
+	return likeEscaper.Replace(s)
+}
+
 // lexicalPrefixMatch finds symbols whose name starts with the query (case-insensitive).
 func lexicalPrefixMatch(ctx context.Context, db *storage.DB, query, language string) ([]SearchResult, error) {
-	const q = lexicalSelect + ` AND s.name ILIKE $2`
-	pattern := query + "%"
+	const q = lexicalSelect + ` AND s.name ILIKE $2 ESCAPE '\'`
+	pattern := escapeLike(query) + "%"
 	return scanLexicalRows(ctx, db, q, 5.0, language, pattern)
 }
 
 // lexicalPathPackageMatch finds symbols where the file path or package name
 // contains the query string (case-insensitive).
 func lexicalPathPackageMatch(ctx context.Context, db *storage.DB, query, language string) ([]SearchResult, error) {
-	const q = lexicalSelect + ` AND (f.path ILIKE $2 OR s.package_name ILIKE $2)`
-	pattern := "%" + query + "%"
+	const q = lexicalSelect + ` AND (f.path ILIKE $2 ESCAPE '\' OR s.package_name ILIKE $2 ESCAPE '\')`
+	pattern := "%" + escapeLike(query) + "%"
 	return scanLexicalRows(ctx, db, q, 3.0, language, pattern)
 }
 
@@ -168,14 +179,15 @@ func lexicalPathPackageMatch(ctx context.Context, db *storage.DB, query, languag
 // (C# namespace, Python module, Go package), in full or by its last
 // segments. "Widget.Save" finds the Save method of Widget;
 // "reports.service.build_rows" finds build_rows in module reports.service.
+// $4 is qual escaped for the suffix LIKE patterns.
 func lexicalQualifiedMatch(ctx context.Context, db *storage.DB, qual, name, language string) ([]SearchResult, error) {
 	const q = lexicalSelect + ` AND LOWER(s.name) = LOWER($2)
 		  AND (LOWER(LTRIM(COALESCE(s.receiver, ''), '*')) = LOWER($3)
-		       OR LOWER(COALESCE(s.receiver, '')) LIKE '%.' || LOWER($3)
+		       OR LOWER(COALESCE(s.receiver, '')) LIKE '%.' || LOWER($4) ESCAPE '\'
 		       OR LOWER(s.package_name) = LOWER($3)
-		       OR LOWER(s.package_name) LIKE '%.' || LOWER($3)
-		       OR LOWER(s.package_name) LIKE '%/' || LOWER($3))`
-	return scanLexicalRows(ctx, db, q, 10.0, language, name, qual)
+		       OR LOWER(s.package_name) LIKE '%.' || LOWER($4) ESCAPE '\'
+		       OR LOWER(s.package_name) LIKE '%/' || LOWER($4) ESCAPE '\')`
+	return scanLexicalRows(ctx, db, q, 10.0, language, name, qual, escapeLike(qual))
 }
 
 // scanLexicalRows executes a query and scans into SearchResult with the given score.

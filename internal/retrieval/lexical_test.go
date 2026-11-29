@@ -152,3 +152,18 @@ func TestSortLexical(t *testing.T) {
 		}
 	}
 }
+
+func TestEscapeLike(t *testing.T) {
+	tests := map[string]string{
+		"plain":    "plain",
+		"_private": `\_private`,
+		"50%":      `50\%`,
+		`a\b`:      `a\\b`,
+		`%_\`:      `\%\_\\`,
+	}
+	for in, want := range tests {
+		if got := escapeLike(in); got != want {
+			t.Errorf("escapeLike(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
