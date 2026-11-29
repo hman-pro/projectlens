@@ -51,8 +51,10 @@ type Result struct {
 }
 
 // Walk scans repoPath for .go, .cs and .py files, classifies each one, and
-// returns a Result. Hidden directories and directories whose whole subtree an
-// exclude pattern matches are pruned without being read. Project markers
+// returns a Result. Hidden directories and directories whose whole subtree a
+// global exclude pattern matches are pruned without being read. The built-in
+// C# and Python excludes (bin/, obj/, venv/, ...) never prune: they apply per
+// file, so Go files under such directories are still indexed (FR-026). Project markers
 // (*.csproj, pyproject.toml, setup.py, setup.cfg) are collected on the same
 // walk and decide each file's project, C# test status and Python module path.
 func Walk(repoPath string, cfg classifier.Config) (*Result, error) {
@@ -117,7 +119,7 @@ func Walk(repoPath string, cfg classifier.Config) (*Result, error) {
 		}
 
 		contentStr := string(content)
-		if classifier.ClassifyContent(contentStr, cfg).IsGenerated {
+		if classifier.ClassifyContent(cls.Language, contentStr, cfg).IsGenerated {
 			cls.IsGenerated = true
 		}
 
