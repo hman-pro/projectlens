@@ -1,7 +1,9 @@
 package workspace
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -48,6 +50,9 @@ func (w *Workspace) Members() ([]Member, error) {
 	}
 	explicitSeen := map[string]bool{}
 	for i, d := range w.Repos {
+		if _, absent := absentDecl(d); absent {
+			continue // reported by AbsentDeclared; sync marks it missing
+		}
 		m, err := w.explicitMember(d)
 		if err != nil {
 			return nil, fmt.Errorf("workspace %s repos[%d]: %w", w.Slug, i, err)
@@ -78,6 +83,42 @@ func (w *Workspace) Members() ([]Member, error) {
 		bySlug[m.Slug] = m.Path
 	}
 	return out, nil
+}
+
+// AbsentDeclared returns the slugs of explicit repos entries whose directory
+// does not exist (FR-006). Members leaves them out, so callers can report them
+// as missing instead of failing. The default slug is the directory basename.
+func (w *Workspace) AbsentDeclared() []string {
+	var out []string
+	for _, d := range w.Repos {
+		if slug, absent := absentDecl(d); absent {
+			out = append(out, slug)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// absentDecl reports whether the entry's path does not exist, and its slug.
+func absentDecl(d RepoDecl) (string, bool) {
+	if d.Path == "" {
+		return "", false
+	}
+	p, err := filepath.Abs(d.Path)
+	if err != nil {
+		return "", false
+	}
+	if _, err := filepath.EvalSymlinks(p); err == nil || !errors.Is(err, fs.ErrNotExist) {
+		return "", false
+	}
+	slug := d.Slug
+	if slug == "" {
+		var serr error
+		if slug, serr = SanitizeSlug(filepath.Base(p)); serr != nil {
+			return "", false
+		}
+	}
+	return slug, true
 }
 
 func (w *Workspace) explicitMember(d RepoDecl) (Member, error) {

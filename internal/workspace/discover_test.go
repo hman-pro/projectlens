@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -226,4 +227,28 @@ func TestExplicitDuplicatePathInWorkspace(t *testing.T) {
 	ws.Repos = []RepoDecl{{Path: r, Slug: "one"}, {Path: r, Slug: "two"}}
 	_, err := ws.Members()
 	mustContain(t, err, "listed more than once", r, "workspace w")
+}
+
+func TestAbsentExplicitRepoIsNotAnError(t *testing.T) {
+	base := t.TempDir()
+	live := mkRepo(t, filepath.Join(base, "live"))
+	gone := filepath.Join(base, "Gone-Repo")
+	ws := &Workspace{Slug: "w", Repos: []RepoDecl{{Path: live}, {Path: gone}, {Slug: "named", Path: filepath.Join(base, "x")}}}
+	ms, err := ws.Members()
+	if err != nil {
+		t.Fatalf("Members: %v", err)
+	}
+	if len(ms) != 1 || ms[0].Slug != "live" {
+		t.Fatalf("members = %+v", ms)
+	}
+	if got := strings.Join(ws.AbsentDeclared(), ","); got != "gone-repo,named" {
+		t.Fatalf("AbsentDeclared = %s", got)
+	}
+	// An existing path without .git stays an error.
+	nogit := filepath.Join(base, "nogit")
+	if err := os.MkdirAll(nogit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err = (&Workspace{Slug: "w", Repos: []RepoDecl{{Path: nogit}}}).Members()
+	mustContain(t, err, "not a git repository")
 }

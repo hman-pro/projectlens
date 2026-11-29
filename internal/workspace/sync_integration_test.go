@@ -141,3 +141,28 @@ func TestMigrateOnlyRepo(t *testing.T) {
 		t.Fatal("bad message")
 	}
 }
+
+func TestSyncReportsRemovedExplicitRepoMissing(t *testing.T) {
+	f := newWSFixture(t)
+	ctx := context.Background()
+	keep := mkRepo(t, t.TempDir())
+	gone := mkRepo(t, t.TempDir())
+	f.ws.Root = ""
+	f.ws.Repos = []RepoDecl{{Slug: "keep", Path: keep}, {Slug: "gone", Path: gone}}
+	if _, err := Migrate(ctx, f.root, f.reg, f.ws, f.migDir, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(gone); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Sync(ctx, f.root, f.reg, f.ws, f.migDir)
+	if err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if !reflect.DeepEqual(rep.Missing, []string{"gone"}) || !reflect.DeepEqual(rep.Unchanged, []string{"keep"}) {
+		t.Fatalf("report: %+v", rep)
+	}
+	if !schemaExists(t, f.root, MemberSchemaName(f.ws.Slug, "gone")) {
+		t.Fatal("schema deleted")
+	}
+}
