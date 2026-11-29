@@ -24,6 +24,16 @@ this one.
 This is a **deliberate breaking release**. There are no existing users to migrate, so the old
 single-repository configuration, endpoints and flags are replaced, not kept alongside.
 
+## Clarifications
+
+### Session 2026-11-29
+
+- Q: How are results from several members ordered and capped when a cross-member query has more matches than the requested count? → A: Scored results (semantic, lexical) are merged by score; unscored lookups (exact name) are ordered home member first, then by member name. The overall cap is the requested count, and the response reports per-member match counts and whether results were truncated, so the agent can narrow to one member.
+- Q: When is a member's index "stale"? → A: The same rule ProjectLens uses for a single repository today, applied per member: the current commit differs from the indexed commit, or the working tree has uncommitted changes to indexed files.
+- Q: What happens to a member that is removed from an explicit repository list (not a root directory)? → A: The same as a missing member: re-discovery reports it as no longer declared, keeps its indexed data, and only an explicit prune removes it.
+- Q: How does a single-member question (relationships, history, coupling, table context) behave when the agent gives no member and has no home, or asks for all members? → A: The symbol is looked up across all members. If exactly one member has it, that member answers. Otherwise the response lists the candidate members and asks the agent to name one.
+- Q: Is the outcome of a workspace-wide index run recorded? → A: Yes. Each workspace run is recorded with its start and end time and each member's outcome, and index status shows the latest workspace run next to the per-member status.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Declare and index a workspace (Priority: P1)
@@ -233,7 +243,8 @@ check the error.
 - **FR-005**: All members of a workspace MUST share one embedding model and vector size. A
   member-level setting that differs MUST be rejected.
 - **FR-006**: Re-discovery MUST add new repositories as members and report them, and MUST report
-  members whose directories are gone as missing without deleting their data.
+  members whose directories are gone, or that are no longer declared in an explicit list, as
+  missing without deleting their data.
 - **FR-007**: Users MUST be able to explicitly prune a missing member. Pruning removes its indexed
   data and its membership.
 - **FR-008**: A one-repository workspace MUST behave exactly like indexing that repository alone.
@@ -262,11 +273,14 @@ check the error.
   (that member only), or "all members".
 - **FR-016**: Finding symbols by name, searching code by meaning and by text, package/namespace/
   module summaries, knowledge search, and index status MUST work across all members when asked.
-  Results from several members MUST be merged in relevance order and capped at the requested
-  result count.
+  Scored results from several members MUST be merged by score. Unscored lookups MUST be ordered
+  home member first, then by member name. Results MUST be capped at the requested count, and the
+  response MUST report per-member match counts and whether it was truncated.
 - **FR-017**: A symbol's relationships (callers, callees, base and derived types, implementors),
   its change history, co-change coupling, and table context MUST work for any named member, with
-  results the same as a session whose home is that member.
+  results the same as a session whose home is that member. When no member is given and there is
+  no home, or "all members" is asked, the symbol MUST be looked up across members: if exactly one
+  member has it, that member answers, otherwise the response MUST list the candidate members.
 - **FR-018**: Every result an agent receives MUST name the member it came from. The pair
   (member, existing identifier) MUST identify a symbol or file uniquely across the workspace.
 - **FR-019**: A query that names an unknown member MUST fail with an error listing the members.
@@ -279,8 +293,11 @@ check the error.
 **Index status**
 
 - **FR-022**: Index status MUST report, for each member: last indexed time, indexed commit,
-  current commit, whether the index is stale, and the last run's outcome and reason. Members never
-  indexed MUST be listed as not indexed.
+  current commit, whether the index is stale, and the last run's outcome and reason. Staleness
+  MUST use the same rule as for a single repository today (commit moved, or uncommitted changes
+  to indexed files). Members never indexed MUST be listed as not indexed.
+- **FR-022a**: Each workspace-wide index run MUST be recorded with its start and end time and
+  each member's outcome, and index status MUST show the latest workspace run.
 
 **Knowledge**
 
@@ -327,6 +344,8 @@ check the error.
   symbols in any member by their workspace-qualified identifiers.
 - **Member index status**: per member: last indexed time, indexed commit, current commit, stale
   flag, last run outcome and reason.
+- **Workspace run**: one workspace-wide index run: start and end time, and each member's outcome
+  (succeeded, failed with reason, skipped with reason).
 
 ## Success Criteria *(mandatory)*
 
