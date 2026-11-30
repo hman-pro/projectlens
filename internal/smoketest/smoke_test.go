@@ -162,6 +162,9 @@ func TestSmoke_FullLoop(t *testing.T) {
 		if h.Repo != "fixture" {
 			t.Errorf("find_symbol hit %s repo = %q, want fixture", h.Name, h.Repo)
 		}
+		if h.ScipSymbol == "" {
+			t.Errorf("find_symbol hit %s has no scip_symbol", h.Name)
+		}
 	}
 
 	sg := callTool[mcpserver.SearchCodePayload](t, c, "search_code", map[string]any{"query": "save a widget"})
@@ -175,6 +178,9 @@ func TestSmoke_FullLoop(t *testing.T) {
 	sc := callTool[mcpserver.SymbolContextPayload](t, c, "get_symbol_context", map[string]any{"name": "NewWidget"})
 	if sc.NotFound {
 		t.Fatalf("get_symbol_context NewWidget not found")
+	}
+	if sc.Target.ScipSymbol == "" {
+		t.Errorf("NewWidget target has no scip_symbol: %+v", sc.Target)
 	}
 	if !hasHit(sc.Callers, "main") {
 		t.Errorf("NewWidget callers = %+v, want one named main", sc.Callers)
@@ -464,7 +470,7 @@ func checkMultiLangHistoryKnowledge(t *testing.T, c *client.Client, db, schema s
 	if !slices.Contains(chargeScips, csScip) {
 		t.Fatalf("Charge scip_symbols = %v, want %q", chargeScips, csScip)
 	}
-	pyScip := symbolContext(t, c, "make_report", "python").ScipSymbol
+	pyScip := symbolContext(t, c, "make_report", "python").Target.ScipSymbol
 	if pyScip != "python services/reports reports.service . make_report()." {
 		t.Fatalf("make_report scip_symbol = %q, want %q", pyScip, "python services/reports reports.service . make_report().")
 	}
@@ -497,6 +503,20 @@ func checkMultiLangHistoryKnowledge(t *testing.T, c *client.Client, db, schema s
 func symbolContext(t *testing.T, c *client.Client, name, lang string) mcpserver.SymbolContextPayload {
 	t.Helper()
 	sc := callTool[mcpserver.SymbolContextPayload](t, c, "get_symbol_context", map[string]any{"name": name})
+	if sc.Ambiguous {
+		// A C# class and its constructor share a name: resolve to the one
+		// non-constructor candidate in this language by its exact id.
+		var scips []string
+		for _, h := range sc.Candidates {
+			if h.Name == name && h.Language == lang && h.Kind != "constructor" {
+				scips = append(scips, h.ScipSymbol)
+			}
+		}
+		if len(scips) != 1 {
+			t.Fatalf("get_symbol_context %s ambiguous: %d non-constructor %s candidates in %+v", name, len(scips), lang, sc.Candidates)
+		}
+		sc = callTool[mcpserver.SymbolContextPayload](t, c, "get_symbol_context", map[string]any{"scip_symbol": scips[0]})
+	}
 	if sc.NotFound || sc.Target.Name != name || sc.Target.Language != lang {
 		t.Fatalf("get_symbol_context %s: not_found=%v target=%+v, want a %s symbol", name, sc.NotFound, sc.Target, lang)
 	}

@@ -48,6 +48,9 @@ type SymbolHit struct {
 	Score       float64      `json:"score"`
 	DocComment  string       `json:"doc_comment,omitempty"`
 	Evidence    EvidenceSpan `json:"evidence"`
+	// ScipSymbol is the exact symbol id: pass it back as scip_symbol to
+	// get_symbol_context or get_change_history.
+	ScipSymbol string `json:"scip_symbol,omitempty"`
 	// Provenance + ConfidenceClass are set on graph-derived hits
 	// (callers/callees/implementors/bases/derived) and identify the trust
 	// class of the edge that produced the hit. Empty on the Target hit and on
@@ -136,6 +139,7 @@ func toSymbolHit(repo string, r retrieval.SearchResult) SymbolHit {
 		Score:           r.Score,
 		DocComment:      r.DocComment,
 		Evidence:        EvidenceSpan{FilePath: r.FilePath, LineStart: r.LineStart, LineEnd: r.LineEnd},
+		ScipSymbol:      r.ScipSymbol,
 		Provenance:      r.Provenance,
 		ConfidenceClass: r.ConfidenceClass,
 	}
@@ -150,17 +154,22 @@ func toSymbolHit(repo string, r retrieval.SearchResult) SymbolHit {
 // carries its own evidence span. NotFound is set when the lookup matched no
 // symbol — Target and the slices are then zero.
 type SymbolContextPayload struct {
-	Repo         string      `json:"repo,omitempty"`
-	Query        string      `json:"query,omitempty"`
-	NotFound     bool        `json:"not_found,omitempty"`
-	Target       SymbolHit   `json:"target"`
-	ScipSymbol   string      `json:"scip_symbol,omitempty"`
-	Callers      []SymbolHit `json:"callers,omitempty"`
-	Callees      []SymbolHit `json:"callees,omitempty"`
-	Implementors []SymbolHit `json:"implementors,omitempty"`
-	Bases        []SymbolHit `json:"bases,omitempty"`
-	Derived      []SymbolHit `json:"derived,omitempty"`
-	Trust        *Trust      `json:"trust,omitempty"`
+	Repo     string    `json:"repo,omitempty"`
+	Query    string    `json:"query,omitempty"`
+	NotFound bool      `json:"not_found,omitempty"`
+	Target   SymbolHit `json:"target"`
+	// Ambiguous is set when the name matched several symbols: Candidates
+	// lists up to maxSymbolCandidates of them and CandidateCount is the true
+	// total. Target and the relation slices are then empty.
+	Ambiguous      bool        `json:"ambiguous,omitempty"`
+	Candidates     []SymbolHit `json:"candidates,omitempty"`
+	CandidateCount int         `json:"candidate_count,omitempty"`
+	Callers        []SymbolHit `json:"callers,omitempty"`
+	Callees        []SymbolHit `json:"callees,omitempty"`
+	Implementors   []SymbolHit `json:"implementors,omitempty"`
+	Bases          []SymbolHit `json:"bases,omitempty"`
+	Derived        []SymbolHit `json:"derived,omitempty"`
+	Trust          *Trust      `json:"trust,omitempty"`
 	// Scope is set only on a not-found answer from several members (R9).
 	Scope *ScopeReport `json:"scope,omitempty"`
 }
@@ -293,13 +302,19 @@ type ChangeRecord struct {
 // is populated when the target resolved to a symbol. NotFound is true
 // when neither a file nor a symbol matched the query.
 type ChangeHistoryPayload struct {
-	Repo       string         `json:"repo,omitempty"`
-	Target     string         `json:"target"`
-	TargetKind string         `json:"target_kind,omitempty"`
-	NotFound   bool           `json:"not_found,omitempty"`
-	Evidence   *EvidenceSpan  `json:"evidence,omitempty"`
-	Records    []ChangeRecord `json:"records"`
-	Scope      *ScopeReport   `json:"scope,omitempty"`
+	Repo       string        `json:"repo,omitempty"`
+	Target     string        `json:"target"`
+	TargetKind string        `json:"target_kind,omitempty"`
+	NotFound   bool          `json:"not_found,omitempty"`
+	Evidence   *EvidenceSpan `json:"evidence,omitempty"`
+	// Ambiguous, Candidates and CandidateCount mirror SymbolContextPayload:
+	// a symbol name that matched several definitions returns the list and no
+	// records.
+	Ambiguous      bool           `json:"ambiguous,omitempty"`
+	Candidates     []SymbolHit    `json:"candidates,omitempty"`
+	CandidateCount int            `json:"candidate_count,omitempty"`
+	Records        []ChangeRecord `json:"records"`
+	Scope          *ScopeReport   `json:"scope,omitempty"`
 }
 
 // CouplingEntry is one structurally exposed co-change relationship.

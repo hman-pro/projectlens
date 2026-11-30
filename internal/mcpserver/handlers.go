@@ -10,6 +10,7 @@ import (
 
 	"github.com/hman-pro/projectlens/internal/history"
 	"github.com/hman-pro/projectlens/internal/retrieval"
+	"github.com/hman-pro/projectlens/internal/storage"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -34,12 +35,12 @@ type (
 		query, pkgFilter, language string
 		topK                       int
 	}
-	symbolContextArgs  struct{ name, filePath string }
+	symbolContextArgs  struct{ name, scip, filePath string }
 	packageSummaryArgs struct{ packageName, language string }
 	tableContextArgs   struct{ tableName string }
 	changeHistoryArgs  struct {
-		name  string
-		limit int
+		name, scip string
+		limit      int
 	}
 	couplingArgs struct {
 		name        string
@@ -205,27 +206,27 @@ func surfaceKnowledgeForRows(ctx context.Context, rows []codeRow, memberOf func(
 
 // symbolContext returns a symbol's relationships in this member.
 func (m *member) symbolContext(ctx context.Context, a symbolContextArgs) (SymbolContextPayload, string, error) {
-	name, filePath := a.name, a.filePath
-	results, err := retrieval.LexicalSearch(ctx, m.db, name, "", 10)
+	query := a.name
+	if a.scip != "" {
+		query = a.scip
+	}
+	results, err := retrieval.ResolveSymbol(ctx, m.db, retrieval.SymbolRef{Name: a.name, FilePath: a.filePath, Scip: a.scip})
 	if err != nil {
 		return SymbolContextPayload{}, "", fmt.Errorf("get_symbol_context: symbol lookup failed: %w", err)
 	}
 	if len(results) == 0 {
-		return SymbolContextPayload{Repo: m.slug, Query: name, NotFound: true},
-			fmt.Sprintf("No symbol found matching %q.", name), nil
+		return SymbolContextPayload{Repo: m.slug, Query: query, NotFound: true},
+			fmt.Sprintf("No symbol found matching %q.", query), nil
+	}
+	if len(results) > 1 {
+		candidates, total := symbolCandidates(m.slug, results)
+		return SymbolContextPayload{Repo: m.slug, Query: query, Ambiguous: true, Candidates: candidates, CandidateCount: total},
+			ambiguousText(query, candidates, total), nil
 	}
 
 	target := results[0]
-	if filePath != "" {
-		for _, r := range results {
-			if r.FilePath == filePath {
-				target = r
-				break
-			}
-		}
-	}
 
-	payload := SymbolContextPayload{Repo: m.slug, Query: name, Target: toSymbolHit(m.slug, target)}
+	payload := SymbolContextPayload{Repo: m.slug, Query: query, Target: toSymbolHit(m.slug, target)}
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "Symbol: %s %s\n", target.Kind, formatSignature(target))
@@ -235,15 +236,8 @@ func (m *member) symbolContext(ctx context.Context, a symbolContextArgs) (Symbol
 		fmt.Fprintf(&b, "Doc: %s\n", truncateDoc(target.DocComment))
 	}
 
-	symRecords, _ := m.db.GetSymbolByName(ctx, target.Language, target.SymbolName)
-	for _, sr := range symRecords {
-		if sr.ID == target.SymbolID {
-			if sr.ScipSymbol != nil {
-				payload.ScipSymbol = *sr.ScipSymbol
-				fmt.Fprintf(&b, "SCIP: %s\n", *sr.ScipSymbol)
-			}
-			break
-		}
+	if target.ScipSymbol != "" {
+		fmt.Fprintf(&b, "SCIP: %s\n", target.ScipSymbol)
 	}
 
 	if callers, err := retrieval.GetCallers(ctx, m.db, target.SymbolID, 2); err == nil && len(callers) > 0 {
@@ -547,11 +541,19 @@ func languageSuffix(lang string) string {
 // member.
 func (m *member) changeHistory(ctx context.Context, a changeHistoryArgs) (ChangeHistoryPayload, string, error) {
 	name, limit := a.name, a.limit
+	query := name
+	if a.scip != "" {
+		query = a.scip
+	}
 
-	// Try to find as a file path first.
-	file, err := m.db.GetFileByPath(ctx, name)
-	if err != nil {
-		return ChangeHistoryPayload{}, "", fmt.Errorf("get_change_history: file lookup failed: %w", err)
+	// Try to find as a file path first, unless an exact symbol id was given.
+	var file *storage.FileRecord
+	if a.scip == "" {
+		var err error
+		file, err = m.db.GetFileByPath(ctx, name)
+		if err != nil {
+			return ChangeHistoryPayload{}, "", fmt.Errorf("get_change_history: file lookup failed: %w", err)
+		}
 	}
 
 	if file != nil {
@@ -589,13 +591,18 @@ func (m *member) changeHistory(ctx context.Context, a changeHistoryArgs) (Change
 	}
 
 	// Not found as file — try as symbol.
-	results, err := retrieval.LexicalSearch(ctx, m.db, name, "", 1)
+	results, err := retrieval.ResolveSymbol(ctx, m.db, retrieval.SymbolRef{Name: name, Scip: a.scip})
 	if err != nil {
 		return ChangeHistoryPayload{}, "", fmt.Errorf("get_change_history: symbol lookup failed: %w", err)
 	}
 	if len(results) == 0 {
-		return ChangeHistoryPayload{Repo: m.slug, Target: name, NotFound: true, Records: []ChangeRecord{}},
-			fmt.Sprintf("No file or symbol found matching %q.", name), nil
+		return ChangeHistoryPayload{Repo: m.slug, Target: query, NotFound: true, Records: []ChangeRecord{}},
+			fmt.Sprintf("No file or symbol found matching %q.", query), nil
+	}
+	if len(results) > 1 {
+		candidates, total := symbolCandidates(m.slug, results)
+		return ChangeHistoryPayload{Repo: m.slug, Target: query, Ambiguous: true, Candidates: candidates, CandidateCount: total, Records: []ChangeRecord{}},
+			ambiguousText(query, candidates, total), nil
 	}
 
 	target := results[0]
@@ -799,4 +806,36 @@ func truncateDoc(doc string) string {
 		doc = doc[:117] + "..."
 	}
 	return doc
+}
+
+// maxSymbolCandidates caps the candidates an ambiguous answer lists.
+const maxSymbolCandidates = 20
+
+// symbolCandidates converts resolved definitions into at most
+// maxSymbolCandidates hits and returns the true total.
+func symbolCandidates(repo string, results []retrieval.SearchResult) ([]SymbolHit, int) {
+	total := len(results)
+	if len(results) > maxSymbolCandidates {
+		results = results[:maxSymbolCandidates]
+	}
+	hits := make([]SymbolHit, 0, len(results))
+	for _, r := range results {
+		hits = append(hits, toSymbolHit(repo, r))
+	}
+	return hits, total
+}
+
+// ambiguousText renders an ambiguous answer: one line per candidate, then
+// how to pick one.
+func ambiguousText(query string, candidates []SymbolHit, total int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%q matches %d symbols; none was chosen.\n", query, total)
+	for _, c := range candidates {
+		fmt.Fprintf(&b, "  %s  %s  %s:%d\n", c.ScipSymbol, c.Kind, c.Evidence.FilePath, c.Evidence.LineStart)
+	}
+	if total > len(candidates) {
+		fmt.Fprintf(&b, "  ... and %d more\n", total-len(candidates))
+	}
+	b.WriteString("Call again with scip_symbol set to one of the ids above, or narrow with file_path or Receiver.Name.")
+	return b.String()
 }
