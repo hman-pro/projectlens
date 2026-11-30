@@ -245,9 +245,6 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 	}
 	if len(work) == 0 && deleted == 0 && healthy {
 		logger.Info("nothing to do — index is up to date")
-		// Record a zero-work completed run so the Pipeline view
-		// reflects the just-confirmed up-to-date state instead of
-		// keeping a stale failed row as latest.
 		// A declaration change takes effect without a file change: recognise
 		// again, with hop edges from an in-memory resolution (research R9).
 		var calls []resolve.Edge
@@ -258,6 +255,9 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 		if err != nil {
 			return nil, err
 		}
+		// Record a zero-work completed run so the Pipeline view
+		// reflects the just-confirmed up-to-date state instead of
+		// keeping a stale failed row as latest.
 		commitSHA, _ := gitOutput(idx.repo, "rev-parse", "HEAD")
 		now := time.Now()
 		bg, cancel := context.WithTimeout(context.Background(), 5*time.Second)
