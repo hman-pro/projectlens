@@ -1,6 +1,6 @@
 # ProjectLens Internals
 
-Last verified against: `cmd/lens`, `internal/indexer`, `internal/syntax`, `internal/datastore`, `internal/history`, `internal/mcpserver`, `internal/workspace`, `internal/tui`, `internal/storage`, `migrations/*.up.sql`, and `migrations/catalog/` on 2026-11-30 (the multi-language sections follow [`specs/001-multi-language-indexing/`](../specs/001-multi-language-indexing/); the workspace sections follow [`specs/002-workspaces/`](../specs/002-workspaces/)).
+Last verified against: `cmd/lens`, `internal/indexer`, `internal/syntax`, `internal/dataaccess`, `internal/datastore`, `internal/history`, `internal/mcpserver`, `internal/workspace`, `internal/tui`, `internal/storage`, `migrations/*.up.sql`, and `migrations/catalog/` on 2026-11-30 (the multi-language sections follow [`specs/001-multi-language-indexing/`](../specs/001-multi-language-indexing/); the workspace sections follow [`specs/002-workspaces/`](../specs/002-workspaces/); the data-access sections follow [`specs/003-shared-data-containers/`](../specs/003-shared-data-containers/)).
 
 This guide explains how ProjectLens works under the hood without requiring a code walk.
 
@@ -27,6 +27,9 @@ flowchart TD
     Syntax --> Resolve["syntax/resolve<br/>calls + inherits + implements"]
     Graph --> Edges["polymorphic edges"]
     Resolve --> Edges
+    Syntax --> Data["dataaccess.Recognise<br/>only with a data declaration"]
+    Resolve --> Data
+    Data --> Edges
     Chunks --> Summaries["file/package summaries"]
     Chunks --> Embeddings["missing chunk embeddings"]
     Edges --> Run["index_runs stage records"]
@@ -45,8 +48,9 @@ flowchart TD
 6. Orphan-edge cleanup deletes edges whose symbol endpoint no longer exists, for every provenance except `knowledge`. Knowledge anchors keep dangling, as before, until a re-anchoring feature exists.
 7. Chunks are symbol-shaped in every language, not arbitrary token windows, and stay bounded before embedding.
 8. Graph construction: the Go call graph emits `calls` and `implements` edges and runs only when the census found Go files; if it fails, the Go language is recorded as degraded and the run continues. Go `callgraph` and `parser` edges are replaced each run the same way, deleted just before the new set is inserted and only once the graph has built, so a failed build leaves the old edges. The syntax resolver replaces all `syntax` edges (see below).
-9. Per-language results are written to the code stage's `index_runs.metrics.languages` (see [Per-language run metrics](#per-language-run-metrics)).
-10. Summaries and embeddings are generated for missing work, depending on the command and provider configuration.
+9. Data access (only when the workspace declares `datastore.data`): see [Data Access Step](#data-access-step).
+10. Per-language results are written to the code stage's `index_runs.metrics.languages` (see [Per-language run metrics](#per-language-run-metrics)).
+11. Summaries and embeddings are generated for missing work, depending on the command and provider configuration.
 
 ### Syntax Pipeline (C# and Python)
 
@@ -61,7 +65,7 @@ The pipeline lives under `internal/syntax/`. Design detail: [`specs/001-multi-la
 
 Symbol identifiers follow SCIP descriptor style, with the project key in the manager slot so identifiers stay unique across projects (`csharp services/billing/Billing.csproj Acme.Billing . InvoiceService#Charge(Invoice,decimal).`, `python services/billing billing.service . make_service().`; files outside any project use `.`); the full grammar, including overloads, nested scopes, and the `[n]` collision suffix, is in [`contracts/scip-ids.md`](../specs/001-multi-language-indexing/contracts/scip-ids.md). The `exported` flag is `public` (with every enclosing type public) for C#, and "no leading underscore, or listed in a literal `__all__`" for Python.
 
-Not recorded in this pipeline: import edges (imports are only a narrowing input), test code, SQL or ORM datastore references from C#/Python code, and cross-service dependencies (HTTP, gRPC, queues, generated clients).
+Not recorded in this pipeline: import edges (imports are only a narrowing input), test code, SQL or ORM datastore references from C#/Python code, and cross-service dependencies (HTTP, gRPC, queues, generated clients). Declared document-database access is recorded by the [data access step](#data-access-step).
 
 #### Resolution rules
 
@@ -91,11 +95,25 @@ Go edges keep their `callgraph`/`parser` provenance and do not use these rules. 
 
 The code stage's `index_runs.metrics` gains `languages: {<lang>: {files, symbols, edges, status, reason?, dropped_edges?}}`, with `status` one of `ok`, `degraded`, `failed`. `dropped_edges` appears only when nonzero: resolved C#/Python edges skipped because an endpoint's SCIP id is declared by more than one file (for example `app.py` and `app/__init__.py` in one project). Languages with zero files are omitted. MCP `index_status` exposes it as top-level `languages`, `lens report` renders a per-language line, and the TUI runs panel shows it generically. A repository with no supported source files completes and says so instead of reporting a silent success.
 
+### Data Access Step
+
+Runs inside the code stage, after syntax resolution, on every run of a workspace whose config declares `datastore.data` (declaration: [`operations.md`](operations.md#data-containers); design: [`specs/003-shared-data-containers/`](../specs/003-shared-data-containers/)).
+
+| Step | Package | What it does |
+|---|---|---|
+| Facts | `internal/syntax/csharp`, `internal/syntax/python` | When `FileContext.Facts` is set (only with a declaration), the extractors also emit `Calls` (every call expression as a small expression tree: name, attribute, call, subscript, string, depth-bounded), `Assigns` (simple-name assignments) and `Constants` (class-body string constants), within the existing walk. Without a declaration nothing extra is collected. |
+| Compile | `internal/dataaccess` | `Compile` turns the declaration into lookup maps and merges the built-in SDK defaults of kind `cosmos`. |
+| Recognise | `internal/dataaccess` (pure Go) | `Recognise(files, calls, decl)` binds receivers to declared access classes (`self` in the class, `inner` attributes, a local `x = Class()`, else the method name: one declaring class binds it, several give one `ambiguous` access per candidate database up to `resolution.ambiguity_cap`, more give the unknown database `''`), reads the container argument (a catalog member or a string literal), and emits accesses: access methods, SDK methods on a container object (getter call, subscript, delegate, local alias), literal SDK calls, and references. Callers of a helper that accesses a container, up to 3 hops over this run's `inferred` `calls` edges, get `inferred` accesses with `via`. It also returns the member's catalog values and the declaration entries that matched. Excluded classes, modules and paths, the catalog's own file, and test code (never parsed) contribute nothing. |
+| Store | `internal/storage` | `ReplaceDataAccess`, one transaction: upsert this run's nodes (ids stay stable), replace `data_catalog_values`, replace the `data_access` edges, delete `origin = 'code'` nodes no edge references. |
+| Metrics | `internal/indexer` | `index_runs.metrics.data`: `accesses`, `extracted`, `inferred`, `ambiguous`, `references`, `matched_decls`. `index_status` adds `unresolved` at query time and derives `data_declarations_unmatched` from `matched_decls`. |
+
+An incremental run with nothing to do still runs the step (from a fresh parse and an in-memory resolve), so a declaration change applies without a full reindex. Without a declaration the step logs `data access: no declaration, skipped` and deletes rows an earlier declaration left; a member with no source files clears them too.
+
 ### Datastore Stage
 
 `index-datastore` scans configured migration paths and SQL scan paths. It writes `datastore_tables` and emits polymorphic edges from code symbols or files to datastore tables for read/write relationships.
 
-The table context MCP path depends on this stage: `get_table_context` reads the table record, columns, and source references through datastore edges.
+`get_data_context` and `list_data_containers` read this stage's tables (`origin = 'migration'`), their columns, and the SQL scanner edges, beside the data-access nodes of the code stage. The other `datastore_tables` readers (knowledge `table` anchors, hot tables, `lens export graph`, the TUI count) read only `origin = 'migration'` rows.
 
 ### History And Coupling Stage
 
@@ -151,10 +169,10 @@ Every edge carries two text-enum axes alongside the numeric `confidence` score:
 
 | Column | Vocabulary | Meaning |
 |---|---|---|
-| `provenance` | `parser`, `callgraph`, `sql_scanner`, `history`, `knowledge`, `docs`, `syntax` | Which producer wrote the edge. |
+| `provenance` | `parser`, `callgraph`, `sql_scanner`, `history`, `knowledge`, `docs`, `syntax`, `data_access` | Which producer wrote the edge. |
 | `confidence_class` | `extracted`, `inferred`, `ambiguous` | Graphify-style epistemic strength of the claim. |
 
-Both are CHECK-constrained (migrations 006 and 007; 010 added `syntax`). Adding a new producer requires extending the `provenance` CHECK in the same migration that adds the writer.
+Both are CHECK-constrained (migrations 006 and 007; 010 added `syntax`, 011 `data_access`). Adding a new producer requires extending the `provenance` CHECK in the same migration that adds the writer.
 
 Writers and their defaults (see `cmd/lens/main.go::edgeProvenanceDefaults` and per-package writer code):
 
@@ -165,6 +183,7 @@ Writers and their defaults (see `cmd/lens/main.go::edgeProvenanceDefaults` and p
 | `internal/syntax/resolve` (via the indexer's syntax resolve step) | `calls`, `inherits`, `implements` (C#/Python) | `syntax` | `inferred` (1 candidate) or `ambiguous` (2..cap) |
 | `internal/history/indexer.go` | `co_changes` | `history` | `inferred` |
 | `internal/datastore/indexer.go` | `reads_table`, `writes_table` | `sql_scanner` | `extracted` |
+| `internal/indexer/data.go` (data access step) | `reads_table`, `writes_table`, `references_table` (C#/Python, declared data) | `data_access` | `extracted` (direct, `confidence = 1.0`), `inferred` (helper hop, `0.8`) or `ambiguous` (database not determined, `1/n`) |
 | `internal/storage/knowledge.go` | `knowledge_about` | `knowledge` | `extracted` |
 
 Go `imports` edges are not stored: their endpoint is a package, not a symbol (see the `P2` row in [`tasks.md`](tasks.md)).
@@ -185,13 +204,28 @@ Go `imports` edges are not stored: their endpoint is a package, not a symbol (se
 | `edges` | Polymorphic graph relationships. |
 | `index_runs` | Per-stage run status, commit, processed counts, timings. Migration 008 added `error_text`, `provider_embed`, `provider_summarize`, and a `metrics JSONB` column for per-stage detail. `files_processed` continues to carry a representative count per stage as a TUI compatibility shim; rich detail lives in `metrics`. Provider strings come from each client's role-specific `Identity()` method (see `internal/providers/identity`) — config is intent, the client is truth. `error_text` is sanitized (Bearer tokens, `sk-*`, `Authorization:`, Postgres URL passwords) and truncated to 4 KB. |
 | `git_refs` | Branch to commit mapping. |
-| `datastore_tables` | Tables, engines, schemas, columns, and source migration files. |
+| `datastore_tables` | Data nodes: SQL tables from migrations (`origin = 'migration'`, with schema, columns, and source migration file) and data containers recognised in code (`origin = 'code'`). See [Data nodes](#data-nodes-added-in-migration-011). |
+| `data_catalog_values` | The values of the declared catalogs this member defines (`catalog`, `member`, `value`, `file_path`, `line`), replaced each code run. |
 | `documents` | External document metadata/body for planned docs ingestion. |
 | `symbol_history` | Commits touching symbols. |
 | `file_history` | Commits touching files. |
 | `knowledge_entries` | Durable lessons, conventions, how-tos, decisions, and domain notes captured by agents. |
 | `index_locks` | Advisory-lock holder metadata for mutating indexer commands. |
 | `schema_migrations` | Applied migration tracker created by the storage migrator. |
+
+### Data nodes (added in migration 011)
+
+Migration 011 (`migrations/011_data_access.up.sql`) generalises `datastore_tables` into one node table for SQL tables and data containers:
+
+| Table | Change |
+|---|---|
+| `datastore_tables` | `database` (`''` = unknown or not applicable), `catalog` and `catalog_member` (a container named through a catalog constant; `name` is then `''`), and `origin` (`migration` or `code`, CHECK-constrained). `engine` holds the store kind: `postgres` for migration tables, the declared kind for containers. The unique key `(name, engine)` becomes `(engine, database, name, catalog, catalog_member, origin)`, so `users` in `main` and in `archive` are two nodes, and a code node never merges with a migration row of the same name. |
+| `data_catalog_values` | New: `UNIQUE (catalog, member)`. |
+| `edges` | `edges_provenance_check` also allows `'data_access'`. |
+
+The code stage owns `origin = 'code'` rows and the datastore stage owns `origin = 'migration'` rows. A data-access edge goes from a symbol (or a file, for module-level code) to a node, with `edge_type` `reads_table`, `writes_table` (a readwrite method writes both) or `references_table`, and `properties` `{"line", "via"?, "via_scip"?, "hops"?, "candidate_databases"?}`. One edge is kept per (source, node, edge type), and a reference is dropped when the same source reads or writes the node.
+
+**Catalog values map at query time.** An access through a catalog constant is stored against `(kind, database, catalog, catalog_member)`, even when the catalog lives in the same member. At query time the workspace reads every member's `data_catalog_values`, maps those nodes to their values, and merges on `(kind, database, value)`; a catalog member no member defines is reported as `unresolved`. Re-indexing the catalog's repository alone therefore changes every consumer's answer.
 
 ### Multi-language columns (added in migration 010)
 
@@ -330,7 +364,8 @@ Each endpoint binds a **home**: the member in `/{ws}/{repo}/mcp`, or none for `/
 | Merge (scored) | `find_symbol`, `search_code`, `search_knowledge`: each member returns up to the requested count; lists merge by score, descending; ties go to the home member, then member slug, then the member's own order. |
 | Merge (unscored) | `get_package_summary` packages and `index_status` members: home first, then by slug. |
 | Cap and report | The cap is the requested count or the tool default. `scope.counts[repo]` is each member's match count before the cap, and `scope.truncated` is true when the merged list was cut. |
-| Single-member tools | `get_symbol_context`, `get_change_history`, `get_coupling`, `get_table_context` with no home and no `repo`, or with `repo: "*"`, run on every eligible member and keep the payloads that are not `not_found`: one is returned as is; none returns `not_found` with `scope`; several return `AmbiguousMemberPayload` with the candidate members. |
+| Single-member tools | `get_symbol_context`, `get_change_history`, `get_coupling` with no home and no `repo`, or with `repo: "*"`, run on every eligible member and keep the payloads that are not `not_found`: one is returned as is; none returns `not_found` with `scope`; several return `AmbiguousMemberPayload` with the candidate members. |
+| Data tools | `get_data_context` and `list_data_containers` default to every member, even with a home. Each member returns its nodes and lines; catalog nodes are mapped with every member's `data_catalog_values` (a member whose values cannot be read is reported in `scope.skipped`), then merged on `(kind, database, name)`. Without `database`, only a database the name definitely lives in (a migration table or a non-ambiguous line) makes it ambiguous; ambiguous lines appear under each candidate database. |
 | Query embedding | `memoEmbedder` wraps the workspace's Ollama client and is shared by every member's router. It caches query vectors by text (at most 256, cleared when full), shares one call between concurrent misses, and never caches errors, so a `repo: "*"` semantic search embeds once. |
 
 Tool behavior:
@@ -339,9 +374,10 @@ Tool behavior:
 |---|---|
 | `find_symbol` | Symbol lexical lookup, optional kind and language filters. |
 | `search_code` | Retrieval router across indexed code (all languages) and available context, optional language filter. Identifier-only queries, including snake_case and dotted names, route to exact-symbol lookup; dotted file names (`main.go`, `index.yaml`) keep the semantic + lexical route. |
-| `get_symbol_context` | Exact symbol lookup (`retrieval.ResolveSymbol`) plus callers and callees (`calls` edges only), implementors (any type with incoming `implements`), bases (outgoing `inherits`/`implements`), derived (incoming `inherits`), and related knowledge. Edge-bearing hits carry `provenance` + `confidence_class`; payload includes top-level `Trust.worst_class`. |
+| `get_symbol_context` | Exact symbol lookup (`retrieval.ResolveSymbol`) plus callers and callees (`calls` edges only), implementors (any type with incoming `implements`), bases (outgoing `inherits`/`implements`), derived (incoming `inherits`), `data_access` (outgoing data edges, catalog values mapped across the workspace), and related knowledge. Edge-bearing hits carry `provenance` + `confidence_class`; payload includes top-level `Trust.worst_class`. |
 | `get_package_summary` | Summary and exported symbol lookup (stored `exported` flag) for a Go package, C# namespace, or Python module, plus related knowledge. Exact match first, then last-segment match, within the optional language filter. |
-| `get_table_context` | Datastore table lookup plus reader/writer edge resolution. Edge hits carry `provenance` + `confidence_class`; payload includes `Trust.worst_class`. |
+| `get_data_context` | Data-node lookup by stored name or mapped catalog value (SQL tables by bare or schema-qualified name), then the `reads_table`/`writes_table`/`references_table` edges of both provenances, merged per symbol (`both` for read and write), grouped by member, capped at 200 lines with full counts. Payload includes `Trust.worst_class`. |
+| `list_data_containers` | Every data node with distinct reader, writer and reference counts per (kind, database, name) across the members in scope. |
 | `index_status` | Per-member state, indexed commit vs HEAD, staleness, last run, stage freshness, and per-language results; the latest workspace run from the catalog; provider probes. |
 | `get_change_history` | File history lookup, else exact symbol lookup (`retrieval.ResolveSymbol`) and that symbol's history. |
 | `get_coupling` | Co-change file coupling lookup. Entries carry `provenance` + `confidence_class`; payload includes `Trust.worst_class`. |

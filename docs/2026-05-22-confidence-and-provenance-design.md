@@ -20,6 +20,8 @@ Two orthogonal axes:
    - `history` — git log / co-change.
    - `knowledge` — user/agent-asserted knowledge anchor.
    - `docs` — future Confluence/Jira/PR docs lane.
+   - `syntax` — C#/Python references resolved from source text by tree-sitter (added later by migration 010; [`specs/001-multi-language-indexing/`](../specs/001-multi-language-indexing/)).
+   - `data_access` — C#/Python reads, writes, and references of declared data containers (added later by migration 011; [`specs/003-shared-data-containers/`](../specs/003-shared-data-containers/)).
 
 2. **Confidence class (epistemic strength)** — text enum, graphify-compatible:
    - `extracted` — directly observed in source artifact. Highest trust.

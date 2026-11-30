@@ -223,7 +223,7 @@ what it touches in the database, how it has changed, or what depends on it
 | "Where is X implemented?" / "How does Y work?" | `find_symbol` → `get_symbol_context` → `get_package_summary` |
 | "Why is this test failing?" | `search_code` → `get_symbol_context` → read test + production file |
 | "What breaks if I change X?" | `find_symbol` → `get_symbol_context` → `get_coupling` → `get_package_summary` (per affected pkg) |
-| "Which code reads/writes table T?" | `get_table_context` → `get_symbol_context` on top writer |
+| "Which code reads/writes table or container T?" | `get_data_context` (pass `database` when ambiguous; `list_data_containers` for an overview) → `get_symbol_context` on top writer |
 
 The skill also tells the agent when to widen a query with `repo`: the home
 repository by default, a member slug for a question about another service,
@@ -274,7 +274,7 @@ hooks ship in [`agent/claude/settings-snippet.json`](../agent/claude/settings-sn
 | Event | Matcher | What it does |
 |---|---|---|
 | `SessionStart` | (any) | Reminds the agent to call `index_status` before the first high-impact task this session (change-impact, refactor, data-flow audit, migration planning, deep debug). Quick lookups skip. |
-| `PreToolUse` | `Edit \| Write \| MultiEdit` | Reminds the agent: if this edit touches an exported symbol, interface, or migration, you must have called `get_symbol_context` / `get_table_context` / `get_coupling` first. STOP and run them if you skipped. |
+| `PreToolUse` | `Edit \| Write \| MultiEdit` | Reminds the agent: if this edit touches an exported symbol, interface, migration, or shared data container, you must have called `get_symbol_context` / `get_data_context` / `get_coupling` first. STOP and run them if you skipped. |
 | `Stop` | (any) | Scans the turn for capture-worthy lessons (the 9 signals). `search_knowledge` first to dedup, then `save_knowledge` (with `source` set) if no matching entry exists. Otherwise stops silently. |
 | `Stop` | (any) | `use-projectlens` compliance audit. Flags turns that answered a structural question via Read/Grep/Glob without a prior ProjectLens call. Silent when compliance is clean. |
 

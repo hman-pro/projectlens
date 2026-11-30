@@ -53,7 +53,8 @@ Got the answer?
 | "How does X work?" / "How is Y handled?" (natural language) | `search_code` |
 | "What calls X? What does X call? Who implements interface I? What does class C extend, and what extends it?" | `get_symbol_context` |
 | "What does package / namespace / module P do? What does it export?" | `get_package_summary` |
-| "Which code reads/writes table T? What columns does T have?" | `get_table_context` |
+| "Which code reads/writes table or container T? What columns does T have?" | `get_data_context` |
+| "What data does the workspace have? Which containers does each repo touch?" | `list_data_containers` |
 | "When was X last changed? Who changes it? What's the recent history?" | `get_change_history` |
 | "What files change together with X?" / "If I edit X, what else should I touch?" | `get_coupling` |
 | "Is the index fresh? When did it last run?" | `index_status` |
@@ -95,6 +96,8 @@ repositories. Every tool takes an optional `repo` argument:
 | `"*"` | Every repository in the workspace. |
 
 - **Default to home.** Most questions are about this repository.
+  Exception: `get_data_context` and `list_data_containers` default to every
+  repository, since shared data is read and written across services.
 - **Name a member** when the question is about another service ("how does
   billing compute tax?").
 - **Use `"*"`** for "who else defines / uses / calls X" across services, or
@@ -203,11 +206,33 @@ These are the recurring shapes. Follow them — don't reinvent.
 
 ### Map data flow
 
-> "Which code writes to `supplier_funding`?"
+> "Which code writes to the `users` container?" / "Can I change the shape of `orders`?"
 
-1. `get_table_context` with the table name → readers + writers + columns.
-2. `get_symbol_context` on the most relevant writer to confirm the path.
-3. `get_change_history` on the table's main writer if "what changed" matters.
+1. `get_data_context` with the container or table name → readers, writers
+   and references across **every** repository of the workspace (the
+   default, even from a member endpoint), plus columns for a SQL table.
+   **Call it before changing shared data** (a container's document shape, a
+   table's columns, a container name in a catalog), and before saying who
+   uses it.
+2. `ambiguous: true` means the name exists in several databases
+   (`candidates[]`): call again with `database` (and `kind`). Do not merge
+   or pick one yourself.
+3. Read the trust on each line: `extracted` is a direct access; `inferred`
+   reaches the container through a helper (`via`, `hops`); `ambiguous`
+   could not tell the database and lists `candidate_databases`, so read
+   the call site before counting it. `reference_lines` name the container
+   without reading or writing it. `unresolved[]` are accesses through a
+   catalog member no indexed repository defines: they might be this
+   container.
+4. `get_symbol_context` on the most relevant writer to confirm the path;
+   its `data_access[]` lists everything that symbol touches.
+5. `get_change_history` on the main writer if "what changed" matters.
+
+For an overview ("what containers exist, and who touches them?") call
+`list_data_containers`, optionally with `kind` or `database`. Containers are
+recognised only when the workspace declares its data (`datastore.data`);
+with no declaration only SQL tables from migrations appear, and
+`index_status` shows a `data` block per member when there is one.
 
 ## Anti-patterns
 
@@ -236,9 +261,10 @@ These are the failure modes to avoid:
 - **Cross-service dependencies** (HTTP, gRPC, queues, generated clients) and
   **imports** — not recorded as edges; use `repo: "*"` to find same-named
   symbols, then Read/Grep the call sites.
-- **Database access from C#/Python** (SQL or ORM) — `get_table_context`
-  lists table columns, but its readers/writers come from the SQL scanner,
-  not C#/Python ORM code.
+- **SQL or ORM access from C#/Python** — `get_data_context` lists a SQL
+  table's columns, but its SQL readers/writers come from the Go SQL
+  scanner, not C#/Python ORM code. Declared document-database access from
+  C#/Python is covered.
 - Questions about **the user's own intent or this conversation** — answer
   from context.
 
@@ -341,19 +367,22 @@ payload — text is for humans, fields are for you.
 |------|--------------|----------------|
 | `find_symbol` | `FindSymbolPayload` | `hits[].repo`, `hits[].scip_symbol`, `hits[].evidence{file_path,line_start,line_end}`, `hits[].language`, `scope` |
 | `search_code` | `SearchCodePayload` | `hits[].repo`, `hits[].scip_symbol`, `degradation{degraded,reason,fallback}`, `hits[].evidence`, `hits[].language`, `scope` |
-| `get_symbol_context` | `SymbolContextPayload` | `repo`, `target.scip_symbol`, `target.evidence`, `callers[]`, `callees[]`, `implementors[]`, `bases[]`, `derived[]` (each with `scip_symbol`, `provenance`, `confidence_class`), `trust.worst_class`; or `ambiguous`, `candidates[]`, `candidate_count` |
+| `get_symbol_context` | `SymbolContextPayload` | `repo`, `target.scip_symbol`, `target.evidence`, `callers[]`, `callees[]`, `implementors[]`, `bases[]`, `derived[]` (each with `scip_symbol`, `provenance`, `confidence_class`), `data_access[]` (`direction`, `kind`, `database`, `name`, `line`, `confidence_class`, `provenance`, `via`, `candidate_databases`; absent when none), `trust.worst_class`; or `ambiguous`, `candidates[]`, `candidate_count` |
 | `get_package_summary` | `PackageSummaryListPayload` | `packages[]` (each: `repo`, `generated_at`, `age_minutes`, `stale`, `exported_symbols[]`), home first; `scope` |
-| `get_table_context` | `TableContextPayload` | `repo`, `columns[]`, `read_by[]`, `written_by[]` (each carries an evidence span) |
+| `get_data_context` | `DataContextPayload` | `name`, `kind`, `database`, `not_found`, `ambiguous` + `candidates[]` (`kind`, `database`), `columns[]` (SQL tables), `repos[]` (`repo`, `readers`, `writers`, `references` (full counts), `lines[]`, `reference_lines[]`: `direction` ∈ `read\|write\|both\|reference`, `symbol`, `kind`, `scip_symbol`, `file_path`, `line`, `confidence_class`, `provenance` ∈ `data_access\|sql_scanner`, `via`, `hops`, `candidate_databases`), `unresolved[]` + `unresolved_count`, `truncated` (lines capped at 200), `trust.worst_class`, `scope` |
+| `list_data_containers` | `DataListPayload` | `databases[]` (`kind`, `database`, `containers[]`: `name`, `readers`, `writers`, `references`, `repos[]`), `unresolved_count`, `scope` |
 | `get_change_history` | `ChangeHistoryPayload` | `repo`, `target_kind` ∈ `file\|symbol`, `evidence` (set when symbol), `records[]`; or `ambiguous`, `candidates[]`, `candidate_count` |
 | `get_coupling` | `CouplingPayload` | `repo`, `coupled[].strength`, `min_strength` |
 | `index_status` | `IndexStatusPayload` | `workspace`, `home?`, `members[]` (`repo`, `state` ∈ `ready\|missing\|not_indexed\|not_ready`, `indexed_commit`, `head`, `dirty`, `stale` (ready only), `last_run`, `stages`, `languages`, `data?` (when the workspace declares data: `accesses`, `extracted`, `inferred`, `ambiguous`, `references`, `unresolved`)), `data_declarations_unmatched?` (declared entries no member matched), `workspace_run?`, `providers[].state` ∈ `reachable\|configured\|not_configured\|error`, `scope`; `repo: "*"` or no home lists every member |
 | `save_knowledge` | `SaveKnowledgePayload` | `knowledge_scope`, `repo`, `id`, `embedded`, `deduped`, `anchors_resolved`, `anchors_unresolved[]` |
 | `search_knowledge` | `SearchKnowledgePayload` | `entries[].knowledge_scope` ∈ `repo\|workspace`, `entries[].repo` (repo entries), `entries[].matched_via` ∈ `vector\|anchor\|both`, `scope` |
 
-The four single-repository tools (`get_symbol_context`, `get_change_history`,
-`get_coupling`, `get_table_context`) given `repo: "*"` return the one
+The three single-repository tools (`get_symbol_context`, `get_change_history`,
+`get_coupling`) given `repo: "*"` return the one
 member that has the target, `not_found` with `scope`, or
 `AmbiguousMemberPayload` (`ambiguous_repo`, `candidate_repos[]`, `hint`).
+`get_data_context` and `list_data_containers` instead merge every member into
+one answer, grouped by `repos[]`.
 
 **`degradation.degraded == true`** means the result is best-effort — a backend
 was unavailable (e.g. the embedder). Either ask the user before acting on it

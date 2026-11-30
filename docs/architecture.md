@@ -45,7 +45,8 @@ flowchart LR
 | Layer | Main tables | Producer | Consumer |
 |---|---|---|---|
 | Code | `files`, `symbols`, `chunks`, `edges` | `bootstrap`, `reindex`, `index-all` | MCP tools, CLI inspect/query/report/export |
-| Datastore | `datastore_tables`, datastore edges | `index-datastore`, `index-all` | `get_table_context`, reports, graph export |
+| Datastore | `datastore_tables` (`origin = 'migration'`), SQL scanner edges | `index-datastore`, `index-all` | `get_data_context`, `list_data_containers`, reports, graph export |
+| Data containers | `datastore_tables` (`origin = 'code'`), `data_catalog_values`, `data_access` edges | code stage (`bootstrap`, `reindex`, `index-all`), only when the workspace declares `datastore.data` | `get_data_context`, `list_data_containers`, `get_symbol_context.data_access`, `index_status.data` |
 | History | `file_history`, `symbol_history`, coupling edges | `index-history`, `index-all` | `get_change_history`, `get_coupling`, reports |
 | Docs and knowledge | `documents`, `knowledge_entries`, knowledge chunks/edges | `save_knowledge`; external docs ingestion is planned | `search_knowledge`, related-knowledge blocks, reports |
 | Embeddings | `embeddings` | `index-embed`, `index-all`, `bootstrap`/`reindex` where applicable | semantic retrieval and knowledge search |
@@ -97,10 +98,10 @@ Mechanics (schema naming, catalog tables, sync, merge rules): [`internals.md`](i
 
 Edges carry two trust axes alongside the numeric `confidence` score:
 
-- `provenance` — which producer wrote the edge (`parser`, `callgraph`, `sql_scanner`, `history`, `knowledge`, `docs`, `syntax`).
+- `provenance` — which producer wrote the edge (`parser`, `callgraph`, `sql_scanner`, `history`, `knowledge`, `docs`, `syntax`, `data_access`).
 - `confidence_class` — graphify-style epistemic strength (`extracted`, `inferred`, `ambiguous`).
 
-Both are CHECK-constrained. `lens report`, `lens export graph` (schema `projectlens-graph/v2`), and the three pilot MCP tools (`get_symbol_context`, `get_table_context`, `get_coupling`) surface them as per-hit fields and a top-level `Trust.worst_class` summary.
+Both are CHECK-constrained. `lens report`, `lens export graph` (schema `projectlens-graph/v2`), and the MCP tools that return edges (`get_symbol_context`, `get_data_context`, `get_coupling`) surface them as per-hit fields and a top-level `Trust.worst_class` summary.
 
 ## Indexing Flow
 

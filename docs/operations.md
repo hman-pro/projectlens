@@ -209,7 +209,7 @@ After `sync` adds members, restart `lens-mcp` so it mounts their endpoints.
 ./bin/lens status --json
 ```
 
-Each member shows its state (`ready`, `not_indexed`, `not_ready`, `missing`), last indexed time, indexed commit vs HEAD, `dirty`, `stale`, and its last run; the latest workspace run follows. `stale` is `indexed_commit != HEAD` or a dirty working tree, and is omitted for a member that is not indexed.
+Each member shows its state (`ready`, `not_indexed`, `not_ready`, `missing`), last indexed time, indexed commit vs HEAD, `dirty`, `stale`, and its last run; the latest workspace run follows. `stale` is `indexed_commit != HEAD` or a dirty working tree, and is omitted for a member that is not indexed. When the workspace declares `datastore.data`, each member also has a `data` block ([Data Containers](#data-containers)).
 
 ```json
 {"workspace": "w",
@@ -341,7 +341,7 @@ After upgrading to a build with exact Go edge matching, run `lens reindex --full
 
 Mutating indexer commands acquire the member's writer lock: `bootstrap`, `reindex`, `index-datastore`, `index-history`, `index-embed`, `index-summarize`, `index-all`, and `index-backfill-provenance`. Each member has its own lock, so two members can index at the same time.
 
-One code index run covers Go, C#, and Python files together. Go keeps its type-checked `go/packages` + CHA path; C# and Python are parsed with tree-sitter and resolved best-effort from source text (pipeline: [`internals.md`](internals.md#syntax-pipeline-c-and-python)). A failure in one language marks that language `degraded` in the run's metrics and `index_status.languages`; the others still index. Known limitation: if one language's extractor cannot start (status `failed`), syntax edges for all languages are rebuilt without that language's files, so that language has no syntax edges until the next good run. Not covered for C#/Python: cross-service edges (HTTP, gRPC, queues, generated clients), import edges, test code (for any language), SQL or ORM table references from C#/Python code (migration-file schemas still index), `.pyi` stubs, and notebooks.
+One code index run covers Go, C#, and Python files together. Go keeps its type-checked `go/packages` + CHA path; C# and Python are parsed with tree-sitter and resolved best-effort from source text (pipeline: [`internals.md`](internals.md#syntax-pipeline-c-and-python)). A failure in one language marks that language `degraded` in the run's metrics and `index_status.languages`; the others still index. Known limitation: if one language's extractor cannot start (status `failed`), syntax edges for all languages are rebuilt without that language's files, so that language has no syntax edges until the next good run. Not covered for C#/Python: cross-service edges (HTTP, gRPC, queues, generated clients), import edges, test code (for any language), SQL or ORM table references from C#/Python code (migration-file schemas still index), `.pyi` stubs, and notebooks. Document-database access from C#/Python is recorded only when the workspace declares it ([Data Containers](#data-containers)).
 
 ### Index Configuration
 
@@ -373,6 +373,48 @@ Rules worth knowing:
 - **Directory pruning:** the census never descends into hidden directories or into directories a global exclude pattern covers. The built-in C#/Python excludes never prune, because a Go file under `bin/` must still be found.
 - **Legacy entries still work:** a pattern with no glob metacharacter, such as `vendor/`, matches as a path-segment substring, as before.
 - **Project boundaries** for resolution come from the tree, not config: the nearest `*.csproj` for C#, the nearest `pyproject.toml`/`setup.py`/`setup.cfg` for Python (module paths are relative to its `src/` when present). `setup.py` is read only as a project marker; it is not indexed as Python source.
+
+### Data Containers
+
+Readers and writers of shared data containers (for example the containers of a document database that several services use) are recorded only when the workspace declares how its code reaches them. The declaration is `datastore.data` in the config named by the **workspace's** `config_path` in the registry, and applies to every member. A member's own `config_path` must not carry it: registry validation fails with `member <m> of workspace <w>: datastore.data belongs in the workspace config_path`. The shipped `configs/index.yaml` has none; without a declaration, indexing behaves as before and clears rows an earlier declaration left.
+
+```yaml
+datastore:
+  data:
+    stores:
+      - kind: cosmos                  # built-in SDK defaults; any other kind declares its own
+        databases: [main, archive]    # candidates when a database cannot be determined
+    catalogs:                         # classes whose string constants name containers
+      - { language: python, class: shop_lib.catalog.Containers, kind: cosmos }
+    access_classes:                   # wrappers bound to one database
+      - language: python
+        class: shop_lib.db.MainDb
+        kind: cosmos
+        database: main
+        methods:
+          - { name: query,  container_arg: 0, direction: read }
+          - { name: upsert, container_arg: 1, direction: write }
+        container_getters:
+          - { subscript: containers }  # self.containers[X]
+    exclude:
+      classes: [shop_lib.local.LocalCache]
+      paths: ["**/vendored/**"]
+```
+
+| Key | Meaning |
+|---|---|
+| `stores[]` | Per store kind (`[a-z0-9_]+`): `databases`, `sdk_methods.read`/`.write`/`.ignore` (method names called on a container object), `container_getters`. Kind `cosmos` has built-in SDK methods and getters; a declared name replaces its default direction, `ignore` drops one. |
+| `catalogs[]` | `language` (`python` or `csharp`), qualified `class` (`module.Class`, `Namespace.Class`, nested `Namespace.Outer.Inner`), `kind`. Each string constant of the class names a container. |
+| `access_classes[]` | `language`, `class`, `kind`, `database`; optional `inner` (attribute → another access class), `methods[]` (`name`, `container_arg` as position or keyword, `direction` one of `read`, `write`, `readwrite`, `none`) and `container_getters`. |
+| `container_getters[]` | Exactly one of `call: <name>` (with `arg`, default 0) or `subscript: <name>`. |
+| `exclude` | `classes`, `modules` (Python module or C# namespace prefixes) and `paths` (globs on repo-relative paths) that contribute nothing. |
+
+Full contract and rules: [`contracts/config.md`](../specs/003-shared-data-containers/contracts/config.md).
+
+- **Trust.** A direct access is `extracted`. A caller up to three helper hops away is `inferred` and names the helper (`via`). An access whose database cannot be determined (the receiver is a parameter, or a literal SDK call outside any access class) is `ambiguous` and lists its candidate databases. A use of a catalog constant that is not an access is a `reference`. Nothing is recorded for a guess: a call no declaration describes, a container passed in as a parameter, test code, the catalog's own file, and excluded classes, modules and paths contribute nothing.
+- **Catalogs across repositories.** A member stores the catalog values it defines; consumers store the catalog member, and answers map it to its value when asked. Re-indexing the repository that defines a catalog changes every consumer's answer without re-indexing them.
+- **Validation.** `reindex`, `bootstrap`, `index-all` and `index-datastore` validate the declaration before any stage runs and exit 1 with the key path (`datastore.data.catalogs[1]: unknown key "kinds"`). `lens status`, `lens-tui` and `lens-mcp` still start with a bad declaration. A declaration that matches nothing is not an error: `index_status` lists it under `data_declarations_unmatched`.
+- **Status.** `lens status --json` and `index_status` show each member's `data` block: `accesses`, `extracted`, `inferred`, `ambiguous`, `references`, `unresolved` ([MCP](#mcp)).
 
 ### Inspect And Query
 
@@ -634,7 +676,8 @@ Every tool takes an optional `repo` string:
 - A slug not in the catalog is a tool error: `unknown repo "x"; members: a, b, c`.
 - Fan-out tools (`find_symbol`, `search_code`, `get_package_summary`, `search_knowledge`, `index_status`) return a `scope` object: `requested` (`home`, a slug, or `*`), `members`, `counts` (matches per member before the cap), `skipped` (`{repo, reason}` with reason `missing`, `not_indexed`, `not_ready`, or `error: <msg>`), and `truncated`. Scored lists merge by score; ties go to the home member, then slug order. The cap is the requested count or the tool default.
 - Under `repo: "*"` (or no home), a `not_indexed` member is skipped. Named directly (home or slug), it answers like an unindexed repository always did.
-- Single-member tools (`get_symbol_context`, `get_change_history`, `get_coupling`, `get_table_context`) with `repo: "*"` or no home ask every eligible member: one match returns that member's payload; none returns `not_found` with `scope`; several return `AmbiguousMemberPayload` `{query, ambiguous_repo: true, candidate_repos, hint}`, and the agent should call again with `repo`.
+- Single-member tools (`get_symbol_context`, `get_change_history`, `get_coupling`) with `repo: "*"` or no home ask every eligible member: one match returns that member's payload; none returns `not_found` with `scope`; several return `AmbiguousMemberPayload` `{query, ambiguous_repo: true, candidate_repos, hint}`, and the agent should call again with `repo`.
+- `get_data_context` and `list_data_containers` ask every member by default, even on a member endpoint, because a container's readers and writers usually live in several repositories; `repo` limits whose accesses are listed. Their answers merge across members (below), and catalog values always come from every member.
 - Text output tags every hit with its member, `[repo]`; knowledge hits are tagged `[repo]` or `[workspace]`. A cross-member text answer ends with the skipped members and a truncation note when they apply.
 
 MCP tools, from `internal/mcpserver/tools.go` and `internal/mcpserver/knowledge_tools.go`:
@@ -643,10 +686,11 @@ MCP tools, from `internal/mcpserver/tools.go` and `internal/mcpserver/knowledge_
 |---|---|
 | `find_symbol` | Find a symbol (Go, C#, or Python) by name, optionally filtered by kind and language. |
 | `search_code` | Natural-language search for relevant code in any indexed language, optionally filtered by language. Renamed from `search_go_context` in 0.1. |
-| `get_symbol_context` | Symbol, callers, callees, implementors, bases, and derived types. Takes `name` or `scip_symbol` (below). |
+| `get_symbol_context` | Symbol, callers, callees, implementors, bases, and derived types. Takes `name` or `scip_symbol` (below). `data_access[]` lists the containers and tables the symbol reads, writes, or references (`direction`, `kind`, `database`, `name`, `line`, `confidence_class`, `provenance`, `via`, `candidate_databases`; `catalog`/`member` when no member defines the value), sorted by kind, database, name; the key is absent when there are none. |
 | `get_package_summary` | Purpose, exports, and dependencies of a Go package, C# namespace, or Python module. |
-| `get_table_context` | Table schema plus code readers/writers found by the SQL scanner (`datastore.sql_scan_paths`; C#/Python ORM access is not detected). |
-| `index_status` | Index freshness per member, the latest workspace run, and provider health. The home member by default; `repo: "*"` (or no home) lists every member. Fields: the workspace changes table below, or [`contracts/mcp-tools.md`](../specs/002-workspaces/contracts/mcp-tools.md). When the workspace config declares `datastore.data`, each member also reports a `data` block (access counts by class, `references`, `unresolved`), and `data_declarations_unmatched` lists declarations no member matched (only when every member is indexed). `lens status --json` shows the same block. Index commands (`reindex`, `bootstrap`, `index-all`, `index-datastore`) validate the declaration first and exit 1 naming the bad key path; `lens status` and `lens-mcp` still start. |
+| `get_data_context` | Who reads and writes one data container or SQL table, across every member by default. Args: `name` (container or table name; `edges` or `public.edges`), optional `database`, `kind`, `repo`. Lines are grouped by `repos[]` (`readers`, `writers`, `references` are full counts; `lines[]` and `reference_lines[]` capped at 200 in all, `truncated` then true); each line has `direction` (`read`, `write`, `both`, `reference`), `symbol` (empty for module-level code), `scip_symbol`, `file_path`, `line`, `confidence_class`, `provenance` (`data_access` or `sql_scanner`), plus `via`/`hops` when inferred and `candidate_databases` when ambiguous. SQL tables also return `columns`. A name in several databases returns `ambiguous: true` with `candidates[]` (`kind`, `database`) and no lines: call again with `database`. `unresolved[]` (capped at 20, `unresolved_count` the total) lists catalog-named accesses whose catalog member no indexed member defines. SQL readers and writers come from the SQL scanner (`datastore.sql_scan_paths`); C#/Python SQL or ORM access is not detected. Contract: [`contracts/mcp-tools.md`](../specs/003-shared-data-containers/contracts/mcp-tools.md). |
+| `list_data_containers` | Every data container and SQL table the workspace knows, as `databases[]` (`kind`, `database`, `containers[]` with `name`, `readers`, `writers`, `references`, `repos`), sorted by kind, database, name; `database: ""` holds SQL migration tables and containers whose database is unknown. Optional `kind`, `database`, `repo`. `unresolved_count` counts catalog members no member gives a value. |
+| `index_status` | Index freshness per member, the latest workspace run, and provider health. The home member by default; `repo: "*"` (or no home) lists every member. Fields: the workspace changes table below, or [`contracts/mcp-tools.md`](../specs/002-workspaces/contracts/mcp-tools.md). When the workspace config declares `datastore.data`, each member also reports a `data` block (access counts by class, `references`, `unresolved`), and `data_declarations_unmatched` lists declarations no member matched (only when every member is indexed). `lens status --json` shows the same block. Declaration and validation: [Data Containers](#data-containers). |
 | `get_change_history` | Recent commits for a file or symbol. Takes `name` (a file path is tried first) or `scip_symbol` (below). |
 | `get_coupling` | Files that frequently change with a target file. |
 | `save_knowledge` | Persist durable lessons, conventions, decisions, and similar entries, for one member (`scope: "repo"`, default) or the whole workspace (`scope: "workspace"`). |
@@ -664,6 +708,17 @@ MCP tools, from `internal/mcpserver/tools.go` and `internal/mcpserver/knowledge_
 | No match | `not_found`. |
 
 Across members (`repo: "*"` or no home), an ambiguous member answer counts as a match, so the [`repo` rules](#the-repo-argument) apply.
+
+Shared data container changes (breaking; contract: [`contracts/mcp-tools.md`](../specs/003-shared-data-containers/contracts/mcp-tools.md)):
+
+| Tool or field | Change |
+|---|---|
+| `get_table_context` | Removed, no alias. Use `get_data_context` with the table name: the same SQL readers and writers (`provenance: sql_scanner`) and `columns`, now as `repos[].lines[]` instead of `read_by[]`/`written_by[]`, across every member by default. |
+| `get_data_context` | New (above). |
+| `list_data_containers` | New (above). |
+| `get_symbol_context` | Additive: `data_access[]`. |
+| `index_status` | Additive: `members[].data` and `data_declarations_unmatched` when the workspace declares `datastore.data`. |
+| Edges | New `provenance: data_access` on `reads_table`, `writes_table`, and the new `references_table`. |
 
 Exact symbol resolution changes (breaking; design: [`2026-11-30-exact-symbol-resolution-design.md`](superpowers/specs/2026-11-30-exact-symbol-resolution-design.md)):
 
@@ -684,7 +739,7 @@ Workspace changes in 0.1 (breaking; contract: [`contracts/mcp-tools.md`](../spec
 | `SymbolHit` | New `repo` field on every hit. |
 | `find_symbol`, `search_code` | Payload adds `scope`. |
 | `get_package_summary` | Payload becomes `{package_name, language?, packages[], scope}`; each package carries `repo`, home first, then by slug. |
-| `get_symbol_context`, `get_change_history`, `get_coupling`, `get_table_context` | Payload adds `repo`; `scope` when the call fanned out; `AmbiguousMemberPayload` when several members match. |
+| `get_symbol_context`, `get_change_history`, `get_coupling`, `get_table_context` (removed since; see above) | Payload adds `repo`; `scope` when the call fanned out; `AmbiguousMemberPayload` when several members match. |
 | `index_status` | Payload becomes `{workspace, home?, members[], workspace_run?, providers, scope}`. Each member: `repo`, `state` (`ready`, `not_indexed`, `not_ready`, `missing`), `last_indexed_at`, `indexed_commit`, `head`, `dirty`, `stale`, `last_run`, `stages`, `languages`. The home member by default; `repo: "*"` (or no home) lists every member, including missing and not-indexed ones. |
 | `save_knowledge` | New `scope` (`repo` or `workspace`) and `repo` (the owning member; required on `/<ws>/mcp` for repo scope; `"*"` rejected); anchors take an optional `repo`. A repo-scoped entry whose anchors name another member is rejected: "anchors span repos a, b: save with scope workspace". Payload adds `knowledge_scope` and `repo`. |
 | `search_knowledge` | Default scope is the home member plus workspace-wide entries; a slug gives that member plus workspace-wide; `"*"` gives everything. Each entry adds `knowledge_scope` and `repo` (omitted for workspace entries). Payload adds `scope`. |
