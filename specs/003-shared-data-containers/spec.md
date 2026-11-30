@@ -20,8 +20,10 @@ together. This feature adds **data containers** to the workspace's graph, togeth
 that reads and writes them. An agent working on a change to shared data can then ask, in one call,
 what reads or writes a container anywhere in the workspace, and how far to trust each answer.
 
-The first store is the document-database container (Azure Cosmos DB), used from Python and C#.
-Existing SQL table reads and writes are answered by the same question. The feature covers code
+Any store whose containers a team declares is recognised the same way, from Python and C#. The
+first store with built-in defaults is the document-database container (Azure Cosmos DB); another
+store works by declaring its SDK methods. Existing SQL table reads and writes are answered by the
+same question. The feature covers code
 that **names** the container it uses, directly or through a helper in the same library. Code
 that reaches a container only by calling a shared library's helper defined in *another* repository
 is the next feature.
@@ -213,8 +215,10 @@ reader, writer and repository counts against the seeded access.
   - SDK methods on a container object, with their direction;
   - ways to obtain a container object;
   - excluded classes, modules and paths.
-- **FR-003**: The system MUST ship default SDK method directions for the supported document
-  database's Python and .NET SDKs, overridable by the declaration.
+- **FR-003**: The system MUST ship default SDK method directions for Azure Cosmos DB's Python and
+  .NET SDKs, overridable by the declaration. Store kind is a declared value, not a fixed list: a
+  store without built-in defaults is recognised from its declared SDK methods and ways to obtain
+  a container object.
 - **FR-004**: The system MUST recognise an access when a catalog member reaches a declared access
   method directly as the declared container argument.
 - **FR-005**: The system MUST recognise an access when code obtains a container object for a
@@ -311,6 +315,8 @@ reader, writer and repository counts against the seeded access.
 - **SC-002**: On the fixture, the excluded local class, the catalog's own definition
   dictionaries and the non-access method contribute zero lines. The second database's
   same-named container is never merged with the first.
+- **SC-007**: On the fixture, an access through an SDK method that only the declaration names (no
+  built-in default, a second store kind) is listed with its declared direction.
 - **SC-003**: An agent gets the full reader and writer list for a container across all members in
   one request.
 - **SC-004**: Re-indexing only the repository that defines a catalog, after changing one of its
@@ -323,8 +329,12 @@ reader, writer and repository counts against the seeded access.
 
 ## Assumptions
 
-- The first supported store is Azure Cosmos DB, used through its Python and .NET SDKs. The model
-  and the declaration admit other stores later.
+- Built-in SDK defaults cover Azure Cosmos DB through its Python and .NET SDKs. Other stores work
+  through declared SDK methods; built-in defaults for them come later.
+- Relational databases (for example PostgreSQL) are usually reached through SQL strings or an ORM
+  rather than a catalog and wrapper. Recognising those from C# and Python is the follow-up with
+  the highest priority after this feature; the data-container model is shared with SQL tables so
+  that it plugs in without a new node type.
 - Teams are willing to write a short declaration per workspace. Inferring catalogs or access
   methods from naming alone is out of scope, because it would guess.
 - Most code that names a container does so through a catalog member or a literal. A container
