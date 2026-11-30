@@ -159,3 +159,89 @@ func TestBuildEmptyModule(t *testing.T) {
 		t.Errorf("expected 0 edges for empty module, got %d", len(result.Edges))
 	}
 }
+
+func TestBuild_ExactEndpoints(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "go.mod", "module example.com/x\n\ngo 1.26\n")
+	writeFile(t, root, "a/a.go", `package a
+
+type Cache[K comparable, V any] struct{ m map[K]V }
+
+func (c *Cache[K, V]) Get(k K) V { return c.m[k] }
+
+type Validator interface{ Validate() error }
+
+type E struct{}
+
+func (E) Validate() error { return nil }
+
+type F struct{}
+
+func (*F) Validate() error { return nil }
+
+func Run() {
+	c := &Cache[string, int]{m: map[string]int{}}
+	_ = c.Get("x")
+	_ = E{}.Validate()
+	_ = (&F{}).Validate()
+	func() { Helper() }()
+}
+
+func Helper() {}
+`)
+	const mainSrc = "package main\n\nfunc main() { run() }\n\nfunc run() {}\n"
+	writeFile(t, root, "cmd/one/main.go", mainSrc)
+	writeFile(t, root, "cmd/two/main.go", mainSrc)
+
+	res, err := Build(context.Background(), root, []string{"./..."})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relDir := func(file string) string {
+		real, err := filepath.EvalSymlinks(file)
+		if err != nil {
+			t.Fatalf("resolve %q: %v", file, err)
+		}
+		rel, err := filepath.Rel(realRoot, filepath.Dir(real))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return filepath.ToSlash(rel)
+	}
+
+	got := map[string]bool{}
+	for _, e := range res.Edges {
+		if e.EdgeType != "calls" && e.EdgeType != "implements" {
+			continue
+		}
+		key := relDir(e.SourceFile) + "|" + e.SourceRecv + "|" + e.SourceName + " -> " +
+			relDir(e.TargetFile) + "|" + e.TargetRecv + "|" + e.TargetName + " " + e.EdgeType
+		got[key] = true
+	}
+	want := []string{
+		"a||Run -> a|*Cache[K, V]|Get calls",
+		"a||Run -> a|E|Validate calls",
+		"a||Run -> a|*F|Validate calls",
+		"cmd/one||main -> cmd/one||run calls",
+		"cmd/two||main -> cmd/two||run calls",
+		"a||E -> a||Validator implements",
+		"a||F -> a||Validator implements",
+	}
+	wantSet := map[string]bool{}
+	for _, w := range want {
+		wantSet[w] = true
+		if !got[w] {
+			t.Errorf("missing edge %q", w)
+		}
+	}
+	for g := range got {
+		if !wantSet[g] {
+			t.Errorf("unexpected edge %q", g)
+		}
+	}
+}

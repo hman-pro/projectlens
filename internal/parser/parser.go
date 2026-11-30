@@ -160,7 +160,7 @@ func extractFunc(fset *token.FileSet, decl *ast.FuncDecl, pkgName, filePath stri
 
 	if decl.Recv != nil && len(decl.Recv.List) > 0 {
 		sym.Kind = "method"
-		sym.Receiver = exprString(decl.Recv.List[0].Type)
+		sym.Receiver = ReceiverString(decl.Recv.List[0].Type)
 	}
 
 	if decl.Doc != nil {
@@ -322,6 +322,12 @@ func valueSignature(kind string, vs *ast.ValueSpec, nameIdx int) string {
 	return buf.String()
 }
 
+// ReceiverString renders a method receiver type expression exactly as it is
+// stored in Symbol.Receiver (e.g. "*Cache[K, V]").
+func ReceiverString(expr ast.Expr) string {
+	return exprString(expr)
+}
+
 // exprString returns a short string representation of an expression.
 func exprString(expr ast.Expr) string {
 	switch e := expr.(type) {
@@ -339,6 +345,14 @@ func exprString(expr ast.Expr) string {
 		return e.Value
 	case *ast.IndexExpr:
 		return exprString(e.X) + "[" + exprString(e.Index) + "]"
+	case *ast.IndexListExpr:
+		idx := make([]string, len(e.Indices))
+		for i, x := range e.Indices {
+			idx[i] = exprString(x)
+		}
+		return exprString(e.X) + "[" + strings.Join(idx, ", ") + "]"
+	case *ast.ParenExpr:
+		return exprString(e.X)
 	default:
 		return fmt.Sprintf("%T", expr)
 	}
