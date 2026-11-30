@@ -267,30 +267,12 @@ func TestIntegration_MultiLanguageTools(t *testing.T) {
 			t.Errorf("IRepo scip_symbol = %q", repo.Target.ScipSymbol)
 		}
 
-		// A C# class and its constructor share a name, so the bare name is
-		// ambiguous; the class candidate's scip_symbol resolves it exactly.
-		classByName := func(name string) SymbolContextPayload {
-			t.Helper()
-			amb, _ := call[SymbolContextPayload](t, srv.handleGetSymbolContext, map[string]any{"name": name})
-			var scip string
-			for _, c := range amb.Candidates {
-				if c.Kind == "class" {
-					scip = c.ScipSymbol
-				}
-			}
-			if !amb.Ambiguous || scip == "" {
-				t.Fatalf("%s = %+v, want ambiguous with a class candidate", name, amb)
-			}
-			p, _ := call[SymbolContextPayload](t, srv.handleGetSymbolContext, map[string]any{"scip_symbol": scip})
-			return p
-		}
-
-		base := classByName("ServiceBase")
+		base, _ := call[SymbolContextPayload](t, srv.handleGetSymbolContext, map[string]any{"name": "ServiceBase"})
 		if !containsHit(base.Derived, "csharp", "InvoiceService") {
 			t.Errorf("ServiceBase derived = %v, want InvoiceService", hitNames(base.Derived))
 		}
 
-		svc := classByName("InvoiceService")
+		svc, _ := call[SymbolContextPayload](t, srv.handleGetSymbolContext, map[string]any{"name": "InvoiceService"})
 		if svc.Target.Kind != "class" {
 			t.Errorf("InvoiceService target kind = %q, want class", svc.Target.Kind)
 		}

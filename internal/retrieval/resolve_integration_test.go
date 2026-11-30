@@ -24,18 +24,51 @@ func TestResolveSymbol(t *testing.T) {
 	seed := []struct {
 		path, pkg, name, recv, scip string
 		line                        int
+		kind, lang                  string
 	}{
-		{"internal/storage/knowledge.go", "storage", "Validate", "*KnowledgeEntry", entry, 10},
-		{"internal/storage/knowledge.go", "storage", "Validate", "*KnowledgeListFilters", filters, 50},
-		{"internal/agentsetup/manifest.go", "agentsetup", "validate", "*Manifest", manif, 5},
-		{"internal/widget/widget.go", "widget", "NewWidget", "", widget, 1},
+		{"internal/storage/knowledge.go", "storage", "Validate", "*KnowledgeEntry", entry, 10, "", ""},
+		{"internal/storage/knowledge.go", "storage", "Validate", "*KnowledgeListFilters", filters, 50, "", ""},
+		{"internal/agentsetup/manifest.go", "agentsetup", "validate", "*Manifest", manif, 5, "", ""},
+		{"internal/widget/widget.go", "widget", "NewWidget", "", widget, 1, "", ""},
+	}
+	const (
+		inv1  = "csharp a.csproj Acme.A . InvoiceService#"
+		inv1c = "csharp a.csproj Acme.A . InvoiceService#.ctor(IRepo)."
+		inv2  = "csharp b.csproj Acme.B . InvoiceService#"
+		inv2c = "csharp b.csproj Acme.B . InvoiceService#.ctor()."
+		lone  = "csharp a.csproj Acme.A . Lone#"
+		lonec = "csharp a.csproj Acme.A . Lone#.ctor()."
+	)
+	for _, c := range []struct {
+		path, pkg, name, kind, scip string
+		line                        int
+	}{
+		{"a/InvoiceService.cs", "Acme.A", "InvoiceService", "class", inv1, 1},
+		{"a/InvoiceService.cs", "Acme.A", "InvoiceService", "constructor", inv1c, 5},
+		{"b/InvoiceService.cs", "Acme.B", "InvoiceService", "class", inv2, 1},
+		{"b/InvoiceService.cs", "Acme.B", "InvoiceService", "constructor", inv2c, 5},
+		{"a/Lone.cs", "Acme.A", "Lone", "class", lone, 1},
+		{"a/Lone.cs", "Acme.A", "Lone", "constructor", lonec, 5},
+	} {
+		seed = append(seed, struct {
+			path, pkg, name, recv, scip string
+			line                        int
+			kind, lang                  string
+		}{c.path, c.pkg, c.name, "", c.scip, c.line, c.kind, "csharp"})
 	}
 	fileIDs := map[string]int64{}
 	for _, s := range seed {
+		lang, kind := s.lang, s.kind
+		if lang == "" {
+			lang = "go"
+		}
+		if kind == "" {
+			kind = "method"
+		}
 		fid, ok := fileIDs[s.path]
 		if !ok {
 			var err error
-			fid, err = db.UpsertFile(ctx, &storage.FileRecord{Path: s.path, PackageName: s.pkg, Checksum: "x", Language: "go", CommitSHA: "c"})
+			fid, err = db.UpsertFile(ctx, &storage.FileRecord{Path: s.path, PackageName: s.pkg, Checksum: "x", Language: lang, CommitSHA: "c"})
 			if err != nil {
 				t.Fatalf("upsert file: %v", err)
 			}
@@ -43,8 +76,8 @@ func TestResolveSymbol(t *testing.T) {
 		}
 		scip := s.scip
 		rec := storage.SymbolRecord{
-			FileID: fid, Name: s.name, Kind: "method", PackageName: s.pkg, LineStart: s.line, LineEnd: s.line + 1,
-			Checksum: "x", Roles: 1, Language: "go", Exported: true, ScipSymbol: &scip,
+			FileID: fid, Name: s.name, Kind: kind, PackageName: s.pkg, LineStart: s.line, LineEnd: s.line + 1,
+			Checksum: "x", Roles: 1, Language: lang, Exported: true, ScipSymbol: &scip,
 		}
 		if s.recv != "" {
 			recv := s.recv
@@ -83,6 +116,10 @@ func TestResolveSymbol(t *testing.T) {
 		{"package qualified", SymbolRef{Name: "storage.Validate"}, want(entry, filters)},
 		{"scip", SymbolRef{Scip: filters}, want(filters)},
 		{"scip miss", SymbolRef{Scip: "go . nope . X"}, want()},
+		{"type beats its own ctor", SymbolRef{Name: "Lone"}, want(lone)},
+		{"two types with ctors stay ambiguous", SymbolRef{Name: "InvoiceService"}, want(inv1, inv1c, inv2, inv2c)},
+		{"namespace-qualified type", SymbolRef{Name: "Acme.A.InvoiceService"}, want(inv1)},
+		{"file filter narrows to type", SymbolRef{Name: "InvoiceService", FilePath: "b/InvoiceService.cs"}, want(inv2)},
 		{"file miss", SymbolRef{Name: "Validate", FilePath: "nope.go"}, want()},
 	}
 	for _, c := range cases {

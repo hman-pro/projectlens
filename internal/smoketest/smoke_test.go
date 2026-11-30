@@ -503,20 +503,6 @@ func checkMultiLangHistoryKnowledge(t *testing.T, c *client.Client, db, schema s
 func symbolContext(t *testing.T, c *client.Client, name, lang string) mcpserver.SymbolContextPayload {
 	t.Helper()
 	sc := callTool[mcpserver.SymbolContextPayload](t, c, "get_symbol_context", map[string]any{"name": name})
-	if sc.Ambiguous {
-		// A C# class and its constructor share a name: resolve to the one
-		// non-constructor candidate in this language by its exact id.
-		var scips []string
-		for _, h := range sc.Candidates {
-			if h.Name == name && h.Language == lang && h.Kind != "constructor" {
-				scips = append(scips, h.ScipSymbol)
-			}
-		}
-		if len(scips) != 1 {
-			t.Fatalf("get_symbol_context %s ambiguous: %d non-constructor %s candidates in %+v", name, len(scips), lang, sc.Candidates)
-		}
-		sc = callTool[mcpserver.SymbolContextPayload](t, c, "get_symbol_context", map[string]any{"scip_symbol": scips[0]})
-	}
 	if sc.NotFound || sc.Target.Name != name || sc.Target.Language != lang {
 		t.Fatalf("get_symbol_context %s: not_found=%v target=%+v, want a %s symbol", name, sc.NotFound, sc.Target, lang)
 	}

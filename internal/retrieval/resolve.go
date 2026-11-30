@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/hman-pro/projectlens/internal/storage"
 )
@@ -73,6 +74,7 @@ func ResolveSymbol(ctx context.Context, db *storage.DB, ref SymbolRef) ([]Search
 			}
 			rs = kept
 		}
+		rs = dropOwnConstructors(rs)
 		sort.Slice(rs, func(i, j int) bool {
 			a, b := rs[i], rs[j]
 			if a.FilePath != b.FilePath {
@@ -86,6 +88,35 @@ func ResolveSymbol(ctx context.Context, db *storage.DB, ref SymbolRef) ([]Search
 		return rs, nil
 	}
 	return nil, nil
+}
+
+// dropOwnConstructors collapses the C# class-plus-constructor pair: when the
+// set is exactly one non-constructor symbol T and constructors whose SCIP id
+// starts with T's, a class and its own constructors share a name, so the
+// name means T. Any other mix is returned unchanged.
+func dropOwnConstructors(rs []SearchResult) []SearchResult {
+	if len(rs) < 2 {
+		return rs
+	}
+	var typ *SearchResult
+	for i := range rs {
+		if rs[i].Kind == "constructor" {
+			continue
+		}
+		if typ != nil {
+			return rs
+		}
+		typ = &rs[i]
+	}
+	if typ == nil || typ.ScipSymbol == "" {
+		return rs
+	}
+	for _, r := range rs {
+		if r.Kind == "constructor" && !strings.HasPrefix(r.ScipSymbol, typ.ScipSymbol) {
+			return rs
+		}
+	}
+	return []SearchResult{*typ}
 }
 
 // qualifiedMatch is the single receiver/package rule behind both
