@@ -63,83 +63,20 @@ func TestRelativeToRepoRelativeRoot(t *testing.T) {
 	}
 }
 
-func TestMatchSymbol(t *testing.T) {
+func TestGoScip(t *testing.T) {
 	tests := []struct {
-		name    string
-		symbols []symbolCandidate
-		pkgPath string
-		wantID  int64
+		dir, recv, name, want string
 	}{
-		{
-			name: "exact short match",
-			symbols: []symbolCandidate{
-				{id: 1, pkgName: "foo"},
-				{id: 2, pkgName: "parser"},
-			},
-			pkgPath: "github.com/hman-pro/projectlens/internal/parser",
-			wantID:  2,
-		},
-		{
-			name: "fallback to first",
-			symbols: []symbolCandidate{
-				{id: 10, pkgName: "other"},
-			},
-			pkgPath: "github.com/hman-pro/projectlens/internal/parser",
-			wantID:  10,
-		},
-		{
-			name:    "no candidates",
-			symbols: nil,
-			pkgPath: "foo",
-			wantID:  0,
-		},
+		{"internal/storage", "", "Connect", "go . internal/storage . Connect"},
+		{"internal/storage", "*DB", "Close", "go . internal/storage . *DB.Close()"},
+		{"a", "*Cache[K, V]", "Get", "go . a . *Cache[K, V].Get()"},
+		{".", "", "main", "go . . . main"},
 	}
 	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			// Build storage.SymbolRecord slice from test candidates.
-			var recs []storageSymbolRecord
-			for _, c := range tc.symbols {
-				recs = append(recs, storageSymbolRecord{ID: c.id, PackageName: c.pkgName})
-			}
-			got := matchSymbolTest(recs, tc.pkgPath)
-			if got != tc.wantID {
-				t.Errorf("matchSymbol() = %d, want %d", got, tc.wantID)
-			}
-		})
-	}
-}
-
-// Helper types for testing matchSymbol without importing storage.
-type symbolCandidate struct {
-	id      int64
-	pkgName string
-}
-
-type storageSymbolRecord struct {
-	ID          int64
-	PackageName string
-}
-
-// matchSymbolTest mirrors the matchSymbol logic for testing.
-func matchSymbolTest(candidates []storageSymbolRecord, pkgPath string) int64 {
-	if len(candidates) == 0 {
-		return 0
-	}
-	shortPkg := pkgPath
-	if idx := len(pkgPath) - 1; idx >= 0 {
-		for i := len(pkgPath) - 1; i >= 0; i-- {
-			if pkgPath[i] == '/' {
-				shortPkg = pkgPath[i+1:]
-				break
-			}
+		if got := goScip(tc.dir, tc.recv, tc.name); got != tc.want {
+			t.Errorf("goScip(%q, %q, %q) = %q, want %q", tc.dir, tc.recv, tc.name, got, tc.want)
 		}
 	}
-	for _, c := range candidates {
-		if c.PackageName == shortPkg {
-			return c.ID
-		}
-	}
-	return candidates[0].ID
 }
 
 func TestSha256Hex(t *testing.T) {

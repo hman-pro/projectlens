@@ -931,3 +931,57 @@ func TestIndexer_UnhealthyPreviousRunIsNotSkipped(t *testing.T) {
 		})
 	}
 }
+
+// TestIndexer_GoEdgesExact: Go edges are matched to definition rows by exact
+// SCIP id (declared name, receiver, directory). Same-named run() in two
+// directories, a generic receiver, and value/pointer receivers of one method
+// name each land on the right row; imports edges are not stored.
+func TestIndexer_GoEdgesExact(t *testing.T) {
+	db := scratchIndexDB(t, "ix_goexact")
+	const mainSrc = "package main\n\nfunc main() { run() }\n\nfunc run() {}\n"
+	repo := tempRepo(t, map[string]string{
+		"go.mod": "module example.com/x\n\ngo 1.26\n",
+		"a/a.go": `package a
+
+type Cache[K comparable, V any] struct{ m map[K]V }
+
+func (c *Cache[K, V]) Get(k K) V { return c.m[k] }
+
+type Validator interface{ Validate() error }
+
+type E struct{}
+
+func (E) Validate() error { return nil }
+
+type F struct{}
+
+func (*F) Validate() error { return nil }
+
+func Run() {
+	c := &Cache[string, int]{m: map[string]int{}}
+	_ = c.Get("x")
+	_ = E{}.Validate()
+	_ = (&F{}).Validate()
+	func() { Helper() }()
+}
+
+func Helper() {}
+`,
+		"cmd/one/main.go": mainSrc,
+		"cmd/two/main.go": mainSrc,
+	})
+	runIndexer(t, db, repo, true)
+
+	want := []string{
+		"go . a . E|go . a . Validator|implements|parser|extracted||",
+		"go . a . F|go . a . Validator|implements|parser|extracted||",
+		"go . a . Run|go . a . *Cache[K, V].Get()|calls|callgraph|inferred||",
+		"go . a . Run|go . a . *F.Validate()|calls|callgraph|inferred||",
+		"go . a . Run|go . a . E.Validate()|calls|callgraph|inferred||",
+		"go . cmd/one . main|go . cmd/one . run|calls|callgraph|inferred||",
+		"go . cmd/two . main|go . cmd/two . run|calls|callgraph|inferred||",
+	}
+	if got := edgeRows(t, db, "ss.language = 'go'"); !reflect.DeepEqual(got, want) {
+		t.Errorf("go edges differ:\n%s", diffLines(want, got))
+	}
+}
