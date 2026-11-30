@@ -5,6 +5,9 @@ package storage_test
 import (
 	"context"
 	"encoding/json"
+	"reflect"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/hman-pro/projectlens/internal/storage"
@@ -242,5 +245,180 @@ func TestReaderScopingToMigrationRows(t *testing.T) {
 	tables, err := db.ListDatastoreTables(ctx)
 	if err != nil || len(tables) != 1 || tables[0].Name != "invoices" {
 		t.Fatalf("ListDatastoreTables = %+v, %v", tables, err)
+	}
+}
+
+// TestDataAccessQueries is T012: the read API behind get_data_context and
+// get_symbol_context's data_access (catalog values, nodes by filter, access
+// lines per node and per source symbol, both provenances).
+func TestDataAccessQueries(t *testing.T) {
+	db, symID, fileID := dataAccessFixture(t)
+	ctx := context.Background()
+
+	// A second symbol in a second file, so ordering by file path shows.
+	otherFile, err := db.UpsertFile(ctx, &storage.FileRecord{
+		Path: "app/jobs.py", PackageName: "app.jobs", Checksum: "c", Language: "python", CommitSHA: "s",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recv := "Jobs"
+	scip := "python . app.jobs . Jobs#run()."
+	if err := db.InsertSymbols(ctx, []storage.SymbolRecord{{
+		FileID: otherFile, Name: "run", Kind: "method", PackageName: "app.jobs", Receiver: &recv, Signature: "def run(self)",
+		LineStart: 10, LineEnd: 20, Checksum: "b", Roles: 1, Language: "python", ScipSymbol: &scip,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	var runID int64
+	if err := db.Pool.QueryRow(ctx, `SELECT id FROM symbols WHERE name = 'run'`).Scan(&runID); err != nil {
+		t.Fatal(err)
+	}
+
+	// A migration table with a SQL scanner reader.
+	if err := db.UpsertDatastoreTable(ctx, &storage.DatastoreTableRecord{
+		Name: "orders", Engine: "postgres", Columns: json.RawMessage(`[{"name": "id"}]`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	orders, err := db.GetDatastoreTableByName(ctx, "orders", "postgres")
+	if err != nil || orders == nil {
+		t.Fatalf("orders: %+v %v", orders, err)
+	}
+	if err := db.InsertEdges(ctx, []storage.EdgeRecord{{
+		SourceType: "symbol", SourceID: symID, TargetType: "datastore_table", TargetID: orders.ID,
+		EdgeType: "reads_table", Provenance: "sql_scanner", ConfidenceClass: "extracted",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	users := storage.DataNode{Kind: "cosmos", Database: "main", Catalog: "shop_lib.catalog.Containers", Member: "users"}
+	archived := storage.DataNode{Kind: "cosmos", Database: "archive", Name: "users"}
+	values := []storage.CatalogValue{
+		{Catalog: "shop_lib.catalog.Containers", Member: "users", Value: "users", FilePath: "shop_lib/catalog.py", Line: 7},
+		{Catalog: "shop_lib.catalog.Containers", Member: "groups", Value: "groups", FilePath: "shop_lib/catalog.py", Line: 9},
+	}
+	edges := []storage.DataEdge{
+		{SourceType: "symbol", SourceID: runID, Node: users, EdgeType: "writes_table", ConfidenceClass: "inferred", Confidence: 0.8,
+			Properties: map[string]any{"line": 14, "via": "Repo.load", "via_scip": "python . svc.repo . load().", "hops": 1}},
+		{SourceType: "symbol", SourceID: runID, Node: users, EdgeType: "reads_table", ConfidenceClass: "extracted", Confidence: 1,
+			Properties: map[string]any{"line": 12}},
+		{SourceType: "symbol", SourceID: symID, Node: users, EdgeType: "reads_table", ConfidenceClass: "extracted", Confidence: 1,
+			Properties: map[string]any{"line": 2}},
+		{SourceType: "file", SourceID: fileID, Node: users, EdgeType: "references_table", ConfidenceClass: "extracted", Confidence: 1,
+			Properties: map[string]any{"line": 30}},
+		{SourceType: "symbol", SourceID: symID, Node: archived, EdgeType: "reads_table", ConfidenceClass: "ambiguous", Confidence: 0.5,
+			Properties: map[string]any{"line": 1, "candidate_databases": []string{"archive", "main"}}},
+	}
+	if err := db.ReplaceDataAccess(ctx, []storage.DataNode{users, archived}, values, edges); err != nil {
+		t.Fatal(err)
+	}
+
+	gotValues, err := db.CatalogValues(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantValues := []storage.CatalogValue{values[1], values[0]} // by catalog, member
+	if !reflect.DeepEqual(gotValues, wantValues) {
+		t.Errorf("CatalogValues = %+v, want %+v", gotValues, wantValues)
+	}
+
+	all, err := db.DataNodes(ctx, storage.DataNodeFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	ids := map[string]int64{}
+	for _, n := range all {
+		k := n.Kind + "/" + n.Database + "/" + n.Name + "/" + n.Catalog + "/" + n.Member + "/" + n.Origin
+		keys = append(keys, k)
+		ids[k] = n.ID
+		if n.Origin == "migration" && string(n.Columns) != `[{"name": "id"}]` {
+			t.Errorf("migration node columns = %s", n.Columns)
+		}
+		if n.Origin == "code" && n.Columns != nil {
+			t.Errorf("code node columns = %s, want nil", n.Columns)
+		}
+	}
+	wantKeys := []string{
+		"cosmos/archive/users///code",
+		"cosmos/main//shop_lib.catalog.Containers/users/code",
+		"postgres//orders///migration",
+	}
+	if !reflect.DeepEqual(keys, wantKeys) {
+		t.Errorf("DataNodes({}) = %v, want %v", keys, wantKeys)
+	}
+	for _, tc := range []struct {
+		f    storage.DataNodeFilter
+		want []string
+	}{
+		{storage.DataNodeFilter{Kind: "cosmos"}, wantKeys[:2]},
+		{storage.DataNodeFilter{Database: "main"}, wantKeys[1:2]},
+		{storage.DataNodeFilter{Name: "users"}, wantKeys[:1]},
+		{storage.DataNodeFilter{Catalog: "shop_lib.catalog.Containers", Member: "users"}, wantKeys[1:2]},
+		{storage.DataNodeFilter{Name: "orders", Kind: "postgres"}, wantKeys[2:]},
+		{storage.DataNodeFilter{Name: "nope"}, nil},
+	} {
+		got, err := db.DataNodes(ctx, tc.f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var gotKeys []string
+		for _, n := range got {
+			gotKeys = append(gotKeys, n.Kind+"/"+n.Database+"/"+n.Name+"/"+n.Catalog+"/"+n.Member+"/"+n.Origin)
+		}
+		if !reflect.DeepEqual(gotKeys, tc.want) {
+			t.Errorf("DataNodes(%+v) = %v, want %v", tc.f, gotKeys, tc.want)
+		}
+	}
+
+	render := func(ls []storage.DataAccessLine) []string {
+		var out []string
+		for _, l := range ls {
+			props, _ := json.Marshal(l.Properties)
+			out = append(out, strings.Join([]string{
+				l.FilePath, strconv.Itoa(l.Line), l.SourceType, l.SymbolName, l.SymbolKind, l.Receiver, l.Scip,
+				strconv.Itoa(l.LineStart), l.EdgeType, l.Provenance, l.ConfidenceClass,
+				strconv.FormatFloat(l.Confidence, 'f', 2, 64), l.Node.Kind + "/" + l.Node.Database + "/" + l.Node.Name,
+				string(props),
+			}, "|"))
+		}
+		return out
+	}
+	usersID := ids["cosmos/main//shop_lib.catalog.Containers/users/code"]
+	lines, err := db.DataAccessLines(ctx, []int64{usersID, orders.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range lines {
+		if l.NodeID != usersID && l.NodeID != orders.ID {
+			t.Errorf("line for node %d not asked for", l.NodeID)
+		}
+	}
+	wantLines := []string{
+		`app/jobs.py|12|symbol|run|method|Jobs|python . app.jobs . Jobs#run().|10|reads_table|data_access|extracted|1.00|cosmos/main/|{"line":12}`,
+		`app/jobs.py|14|symbol|run|method|Jobs|python . app.jobs . Jobs#run().|10|writes_table|data_access|inferred|0.80|cosmos/main/|{"hops":1,"line":14,"via":"Repo.load","via_scip":"python . svc.repo . load()."}`,
+		`svc/repo.py|1|symbol|load|func|||1|reads_table|sql_scanner|extracted|0.00|postgres//orders|null`,
+		`svc/repo.py|2|symbol|load|func|||1|reads_table|data_access|extracted|1.00|cosmos/main/|{"line":2}`,
+		`svc/repo.py|30|file|||||0|references_table|data_access|extracted|1.00|cosmos/main/|{"line":30}`,
+	}
+	if got := render(lines); !reflect.DeepEqual(got, wantLines) {
+		t.Errorf("DataAccessLines =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(wantLines, "\n"))
+	}
+	if lines, err := db.DataAccessLines(ctx, nil); err != nil || len(lines) != 0 {
+		t.Errorf("DataAccessLines(nil) = %v, %v", lines, err)
+	}
+
+	bySource, err := db.DataAccessBySource(ctx, symID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSource := []string{
+		`svc/repo.py|1|symbol|load|func|||1|reads_table|sql_scanner|extracted|0.00|postgres//orders|null`,
+		`svc/repo.py|1|symbol|load|func|||1|reads_table|data_access|ambiguous|0.50|cosmos/archive/users|{"candidate_databases":["archive","main"],"line":1}`,
+		`svc/repo.py|2|symbol|load|func|||1|reads_table|data_access|extracted|1.00|cosmos/main/|{"line":2}`,
+	}
+	if got := render(bySource); !reflect.DeepEqual(got, wantSource) {
+		t.Errorf("DataAccessBySource =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(wantSource, "\n"))
 	}
 }

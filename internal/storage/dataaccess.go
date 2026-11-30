@@ -180,3 +180,170 @@ func replaceCatalogValues(ctx context.Context, tx pgx.Tx, values []CatalogValue)
 	}
 	return nil
 }
+
+// DataNodeFilter selects datastore nodes; an empty field matches any value.
+// Kind matches the engine column, Member the catalog_member column.
+type DataNodeFilter struct {
+	Kind, Database, Name, Catalog, Member string
+}
+
+// DataNodeRow is one datastore_tables row: a code-derived node (origin
+// "code") or a migration table (origin "migration", with its Columns).
+type DataNodeRow struct {
+	DataNode
+	ID      int64
+	Origin  string
+	Columns json.RawMessage // migration tables; nil otherwise
+}
+
+// DataAccessLine is one edge into a datastore node, of either provenance
+// (data_access or sql_scanner), with its source: a symbol (name, kind,
+// receiver, SCIP id, file, first line) or a file (path only).
+type DataAccessLine struct {
+	NodeID          int64
+	Node            DataNode
+	EdgeType        string // reads_table | writes_table | references_table
+	Provenance      string
+	ConfidenceClass string
+	Confidence      float64
+	Properties      map[string]any // nil when the edge has none
+	SourceType      string         // "symbol" | "file"
+	SourceID        int64
+	SymbolName      string
+	SymbolKind      string
+	Receiver        string
+	Scip            string
+	FilePath        string
+	LineStart       int // symbol sources; 0 for a file source
+	// Line is properties.line when set (data_access), else LineStart.
+	Line int
+}
+
+// CatalogValues returns the stored values of every catalog member, ordered
+// by catalog and member.
+func (db *DB) CatalogValues(ctx context.Context) ([]CatalogValue, error) {
+	rows, err := db.Pool.Query(ctx, `
+		SELECT catalog, member, value, file_path, line
+		FROM data_catalog_values
+		ORDER BY catalog COLLATE "C", member COLLATE "C"`)
+	if err != nil {
+		return nil, fmt.Errorf("storage: catalog values: %w", err)
+	}
+	defer rows.Close()
+	var out []CatalogValue
+	for rows.Next() {
+		var v CatalogValue
+		if err := rows.Scan(&v.Catalog, &v.Member, &v.Value, &v.FilePath, &v.Line); err != nil {
+			return nil, fmt.Errorf("storage: catalog values: scan: %w", err)
+		}
+		out = append(out, v)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: catalog values: %w", err)
+	}
+	return out, nil
+}
+
+// DataNodes returns the datastore nodes of both origins that match f,
+// ordered by kind, database, name, catalog, member and origin.
+func (db *DB) DataNodes(ctx context.Context, f DataNodeFilter) ([]DataNodeRow, error) {
+	rows, err := db.Pool.Query(ctx, `
+		SELECT id, engine, database, name, catalog, catalog_member, origin, columns
+		FROM datastore_tables
+		WHERE ($1 = '' OR engine = $1)
+		  AND ($2 = '' OR database = $2)
+		  AND ($3 = '' OR name = $3)
+		  AND ($4 = '' OR catalog = $4)
+		  AND ($5 = '' OR catalog_member = $5)
+		ORDER BY engine COLLATE "C", database COLLATE "C", name COLLATE "C",
+		         catalog COLLATE "C", catalog_member COLLATE "C", origin`,
+		f.Kind, f.Database, f.Name, f.Catalog, f.Member)
+	if err != nil {
+		return nil, fmt.Errorf("storage: data nodes: %w", err)
+	}
+	defer rows.Close()
+	var out []DataNodeRow
+	for rows.Next() {
+		var n DataNodeRow
+		var cols []byte
+		if err := rows.Scan(&n.ID, &n.Kind, &n.Database, &n.Name, &n.Catalog, &n.Member, &n.Origin, &cols); err != nil {
+			return nil, fmt.Errorf("storage: data nodes: scan: %w", err)
+		}
+		if cols != nil {
+			n.Columns = json.RawMessage(cols)
+		}
+		out = append(out, n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: data nodes: %w", err)
+	}
+	return out, nil
+}
+
+// dataAccessLinesQuery selects the edges into datastore nodes with their
+// source; the caller appends a condition on e (and its arguments). An edge
+// whose source row no longer exists is left out.
+const dataAccessLinesQuery = `
+	SELECT e.target_id, n.engine, n.database, n.name, n.catalog, n.catalog_member,
+	       e.edge_type, COALESCE(e.provenance, ''), COALESCE(e.confidence_class, ''),
+	       COALESCE(e.confidence, 0)::float8, e.properties, e.source_type, e.source_id,
+	       COALESCE(s.name, ''), COALESCE(s.kind, ''), COALESCE(s.receiver, ''),
+	       COALESCE(s.scip_symbol, ''), f.path, COALESCE(s.line_start, 0),
+	       COALESCE((e.properties->>'line')::int, s.line_start, 0) AS line
+	FROM edges e
+	JOIN datastore_tables n ON n.id = e.target_id
+	LEFT JOIN symbols s ON e.source_type = 'symbol' AND s.id = e.source_id
+	JOIN files f ON f.id = CASE e.source_type WHEN 'symbol' THEN s.file_id WHEN 'file' THEN e.source_id END
+	WHERE e.target_type = 'datastore_table'
+	  AND e.edge_type IN ('reads_table', 'writes_table', 'references_table')
+	  AND `
+
+// dataAccessLinesOrder orders lines by file path and line, then
+// deterministically.
+const dataAccessLinesOrder = `
+	ORDER BY f.path COLLATE "C", line, e.target_id, e.edge_type, e.provenance, e.source_type, e.source_id`
+
+// DataAccessLines returns the access lines of the given nodes, both
+// provenances, ordered by file path and line.
+func (db *DB) DataAccessLines(ctx context.Context, nodeIDs []int64) ([]DataAccessLine, error) {
+	if len(nodeIDs) == 0 {
+		return nil, nil
+	}
+	return db.dataAccessLines(ctx, "data access lines",
+		`e.target_id = ANY($1)`+dataAccessLinesOrder, nodeIDs)
+}
+
+// DataAccessBySource returns the access lines whose source is the symbol,
+// both provenances, ordered by file path and line.
+func (db *DB) DataAccessBySource(ctx context.Context, symbolID int64) ([]DataAccessLine, error) {
+	return db.dataAccessLines(ctx, "data access by source",
+		`e.source_type = 'symbol' AND e.source_id = $1`+dataAccessLinesOrder, symbolID)
+}
+
+func (db *DB) dataAccessLines(ctx context.Context, what, cond string, args ...any) ([]DataAccessLine, error) {
+	rows, err := db.Pool.Query(ctx, dataAccessLinesQuery+cond, args...)
+	if err != nil {
+		return nil, fmt.Errorf("storage: %s: %w", what, err)
+	}
+	defer rows.Close()
+	var out []DataAccessLine
+	for rows.Next() {
+		var l DataAccessLine
+		var props []byte
+		if err := rows.Scan(&l.NodeID, &l.Node.Kind, &l.Node.Database, &l.Node.Name, &l.Node.Catalog, &l.Node.Member,
+			&l.EdgeType, &l.Provenance, &l.ConfidenceClass, &l.Confidence, &props, &l.SourceType, &l.SourceID,
+			&l.SymbolName, &l.SymbolKind, &l.Receiver, &l.Scip, &l.FilePath, &l.LineStart, &l.Line); err != nil {
+			return nil, fmt.Errorf("storage: %s: scan: %w", what, err)
+		}
+		if len(props) > 0 {
+			if err := json.Unmarshal(props, &l.Properties); err != nil {
+				return nil, fmt.Errorf("storage: %s: properties: %w", what, err)
+			}
+		}
+		out = append(out, l)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: %s: %w", what, err)
+	}
+	return out, nil
+}
