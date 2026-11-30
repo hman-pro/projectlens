@@ -967,19 +967,40 @@ func (idx *Indexer) loadGoGraph(ctx context.Context, stepStart time.Time) (*grap
 // storeGoEdges stores the Go call-graph edges, matched to Go definition rows
 // by exact SCIP id (declared name, receiver and directory); there is no name
 // fallback. An edge whose endpoint has no row, or lies outside the repo, is
-// skipped, and every imports edge is skipped. It returns the number stored.
+// skipped, and every imports edge is skipped. Go edges are replaced each run:
+// once the id map is loaded, every callgraph and parser edge is deleted before
+// the new set is inserted, so stale wrong-target edges cannot survive an
+// incremental run. It returns the number stored.
 func (idx *Indexer) storeGoEdges(ctx context.Context, graphResult *graph.BuildResult) (int, error) {
 	ids, err := idx.db.GetSymbolIDsByLanguage(ctx, classifier.LangGo)
 	if err != nil {
 		return 0, fmt.Errorf("indexer: symbol ids for go: %w", err)
 	}
+	// Resolve the repo path once: relativeToRepo calls filepath.Abs, which
+	// reads the working directory for a relative path. Abs of an absolute
+	// path is a no-op, so the result is identical.
+	repo := idx.repo
+	if abs, err := filepath.Abs(repo); err == nil {
+		repo = abs
+	}
 	lookup := func(file, recv, name string) int64 {
-		rel, err := relativeToRepo(idx.repo, file)
+		rel, err := relativeToRepo(repo, file)
 		if err != nil {
 			return 0
 		}
 		return ids[goScip(filepath.ToSlash(filepath.Dir(rel)), recv, name)]
 	}
+
+	// Only Go edges carry callgraph or parser provenance (edgeProvenance).
+	deleted := int64(0)
+	for _, prov := range []string{"callgraph", "parser"} {
+		n, err := idx.db.DeleteEdgesByProvenance(ctx, prov)
+		if err != nil {
+			return 0, fmt.Errorf("indexer: delete go %s edges: %w", prov, err)
+		}
+		deleted += n
+	}
+	logger.Info("replaced go edges", "deleted", deleted)
 
 	var edgeRecords []storage.EdgeRecord
 	noSymbol, importsSkipped := 0, 0

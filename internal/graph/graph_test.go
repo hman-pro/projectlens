@@ -188,6 +188,12 @@ func Run() {
 }
 
 func Helper() {}
+
+func ViaIface(v Validator) { _ = v.Validate() }
+
+type Outer struct{ E }
+
+func UseOuter() { _ = Outer{}.Validate() }
 `)
 	const mainSrc = "package main\n\nfunc main() { run() }\n\nfunc run() {}\n"
 	writeFile(t, root, "cmd/one/main.go", mainSrc)
@@ -229,7 +235,11 @@ func Helper() {}
 		"a||Run -> a|*F|Validate calls",
 		"cmd/one||main -> cmd/one||run calls",
 		"cmd/two||main -> cmd/two||run calls",
+		"a||ViaIface -> a|E|Validate calls",
+		"a||ViaIface -> a|*F|Validate calls",
+		"a||UseOuter -> a|E|Validate calls",
 		"a||E -> a||Validator implements",
+		"a||Outer -> a||Validator implements",
 		"a||F -> a||Validator implements",
 	}
 	wantSet := map[string]bool{}
