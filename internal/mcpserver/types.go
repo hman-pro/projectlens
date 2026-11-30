@@ -498,7 +498,8 @@ type IndexStatusPayload struct {
 	Providers    []ProviderHealth            `json:"providers"`
 	Scope        *ScopeReport                `json:"scope"`
 	// DataDeclarationsUnmatched lists declaration entries no member's latest
-	// code run matched; omitted unless every member is indexed and the
-	// workspace declares data.
-	DataDeclarationsUnmatched []string `json:"data_declarations_unmatched,omitempty"`
+	// code run matched, judged over every workspace member whatever the
+	// scope: [] when all match; omitted (nil) unless the workspace declares
+	// data and every member has a code run that recorded its matches.
+	DataDeclarationsUnmatched []string `json:"data_declarations_unmatched,omitzero"`
 }

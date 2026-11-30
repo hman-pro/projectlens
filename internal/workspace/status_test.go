@@ -180,25 +180,6 @@ func TestDataFromMetrics(t *testing.T) {
 	}
 }
 
-func TestDeriveMemberStatusDataBlock(t *testing.T) {
-	at := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
-	done := codeRun("aaa", "completed", "", at)
-	done.Metrics = map[string]any{"data": map[string]any{"accesses": float64(4)}}
-	in := StatusInputs{Slug: "a", Indexed: done, Latest: done, Head: "aaa", DataDeclared: true, Unresolved: 2}
-	s := DeriveMemberStatus(in)
-	if s.Data == nil || s.Data.Accesses != 4 || s.Data.Unresolved != 2 {
-		t.Fatalf("data = %+v", s.Data)
-	}
-	in.DataDeclared = false
-	if DeriveMemberStatus(in).Data != nil {
-		t.Fatal("no declaration, no data block")
-	}
-	in.DataDeclared, in.Indexed = true, nil
-	if DeriveMemberStatus(in).Data != nil {
-		t.Fatal("a member never indexed has no data block")
-	}
-}
-
 func TestCountUnresolved(t *testing.T) {
 	node := func(cat, mem string) storage.DataNodeRow {
 		return storage.DataNodeRow{DataNode: storage.DataNode{Kind: "cosmos", Name: mem, Catalog: cat, Member: mem}}
@@ -219,29 +200,25 @@ func TestUnmatchedDecls(t *testing.T) {
 		Catalogs:      []config.DataCatalog{{Class: "a.B"}, {Class: "x.Y"}},
 		AccessClasses: []config.DataAccessClass{{Class: "a.C", Methods: []config.DataMethod{{Name: "q"}}}},
 	}
-	ready := func(matched ...string) MemberStatus {
-		return MemberStatus{State: StateReady, Data: &MemberData{MatchedDecls: matched}}
-	}
-	got, ok := UnmatchedDecls(decl, []MemberStatus{ready("catalogs[0] a.B"), ready("access_classes[0] a.C")})
+	ready := func(matched ...string) []string { return append([]string{}, matched...) }
+	got, ok := UnmatchedDecls(decl, [][]string{ready("catalogs[0] a.B"), ready("access_classes[0] a.C")})
 	if !ok || !reflect.DeepEqual(got, []string{"catalogs[1] x.Y", "access_classes[0].methods[0] q"}) {
 		t.Fatalf("unmatched = %v ok=%v", got, ok)
 	}
-	for name, ms := range map[string][]MemberStatus{
-		"member not indexed": {ready("catalogs[0] a.B"), {State: StateNotIndexed}},
-		"member missing":     {ready(), {State: StateMissing}},
-		"no data metric":     {ready("catalogs[0] a.B"), {State: StateReady, Data: &MemberData{}}},
-		"no members":         nil,
+	for name, ms := range map[string][][]string{
+		"member not indexed, missing or without a data metric": {ready("catalogs[0] a.B"), nil},
+		"no members": nil,
 	} {
 		if _, ok := UnmatchedDecls(decl, ms); ok {
 			t.Errorf("%s: must not compute", name)
 		}
 	}
-	if _, ok := UnmatchedDecls(nil, []MemberStatus{ready()}); ok {
+	if _, ok := UnmatchedDecls(nil, [][]string{ready()}); ok {
 		t.Error("no declaration: must not compute")
 	}
-	// Everything matched: computed, empty.
+	// Everything matched: computed, empty (not nil).
 	all := decl.IDs()
-	if got, ok := UnmatchedDecls(decl, []MemberStatus{ready(all...)}); !ok || len(got) != 0 {
+	if got, ok := UnmatchedDecls(decl, [][]string{ready(all...)}); !ok || got == nil || len(got) != 0 {
 		t.Fatalf("all matched = %v ok=%v", got, ok)
 	}
 }

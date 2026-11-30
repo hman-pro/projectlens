@@ -51,6 +51,11 @@ func TestStatusReportJSONKeys(t *testing.T) {
 	if got, want := keysOf(t, raw), "members,workspace"; got != want {
 		t.Errorf("report without a run keys = %s, want %s", got, want)
 	}
+	// Judged with nothing unmatched: the key is present as [].
+	raw, _ = json.Marshal(statusReport{Workspace: "w", Members: []workspace.MemberStatus{}, DataDeclarationsUnmatched: []string{}})
+	if got, want := keysOf(t, raw), "data_declarations_unmatched,members,workspace"; got != want {
+		t.Errorf("judged report keys = %s, want %s", got, want)
+	}
 }
 
 func TestRenderStatusReport(t *testing.T) {

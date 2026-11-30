@@ -740,14 +740,36 @@ func (w *Workspace) handleIndexStatus(ctx context.Context, req mcp.CallToolReque
 		}
 		payload.WorkspaceRun = run
 	}
-	// The unmatched check needs every workspace member, not just the scope.
-	if len(payload.Members) == len(w.order) {
-		if un, ok := workspace.UnmatchedDecls(w.data, payload.Members); ok {
-			payload.DataDeclarationsUnmatched = un
-		}
+	// The unmatched check judges every workspace member, whatever the scope.
+	if un, ok := w.unmatchedDecls(ctx); ok {
+		payload.DataDeclarationsUnmatched = un
 	}
 	payload.Scope = scopeFor(res, nil, skipped, false)
 	return mcp.NewToolResultStructured(payload, renderIndexStatus(payload)+runNote), nil
+}
+
+// unmatchedDecls lists the declaration entries no member matched, read
+// from every workspace member's latest code run; ok is false when the
+// workspace declares no data or a member cannot be judged.
+func (w *Workspace) unmatchedDecls(ctx context.Context) ([]string, bool) {
+	if w.data == nil {
+		return nil, false
+	}
+	everyone := make([]*member, 0, len(w.order))
+	for _, slug := range w.order {
+		everyone = append(everyone, w.members[slug])
+	}
+	outs := fanOutEligible(ctx, everyone,
+		func(ctx context.Context, m *member) string { return m.eligibility(ctx, false) },
+		func(ctx context.Context, m *member) ([]string, error) { return workspace.DeclsMatched(ctx, m.db) })
+	matched := make([][]string, 0, len(outs))
+	for _, o := range outs {
+		if o.reason != "" {
+			return nil, false
+		}
+		matched = append(matched, o.val)
+	}
+	return workspace.UnmatchedDecls(w.data, matched)
 }
 
 // catalogKeys reads every ready member's catalog values (the keys that

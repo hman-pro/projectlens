@@ -436,7 +436,7 @@ func TestIntegration_GetDataContext_SQLTable(t *testing.T) {
 // listed as unmatched; nothing else is.
 func TestIntegration_IndexStatusData(t *testing.T) {
 	slugs := []string{"billing-svc", "orders-svc", "shop-lib"}
-	statusOf := func(extra bool) (IndexStatusPayload, map[string]*storage.DB) {
+	statusOf := func(extra bool) (IndexStatusPayload, map[string]*storage.DB, *Workspace) {
 		dbs := map[string]*storage.DB{}
 		var decl *config.DataDeclaration
 		for _, slug := range slugs {
@@ -451,11 +451,22 @@ func TestIntegration_IndexStatusData(t *testing.T) {
 		w := dataWorkspace(dbs, slugs...)
 		w.data = decl
 		p, _ := wsCall[IndexStatusPayload](t, w, "", "index_status", nil)
-		return p, dbs
+		return p, dbs, w
 	}
 
-	base, _ := statusOf(false)
-	p, dbs := statusOf(true)
+	base, _, baseWS := statusOf(false)
+	p, dbs, w := statusOf(true)
+
+	// Judged, nothing unmatched: an empty array, not an absent key.
+	res := wsRaw(t, baseWS, "", "index_status", nil)
+	if raw, _ := json.Marshal(res.StructuredContent); !strings.Contains(string(raw), `"data_declarations_unmatched":[]`) {
+		t.Errorf("all matched: payload lacks an empty unmatched list: %s", raw)
+	}
+	// A member endpoint still judges over every member (I6).
+	scoped, _ := wsCall[IndexStatusPayload](t, w, "orders-svc", "index_status", nil)
+	if len(scoped.Members) != 1 || !reflect.DeepEqual(scoped.DataDeclarationsUnmatched, p.DataDeclarationsUnmatched) {
+		t.Errorf("member scope: %d members, unmatched %v; want 1 and %v", len(scoped.Members), scoped.DataDeclarationsUnmatched, p.DataDeclarationsUnmatched)
+	}
 
 	if len(p.Members) != 3 {
 		t.Fatalf("members = %+v", p.Members)
@@ -490,7 +501,6 @@ func TestIntegration_IndexStatusData(t *testing.T) {
 	if p.DataDeclarationsUnmatched == nil {
 		t.Fatal("every member is indexed: unmatched must be computed")
 	}
-	// (An empty baseline is omitted by omitempty, so only the extra shows.)
 	// The undefined catalog is the last catalog, so it shifts no other index
 	// in the id list's catalogs section; it is the one addition.
 	var added []string

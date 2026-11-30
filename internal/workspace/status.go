@@ -137,19 +137,37 @@ func AddDataStatus(ctx context.Context, st *MemberStatus, db *storage.DB, known 
 	return nil
 }
 
+// DeclsMatched reads the declaration ids a member's latest completed code
+// run matched: nil when db is nil, the member has no completed code run, or
+// the run recorded no data metric (it cannot be judged).
+func DeclsMatched(ctx context.Context, db *storage.DB) ([]string, error) {
+	if db == nil {
+		return nil, nil
+	}
+	run, err := db.GetLatestCompletedCodeRun(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("declarations matched: %w", err)
+	}
+	if run == nil {
+		return nil, nil
+	}
+	return DataFromMetrics(run.Metrics, 0).MatchedDecls, nil
+}
+
 // UnmatchedDecls lists the declaration ids no member's latest code run
-// matched. ok is false when it cannot be judged: no declaration, no members,
-// or a member that is not indexed or whose run recorded no data metric.
-func UnmatchedDecls(decl *config.DataDeclaration, members []MemberStatus) (unmatched []string, ok bool) {
-	if decl == nil || len(members) == 0 {
+// matched; matched holds DeclsMatched of every workspace member. ok is false
+// when it cannot be judged: no declaration, no members, or a member with no
+// list (not indexed, not readable, or a run without a data metric).
+func UnmatchedDecls(decl *config.DataDeclaration, matchedBy [][]string) (unmatched []string, ok bool) {
+	if decl == nil || len(matchedBy) == 0 {
 		return nil, false
 	}
 	matched := map[string]bool{}
-	for _, m := range members {
-		if m.State != StateReady || m.Data == nil || m.Data.MatchedDecls == nil {
+	for _, ids := range matchedBy {
+		if ids == nil {
 			return nil, false
 		}
-		for _, id := range m.Data.MatchedDecls {
+		for _, id := range ids {
 			matched[id] = true
 		}
 	}
@@ -174,10 +192,6 @@ type StatusInputs struct {
 	Head    string
 	Dirty   bool
 	Now     time.Time // for stage ages; zero means time.Now()
-	// DataDeclared is true when the workspace declares data; Unresolved is
-	// then the member's unresolved catalog-member count.
-	DataDeclared bool
-	Unresolved   int
 }
 
 // DeriveMemberStatus is the pure state and staleness logic.
@@ -200,9 +214,6 @@ func DeriveMemberStatus(in StatusInputs) MemberStatus {
 		}
 		stale := in.Indexed.CommitSHA != in.Head || in.Dirty
 		s.Stale = &stale
-		if in.DataDeclared {
-			s.Data = DataFromMetrics(in.Indexed.Metrics, in.Unresolved)
-		}
 	}
 	if in.Latest != nil {
 		s.LastRun = &LastRun{Stage: in.Latest.Stage, Status: in.Latest.Status, Error: in.Latest.ErrorText}

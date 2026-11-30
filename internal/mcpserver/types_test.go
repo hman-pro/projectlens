@@ -315,6 +315,8 @@ func TestIndexStatusPayloadJSONKeys(t *testing.T) {
 		"workspace", "home", "members", "workspace_run", "providers", "scope", "data_declarations_unmatched")
 	assertKeys(t, "IndexStatusPayload without home and run", IndexStatusPayload{},
 		"workspace", "members", "providers", "scope")
+	assertKeys(t, "IndexStatusPayload judged, all matched", IndexStatusPayload{DataDeclarationsUnmatched: []string{}},
+		"workspace", "members", "providers", "scope", "data_declarations_unmatched")
 }
 
 func TestSaveKnowledgePayloadJSONKeys(t *testing.T) {

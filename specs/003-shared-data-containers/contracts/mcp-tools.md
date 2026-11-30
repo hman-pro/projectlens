@@ -150,4 +150,9 @@ run's metrics plus `unresolved`, computed at query time against every member's
 ```
 
 The payload gains, at top level, `data_declarations_unmatched: ["catalogs[0] shop_lib.catalog.Containers", ...]`:
-declaration entries that matched nothing in any indexed member's latest code run.
+declaration entries that matched nothing in any member's latest code run. It is judged over
+**every** workspace member, whatever the call's `repo` scope, when the workspace declares data
+and every member has a latest code run that recorded its matches; it is then an array, `[]` when
+everything matched. When it cannot be judged (a member missing, not ready, not indexed, or last
+indexed before the declaration) the key is omitted. `lens status` (text and `--json`) reports
+the same list under the same key.
