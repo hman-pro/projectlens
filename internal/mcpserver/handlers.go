@@ -2,8 +2,8 @@ package mcpserver
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -35,9 +35,14 @@ type (
 		query, pkgFilter, language string
 		topK                       int
 	}
-	symbolContextArgs  struct{ name, scip, filePath string }
+	symbolContextArgs struct {
+		name, scip, filePath string
+		// values loads catalog values from every member, only when a data
+		// edge needs them; nil maps none.
+		// It also returns the members whose values could not be read.
+		values func(context.Context) (catalogValues, []SkippedMember)
+	}
 	packageSummaryArgs struct{ packageName, language string }
-	tableContextArgs   struct{ tableName string }
 	changeHistoryArgs  struct {
 		name, scip, filePath string
 		limit                int
@@ -282,6 +287,28 @@ func (m *member) symbolContext(ctx context.Context, a symbolContextArgs) (Symbol
 		}
 	}
 
+	lines, err := m.db.DataAccessBySource(ctx, target.SymbolID)
+	if err != nil {
+		slog.Warn("get_symbol_context: data access lookup failed", "member", m.slug, "error", err)
+	}
+	if len(lines) > 0 {
+		values := catalogValues{}
+		var skipped []SkippedMember
+		for _, l := range lines {
+			if l.Node.Catalog != "" && a.values != nil {
+				values, skipped = a.values(ctx)
+				break
+			}
+		}
+		payload.DataAccess = buildDataAccessHits(lines, values)
+		b.WriteString(dataAccessText(payload.DataAccess))
+		if len(skipped) > 0 {
+			// Unmapped catalog accesses may only be unread values: say so.
+			payload.Scope = &ScopeReport{Requested: m.slug, Members: []string{m.slug}, Counts: map[string]int{m.slug: 1}, Skipped: skipped}
+			b.WriteString(scopeNote(payload.Scope))
+		}
+	}
+
 	if target.SymbolID > 0 {
 		if extra := m.surfaceKnowledgeForSymbol(ctx, target.SymbolID); extra != "" {
 			b.WriteString(extra)
@@ -383,101 +410,6 @@ func (m *member) packageSummary(ctx context.Context, a packageSummaryArgs) (pack
 
 	found := resolved != "" || summary != nil || len(symbols) > 0
 	return packageResult{summary: payload, found: found}, b.String(), nil
-}
-
-// tableContext returns a table's schema and code references in this member.
-func (m *member) tableContext(ctx context.Context, a tableContextArgs) (TableContextPayload, string, error) {
-	tableName := a.tableName
-	table, err := m.db.GetDatastoreTableByName(ctx, tableName, "postgres")
-	if err != nil {
-		return TableContextPayload{}, "", fmt.Errorf("get_table_context: lookup failed: %w", err)
-	}
-	if table == nil {
-		tables, _ := m.db.ListDatastoreTables(ctx)
-		for _, t := range tables {
-			if strings.HasSuffix(t.Name, "."+tableName) || t.Name == tableName {
-				table = &t
-				break
-			}
-		}
-	}
-	if table == nil {
-		return TableContextPayload{Repo: m.slug, TableName: tableName, NotFound: true},
-			fmt.Sprintf("No table found matching %q. Run 'lens index-datastore --repo %s' to index database schemas.", tableName, m.slug), nil
-	}
-
-	payload := TableContextPayload{Repo: m.slug, TableName: table.Name, Engine: table.Engine}
-
-	var b strings.Builder
-	fmt.Fprintf(&b, "Table: %s\n", table.Name)
-	fmt.Fprintf(&b, "Engine: %s\n", table.Engine)
-
-	if table.Columns != nil {
-		b.WriteString("\nColumns:\n")
-		var columns []TableColumn
-		if err := json.Unmarshal(table.Columns, &columns); err == nil {
-			payload.Columns = columns
-			for _, col := range columns {
-				attrs := col.Type
-				if col.IsPrimaryKey {
-					attrs += " PRIMARY KEY"
-				}
-				if !col.IsNullable {
-					attrs += " NOT NULL"
-				}
-				if col.Default != "" {
-					attrs += " DEFAULT " + col.Default
-				}
-				if col.ForeignKey != "" {
-					attrs += " → " + col.ForeignKey
-				}
-				fmt.Fprintf(&b, "  - %s %s\n", col.Name, attrs)
-			}
-		}
-	}
-
-	readEdges, _ := m.db.GetEdgesTargetingDatastoreTable(ctx, table.ID, "reads_table")
-	writeEdges, _ := m.db.GetEdgesTargetingDatastoreTable(ctx, table.ID, "writes_table")
-
-	var edgeClasses []string
-	if len(readEdges) > 0 {
-		b.WriteString("\nRead by:\n")
-		for _, e := range readEdges {
-			payload.ReadBy = append(payload.ReadBy, TableEdgeHit{
-				Kind:            e.SymbolKind,
-				Name:            e.SymbolName,
-				Evidence:        EvidenceSpan{FilePath: e.FilePath, LineStart: e.LineStart, LineEnd: e.LineEnd},
-				Provenance:      e.Provenance,
-				ConfidenceClass: e.ConfidenceClass,
-			})
-			edgeClasses = append(edgeClasses, e.ConfidenceClass)
-			fmt.Fprintf(&b, "  - %s %s (%s:%d)\n", e.SymbolKind, e.SymbolName, e.FilePath, e.LineStart)
-		}
-	}
-	if len(writeEdges) > 0 {
-		b.WriteString("\nWritten by:\n")
-		for _, e := range writeEdges {
-			payload.WrittenBy = append(payload.WrittenBy, TableEdgeHit{
-				Kind:            e.SymbolKind,
-				Name:            e.SymbolName,
-				Evidence:        EvidenceSpan{FilePath: e.FilePath, LineStart: e.LineStart, LineEnd: e.LineEnd},
-				Provenance:      e.Provenance,
-				ConfidenceClass: e.ConfidenceClass,
-			})
-			edgeClasses = append(edgeClasses, e.ConfidenceClass)
-			fmt.Fprintf(&b, "  - %s %s (%s:%d)\n", e.SymbolKind, e.SymbolName, e.FilePath, e.LineStart)
-		}
-	}
-	if len(readEdges) == 0 && len(writeEdges) == 0 {
-		fmt.Fprintf(&b, "\nNo code references discovered. Run 'lens index-datastore --repo %s' to scan for SQL usage.\n", m.slug)
-	}
-
-	if wc := worstClassOf(edgeClasses); wc != "" {
-		payload.Trust = &Trust{WorstClass: wc}
-		fmt.Fprintf(&b, "\nTrust: worst edge class is %q.\n", wc)
-	}
-
-	return payload, b.String(), nil
 }
 
 // renderProviders appends a human-readable "Providers:" block to b.

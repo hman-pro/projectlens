@@ -140,7 +140,7 @@ func (db *DB) TopDatastoreTablesByEdgeCount(ctx context.Context, limit int) ([]T
 		       SUM(CASE WHEN re.edge_type = 'writes_table' THEN 1 ELSE 0 END) AS write_refs,
 		       COUNT(DISTINCT re.projected_file_id) FILTER (WHERE re.projected_file_id IS NOT NULL) AS source_file_count
 		FROM datastore_tables t
-		JOIN ref_edges re ON re.target_id = t.id
+		JOIN ref_edges re ON re.target_id = t.id AND t.origin = 'migration'
 		GROUP BY t.id, t.schema_name, t.name, t.engine
 		ORDER BY (SUM(CASE WHEN re.edge_type = 'reads_table'  THEN 1 ELSE 0 END) +
 			  SUM(CASE WHEN re.edge_type = 'writes_table' THEN 1 ELSE 0 END)) DESC, t.name ASC

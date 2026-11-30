@@ -598,7 +598,7 @@ func (db *DB) resolveAnchor(ctx context.Context, a AnchorRequest) (int64, bool, 
 		return 0, false, "not found", nil
 	case "table":
 		return db.resolveSingleRow(ctx,
-			`SELECT id FROM datastore_tables WHERE name = $1 LIMIT 1`, a.Ref)
+			`SELECT id FROM datastore_tables WHERE name = $1 AND origin = 'migration' LIMIT 1`, a.Ref)
 	default:
 		return 0, false, "", fmt.Errorf("unknown anchor type %q", a.Type)
 	}
@@ -628,7 +628,7 @@ func (db *DB) ResolveAnchorRef(ctx context.Context, a AnchorRequest) (string, bo
 	case "package":
 		q = `SELECT package_name FROM files WHERE id = $1`
 	case "table":
-		q = `SELECT name FROM datastore_tables WHERE id = $1`
+		q = `SELECT name FROM datastore_tables WHERE id = $1 AND origin = 'migration'`
 	}
 	var ref string
 	if err := db.Pool.QueryRow(ctx, q, id).Scan(&ref); err != nil {

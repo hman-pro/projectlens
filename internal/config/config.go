@@ -60,6 +60,9 @@ func (r *ResolutionConfig) UnmarshalYAML(node *yaml.Node) error {
 type DatastoreConfig struct {
 	Engines      []DatastoreEngine `yaml:"engines"`
 	SQLScanPaths []string          `yaml:"sql_scan_paths"`
+	// Data is the shared-data-container declaration; nil when absent. Load
+	// decodes it leniently; DataDeclaration.Validate checks it.
+	Data *DataDeclaration `yaml:"data"`
 }
 
 // DatastoreEngine defines migration paths for a database engine.

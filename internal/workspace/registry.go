@@ -169,6 +169,9 @@ func (r *Registry) Validate() error {
 			if err != nil {
 				return fmt.Errorf("member %s of workspace %s: config_path %s: %w", m.Slug, w.Slug, m.ConfigPath, err)
 			}
+			if mc.Datastore.Data != nil {
+				return fmt.Errorf("member %s of workspace %s: datastore.data belongs in the workspace config_path", m.Slug, w.Slug)
+			}
 			if mc.Embeddings.Model != wsCfg.Embeddings.Model || mc.Embeddings.Dimensions != wsCfg.Embeddings.Dimensions {
 				return fmt.Errorf("member %s uses embedding %s/%d; workspace %s uses %s/%d (FR-005)",
 					m.Slug, mc.Embeddings.Model, mc.Embeddings.Dimensions,
@@ -181,6 +184,10 @@ func (r *Registry) Validate() error {
 	}
 	return nil
 }
+
+// LoadConfig loads the workspace's own config (defaults when it has no
+// config_path). It never validates datastore.data.
+func (w *Workspace) LoadConfig() (*config.Config, error) { return loadWorkspaceConfig(w) }
 
 func loadWorkspaceConfig(w *Workspace) (*config.Config, error) {
 	if w.ConfigPath == "" {
@@ -269,7 +276,9 @@ func (r *Registry) slugs() []string {
 
 // LoadMemberConfig returns the index config for a member: its own config_path
 // if set, else the workspace's, else the built-in defaults. RepoPath and
-// DatabaseURL are always set from the member and databaseURL.
+// DatabaseURL are always set from the member and databaseURL. Datastore.Data
+// always comes from the workspace config (nil when it has none), even for a
+// member with its own config_path.
 func LoadMemberConfig(ws *Workspace, m Member, databaseURL string) (*config.Config, error) {
 	var (
 		cfg *config.Config
@@ -285,6 +294,16 @@ func LoadMemberConfig(ws *Workspace, m Member, databaseURL string) (*config.Conf
 	}
 	if err != nil {
 		return nil, fmt.Errorf("load config for member %s: %w", m.Slug, err)
+	}
+	if m.ConfigPath != "" {
+		cfg.Datastore.Data = nil
+		if ws != nil && ws.ConfigPath != "" {
+			wsCfg, err := config.Load(ws.ConfigPath)
+			if err != nil {
+				return nil, fmt.Errorf("load workspace config for member %s: %w", m.Slug, err)
+			}
+			cfg.Datastore.Data = wsCfg.Datastore.Data
+		}
 	}
 	cfg.RepoPath = m.Path
 	cfg.DatabaseURL = databaseURL

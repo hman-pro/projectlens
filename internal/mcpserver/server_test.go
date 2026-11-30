@@ -17,8 +17,8 @@ func registryTools() []toolRegistration {
 
 func TestRegistryCount(t *testing.T) {
 	regs := registryTools()
-	if got := len(regs); got != 10 {
-		t.Fatalf("expected 10 tool registrations, got %d", got)
+	if got := len(regs); got != 11 {
+		t.Fatalf("expected 11 tool registrations, got %d", got)
 	}
 }
 
@@ -27,10 +27,11 @@ func TestRegistryNames(t *testing.T) {
 		"find_symbol",
 		"get_change_history",
 		"get_coupling",
+		"get_data_context",
 		"get_package_summary",
 		"get_symbol_context",
-		"get_table_context",
 		"index_status",
+		"list_data_containers",
 		"save_knowledge",
 		"search_code",
 		"search_knowledge",
@@ -134,19 +135,24 @@ func TestGetPackageSummarySchema(t *testing.T) {
 	}
 }
 
-func TestGetTableContextSchema(t *testing.T) {
-	tool := getTableContextTool()
+func TestGetDataContextSchema(t *testing.T) {
+	tool := getDataContextTool()
 
-	if tool.Name != "get_table_context" {
-		t.Fatalf("expected name get_table_context, got %s", tool.Name)
+	if tool.Name != "get_data_context" {
+		t.Fatalf("expected name get_data_context, got %s", tool.Name)
 	}
-
-	if len(tool.InputSchema.Required) != 1 || tool.InputSchema.Required[0] != "table_name" {
-		t.Errorf("expected required=[table_name], got %v", tool.InputSchema.Required)
+	if len(tool.InputSchema.Required) != 1 || tool.InputSchema.Required[0] != "name" {
+		t.Errorf("expected required=[name], got %v", tool.InputSchema.Required)
 	}
-
-	if _, ok := tool.InputSchema.Properties["table_name"]; !ok {
-		t.Error("missing 'table_name' property")
+	for _, p := range []string{"name", "database", "kind", "repo"} {
+		if _, ok := tool.InputSchema.Properties[p]; !ok {
+			t.Errorf("missing %q property", p)
+		}
+	}
+	for _, phrase := range []string{"SQL table", "data container", "every member", "database"} {
+		if !strings.Contains(tool.Description, phrase) {
+			t.Errorf("description lacks %q: %q", phrase, tool.Description)
+		}
 	}
 }
 
@@ -167,21 +173,22 @@ func TestServerRegistersAllTools(t *testing.T) {
 	mcpSrv := newWorkspace("test", nil, nil).MCPServer("")
 
 	tools := mcpSrv.ListTools()
-	if len(tools) != 10 {
-		t.Fatalf("expected 10 registered tools, got %d", len(tools))
+	if len(tools) != 11 {
+		t.Fatalf("expected 11 registered tools, got %d", len(tools))
 	}
 
 	expected := map[string]bool{
-		"find_symbol":         true,
-		"search_code":         true,
-		"get_symbol_context":  true,
-		"get_package_summary": true,
-		"get_table_context":   true,
-		"index_status":        true,
-		"get_change_history":  true,
-		"get_coupling":        true,
-		"save_knowledge":      true,
-		"search_knowledge":    true,
+		"find_symbol":          true,
+		"search_code":          true,
+		"get_symbol_context":   true,
+		"get_package_summary":  true,
+		"get_data_context":     true,
+		"list_data_containers": true,
+		"index_status":         true,
+		"get_change_history":   true,
+		"get_coupling":         true,
+		"save_knowledge":       true,
+		"search_knowledge":     true,
 	}
 
 	for name := range tools {
@@ -395,7 +402,7 @@ func TestFindSymbolKindEnum(t *testing.T) {
 // TestDescriptionsLanguageNeutral: tools that work for every language no
 // longer describe themselves as Go-only.
 func TestDescriptionsLanguageNeutral(t *testing.T) {
-	for _, tool := range []mcp.Tool{findSymbolTool(), searchCodeTool(), getPackageSummaryTool(), getTableContextTool()} {
+	for _, tool := range []mcp.Tool{findSymbolTool(), searchCodeTool(), getPackageSummaryTool(), getDataContextTool()} {
 		if strings.Contains(tool.Description, "Go code") || strings.Contains(tool.Description, "Go symbol") ||
 			strings.Contains(tool.Description, "Go package including") {
 			t.Errorf("%s description is Go-only: %q", tool.Name, tool.Description)

@@ -66,7 +66,14 @@ func multilangServer(t *testing.T) *testServer {
 // copySmokeRepo copies testdata/smoke-repo into a committed temp git repo.
 func copySmokeRepo(t *testing.T) string {
 	t.Helper()
-	src, err := filepath.Abs("../../testdata/smoke-repo")
+	return copyFixtureRepo(t, "../../testdata/smoke-repo")
+}
+
+// copyFixtureRepo copies the fixture directory dir into a committed temp
+// git repo.
+func copyFixtureRepo(t *testing.T, dir string) string {
+	t.Helper()
+	src, err := filepath.Abs(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

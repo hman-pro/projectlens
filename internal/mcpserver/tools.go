@@ -30,7 +30,8 @@ func (w *Workspace) toolRegistry(home string) []toolRegistration {
 		{searchCodeTool(), bind(w.handleSearchCode)},
 		{getSymbolContextTool(), bind(w.handleGetSymbolContext)},
 		{getPackageSummaryTool(), bind(w.handleGetPackageSummary)},
-		{getTableContextTool(), bind(w.handleGetTableContext)},
+		{getDataContextTool(), bind(w.handleGetDataContext)},
+		{listDataContainersTool(), bind(w.handleListDataContainers)},
 		{indexStatusTool(), bind(w.handleIndexStatus)},
 		{getChangeHistoryTool(), bind(w.handleGetChangeHistory)},
 		{getCouplingTool(), bind(w.handleGetCoupling)},
@@ -132,16 +133,43 @@ func getPackageSummaryTool() mcp.Tool {
 	)
 }
 
-// getTableContextTool defines the get_table_context tool.
-func getTableContextTool() mcp.Tool {
-	return mcp.NewTool("get_table_context",
-		mcp.WithDescription("Get database table schema, columns, and which code reads/writes it. Use with table names like 'rounding.sets' or just 'sets'."),
+// getDataContextTool defines the get_data_context tool (replaces
+// get_table_context; spec 003).
+func getDataContextTool() mcp.Tool {
+	return mcp.NewTool("get_data_context",
+		mcp.WithDescription("Who reads and writes one SQL table or data container (e.g. a document-database container), across every member of the workspace by default. Lines are grouped by repo with direction (read, write, both, reference), symbol, file:line and trust (extracted, inferred with the helper it goes through, ambiguous with its candidate databases); per-repo counts are always complete, lines are capped at 200. SQL tables also return their columns. When a name exists in more than one database the answer is ambiguous and lists the candidates: call again with database (and kind)."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
-		repoParam(),
-		mcp.WithString("table_name",
+		mcp.WithString("repo",
+			mcp.Description(`Optional workspace member whose accesses to list, or "*". Default: every member, even on a member endpoint. Catalog values are read from every member either way.`),
+		),
+		mcp.WithString("name",
 			mcp.Required(),
-			mcp.Description("Table name, optionally schema-qualified (e.g., 'rounding.sets' or 'sets')"),
+			mcp.Description("Stored name: a container name (e.g. 'users') or a table name, optionally schema-qualified (e.g. 'edges' or 'public.edges')"),
+		),
+		mcp.WithString("database",
+			mcp.Description("Optional database; needed when the name exists in more than one database"),
+		),
+		mcp.WithString("kind",
+			mcp.Description("Optional store kind (e.g. 'postgres', 'cosmos')"),
+		),
+	)
+}
+
+// listDataContainersTool defines the list_data_containers tool (spec 003).
+func listDataContainersTool() mcp.Tool {
+	return mcp.NewTool("list_data_containers",
+		mcp.WithDescription("List every data container and SQL table across the workspace, grouped by store kind and database, with the number of readers, writers and references of each and the repos that touch it. Use it to see what data the workspace has before asking get_data_context about one container; a database of '' holds SQL migration tables and containers whose database is unknown. unresolved_count is the number of catalog members that no indexed member gives a value."),
+		mcp.WithReadOnlyHintAnnotation(true),
+		mcp.WithDestructiveHintAnnotation(false),
+		mcp.WithString("repo",
+			mcp.Description(`Optional workspace member whose accesses to count, or "*". Default: every member, even on a member endpoint.`),
+		),
+		mcp.WithString("kind",
+			mcp.Description("Optional store kind (e.g. 'postgres', 'cosmos')"),
+		),
+		mcp.WithString("database",
+			mcp.Description("Optional database"),
 		),
 	)
 }

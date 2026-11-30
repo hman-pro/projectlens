@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -91,6 +92,7 @@ func (e *Extractor) Extract(fc syntax.FileContext, src []byte) (syntax.FileResul
 		scipPrefix: "python " + syntax.ScipManager(fc.Project) + " " + scipPkg + " . ",
 		scipSeen:   make(map[string]int),
 		moduleVars: make(map[string]bool),
+		g:          grammarIDs(),
 	}
 	w.walk(root)
 	w.applyExported()
@@ -131,6 +133,7 @@ type walker struct {
 	scopes     []scope
 	meta       []symMeta
 	all        allState
+	g          grammar
 }
 
 // --- traversal ---
@@ -160,6 +163,9 @@ func (w *walker) walk(n *sitter.Node) {
 	case "assignment":
 		if len(w.scopes) == 0 {
 			w.moduleAssignment(n)
+		}
+		if w.fc.Facts {
+			w.assignmentFact(n)
 		}
 	case "augmented_assignment":
 		if len(w.scopes) == 0 && w.isAllIdent(n.ChildByFieldName("left")) {
@@ -453,6 +459,9 @@ func (w *walker) call(n *sitter.Node) {
 		return
 	}
 	w.callRef(fn)
+	if w.fc.Facts {
+		w.addCallFact(n, fn)
+	}
 	w.walkChildren(n, fn) // arguments
 
 	switch fn.Kind() {
@@ -465,6 +474,9 @@ func (w *walker) call(n *sitter.Node) {
 		if obj != nil && !isSuperCall(obj, w.src) {
 			w.walkChildren(fn, nil)
 		} else if obj != nil {
+			if w.fc.Facts {
+				w.addCallFact(obj, obj.ChildByFieldName("function"))
+			}
 			w.walkChildren(obj, obj.ChildByFieldName("function")) // super(...) arguments
 		}
 	default:
@@ -647,6 +659,242 @@ func (w *walker) resolveRelative(rel *sitter.Node) string {
 		parts = append(parts, sub)
 	}
 	return strings.Join(parts, ".")
+}
+
+// --- data-access facts (data-model.md § In-memory facts) ---
+
+// grammar holds the field and node-kind ids the fact code compares against.
+// Ids avoid the C string ChildByFieldName allocates and the Go string Kind
+// allocates on every call, which matter on a walk over every call site.
+type grammar struct {
+	// fields
+	attribute, object, function, arguments, value, subscript, name, left, right uint16
+	// node kinds
+	kIdentifier, kAttribute, kCall, kSubscript, kString, kStringStart, kStringEnd, kInterpolation,
+	kAwait, kParenthesized, kArgumentList, kKeywordArgument, kComment uint16
+}
+
+// grammarIDs are constants of the Python grammar, looked up once.
+var grammarIDs = sync.OnceValue(func() grammar {
+	l := sitter.NewLanguage(tspython.Language())
+	f := l.FieldIdForName
+	k := func(kind string) uint16 { return l.IdForNodeKind(kind, true) }
+	return grammar{
+		attribute: f("attribute"), object: f("object"), function: f("function"), arguments: f("arguments"),
+		value: f("value"), subscript: f("subscript"), name: f("name"), left: f("left"), right: f("right"),
+		kIdentifier: k("identifier"), kAttribute: k("attribute"), kCall: k("call"), kSubscript: k("subscript"),
+		kString: k("string"), kStringStart: k("string_start"), kStringEnd: k("string_end"),
+		kInterpolation: k("interpolation"), kAwait: k("await"), kParenthesized: k("parenthesized_expression"),
+		kArgumentList: k("argument_list"), kKeywordArgument: k("keyword_argument"), kComment: k("comment"),
+	}
+})
+
+var otherExpr = syntax.Expr{Kind: syntax.ExprOther}
+
+// addCallFact records call n, whose callee is fn, as a Call fact.
+func (w *walker) addCallFact(n, fn *sitter.Node) {
+	e, name := w.callExpr(n, fn, 1)
+	if name == nil {
+		name = n
+	}
+	w.res.Calls = append(w.res.Calls, syntax.Call{
+		FromSymbol: w.fromSymbol(),
+		Expr:       e,
+		Line:       int(name.StartPosition().Row) + 1,
+	})
+}
+
+// assignmentFact records `name = <expr>` as an Assign in functions and at
+// module level, and `NAME = "literal"` in a class body as a Constant.
+// Attribute, subscript and tuple targets are skipped.
+func (w *walker) assignmentFact(n *sitter.Node) {
+	name := w.ident(n.ChildByFieldId(w.g.left))
+	right := n.ChildByFieldId(w.g.right)
+	if name == "" || right == nil {
+		return
+	}
+	line := int(n.StartPosition().Row) + 1
+	if top := w.top(); top != nil && top.isClass {
+		class := w.constantClass()
+		if class == "" {
+			return
+		}
+		if value, ok := w.literal(right); ok {
+			w.res.Constants = append(w.res.Constants, syntax.Constant{Class: class, Name: name, Value: value, Line: line})
+		}
+		return
+	}
+	w.res.Assigns = append(w.res.Assigns, syntax.Assign{
+		FromSymbol: w.fromSymbol(),
+		Target:     name,
+		Value:      w.expr(right, 1),
+		Line:       line,
+	})
+}
+
+// constantClass is `<module>.<Class>[.<Nested>]` for a class body nested only
+// in classes, or "" when a function encloses it.
+func (w *walker) constantClass() string {
+	names := make([]string, 0, len(w.scopes)+1)
+	if w.fc.Module != "" {
+		names = append(names, w.fc.Module)
+	}
+	for _, s := range w.scopes {
+		if !s.isClass {
+			return ""
+		}
+		names = append(names, s.name)
+	}
+	return strings.Join(names, ".")
+}
+
+// expr builds the bounded expression tree of n at the given depth (root 1).
+func (w *walker) expr(n *sitter.Node, depth int) syntax.Expr {
+	if n == nil || depth > syntax.MaxExprDepth || n.IsMissing() {
+		return otherExpr
+	}
+	switch n.KindId() {
+	case w.g.kIdentifier:
+		return syntax.Expr{Kind: syntax.ExprName, Text: n.Utf8Text(w.src)}
+	case w.g.kAttribute:
+		attr := w.ident(n.ChildByFieldId(w.g.attribute))
+		if attr == "" {
+			return otherExpr
+		}
+		recv := w.expr(n.ChildByFieldId(w.g.object), depth+1)
+		return syntax.Expr{Kind: syntax.ExprAttr, Text: attr, Recv: &recv}
+	case w.g.kCall:
+		e, _ := w.callExpr(n, n.ChildByFieldId(w.g.function), depth)
+		return e
+	case w.g.kSubscript:
+		recv := w.expr(n.ChildByFieldId(w.g.value), depth+1)
+		e := syntax.Expr{Kind: syntax.ExprSubscript, Recv: &recv}
+		for _, c := range w.fieldChildren(n, w.g.subscript) {
+			e.Args = append(e.Args, w.expr(&c, depth+1))
+		}
+		return e
+	case w.g.kString:
+		if value, ok := w.literal(n); ok {
+			return syntax.Expr{Kind: syntax.ExprString, Text: value}
+		}
+	case w.g.kAwait, w.g.kParenthesized:
+		return w.expr(w.soleChild(n), depth) // transparent
+	}
+	return otherExpr
+}
+
+// callExpr builds call n with callee fn: a.f(x) has Text "f" and Recv a,
+// f(x) has no Recv, and any other callee is kept whole in Recv with Text "".
+// It also returns the called name's node (nil when the callee is not a name
+// or attribute), whose line a Call fact carries.
+func (w *walker) callExpr(n, fn *sitter.Node, depth int) (syntax.Expr, *sitter.Node) {
+	e := syntax.Expr{Kind: syntax.ExprCall}
+	var name *sitter.Node
+	if fn != nil {
+		switch fn.KindId() {
+		case w.g.kIdentifier:
+			name = fn
+			e.Text = fn.Utf8Text(w.src)
+		case w.g.kAttribute:
+			if attr := fn.ChildByFieldId(w.g.attribute); w.ident(attr) != "" {
+				name = attr
+				e.Text = attr.Utf8Text(w.src)
+				recv := w.expr(fn.ChildByFieldId(w.g.object), depth+1)
+				e.Recv = &recv
+			}
+		}
+		if name == nil {
+			recv := w.expr(fn, depth+1)
+			e.Recv = &recv
+		}
+	}
+	args := n.ChildByFieldId(w.g.arguments)
+	if args == nil {
+		return e, name
+	}
+	if args.KindId() != w.g.kArgumentList {
+		e.Args = []syntax.Expr{otherExpr} // a bare generator argument
+		return e, name
+	}
+	count := args.NamedChildCount()
+	if count == 0 {
+		return e, name
+	}
+	e.Args = make([]syntax.Expr, 0, count)
+	for i := uint(0); i < count; i++ {
+		c := args.NamedChild(i)
+		switch c.KindId() {
+		case w.g.kComment:
+		case w.g.kKeywordArgument:
+			a := w.expr(c.ChildByFieldId(w.g.value), depth+1)
+			a.Key = w.ident(c.ChildByFieldId(w.g.name))
+			e.Args = append(e.Args, a)
+		default:
+			e.Args = append(e.Args, w.expr(c, depth+1)) // *args and **kw are other
+		}
+	}
+	return e, name
+}
+
+// literal returns the value of a plain string literal as written between its
+// quotes (any quoting; r and u prefixes allowed). f-strings, t-strings and
+// bytes are not literals.
+func (w *walker) literal(n *sitter.Node) (string, bool) {
+	if n.KindId() != w.g.kString || n.HasError() {
+		return "", false
+	}
+	count := n.ChildCount()
+	if count < 2 {
+		return "", false
+	}
+	start, end := n.Child(0), n.Child(count-1)
+	if start.KindId() != w.g.kStringStart || end.KindId() != w.g.kStringEnd ||
+		strings.ContainsAny(start.Utf8Text(w.src), "fFtTbB") {
+		return "", false
+	}
+	for i := uint(1); i < count-1; i++ {
+		if n.Child(i).KindId() == w.g.kInterpolation {
+			return "", false
+		}
+	}
+	return string(w.src[start.EndByte():end.StartByte()]), true
+}
+
+// fieldChildren returns n's children under field id (a subscript may have
+// several indexes).
+func (w *walker) fieldChildren(n *sitter.Node, field uint16) []sitter.Node {
+	var out []sitter.Node
+	w.cursor.Reset(*n)
+	for ok := w.cursor.GotoFirstChild(); ok; ok = w.cursor.GotoNextSibling() {
+		if w.cursor.FieldId() == field {
+			out = append(out, *w.cursor.Node())
+		}
+	}
+	return out
+}
+
+// ident returns the text of a valid identifier node, or "".
+func (w *walker) ident(n *sitter.Node) string {
+	if n == nil || n.KindId() != w.g.kIdentifier || n.IsMissing() {
+		return ""
+	}
+	return n.Utf8Text(w.src)
+}
+
+// soleChild returns the one named non-comment child of n, or nil.
+func (w *walker) soleChild(n *sitter.Node) *sitter.Node {
+	var only *sitter.Node
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		c := n.NamedChild(i)
+		if c == nil || c.KindId() == w.g.kComment {
+			continue
+		}
+		if only != nil {
+			return nil
+		}
+		only = c
+	}
+	return only
 }
 
 // --- __all__ and export rules ---

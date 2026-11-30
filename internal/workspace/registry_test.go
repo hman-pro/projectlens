@@ -371,3 +371,34 @@ func TestApplyDatabaseURLAndConnectionURL(t *testing.T) {
 		t.Fatalf("unapplied registry should fall back to the env: %q, %v", u, err)
 	}
 }
+
+func TestMemberConfigMustNotCarryDataDeclaration(t *testing.T) {
+	base := resolved(t, t.TempDir())
+	r := mkRepo(t, filepath.Join(base, "r"))
+	_, err := loadYAML(t, t.TempDir(), dbLine+"workspaces:\n  - slug: w\n    config_path: "+absTestdata(t, "data_workspace.yaml")+
+		"\n    repos: [{path: "+r+", slug: m, config_path: "+absTestdata(t, "data_member.yaml")+"}]\n")
+	mustContain(t, err, "member m of workspace w: datastore.data belongs in the workspace config_path")
+}
+
+func TestLoadMemberConfigTakesDataFromWorkspace(t *testing.T) {
+	r := "/some/repo"
+	ws := &Workspace{Slug: "w", ConfigPath: absTestdata(t, "data_workspace.yaml")}
+	// Member with its own config_path (no data): data still comes from the workspace.
+	cfg, err := LoadMemberConfig(ws, Member{Slug: "m", Path: r, ConfigPath: absTestdata(t, "embed_other.yaml")}, "u")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Datastore.Data == nil || cfg.Datastore.Data.Catalogs[0].Class != "shop_lib.catalog.Containers" {
+		t.Fatalf("Data = %+v", cfg.Datastore.Data)
+	}
+	// Member config without a workspace config: nil.
+	cfg, err = LoadMemberConfig(&Workspace{Slug: "w"}, Member{Slug: "m", Path: r, ConfigPath: absTestdata(t, "data_member.yaml")}, "u")
+	if err != nil || cfg.Datastore.Data != nil {
+		t.Fatalf("Data = %+v, err = %v", cfg.Datastore.Data, err)
+	}
+	// Member without own config: workspace config as before.
+	cfg, err = LoadMemberConfig(ws, Member{Slug: "m", Path: r}, "u")
+	if err != nil || cfg.Datastore.Data == nil {
+		t.Fatalf("Data = %+v, err = %v", cfg.Datastore.Data, err)
+	}
+}

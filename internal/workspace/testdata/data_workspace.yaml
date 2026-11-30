@@ -1,0 +1,8 @@
+embeddings:
+  provider: ollama
+  model: other-model
+  dimensions: 768
+datastore:
+  data:
+    catalogs:
+      - { language: python, class: shop_lib.catalog.Containers, kind: cosmos }

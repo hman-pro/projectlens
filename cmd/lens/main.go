@@ -14,6 +14,7 @@ import (
 	"github.com/hman-pro/projectlens/internal/census"
 	"github.com/hman-pro/projectlens/internal/classifier"
 	"github.com/hman-pro/projectlens/internal/config"
+	"github.com/hman-pro/projectlens/internal/dataaccess"
 	"github.com/hman-pro/projectlens/internal/datastore"
 	"github.com/hman-pro/projectlens/internal/embed"
 	"github.com/hman-pro/projectlens/internal/embeddings"
@@ -200,7 +201,11 @@ func newBootstrapCmd() *cobra.Command {
 				return fmt.Errorf("initializing providers: %w", err)
 			}
 
-			idx := indexer.New(db, embedder, summarizer, repoPath, classifier.FromIndexConfig(cfg.Index), indexerOptions(cfg))
+			opts, err := indexerOptions(cfg)
+			if err != nil {
+				return err
+			}
+			idx := indexer.New(db, embedder, summarizer, repoPath, classifier.FromIndexConfig(cfg.Index), opts)
 			stats, err := idx.Run(ctx, true)
 			if err != nil {
 				return fmt.Errorf("bootstrap indexing: %w", err)
@@ -226,7 +231,11 @@ func newReindexCmd() *cobra.Command {
 				return fmt.Errorf("initializing providers: %w", err)
 			}
 
-			idx := indexer.New(db, embedder, summarizer, repoPath, classifier.FromIndexConfig(cfg.Index), indexerOptions(cfg))
+			opts, err := indexerOptions(cfg)
+			if err != nil {
+				return err
+			}
+			idx := indexer.New(db, embedder, summarizer, repoPath, classifier.FromIndexConfig(cfg.Index), opts)
 
 			dryRun, _ := c.Flags().GetBool("dry-run")
 			if dryRun {
@@ -633,6 +642,13 @@ var edgeProvenanceDefaults = []struct {
 	{"knowledge_about", "knowledge", "extracted"},
 	{"reads_table", "sql_scanner", "extracted"},
 	{"writes_table", "sql_scanner", "extracted"},
+	// Spec 003 data-access edges are always written with their provenance
+	// and a per-edge class (extracted, inferred or ambiguous), so backfill
+	// never meets them; reads/writes NULL rows predate them and stay
+	// sql_scanner (the rows above run first).
+	{"reads_table", "data_access", "extracted"},
+	{"writes_table", "data_access", "extracted"},
+	{"references_table", "data_access", "extracted"},
 }
 
 func newIndexBackfillProvenanceCmd() *cobra.Command {
@@ -685,7 +701,11 @@ func newIndexAllCmd() *cobra.Command {
 			// Stage 1: Code
 			logger.Stage("Stage 1: Code")
 			full, _ := c.Flags().GetBool("full")
-			idx := indexer.New(db, nil, nil, repoPath, classifier.FromIndexConfig(cfg.Index), indexerOptions(cfg))
+			opts, err := indexerOptions(cfg)
+			if err != nil {
+				return err
+			}
+			idx := indexer.New(db, nil, nil, repoPath, classifier.FromIndexConfig(cfg.Index), opts)
 			if _, err := idx.Run(ctx, full); err != nil {
 				return fmt.Errorf("code indexing: %w", err)
 			}
@@ -792,9 +812,19 @@ func buildProviders(cfg *config.Config) (embeddings.Embedder, summaries.PackageS
 	return embedder, ollama.NewSummarizer(cfg.Summarization.Endpoint, cfg.Summarization.Model), nil
 }
 
-// indexerOptions maps config settings the indexer consumes.
-func indexerOptions(cfg *config.Config) indexer.Options {
-	return indexer.Options{AmbiguityCap: cfg.Resolution.AmbiguityCap}
+// indexerOptions maps config settings the indexer consumes. The workspace's
+// data declaration (datastore.data), when present, is compiled here; a
+// declaration that does not compile stops the command.
+func indexerOptions(cfg *config.Config) (indexer.Options, error) {
+	opts := indexer.Options{AmbiguityCap: cfg.Resolution.AmbiguityCap}
+	if cfg.Datastore.Data != nil {
+		data, err := dataaccess.Compile(cfg.Datastore.Data, cfg.Resolution.AmbiguityCap)
+		if err != nil {
+			return indexer.Options{}, fmt.Errorf("datastore.data: %w", err)
+		}
+		opts.Data = data
+	}
+	return opts, nil
 }
 
 // printStats formats and prints indexing statistics.

@@ -8,6 +8,7 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/hman-pro/projectlens/internal/config"
 	"github.com/hman-pro/projectlens/internal/indexstate"
 	"github.com/hman-pro/projectlens/internal/storage"
 	"github.com/hman-pro/projectlens/internal/workspace"
@@ -135,5 +136,39 @@ func TestRenderIndexStatusStages(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("text lacks %q:\n%s", want, text)
 		}
+	}
+}
+
+func TestRenderIndexStatusData(t *testing.T) {
+	p := IndexStatusPayload{Workspace: "w", Members: []workspace.MemberStatus{{
+		Repo: "a", State: "ready",
+		Data: &workspace.MemberData{Accesses: 12, Extracted: 9, Inferred: 2, Ambiguous: 1, References: 1, Unresolved: 3},
+	}}, DataDeclarationsUnmatched: []string{"catalogs[1] x.Y"}}
+	text := renderIndexStatus(p)
+	for _, want := range []string{
+		"data: accesses=12 extracted=9 inferred=2 ambiguous=1 references=1 unresolved=3",
+		"declarations matching nothing: catalogs[1] x.Y",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text lacks %q:\n%s", want, text)
+		}
+	}
+}
+
+// The unmatched list is only computed when every member is indexed with a
+// data metric; a missing member leaves it out rather than guessing.
+func TestIndexStatusUnmatchedOmittedWhenNotJudgeable(t *testing.T) {
+	w := statusWorkspace()
+	w.data = &config.DataDeclaration{Catalogs: []config.DataCatalog{{Class: "a.B"}}}
+	res, p := callIndexStatus(t, w, "", nil)
+	if res.IsError {
+		t.Fatalf("tool error: %v", res.Content)
+	}
+	if p.DataDeclarationsUnmatched != nil {
+		t.Fatalf("unmatched = %v, want omitted", p.DataDeclarationsUnmatched)
+	}
+	raw, _ := json.Marshal(res.StructuredContent)
+	if strings.Contains(string(raw), "data_declarations_unmatched") {
+		t.Fatalf("payload has the key: %s", raw)
 	}
 }

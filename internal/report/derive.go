@@ -70,8 +70,8 @@ func deriveSuggestions(r *Report) []AgentQuestion {
 		}
 		out = append(out, AgentQuestion{
 			Topic:         "Who reads " + name + "?",
-			SuggestedTool: "get_table_context",
-			Example:       "get_table_context " + name,
+			SuggestedTool: "get_data_context",
+			Example:       "get_data_context " + name,
 		})
 	}
 	if stageHealthy(r.Stages, "history") && len(r.HighCoupling) > 0 {

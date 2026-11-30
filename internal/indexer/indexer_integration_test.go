@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/hman-pro/projectlens/internal/classifier"
+	"github.com/hman-pro/projectlens/internal/config"
+	"github.com/hman-pro/projectlens/internal/dataaccess"
 	"github.com/hman-pro/projectlens/internal/gitenv"
 	"github.com/hman-pro/projectlens/internal/storage"
 	"github.com/hman-pro/projectlens/internal/syntax"
@@ -96,7 +98,26 @@ func fixtureRepo(t *testing.T, mutate func(dir string)) string {
 		t.Fatal(err)
 	}
 	dst := t.TempDir()
-	err = filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+	copyTree(t, src, dst)
+	for rel, body := range map[string]string{
+		"services/billing/bin/Debug/Gen.cs": "namespace Acme.Billing; public class GenFromBin { }\n",
+		"services/billing/obj/X.cs":         "namespace Acme.Billing; public class FromObj { }\n",
+		"services/reports/.venv/lib/x.py":   "def from_venv():\n    pass\n",
+	} {
+		writeFile(t, filepath.Join(dst, rel), body)
+	}
+	if mutate != nil {
+		mutate(dst)
+	}
+	runGit(t, dst, "init", "-q", "-b", "main")
+	commitAll(t, dst, "fixture")
+	return dst
+}
+
+// copyTree copies the directory tree src into dst.
+func copyTree(t *testing.T, src, dst string) {
+	t.Helper()
+	err := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -117,19 +138,6 @@ func fixtureRepo(t *testing.T, mutate func(dir string)) string {
 	if err != nil {
 		t.Fatalf("copy fixture: %v", err)
 	}
-	for rel, body := range map[string]string{
-		"services/billing/bin/Debug/Gen.cs": "namespace Acme.Billing; public class GenFromBin { }\n",
-		"services/billing/obj/X.cs":         "namespace Acme.Billing; public class FromObj { }\n",
-		"services/reports/.venv/lib/x.py":   "def from_venv():\n    pass\n",
-	} {
-		writeFile(t, filepath.Join(dst, rel), body)
-	}
-	if mutate != nil {
-		mutate(dst)
-	}
-	runGit(t, dst, "init", "-q", "-b", "main")
-	commitAll(t, dst, "fixture")
-	return dst
 }
 
 func removeAll(t *testing.T, dir string, rels ...string) {
@@ -1039,5 +1047,308 @@ func TestIndexer_GoEdgesReplacedEachRun(t *testing.T) {
 
 	if got := edgeRows(t, db, "ss.language = 'go'"); !reflect.DeepEqual(got, want) {
 		t.Errorf("go edges after incremental run differ:\n%s", diffLines(want, got))
+	}
+}
+
+// ── Spec 003: data step (T011) ─────────────────────────────────────────────
+
+const dataFixture = "../../testdata/data-workspace"
+
+// dataDeclaration compiles the spec 003 fixture's workspace declaration.
+func dataDeclaration(t *testing.T) *dataaccess.Compiled {
+	t.Helper()
+	cfg, err := config.Load(filepath.Join(dataFixture, "index.yaml"))
+	if err != nil {
+		t.Fatalf("load fixture config: %v", err)
+	}
+	if cfg.Datastore.Data == nil {
+		t.Fatal("fixture config has no datastore.data")
+	}
+	c, err := dataaccess.Compile(cfg.Datastore.Data, cfg.Resolution.AmbiguityCap)
+	if err != nil {
+		t.Fatalf("compile declaration: %v", err)
+	}
+	return c
+}
+
+// dataMemberRepo copies one fixture member into a temp git repo.
+func dataMemberRepo(t *testing.T, member string) string {
+	t.Helper()
+	src, err := filepath.Abs(filepath.Join(dataFixture, member))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := t.TempDir()
+	copyTree(t, src, dst)
+	runGit(t, dst, "init", "-q", "-b", "main")
+	commitAll(t, dst, "fixture")
+	return dst
+}
+
+func runIndexerWith(t *testing.T, db *storage.DB, repo string, full bool, opts Options) {
+	t.Helper()
+	if _, err := New(db, nil, nil, repo, classifier.DefaultConfig(), opts).Run(context.Background(), full); err != nil {
+		t.Fatalf("Run(full=%v): %v", full, err)
+	}
+}
+
+// dataEdgeRows renders every edge into a datastore node as
+// "source|edge_type|provenance|class|confidence|kind/database/name/catalog/member|properties",
+// source being the symbol's SCIP id or "file:<path>".
+func dataEdgeRows(t *testing.T, db *storage.DB) []string {
+	t.Helper()
+	return queryStrings(t, db, `
+		SELECT concat_ws('|',
+		       CASE e.source_type WHEN 'symbol' THEN s.scip_symbol ELSE 'file:' || f.path END,
+		       e.edge_type, COALESCE(e.provenance, ''), COALESCE(e.confidence_class, ''),
+		       COALESCE(round(e.confidence::numeric, 4)::text, ''),
+		       n.engine || '/' || n.database || '/' || n.name || '/' || n.catalog || '/' || n.catalog_member,
+		       COALESCE(e.properties::text, ''))
+		FROM edges e
+		JOIN datastore_tables n ON n.id = e.target_id
+		LEFT JOIN symbols s ON e.source_type = 'symbol' AND s.id = e.source_id
+		LEFT JOIN files f ON e.source_type = 'file' AND f.id = e.source_id
+		WHERE e.target_type = 'datastore_table'`)
+}
+
+// dataNodeRows renders every datastore node with its id.
+func dataNodeRows(t *testing.T, db *storage.DB) []string {
+	t.Helper()
+	return queryStrings(t, db, `
+		SELECT id::text || ' ' || engine || '/' || database || '/' || name || '/' || catalog || '/' ||
+		       catalog_member || ' ' || origin
+		FROM datastore_tables`)
+}
+
+func codeRunMetrics(t *testing.T, db *storage.DB) map[string]any {
+	t.Helper()
+	runs, err := db.GetLatestRunsByStage(context.Background())
+	if err != nil {
+		t.Fatalf("latest runs: %v", err)
+	}
+	run, ok := runs["code"]
+	if !ok || run.Status != "completed" {
+		t.Fatalf("code run = %+v, want completed", run)
+	}
+	return run.Metrics
+}
+
+// TestIndexer_DataAccess is T011: index the fixture's shop-lib member with
+// the workspace declaration, re-run with no change (the no-op path, hop edges
+// from an in-memory resolution) and get the same rows, then run without a
+// declaration and lose only the data_access rows.
+func TestIndexer_DataAccess(t *testing.T) {
+	db := scratchIndexDB(t, "ix_data")
+	ctx := context.Background()
+	repo := dataMemberRepo(t, "shop-lib")
+	opts := Options{Data: dataDeclaration(t)}
+	runIndexerWith(t, db, repo, true, opts)
+
+	const (
+		mainDb = "python . shop_lib.db . MainDb#"
+		users  = "cosmos/main//shop_lib.catalog.Containers/users"
+	)
+	first := dataEdgeRows(t, db)
+	for _, want := range []string{
+		// A direct extracted read through a declared access method.
+		mainDb + `find_user().|reads_table|data_access|extracted|1.0000|` + users + `|{"line": 46}`,
+		// A helper hop: inferred, with via, via_scip and hops.
+		mainDb + `load_profile().|reads_table|data_access|inferred|0.8000|` + users +
+			`|{"via": "MainDb.find_user", "hops": 1, "line": 49, "via_scip": "` + mainDb + `find_user()."}`,
+		mainDb + `load_summary().|reads_table|data_access|inferred|0.8000|` + users +
+			`|{"via": "MainDb.find_user", "hops": 3, "line": 55, "via_scip": "` + mainDb + `find_user()."}`,
+		// readwrite is a read edge and a write edge.
+		mainDb + `merge_user().|reads_table|data_access|extracted|1.0000|` + users + `|{"line": 64}`,
+		mainDb + `merge_user().|writes_table|data_access|extracted|1.0000|` + users + `|{"line": 64}`,
+		// A literal container name with the database not determined.
+		`python . shop_lib.admin . read_user_raw().|reads_table|data_access|ambiguous|0.5000|cosmos/archive/users//|{"line": 9, "candidate_databases": ["archive", "main"]}`,
+		`python . shop_lib.admin . read_user_raw().|reads_table|data_access|ambiguous|0.5000|cosmos/main/users//|{"line": 9, "candidate_databases": ["archive", "main"]}`,
+		// A reference.
+		mainDb + `describe().|references_table|data_access|extracted|1.0000|cosmos/main//shop_lib.catalog.Containers/invoices|{"line": 79}`,
+		// Module-level code is attributed to the file.
+		`file:src/shop_lib/admin.py|writes_table|data_access|extracted|1.0000|` + users + `|{"line": 28}`,
+	} {
+		if !contains(first, want) {
+			t.Errorf("missing edge %s\nhave:\n%s", want, strings.Join(first, "\n"))
+		}
+	}
+	for _, row := range first {
+		for _, banned := range []string{"load_report()", "LocalCache", "migrations", "catalog . "} {
+			if strings.Contains(row, banned) {
+				t.Errorf("unexpected edge %s", row)
+			}
+		}
+	}
+
+	values := queryStrings(t, db, `SELECT catalog || '.' || member || '=' || value || ' ' || file_path || ':' || line FROM data_catalog_values`)
+	wantValues := []string{
+		"shop_lib.catalog.Containers.groups=groups src/shop_lib/catalog.py:9",
+		"shop_lib.catalog.Containers.invoices=invoices src/shop_lib/catalog.py:8",
+		"shop_lib.catalog.Containers.users=users src/shop_lib/catalog.py:7",
+	}
+	if !reflect.DeepEqual(values, wantValues) {
+		t.Errorf("catalog values = %v, want %v", values, wantValues)
+	}
+
+	data, ok := codeRunMetrics(t, db)["data"].(map[string]any)
+	if !ok {
+		t.Fatalf("code run metrics have no data: %v", codeRunMetrics(t, db))
+	}
+	if n, _ := data["accesses"].(float64); int(n) != len(first) {
+		t.Errorf("metrics data.accesses = %v, want %d stored edges (%v)", data["accesses"], len(first), data)
+	}
+	ex, _ := data["extracted"].(float64)
+	inf, _ := data["inferred"].(float64)
+	amb, _ := data["ambiguous"].(float64)
+	if int(ex+inf+amb) != len(first) || inf != 3 || amb < 4 {
+		t.Errorf("metrics data = %v, want classes summing to %d, 3 inferred, >= 4 ambiguous", data, len(first))
+	}
+	if refs, _ := data["references"].(float64); refs < 1 {
+		t.Errorf("metrics data.references = %v, want >= 1", data["references"])
+	}
+	matched, _ := data["matched_decls"].([]any)
+	if !contains(anyStrings(matched), "catalogs[0] shop_lib.catalog.Containers") ||
+		!contains(anyStrings(matched), "exclude.classes[0] shop_lib.local.LocalCache") {
+		t.Errorf("metrics data.matched_decls = %v", matched)
+	}
+
+	// A full re-run keeps node ids.
+	nodes := dataNodeRows(t, db)
+	runIndexerWith(t, db, repo, true, opts)
+	if got := dataEdgeRows(t, db); !reflect.DeepEqual(got, first) {
+		t.Errorf("edges after a full re-run differ:\n%s", diffLines(first, got))
+	}
+	if got := dataNodeRows(t, db); !reflect.DeepEqual(got, nodes) {
+		t.Errorf("nodes after a full re-run differ:\n%s", diffLines(nodes, got))
+	}
+
+	// A SQL scanner edge into a migration table must survive the code stage.
+	if err := db.UpsertDatastoreTable(ctx, &storage.DatastoreTableRecord{Name: "orders", Engine: "postgres"}); err != nil {
+		t.Fatal(err)
+	}
+	if tag, err := db.Pool.Exec(ctx, `
+		INSERT INTO edges (source_type, source_id, target_type, target_id, edge_type, provenance, confidence_class)
+		SELECT 'symbol', s.id, 'datastore_table', n.id, 'reads_table', 'sql_scanner', 'extracted'
+		FROM symbols s, datastore_tables n
+		WHERE s.scip_symbol = 'python . shop_lib.admin . audit_names().' AND n.name = 'orders'`); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("insert sql_scanner edge: rows=%d err=%v", tag.RowsAffected(), err)
+	}
+	sqlEdge := "python . shop_lib.admin . audit_names().|reads_table|sql_scanner|extracted||postgres//orders//|"
+	first = dataEdgeRows(t, db)
+	nodes = dataNodeRows(t, db)
+
+	// No change: the no-op path recognises again and keeps ids stable.
+	runIndexerWith(t, db, repo, false, opts)
+	if got := dataEdgeRows(t, db); !reflect.DeepEqual(got, first) {
+		t.Errorf("edges after a no-op run differ:\n%s", diffLines(first, got))
+	}
+	if got := dataNodeRows(t, db); !reflect.DeepEqual(got, nodes) {
+		t.Errorf("nodes after a no-op run differ:\n%s", diffLines(nodes, got))
+	}
+	if _, ok := codeRunMetrics(t, db)["data"].(map[string]any); !ok {
+		t.Errorf("no-op run metrics have no data")
+	}
+
+	// Without a declaration the data_access rows go; SQL scanner rows stay.
+	runIndexerWith(t, db, repo, false, Options{})
+	if got := dataEdgeRows(t, db); !reflect.DeepEqual(got, []string{sqlEdge}) {
+		t.Errorf("edges without a declaration = %v, want only %s", got, sqlEdge)
+	}
+	if got := queryStrings(t, db, `SELECT name FROM datastore_tables`); !reflect.DeepEqual(got, []string{"orders"}) {
+		t.Errorf("nodes without a declaration = %v, want only the migration table", got)
+	}
+	if n := count(t, db, `SELECT count(*) FROM data_catalog_values`); n != 0 {
+		t.Errorf("catalog values without a declaration = %d, want 0", n)
+	}
+	if _, ok := codeRunMetrics(t, db)["data"]; ok {
+		t.Errorf("metrics without a declaration carry data")
+	}
+}
+
+// TestIndexer_DataAccessClearedWithoutSources: a run that finds no source
+// file clears the data_access rows too.
+func TestIndexer_DataAccessClearedWithoutSources(t *testing.T) {
+	db := scratchIndexDB(t, "ix_data_nosrc")
+	repo := dataMemberRepo(t, "shop-lib")
+	opts := Options{Data: dataDeclaration(t)}
+	runIndexerWith(t, db, repo, true, opts)
+	if n := count(t, db, `SELECT count(*) FROM edges WHERE provenance = 'data_access'`); n == 0 {
+		t.Fatal("setup: no data_access edges")
+	}
+	removeAll(t, repo, "src")
+	commitAll(t, repo, "remove sources")
+	runIndexerWith(t, db, repo, false, opts)
+	for _, q := range []string{
+		`SELECT count(*) FROM edges WHERE provenance = 'data_access'`,
+		`SELECT count(*) FROM datastore_tables WHERE origin = 'code'`,
+		`SELECT count(*) FROM data_catalog_values`,
+	} {
+		if n := count(t, db, q); n != 0 {
+			t.Errorf("%s = %d, want 0", q, n)
+		}
+	}
+}
+
+func count(t *testing.T, db *storage.DB, q string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := db.Pool.QueryRow(context.Background(), q, args...).Scan(&n); err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+	return n
+}
+
+func anyStrings(xs []any) []string {
+	out := make([]string, 0, len(xs))
+	for _, x := range xs {
+		s, _ := x.(string)
+		out = append(out, s)
+	}
+	return out
+}
+
+// TestIndexer_GoOnlyMemberWithDeclaration: a Go-only member of a workspace
+// that declares data indexes without error, records no data rows, records
+// an empty match list (so status can judge unmatched declarations), and
+// stores the same Go rows as a run without the declaration (SC-006).
+func TestIndexer_GoOnlyMemberWithDeclaration(t *testing.T) {
+	plain := scratchIndexDB(t, "ix_go_plain")
+	declared := scratchIndexDB(t, "ix_go_decl")
+	goOnly := func(dir string) { removeAll(t, dir, "services") }
+	runIndexer(t, plain, fixtureRepo(t, goOnly), true)
+	runIndexerWith(t, declared, fixtureRepo(t, goOnly), true, Options{Data: dataDeclaration(t)})
+
+	for _, q := range []string{
+		`SELECT count(*) FROM edges WHERE provenance = 'data_access'`,
+		`SELECT count(*) FROM datastore_tables WHERE origin = 'code'`,
+		`SELECT count(*) FROM data_catalog_values`,
+	} {
+		if n := count(t, declared, q); n != 0 {
+			t.Errorf("%s = %d, want 0", q, n)
+		}
+	}
+	run, err := declared.GetLatestCompletedCodeRun(context.Background())
+	if err != nil || run == nil {
+		t.Fatalf("latest code run = %v, %v", run, err)
+	}
+	data, ok := run.Metrics["data"].(map[string]any)
+	if !ok {
+		t.Fatalf("metrics.data missing: %v", run.Metrics)
+	}
+	if m, ok := data["matched_decls"].([]any); !ok || len(m) != 0 || data["accesses"] != float64(0) {
+		t.Errorf("metrics.data = %v, want no accesses and an empty matched_decls", data)
+	}
+
+	for name, q := range map[string]string{
+		"files":   `SELECT concat_ws('|', path, package_name, checksum, language) FROM files ORDER BY 1`,
+		"symbols": `SELECT concat_ws('|', scip_symbol, name, kind, line_start, line_end, checksum) FROM symbols ORDER BY 1`,
+	} {
+		a, b := queryStrings(t, plain, q), queryStrings(t, declared, q)
+		if len(a) == 0 || !reflect.DeepEqual(a, b) {
+			t.Errorf("%s differ with the declaration:\n%s", name, diffLines(a, b))
+		}
+	}
+	if a, b := edgeRows(t, plain, "true"), edgeRows(t, declared, "true"); !reflect.DeepEqual(a, b) {
+		t.Errorf("edges differ with the declaration:\n%s", diffLines(a, b))
 	}
 }

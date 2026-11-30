@@ -106,8 +106,8 @@ func TestSmoke_FullLoop(t *testing.T) {
 		names = append(names, tool.Name)
 	}
 	sort.Strings(names)
-	wantTools := []string{"find_symbol", "get_change_history", "get_coupling", "get_package_summary",
-		"get_symbol_context", "get_table_context", "index_status", "save_knowledge", "search_code", "search_knowledge"}
+	wantTools := []string{"find_symbol", "get_change_history", "get_coupling", "get_data_context", "get_package_summary",
+		"get_symbol_context", "index_status", "list_data_containers", "save_knowledge", "search_code", "search_knowledge"}
 	if strings.Join(names, ",") != strings.Join(wantTools, ",") {
 		t.Fatalf("tools = %v, want %v", names, wantTools)
 	}
@@ -195,9 +195,9 @@ func TestSmoke_FullLoop(t *testing.T) {
 		t.Errorf("packages = %+v, want one named widget", pl.Packages)
 	}
 
-	tc := callTool[mcpserver.TableContextPayload](t, c, "get_table_context", map[string]any{"table_name": "widgets"})
-	if tc.NotFound {
-		t.Fatalf("get_table_context widgets not found")
+	tc := callTool[mcpserver.DataContextPayload](t, c, "get_data_context", map[string]any{"name": "widgets"})
+	if tc.NotFound || tc.Ambiguous {
+		t.Fatalf("get_data_context widgets = %+v, want one table", tc)
 	}
 	hasPK := false
 	for _, col := range tc.Columns {
@@ -208,11 +208,11 @@ func TestSmoke_FullLoop(t *testing.T) {
 	if !hasPK {
 		t.Errorf("widgets columns = %+v, want primary key id", tc.Columns)
 	}
-	if !hasEdge(tc.WrittenBy, "Save") {
-		t.Errorf("widgets written_by = %+v, want Save", tc.WrittenBy)
+	if !hasAccess(tc.Repos, "write", "Save") {
+		t.Errorf("widgets repos = %+v, want a writer Save", tc.Repos)
 	}
-	if !hasEdge(tc.ReadBy, "Load") {
-		t.Errorf("widgets read_by = %+v, want Load", tc.ReadBy)
+	if !hasAccess(tc.Repos, "read", "Load") {
+		t.Errorf("widgets repos = %+v, want a reader Load", tc.Repos)
 	}
 
 	ch := callTool[mcpserver.ChangeHistoryPayload](t, c, "get_change_history", map[string]any{"name": "widget/widget.go"})
@@ -575,11 +575,14 @@ func hasHit(hits []mcpserver.SymbolHit, name string) bool {
 	return false
 }
 
-// hasEdge reports whether any hit's symbol name is name or ends in ".name".
-func hasEdge(hits []mcpserver.TableEdgeHit, name string) bool {
-	for _, h := range hits {
-		if h.Name == name || strings.HasSuffix(h.Name, "."+name) {
-			return true
+// hasAccess reports whether any line in direction dir (or "both") has a
+// symbol named name or ending in ".name".
+func hasAccess(repos []mcpserver.RepoDataAccess, dir, name string) bool {
+	for _, r := range repos {
+		for _, l := range r.Lines {
+			if (l.Direction == dir || l.Direction == "both") && (l.Symbol == name || strings.HasSuffix(l.Symbol, "."+name)) {
+				return true
+			}
 		}
 	}
 	return false

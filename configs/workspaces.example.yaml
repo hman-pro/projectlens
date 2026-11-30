@@ -6,6 +6,10 @@ default_workspace: projectlens
 workspaces:
   - slug: projectlens
     config_path: index.yaml
+    # The workspace's config_path may also declare shared data containers under
+    # datastore.data (catalogs, access classes, store kinds); it applies to every
+    # member, and a member's own config_path must not carry it. Format and an
+    # example: docs/operations.md, section "Data Containers".
     repos:
       - slug: projectlens
         path: ..

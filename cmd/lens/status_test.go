@@ -28,7 +28,8 @@ func TestStatusReportJSONKeys(t *testing.T) {
 	no := false
 	full := statusReport{Workspace: "w",
 		Members: []workspace.MemberStatus{{Repo: "a", State: "ready", Stale: &no,
-			LastRun: &workspace.LastRun{Stage: "code", Status: "completed"}}},
+			LastRun: &workspace.LastRun{Stage: "code", Status: "completed"},
+			Data:    &workspace.MemberData{Accesses: 1}}},
 		WorkspaceRun: &workspace.WorkspaceRunView{ID: 1, Command: "index-all", Status: "completed",
 			StartedAt: "x", CompletedAt: "y", Members: map[string]workspace.MemberOutcomeView{"a": {Outcome: "succeeded"}}}}
 	raw, _ := json.Marshal(full)
@@ -40,7 +41,7 @@ func TestStatusReportJSONKeys(t *testing.T) {
 		WorkspaceRun json.RawMessage   `json:"workspace_run"`
 	}
 	_ = json.Unmarshal(raw, &back)
-	if got, want := keysOf(t, back.Members[0]), "dirty,last_run,repo,stale,state"; got != want {
+	if got, want := keysOf(t, back.Members[0]), "data,dirty,last_run,repo,stale,state"; got != want {
 		t.Errorf("member keys = %s, want %s", got, want)
 	}
 	if got, want := keysOf(t, back.WorkspaceRun), "command,completed_at,id,members,started_at,status"; got != want {
@@ -50,6 +51,11 @@ func TestStatusReportJSONKeys(t *testing.T) {
 	if got, want := keysOf(t, raw), "members,workspace"; got != want {
 		t.Errorf("report without a run keys = %s, want %s", got, want)
 	}
+	// Judged with nothing unmatched: the key is present as [].
+	raw, _ = json.Marshal(statusReport{Workspace: "w", Members: []workspace.MemberStatus{}, DataDeclarationsUnmatched: []string{}})
+	if got, want := keysOf(t, raw), "data_declarations_unmatched,members,workspace"; got != want {
+		t.Errorf("judged report keys = %s, want %s", got, want)
+	}
 }
 
 func TestRenderStatusReport(t *testing.T) {
@@ -57,7 +63,8 @@ func TestRenderStatusReport(t *testing.T) {
 	var b bytes.Buffer
 	renderStatusReport(&b, statusReport{Workspace: "w", Members: []workspace.MemberStatus{
 		{Repo: "a", State: "ready", IndexedCommit: "1234567890", LastIndexedAt: "t", Head: "abcdef0123", Stale: &yes,
-			LastRun: &workspace.LastRun{Stage: "code", Status: "completed"}},
+			LastRun: &workspace.LastRun{Stage: "code", Status: "completed"},
+			Data:    &workspace.MemberData{Accesses: 12, Extracted: 9, Inferred: 2, Ambiguous: 1, References: 1, Unresolved: 3}},
 		{Repo: "b", State: "not_indexed", LastRun: &workspace.LastRun{Stage: "code", Status: "failed", Error: "boom"}},
 		{Repo: "c", State: "missing"},
 	}, WorkspaceRun: &workspace.WorkspaceRunView{ID: 2, Command: "reindex", Status: "failed",
@@ -65,6 +72,7 @@ func TestRenderStatusReport(t *testing.T) {
 	out := b.String()
 	for _, want := range []string{
 		"repo: a  [ready]", "indexed commit: 1234567", "stale:         true",
+		"data:          accesses=12 extracted=9 inferred=2 ambiguous=1 references=1 unresolved=3",
 		"repo: b  [not_indexed]", "code failed (boom)", "repo: c  [missing]",
 		"workspace run 2: reindex failed", "b: failed (boom)",
 	} {

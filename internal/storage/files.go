@@ -74,6 +74,32 @@ func (db *DB) GetFileByPath(ctx context.Context, path string) (*FileRecord, erro
 	return f, nil
 }
 
+// FileIDsByPaths maps each stored path among paths to its file id; paths
+// without a row are absent from the result.
+func (db *DB) FileIDsByPaths(ctx context.Context, paths []string) (map[string]int64, error) {
+	out := make(map[string]int64, len(paths))
+	if len(paths) == 0 {
+		return out, nil
+	}
+	rows, err := db.Pool.Query(ctx, `SELECT path, id FROM files WHERE path = ANY($1)`, paths)
+	if err != nil {
+		return nil, fmt.Errorf("storage: file ids by paths: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p string
+		var id int64
+		if err := rows.Scan(&p, &id); err != nil {
+			return nil, fmt.Errorf("storage: file ids by paths: scan: %w", err)
+		}
+		out[p] = id
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: file ids by paths: %w", err)
+	}
+	return out, nil
+}
+
 // ListFiles returns all file records.
 func (db *DB) ListFiles(ctx context.Context) ([]FileRecord, error) {
 	const query = `

@@ -9,10 +9,12 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/hman-pro/projectlens/internal/config"
 	"github.com/hman-pro/projectlens/internal/retrieval"
 	"github.com/hman-pro/projectlens/internal/storage"
 	"github.com/hman-pro/projectlens/internal/workspace"
@@ -34,6 +36,9 @@ type Workspace struct {
 	catalog *storage.DB
 	// embedder is the shared memoized query embedder, or nil.
 	embedder retrieval.QueryEmbedder
+	// data is the workspace's data declaration, nil when it has none; it
+	// switches on the data block of index_status.
+	data *config.DataDeclaration
 }
 
 // newWorkspace assembles a Workspace from built members.
@@ -95,7 +100,16 @@ func NewWorkspace(rt *workspace.Runtime, embedder retrieval.QueryEmbedder, summa
 			DB: mr.DB, NotReady: notReady, Summarizer: summarizer,
 		})
 	}
-	return NewWorkspaceFromParts(rt.Workspace.Slug, rt.Catalog, parts, embedder)
+	w := NewWorkspaceFromParts(rt.Workspace.Slug, rt.Catalog, parts, embedder)
+	// Every member's config carries the workspace's declaration
+	// (workspace.LoadMemberConfig), so any loaded one will do.
+	for _, slug := range rt.Order {
+		if cfg := rt.Members[slug].Config; cfg != nil && cfg.Datastore.Data != nil {
+			w.data = cfg.Datastore.Data
+			break
+		}
+	}
+	return w
 }
 
 // Slug is the workspace slug.
@@ -469,31 +483,164 @@ func (w *Workspace) handleGetSymbolContext(ctx context.Context, req mcp.CallTool
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 	a := symbolContextArgs{name: name, scip: scip, filePath: req.GetString("file_path", "")}
+	// The target's catalog may live in another member: load every member's
+	// values once, and only if a data edge needs them.
+	var once sync.Once
+	var values catalogValues
+	var skipped []SkippedMember
+	a.values = func(ctx context.Context) (catalogValues, []SkippedMember) {
+		once.Do(func() {
+			var fail *mcp.CallToolResult
+			values, skipped, _, fail = w.loadCatalogValues(ctx, resolution{}, "get_symbol_context")
+			if fail != nil || len(skipped) > 0 {
+				slog.Warn("get_symbol_context: catalog values incomplete", "skipped", skipped)
+			}
+		})
+		if values == nil {
+			values = catalogValues{}
+		}
+		return values, skipped
+	}
 	return singleMemberTool(ctx, res, query, bindMethod((*member).symbolContext, a),
 		func(p SymbolContextPayload) bool { return p.NotFound },
-		func(p SymbolContextPayload, sc *ScopeReport) SymbolContextPayload { p.Scope = sc; return p },
+		func(p SymbolContextPayload, sc *ScopeReport) SymbolContextPayload {
+			if p.Scope != nil { // catalog members that could not be read
+				sc.Skipped = append(sc.Skipped, p.Scope.Skipped...)
+			}
+			p.Scope = sc
+			return p
+		},
 		func(sc *ScopeReport) (SymbolContextPayload, string) {
 			return SymbolContextPayload{Query: query, NotFound: true, Scope: sc},
 				fmt.Sprintf("No symbol found matching %q in any member.", query)
 		}), nil
 }
 
-func (w *Workspace) handleGetTableContext(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
-	tableName, err := req.RequireString("table_name")
-	if err != nil {
-		return mcp.NewToolResultError("get_table_context: missing required argument 'table_name'"), nil
+// handleGetDataContext answers get_data_context. The default scope is
+// every member, even on a home endpoint; repo limits whose accesses are
+// listed. Catalog values are read from every member regardless, since a
+// catalog usually lives in another member (research R6).
+func (w *Workspace) handleGetDataContext(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
+	name, err := req.RequireString("name")
+	if err != nil || name == "" {
+		return mcp.NewToolResultError("get_data_context: missing required argument 'name'"), nil
 	}
-	res, err := w.resolve(ctx, home, req.GetString("repo", ""))
+	q := dataQuery{name: name, database: req.GetString("database", ""), kind: req.GetString("kind", "")}
+	repo := req.GetString("repo", "")
+	if repo == "" {
+		repo = "*"
+	}
+	res, err := w.resolve(ctx, home, repo)
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	return singleMemberTool(ctx, res, tableName, bindMethod((*member).tableContext, tableContextArgs{tableName: tableName}),
-		func(p TableContextPayload) bool { return p.NotFound },
-		func(p TableContextPayload, sc *ScopeReport) TableContextPayload { p.Scope = sc; return p },
-		func(sc *ScopeReport) (TableContextPayload, string) {
-			return TableContextPayload{TableName: tableName, NotFound: true, Scope: sc},
-				fmt.Sprintf("No table found matching %q in any member. Run 'lens index-datastore' to index database schemas.", tableName)
-		}), nil
+	if res.single {
+		if why := unavailable(res.targets[0]); why != "" {
+			return mcp.NewToolResultError(why), nil
+		}
+	}
+
+	values, skipped, skippedRepos, fail := w.loadCatalogValues(ctx, res, "get_data_context")
+	if fail != nil {
+		return fail, nil
+	}
+
+	outs := fanOutFor(ctx, res, func(ctx context.Context, m *member) (memberDataAccess, error) {
+		return m.dataAccess(ctx, q, values)
+	})
+	if r := singleFailure(res, outs); r != nil {
+		return r, nil
+	}
+	var answers []memberDataAccess
+	for _, o := range outs {
+		if o.reason != "" {
+			if !skippedRepos[o.repo] {
+				skipped = append(skipped, SkippedMember{Repo: o.repo, Reason: o.reason})
+				skippedRepos[o.repo] = true
+			}
+			continue
+		}
+		answers = append(answers, o.val)
+	}
+	sort.SliceStable(skipped, func(i, j int) bool { return skipped[i].Repo < skipped[j].Repo })
+
+	payload, counts := buildDataContext(q, answers)
+	payload.Scope = scopeFor(res, counts, skipped, payload.Truncated)
+	return mcp.NewToolResultStructured(payload, renderDataContext(payload, payload.Scope.Members)+scopeNote(payload.Scope)), nil
+}
+
+// loadCatalogValues reads the catalog values of every member, whatever the
+// call's scope (a catalog usually lives in another member, research R6). A
+// member that cannot be asked is skipped, unless it is the call's single
+// target, which is a tool error (the fail result).
+func (w *Workspace) loadCatalogValues(ctx context.Context, res resolution, tool string) (values catalogValues, skipped []SkippedMember, skippedRepos map[string]bool, fail *mcp.CallToolResult) {
+	everyone := make([]*member, 0, len(w.order))
+	for _, slug := range w.order {
+		everyone = append(everyone, w.members[slug])
+	}
+	valueOuts := fanOutEligible(ctx, everyone,
+		func(ctx context.Context, m *member) string { return m.eligibility(ctx, false) },
+		func(ctx context.Context, m *member) ([]storage.CatalogValue, error) { return m.db.CatalogValues(ctx) })
+	values = catalogValues{}
+	skippedRepos = map[string]bool{}
+	for _, o := range valueOuts {
+		if o.reason != "" {
+			if res.single && o.m == res.targets[0] {
+				return nil, nil, nil, mcp.NewToolResultError(fmt.Sprintf("%s: %s", tool, o.reason))
+			}
+			skipped = append(skipped, SkippedMember{Repo: o.repo, Reason: o.reason})
+			skippedRepos[o.repo] = true
+			continue
+		}
+		values.add(o.val)
+	}
+	return values, skipped, skippedRepos, nil
+}
+
+// handleListDataContainers answers list_data_containers: every container
+// and SQL table in scope (default every member) with reader, writer and
+// reference counts.
+func (w *Workspace) handleListDataContainers(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
+	kind, database := req.GetString("kind", ""), req.GetString("database", "")
+	repo := req.GetString("repo", "")
+	if repo == "" {
+		repo = "*"
+	}
+	res, err := w.resolve(ctx, home, repo)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	if res.single {
+		if why := unavailable(res.targets[0]); why != "" {
+			return mcp.NewToolResultError(why), nil
+		}
+	}
+	values, skipped, skippedRepos, fail := w.loadCatalogValues(ctx, res, "list_data_containers")
+	if fail != nil {
+		return fail, nil
+	}
+	outs := fanOutFor(ctx, res, func(ctx context.Context, m *member) (memberContainers, error) {
+		return m.listData(ctx, kind, database)
+	})
+	if r := singleFailure(res, outs); r != nil {
+		return r, nil
+	}
+	var answers []memberContainers
+	for _, o := range outs {
+		if o.reason != "" {
+			if !skippedRepos[o.repo] {
+				skipped = append(skipped, SkippedMember{Repo: o.repo, Reason: o.reason})
+				skippedRepos[o.repo] = true
+			}
+			continue
+		}
+		answers = append(answers, o.val)
+	}
+	sort.SliceStable(skipped, func(i, j int) bool { return skipped[i].Repo < skipped[j].Repo })
+
+	payload, counts := buildDataList(answers, values)
+	payload.Scope = scopeFor(res, counts, skipped, false)
+	return mcp.NewToolResultStructured(payload, renderDataList(payload)+scopeNote(payload.Scope)), nil
 }
 
 func (w *Workspace) handleGetChangeHistory(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
@@ -555,8 +702,13 @@ func (w *Workspace) handleIndexStatus(ctx context.Context, req mcp.CallToolReque
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 	payload := IndexStatusPayload{Workspace: w.slug, Home: home, Members: []workspace.MemberStatus{}}
+	known := w.catalogKeys(ctx)
 	outs := fanOutAll(ctx, res.targets, func(ctx context.Context, m *member) (workspace.MemberStatus, error) {
-		return m.status(ctx)
+		st, err := m.status(ctx)
+		if err == nil && known != nil {
+			err = workspace.AddDataStatus(ctx, &st, m.db, known)
+		}
+		return st, err
 	})
 	var skipped []SkippedMember
 	var prober *member
@@ -588,6 +740,57 @@ func (w *Workspace) handleIndexStatus(ctx context.Context, req mcp.CallToolReque
 		}
 		payload.WorkspaceRun = run
 	}
+	// The unmatched check judges every workspace member, whatever the scope.
+	if un, ok := w.unmatchedDecls(ctx); ok {
+		payload.DataDeclarationsUnmatched = un
+	}
 	payload.Scope = scopeFor(res, nil, skipped, false)
 	return mcp.NewToolResultStructured(payload, renderIndexStatus(payload)+runNote), nil
+}
+
+// unmatchedDecls lists the declaration entries no member matched, read
+// from every workspace member's latest code run; ok is false when the
+// workspace declares no data or a member cannot be judged.
+func (w *Workspace) unmatchedDecls(ctx context.Context) ([]string, bool) {
+	if w.data == nil {
+		return nil, false
+	}
+	everyone := make([]*member, 0, len(w.order))
+	for _, slug := range w.order {
+		everyone = append(everyone, w.members[slug])
+	}
+	outs := fanOutEligible(ctx, everyone,
+		func(ctx context.Context, m *member) string { return m.eligibility(ctx, false) },
+		func(ctx context.Context, m *member) ([]string, error) { return workspace.DeclsMatched(ctx, m.db) })
+	matched := make([][]string, 0, len(outs))
+	for _, o := range outs {
+		if o.reason != "" {
+			return nil, false
+		}
+		matched = append(matched, o.val)
+	}
+	return workspace.UnmatchedDecls(w.data, matched)
+}
+
+// catalogKeys reads every ready member's catalog values (the keys that
+// resolve to a value anywhere in the workspace). nil when the workspace
+// declares no data, which also switches the data block off.
+func (w *Workspace) catalogKeys(ctx context.Context) workspace.CatalogKeys {
+	if w.data == nil {
+		return nil
+	}
+	everyone := make([]*member, 0, len(w.order))
+	for _, slug := range w.order {
+		everyone = append(everyone, w.members[slug])
+	}
+	outs := fanOutEligible(ctx, everyone,
+		func(ctx context.Context, m *member) string { return m.eligibility(ctx, false) },
+		func(ctx context.Context, m *member) ([]storage.CatalogValue, error) { return m.db.CatalogValues(ctx) })
+	known := workspace.CatalogKeys{}
+	for _, o := range outs {
+		if o.reason == "" {
+			known.Add(o.val)
+		}
+	}
+	return known
 }
