@@ -34,6 +34,8 @@ func ResolveSymbol(ctx context.Context, db *storage.DB, ref SymbolRef) ([]Search
 		return nil, fmt.Errorf("retrieval: resolve symbol: name or scip_symbol is required")
 	}
 
+	ref.Name = normalizeSymbolName(ref.Name)
+
 	var stages []func() ([]SearchResult, error)
 	if ref.Scip != "" {
 		stages = append(stages, func() ([]SearchResult, error) {
@@ -88,6 +90,20 @@ func ResolveSymbol(ctx context.Context, db *storage.DB, ref SymbolRef) ([]Search
 		return rs, nil
 	}
 	return nil, nil
+}
+
+// normalizeSymbolName rewrites the Go spellings of a method reference to the
+// plain "Recv.Name" form: a trailing "()" is dropped, a leading "(*T)" or
+// "(T)" qualifier becomes "T", and a leading "*" is dropped.
+func normalizeSymbolName(name string) string {
+	name = strings.TrimSpace(name)
+	name = strings.TrimSuffix(name, "()")
+	if strings.HasPrefix(name, "(") {
+		if i := strings.Index(name, ")"); i > 0 {
+			name = name[1:i] + name[i+1:]
+		}
+	}
+	return strings.TrimPrefix(name, "*")
 }
 
 // dropOwnConstructors collapses the C# class-plus-constructor pair: when the
