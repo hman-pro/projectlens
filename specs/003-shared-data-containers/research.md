@@ -51,7 +51,14 @@ Decisions taken while planning spec 003. Each: decision, rationale, alternatives
   - `catalog TEXT NOT NULL DEFAULT ''` and `catalog_member TEXT NOT NULL DEFAULT ''` for a node
     named through another member's catalog whose value is mapped at query time (R6);
   - `origin TEXT NOT NULL DEFAULT 'migration'` with CHECK in (`migration`, `code`);
-  - the unique key becomes `(engine, database, name, catalog, catalog_member)`.
+  - the unique key becomes `(engine, database, name, catalog, catalog_member, origin)`, so a
+    declared kind that equals a migration engine (`postgres`) never overwrites a migration row;
+    answers merge the two on `(kind, database, name)` at query time.
+
+  Other readers of `datastore_tables` stay on migration tables in this feature: knowledge
+  `table` anchors, `inspect` hot tables, `lens export graph` and the TUI count filter
+  `origin = 'migration'`, and `GetDatastoreTableByName` does too. Containers in export and as
+  knowledge anchors are a follow-up.
 
   `engine` holds the store kind (`postgres` for migration tables, the declared kind such as
   `cosmos` for containers). The table and column keep their names: they are internal, and
@@ -68,7 +75,8 @@ Decisions taken while planning spec 003. Each: decision, rationale, alternatives
   new `references_table` for unknown direction. Read-write methods produce both a read and a
   write edge. Provenance is a new value `data_access`; migration 011 extends the CHECK.
   `confidence_class` is `extracted`, `inferred` (helper hop) or `ambiguous` (database
-  unknown). Edge `properties` hold `{"line", "via", "candidates", "catalog", "member"}`.
+  unknown). Edge `properties` are defined once, in data-model.md § Edges written by the
+  recogniser.
 - **Rationale:** the SQL scanner's edges stay byte-for-byte as before (SC-006, FR-015), and one
   query answers both stores. The internal names say "table", but agents see "data container"
   through the MCP payload.
@@ -99,8 +107,8 @@ Decisions taken while planning spec 003. Each: decision, rationale, alternatives
      or file, where `Class` resolves (imports, `using`) to a declared access class → that class.
   4. Otherwise, the access method's name: if exactly one declared access class of the store
      kind declares it → that class (extracted). If several do → one `ambiguous` edge per
-     distinct candidate database, at most 5; more than 5 → one edge to the unknown database
-     (`database = ''`).
+     distinct candidate database, at most `resolution.ambiguity_cap` (default 5, the cap spec
+     001 uses); more → one edge to the unknown database (`database = ''`).
 
   Container getters (subscript, call, delegate) follow the same rule for their receiver; an
   unqualified getter call inside an access class binds to that class. A literal-named direct
@@ -116,8 +124,9 @@ Decisions taken while planning spec 003. Each: decision, rationale, alternatives
 - **Decision:** after direct accesses are found, propagate each to its callers along this run's
   `calls` edges from the C#/Python resolver whose `confidence_class` is `inferred` (single
   candidate), up to 3 hops from the method that touches the container. The resolver already
-  never crosses a project. The propagated edge is `inferred`, with `via` naming the helper that
-  touches the container directly. A caller that already reaches the same container directly
+  never crosses a project. The same `sharedScips` filter the indexer applies to syntax edges
+  applies here. The propagated edge is `inferred`, with `via` naming the helper that touches the
+  container directly (display name `Class.method`) and `via_scip` its SCIP id. A caller that already reaches the same container directly
   keeps its direct edge only. Ambiguous call edges never propagate.
 - **Rationale:** FR-008 and the clarified depth of 3. Propagating only over single-candidate
   calls keeps "nothing attached to a guess".
@@ -125,10 +134,14 @@ Decisions taken while planning spec 003. Each: decision, rationale, alternatives
 ## R9. Lifecycle and the no-op path
 
 - **Decision:** when the workspace declares data, the recognition step runs on every code run,
-  including the "nothing to do" path. It deletes all `data_access` edges, deletes `origin =
-  'code'` nodes, replaces `data_catalog_values`, then inserts nodes and edges. It needs only the
-  parse (done every run) and the stored symbol ids. Without a declaration the step is skipped
-  entirely (FR-010, SC-005).
+  including the "nothing to do" path. On that path Step 9 does not run, so the step calls
+  `resolve.Resolve(syntaxFiles, ambiguityCap)` in memory for the hop edges (calls, `inferred`,
+  `sharedScips`-filtered) and runs before the zero-work `RecordStageRun` so its `data` metrics
+  are recorded. Storage keeps node ids stable: upsert this run's nodes, insert edges, then
+  delete `data_access` edges and `origin = 'code'` nodes this run did not produce; replace
+  `data_catalog_values`. Without a declaration the step is skipped entirely (FR-010, SC-005);
+  if `data_access` rows remain from an earlier declaration they are cleared once.
+  `completeWithoutSources` clears them too.
 - **Rationale:** a declaration change with no file change must take effect without `--full`.
   Replacing everything per run is what syntax edges already do.
 - **Alternatives:** fingerprint the declaration and rerun only on change (more state, little
@@ -137,11 +150,16 @@ Decisions taken while planning spec 003. Each: decision, rationale, alternatives
 ## R10. Declaration placement and validation
 
 - **Decision:** the declaration is `datastore.data` in the **workspace** config
-  (`config_path` of the workspace). It applies to every member. A member's own `config_path`
-  must not contain `datastore.data` (registry validation error). The section is decoded
-  strictly (unknown keys fail) and validated at config load: required fields, `direction` in
-  `read|write|readwrite|none`, `language` in `python|csharp`, non-negative argument positions,
-  unique catalog and class names. Any error stops `lens index` before indexing (FR-019).
+  (`config_path` of the workspace). It applies to every member, including a member with its own
+  `config_path`: `workspace.LoadMemberConfig` always takes `Datastore.Data` from the workspace
+  config (a member's own file supplies everything else). A member's own `config_path` must not
+  contain `datastore.data` (registry validation error). `config.Load` never fails because of
+  `datastore.data` content, so `lens-mcp`, `lens-tui` and `lens status` keep working with a bad
+  declaration. `DataDeclaration.Validate()` decodes the subtree strictly (unknown keys fail) and
+  checks required fields, `direction` in `read|write|readwrite|none`, `language` in
+  `python|csharp`, `kind` pattern, non-negative argument positions and unique names. The index
+  commands (`reindex`, `bootstrap`, `index-all`, and `index-datastore` for consistency) call it
+  before any stage and stop on error (FR-019).
   Shipped `configs/index.yaml` gains no declaration (FR-022); `configs/workspaces.example.yaml`
   gets a commented, generic example.
 - **Rationale:** "declare once per workspace"; the catalog, access classes and consumers often
@@ -149,7 +167,9 @@ Decisions taken while planning spec 003. Each: decision, rationale, alternatives
 
 ## R11. Built-in SDK defaults
 
-- **Decision:** kind `cosmos` ships defaults, overridable per kind in the declaration:
+- **Decision:** kind `cosmos` ships defaults, overridable per kind in the declaration: a name
+  declared under `sdk_methods.read` or `.write` replaces its default direction (both → readwrite),
+  and `sdk_methods.ignore` removes a default. Defaults:
   - container getters: Python `get_container_client` (arg 0); .NET `GetContainer` (arg 1 when
     two arguments, else 0: the database-and-container overload names the container second).
   - reads: `read_item`, `query_items`, `read_all_items`, `query_items_change_feed`,

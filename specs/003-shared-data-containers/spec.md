@@ -111,8 +111,9 @@ declare a non-existent class and check that index status reports the problem.
 1. **Given** a workspace with no data-container declaration, **When** it is indexed, **Then** no
    container appears, and indexing behaves and takes as long as before.
 2. **Given** a declaration that names a catalog, an access class bound to a database, and its
-   access methods, **When** the workspace is indexed, **Then** the catalog's values become
-   containers of that database.
+   access methods, **When** the workspace is indexed, **Then** every catalog value that code
+   accesses through that class becomes a container of that database. A catalog value nothing
+   accesses is not listed.
 3. **Given** a declared local class that reuses the catalog's values as table names and is
    marked excluded, **When** the workspace is indexed, **Then** nothing in that class contributes
    a read, write or reference.
@@ -170,9 +171,10 @@ reader, writer and repository counts against the seeded access.
 
 - **A literal with no known database.** A direct SDK call names a container with a literal, and
   no declared access class tells which database it is in. The access is labelled ambiguous, with
-  one line per declared database that has a container of that name, up to 5. With more than 5,
-  or with none, the container is recorded once under an "unknown database" and labelled
-  ambiguous.
+  one line per database declared for that store kind, up to 5. With more than 5, or with none,
+  the container is recorded once under an "unknown database" and labelled ambiguous. (Source
+  alone cannot tell which database holds which name, so every declared database of the kind is
+  a candidate.)
 - **A reference that is not an access.** A catalog member is used without reaching an access
   method or a container object, for example stored in a list, or passed to a method that is not
   declared. It is shown as a reference with unknown direction. Uses inside the catalog's own

@@ -1,7 +1,8 @@
 # Contract: Data Declaration (`datastore.data` in the workspace config)
 
 The declaration lives under `datastore.data` in the index config named by the **workspace's**
-`config_path` (`configs/workspaces.yaml`). It applies to every member. A member's own
+`config_path` (`configs/workspaces.yaml`). It applies to every member, including members with
+their own `config_path` (their file supplies every other setting). A member's own
 `config_path` must not contain `datastore.data`: registry validation fails with
 `member <m> of workspace <w>: datastore.data belongs in the workspace config_path`.
 
@@ -50,6 +51,7 @@ datastore:
 
     exclude:
       classes: [shop_lib.local.LocalCache]
+      modules: [shop_lib.migrations]               # Python module or C# namespace prefix
       paths: ["**/vendored/**"]
 ```
 
@@ -59,7 +61,8 @@ datastore:
 |---|---|---|
 | `stores[].kind` | yes | Store kind, free text `[a-z0-9_]+`. |
 | `stores[].databases` | no | Databases of that kind, for ambiguous candidates. |
-| `stores[].sdk_methods.read` / `.write` | no | Method names that read or write when called on a container object. Merged over the built-in defaults; a name listed in both read and write is `readwrite`. |
+| `stores[].sdk_methods.read` / `.write` | no | Method names that read or write when called on a container object. A declared name replaces its built-in direction; a name in both lists is `readwrite`. |
+| `stores[].sdk_methods.ignore` | no | Built-in names to drop for this kind. |
 | `stores[].container_getters` | no | Ways to get a container object anywhere (merged over defaults). |
 | `catalogs[].language` | yes | `python` or `csharp`. |
 | `catalogs[].class` | yes | Qualified class: Python `module.Class`, C# `Namespace.Class` (nested: `Namespace.Outer.Inner`). |
@@ -73,14 +76,20 @@ datastore:
 | `access_classes[].container_getters` | no | Getters that apply inside this class and on its instances. |
 | `container_getters[]` | — | Exactly one of `call: <name>` (method, function or delegate call; `arg` default 0) or `subscript: <attribute or name>`. |
 | `exclude.classes` | no | Qualified classes whose bodies contribute nothing. |
+| `exclude.modules` | no | Python module or C# namespace prefixes (dotted); everything under them contributes nothing. |
 | `exclude.paths` | no | doublestar globs on repo-relative paths, matched in every member. |
 
 ## Built-in defaults for kind `cosmos`
 
 Listed in [research.md § R11](../research.md#r11-built-in-sdk-defaults). A declaration may add
-names; it cannot remove a default in this feature.
+names, change a default's direction, or drop it with `ignore`.
 
-## Validation (stops `lens index` before indexing, FR-019)
+## Validation (FR-019)
+
+`config.Load` does not validate this subtree, so `lens-mcp`, `lens-tui` and `lens status` start
+with a bad declaration. `DataDeclaration.Validate()` runs in `reindex`, `bootstrap`,
+`index-all` and `index-datastore` before any stage; an error stops the command with a non-zero
+exit.
 
 - YAML decodes strictly: unknown keys are errors (`datastore.data.catalogs[1]: unknown key "kinds"`).
 - Required keys present and non-empty; `language` and `direction` in their sets; `kind` matches

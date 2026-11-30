@@ -42,7 +42,9 @@ company, repository, class, container or database name.
   inner `archive` instance, `groups` in both databases, excluded `LocalCache`, catalog
   partition-key dict, literal `get_container_client("users")` outside any access class, local
   alias of a container object, C# delegate write, a `docstore` access through a declared-only
-  SDK method (SC-007), and one module-level access (FR-009).
+  SDK method (SC-007), one module-level access (FR-009), a test file with an access (FR-021,
+  contributes nothing), a vendored copy of the catalog under a path the declaration excludes,
+  and a helper receiving the container as a parameter (nothing recorded).
 
 ---
 
@@ -57,9 +59,11 @@ company, repository, class, container or database name.
   decode (`yaml.Node` + `KnownFields`-equivalent check for this subtree), `Validate() error`;
   wire `DatastoreConfig.Data *DataDeclaration` (`yaml:"data"`) so `config.Load` returns the
   validation error. Make T003 pass.
-- [ ] T005 Registry rule (research R10): `internal/workspace/registry.go` validation fails when a
-  member's own `config_path` carries `datastore.data`, with the message in contracts/config.md;
-  test in `internal/workspace/registry_test.go` with a new testdata file.
+- [ ] T005 Registry rules (research R10), test first in `internal/workspace/registry_test.go`
+  with new testdata files: (a) validation fails when a member's own `config_path` carries
+  `datastore.data`, with the message in contracts/config.md; (b) `LoadMemberConfig` for a
+  member with its own `config_path` returns the **workspace** config's `Datastore.Data`.
+  `config.Load` does not run `DataDeclaration.Validate()`.
 - [ ] T006 [P] Write failing extractor tests for facts (data-model.md § In-memory facts:
   `Expr`, `Call`, `Assign`, `Constant`) in `internal/syntax/python/extractor_test.go` and
   `internal/syntax/csharp/extractor_test.go`:
@@ -78,14 +82,19 @@ company, repository, class, container or database name.
   `internal/syntax/python/extractor.go` and `internal/syntax/csharp/extractor.go` within the
   existing walk (no second pass). Make T006 pass; run `go test -bench . ./internal/syntax` and
   record before/after in the task report.
-- [ ] T008 [P] Storage (data-model.md § Edges written by the recogniser, § Lifecycle step 4) in
+- [ ] T008 [P] Storage, test first in `internal/storage/dataaccess_integration_test.go`
+  (data-model.md § Edges written by the recogniser, § Lifecycle step 4), then
   `internal/storage/dataaccess.go`: `ReplaceDataAccess(ctx, nodes []DataNode, values
-  []CatalogValue, edges []DataEdge) error` in one transaction (delete `data_access` edges,
-  delete `origin='code'` nodes, replace `data_catalog_values`, upsert nodes, insert edges with
-  ids mapped from nodes, batched within parameter limits); `ClearDataAccess(ctx)`; adapt
-  `UpsertDatastoreTable`/`GetDatastoreTableByName` to the new unique key (database ''). Tests in
-  `internal/storage/dataaccess_integration_test.go`: replace twice → no duplicates; migration
-  rows survive; edges to file sources store; `ClearDataAccess` leaves SQL scanner edges.
+  []CatalogValue, edges []DataEdge) error` in one transaction in the step-4 order (node ids stay
+  stable across runs); `ClearDataAccess(ctx)`; `UpsertDatastoreTable`/`GetDatastoreTableByName`
+  target `origin='migration'` rows under the new unique key. Tests: replace twice → no
+  duplicates and the same node ids; migration rows survive, including a code node
+  `(postgres, '', name)` beside a migration row of the same name; edges from file sources
+  store; `ClearDataAccess` leaves SQL scanner edges.
+- [ ] T008b Scope the other `datastore_tables` readers to `origin='migration'` (research R4),
+  test first where a test file exists: knowledge `table` anchors (`internal/storage/knowledge.go`),
+  hot tables (`internal/storage/inspect.go`), `lens export graph` (`internal/export/graph.go`),
+  the TUI count (`internal/tui/store/pg.go`).
 
 **Checkpoint**: `make build test vet`; integration tests for T001 and T008 pass.
 
@@ -117,19 +126,21 @@ ambiguity, merge, and the SQL table on the demo repo.
   lists), `recognise.go` (`Recognise(files []syntax.FileResult, calls []resolve.Edge,
   decl *Compiled) Result`, types per data-model.md § Recogniser output). No tree-sitter
   imports. Make T009 pass. Add `BenchmarkRecognise` over the fixture's facts.
-- [ ] T011 [US1] Indexer data step in `internal/indexer/indexer.go` (data-model.md
-  § Lifecycle; research R9): after Step 9 and also on the "nothing to do" path, when the
-  member config has a declaration: run `Recognise` with this run's inferred syntax call edges
-  (expose them from `resolveSyntaxEdges`), map `FromSymbol` to symbol ids by SCIP
+- [ ] T011 [US1] Indexer data step, integration test first, in `internal/indexer/indexer.go`
+  (data-model.md § Lifecycle; research R9): after Step 9 and also on the "nothing to do" path
+  (before its zero-work `RecordStageRun`; hop edges from an in-memory `resolve.Resolve` there),
+  when the workspace declares data (`LoadMemberConfig` supplies it to every member): run
+  `Recognise` with the inferred `calls` edges (from `resolveSyntaxEdges`, `sharedScips`-filtered),
+  map `FromSymbol` to symbol ids by SCIP
   (`GetSymbolIDsByLanguage`), file sources to file ids, write via `ReplaceDataAccess`; record
-  run metrics `data` (contracts/mcp-tools.md § index_status). Without a declaration call
-  `ClearDataAccess` only when `data_access` rows exist, and log
+  run metrics `data` (data-model.md § Lifecycle step 5). Without a declaration call
+  `ClearDataAccess` (also from `completeWithoutSources`) and log
   `data access: no declaration, skipped`. `Options` gains the compiled declaration;
   `cmd/lens/main.go` passes it and adds `{"reads_table","data_access",...}` rows to the
   provenance table. Integration test in `internal/indexer/indexer_integration_test.go`: index
   the fixture's `shop-lib` alone → expected nodes and edges; re-run with no change → same
   rows; remove the declaration → rows gone.
-- [ ] T012 [US1] Storage queries for answers in `internal/storage/dataaccess.go`:
+- [ ] T012 [US1] Storage queries, integration test first, for answers in `internal/storage/dataaccess.go`:
   `CatalogValues(ctx) ([]CatalogValue, error)`; `DataNodes(ctx, filter) ([]DataNode, error)`;
   `DataAccessLines(ctx, nodeIDs []int64) ([]DataAccessLine, error)` returning per edge: edge
   type, class, provenance, properties, source symbol (name, kind, scip, file, line) or file
@@ -146,7 +157,9 @@ ambiguity, merge, and the SQL table on the demo repo.
   handlers,types}.go`: fan out to members (default every member), map catalog nodes to values
   across members (research R6), merge on `(kind, database, value)`, build the payload and
   text. Remove `get_table_context`, `TableContextPayload` and their tests; move the SQL path
-  under the new tool; update `toolnames.go`. Make T013 pass.
+  under the new tool; update `toolnames.go`, the two hook texts in
+  `agent/claude/settings-snippet.json` and the suggestion in `internal/report/derive.go`
+  (test in `internal/report`). Make T013 pass.
 
 **Checkpoint**: US1 answers on the fixture via an integration test.
 
@@ -156,20 +169,20 @@ ambiguity, merge, and the SQL table on the demo repo.
 
 **Goal**: declarations drive recognition; problems surface early or in status.
 
-**Independent test**: no declaration → no containers; malformed → `lens index` exits non-zero
-before indexing; unmatched → reported by `index_status`.
+**Independent test**: no declaration → no containers; malformed → `lens reindex` exits non-zero
+before indexing while `lens-mcp` still starts; unmatched → reported by `index_status`.
 
 - [ ] T015 [P] [US2] Test in `cmd/lens` (existing CLI test file for index errors, or a new
   `index_config_test.go`): a workspace config with a malformed `datastore.data` makes
-  `lens index` fail before any stage runs, printing the key path; exit code per
-  `docs/operations.md` exit-code table.
-- [ ] T016 [US2] Make T015 pass in `cmd/lens/*.go` (config load errors already stop the
-  command; ensure the workspace-config path is loaded and validated for every member run,
-  including `index-all`).
+  `reindex`, `bootstrap`, `index-all` and `index-datastore` fail before any stage runs,
+  printing the key path; exit code per the `docs/operations.md` exit-code table.
+- [ ] T016 [US2] Make T015 pass in `cmd/lens/*.go`: call `DataDeclaration.Validate()` once per
+  command before any member runs.
 - [ ] T017 [P] [US2] Failing tests for `index_status` additions (contracts/mcp-tools.md
   § index_status) in `internal/mcpserver/status_test.go` and an integration test: member
   `data` block from run metrics; `data_declarations_unmatched` computed as declarations no
-  member matched (declaration ids from `Result.MatchedDecls`, research R13).
+  member matched (declaration ids from `Result.MatchedDecls`, research R13); `unresolved`
+  computed at query time across members' `data_catalog_values`.
 - [ ] T018 [US2] Implement T017 in `internal/mcpserver/status.go`, `internal/workspace/status.go`
   and the run-metrics read path; `lens status --json` shows the same `data` block.
 
@@ -212,15 +225,16 @@ before indexing; unmatched → reported by `index_status`.
   `docs/internals.md` (data-access step, `datastore_tables` columns, `data_catalog_values`,
   provenance); `docs/architecture.md` (data layer line); `agent/skills/use-projectlens/SKILL.md`
   (ask `get_data_context` before changing shared data; ambiguous → pass `database`);
-  `docs/AGENT_SETUP.md` if it names `get_table_context`; `CLAUDE.md` Design Decisions
+  `docs/AGENT_SETUP.md` (it names `get_table_context` in its tool table and hook table); `CLAUDE.md` Design Decisions
   (data-container model); `configs/workspaces.example.yaml` commented generic example;
   `docs/2026-05-22-confidence-and-provenance-design.md` provenance list.
 - [ ] T025 `docs/tasks.md`: mark spec 003 Active→Done row linking `specs/003-shared-data-containers/`,
   and add the follow-up rows (P1 spec 004 consumer tracing through another repo's library
   helper; P1 SQL/ORM data access from C#/Python onto the same data nodes — raised from P2
   because relational stores are the common case; P1 cross-service HTTP/REST edges; P2
-  TypeScript/JavaScript; P2 Python project roots inside a monorepo; P3 blob containers; P3 API
-  contracts from design documents; P3 honour `.gitignore` in the census).
+  TypeScript/JavaScript; P2 Python project roots inside a monorepo; P3 containers in
+  `lens export graph` and as knowledge anchors; P3 blob containers; P3 API contracts from
+  design documents; P3 honour `.gitignore` in the census).
 - [ ] T026 Gate: `gofmt -l .` empty; `make build test vet`; `go vet -tags integration ./...`;
   `go vet -tags smoke ./...`; `CGO_ENABLED=0 go build ./cmd/lens-mcp ./cmd/lens-tui`;
   `make test-int`; `make smoke`; quickstart.md § 5 timing recorded in the PR description.
@@ -229,7 +243,7 @@ before indexing; unmatched → reported by `index_status`.
 
 ## Dependencies
 
-- T001 → T008 → T011, T012. T003 → T004 → T005, T010, T016. T006 → T007 → T010.
+- T001 → T008 → T008b, T011, T012. T003 → T004 → T005, T010, T016. T006 → T007 → T010.
 - T002 is needed by T011, T013, T017, T019, T021, T023.
 - US1 (T009–T014) before US2's status work (T017–T018), US3 (T019–T020) and US4 (T021–T022).
 - T023–T026 last.

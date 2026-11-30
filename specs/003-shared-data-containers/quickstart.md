@@ -50,13 +50,13 @@ Expected (SC-001): lines for the `MainDb` helpers (direct `extracted`, helper-of
 - `list_data_containers` → `main` and `archive` listed apart; `LocalCache` and the
   partition-key dict contribute nothing.
 - `get_symbol_context` on the `billing-svc` writer → `data_access` with the write.
-- `get_data_context {"name":"sets"}` on the demo workspace → the same SQL readers/writers as
-  before (SC-006).
+- `get_data_context {"name":"edges"}` on the demo workspace → the same SQL readers/writers that
+  `get_table_context` gave before the change (SC-006).
 
 ## 4. Re-index one member (SC-004)
 
 Change `users = "users"` to `users = "app-users"` in `shop-lib`, commit, run
-`lens index --repo shop-lib` only. `get_data_context {"name":"app-users","database":"main"}`
+`lens reindex --repo shop-lib` only (check `lens reindex --help` for the member flag). `get_data_context {"name":"app-users","database":"main"}`
 lists the `orders-svc` lines with no re-index of `orders-svc`. `billing-svc` uses its own C#
 constants and stays under `users`.
 

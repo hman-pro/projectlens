@@ -16,7 +16,7 @@ Arguments:
 
 | Arg | Type | Required | Meaning |
 |---|---|---|---|
-| `name` | string | yes | Stored name: container name or table name (`sets`, `rounding.sets`). |
+| `name` | string | yes | Stored name: container name or table name (`edges`, `public.edges`). |
 | `database` | string | no | Database; required to disambiguate a name in several databases. |
 | `kind` | string | no | Store kind (`postgres`, `cosmos`, ...). |
 | `repo` | string | no | Limit to one member; default every member (`*`). |
@@ -51,8 +51,9 @@ Structured payload:
           "line": 42,
           "confidence_class": "extracted",     // extracted | inferred | ambiguous
           "provenance": "data_access",         // or sql_scanner
-          "via": "SharedRecords.Upsert",       // inferred only
-          "candidate_databases": ["main","archive"] // ambiguous only
+          "via": "SharedRecords.Upsert",       // inferred only: properties.via
+          "hops": 1,                           // inferred only
+          "candidate_databases": ["main","archive"] // ambiguous only: properties.candidate_databases
         }
       ],
       "reference_lines": [ /* same shape, direction "reference" */ ]
@@ -127,7 +128,9 @@ provenances), catalog values mapped across the workspace. Sorted by kind, databa
 
 ## `index_status` (changed, additive)
 
-Each member gains `data` (present only when the workspace declares data):
+Each member gains `data` (present only when the workspace declares data), from its latest code
+run's metrics plus `unresolved`, computed at query time against every member's
+`data_catalog_values`:
 
 ```json
 "data": {"accesses": 12, "extracted": 9, "inferred": 2, "ambiguous": 1, "references": 1, "unresolved": 0}

@@ -12,7 +12,7 @@ datastore_tables
   + catalog_member  TEXT NOT NULL DEFAULT ''          -- member identifier in that catalog
   + origin          TEXT NOT NULL DEFAULT 'migration' CHECK (origin IN ('migration','code'))
   - UNIQUE (name, engine)
-  + UNIQUE (engine, database, name, catalog, catalog_member)
+  + UNIQUE (engine, database, name, catalog, catalog_member, origin)
 
 data_catalog_values                                   -- new, replaced each code run
   id         BIGSERIAL PRIMARY KEY
@@ -47,7 +47,7 @@ edges.provenance CHECK  + 'data_access'
 | `provenance` | `data_access` |
 | `confidence_class` | `extracted`, `inferred` (helper hop) or `ambiguous` (database not determined) |
 | `confidence` | 1.0 extracted, 0.8 inferred, 1/n ambiguous |
-| `properties` | `{"line": int, "via": "<helper scip>"?, "via_name": "<Class.method>"?, "candidates": n?, "hops": n?}` |
+| `properties` | `{"line": int, "via": "<Class.method>"?, "via_scip": "<scip>"?, "hops": n?, "candidate_databases": ["main","archive"]?}` — the single definition; contracts read these keys |
 
 One edge per (source, node, edge_type): several accesses of one container by one symbol keep
 the first line. `references_table` is not written when the same source already has a read or
@@ -95,25 +95,29 @@ type Access struct {
     Node       NodeKey
     Direction  string     // "read","write","readwrite","reference"
     Class      string     // "extracted","inferred","ambiguous"
-    Via        string     // helper scip for inferred
-    Candidates int        // ambiguous: number of candidate databases
+    Via        string     // inferred: helper display name "Class.method"
+    ViaScip    string     // inferred: helper SCIP id
+    Hops       int        // inferred: 1..3
+    CandidateDatabases []string // ambiguous: candidate databases (empty for unknown database)
 }
 
 type Result struct {
     Accesses        []Access
     CatalogValues   []CatalogValue      // catalog, member, value, file, line
     MatchedDecls    []string            // declaration ids that matched something in this member
-    Unresolved      int                 // catalog refs to undeclared/unknown members (index-time count)
-    Ambiguous       int
 }
+
+// Unresolved catalog members are a query-time notion (another member may define the value):
+// index_status and get_data_context compute them across members from data_catalog_values.
 
 func Recognise(files []syntax.FileResult, calls []resolve.Edge, decl *Compiled) Result
 ```
 
 ## Recognition rules (order per call fact)
 
-1. Skip the fact if its file matches `exclude.paths`, it sits inside an excluded class, or it
-   sits inside a declared catalog class.
+1. Skip the fact if its file matches `exclude.paths`, its module/namespace is under
+   `exclude.modules`, it sits inside an excluded class, or it sits inside a declared catalog
+   class. A container passed in as a parameter is not followed (nothing is recorded).
 2. **Access method:** callee name is a declared access method of the class bound by R7 and the
    declared container argument is a catalog member or literal → access with the method's
    direction; `none` → nothing.
@@ -136,9 +140,11 @@ catalog, or a bare `name` inside that catalog's own file is ignored (rule 1).
 1. Parse (existing) → facts.
 2. Resolve C#/Python calls (existing) → keep this run's `inferred` call edges in memory.
 3. `dataaccess.Recognise`.
-4. Storage, one transaction: delete `data_access` edges; delete `origin='code'` nodes; replace
-   `data_catalog_values`; upsert nodes; insert edges (batched).
-5. Record run metrics `data: {accesses, by_class, unresolved, ambiguous, matched_decls}`.
+4. Storage, one transaction: upsert this run's nodes (ids stay stable); replace
+   `data_catalog_values`; delete `data_access` edges; insert edges (batched); delete
+   `origin='code'` nodes no edge references.
+5. Record run metrics `data: {accesses, extracted, inferred, ambiguous, references, matched_decls}`.
 
-Also on the "nothing to do" path. Without a declaration, step 3–5 are skipped and existing
-`data_access` rows (from an earlier declaration) are deleted once.
+Also on the "nothing to do" path (research R9: hop edges from an in-memory `resolve.Resolve`).
+Without a declaration, steps 3–5 are skipped and existing `data_access` rows (from an earlier
+declaration) are deleted once. Test files are never parsed (census), so FR-021 holds.
