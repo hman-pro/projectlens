@@ -299,13 +299,13 @@ Shipped: see the [design](superpowers/specs/2026-11-30-go-edge-exact-match-desig
 | Edge type | Provenance | Before | After |
 |---|---|---|---|
 | `calls` | `callgraph` | 2144 | 2277 |
-| `calls` | `syntax` | 3 | 3 |
 | `implements` | `parser` | 21 | 23 |
 | `imports` | `parser` | 1 | 0 |
 | Go total | | 2166 | 2300 |
 
-Compared by source and target SCIP id, 2073 edges are unchanged, 96 vanished (95 `calls`,
-1 `imports`) and 230 are new (228 `calls`, 2 `implements`):
+The table counts Go edges only; the 3 `syntax` edges from the one Python file are the same in
+both runs. Comparing the Go edges by source and target SCIP id, 2070 are unchanged, 96 vanished
+(95 `calls`, 1 `imports`) and 230 are new (228 `calls`, 2 `implements`):
 
 | New edges | Count | Why |
 |---|---|---|
@@ -323,7 +323,8 @@ Three `calls` edges that now point at a different target:
 | `go . internal/storage . *DB.ListKnowledgeEntries()` calls `f.Validate` (`internal/storage/knowledge.go:281`) | `go . internal/storage . *KnowledgeEntry.Validate()` | `go . internal/storage . *KnowledgeListFilters.Validate()` |
 
 The one `imports` edge stored before (`cmd/lens.main` to `*member.store()`) was itself a
-wrong match. Go `imports` edges are no longer stored; see the `P2` row.
+wrong match. Go `imports` edges are no longer stored; see the `P2` row. The receiver SCIP id
+change (`*Cache[K, V]`) did not show here; see [`internals.md`](internals.md#resolution-rules).
 
 ## Parked / Non-Priorities
 

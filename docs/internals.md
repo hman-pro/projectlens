@@ -85,7 +85,7 @@ Every step is filtered to the same language **and** the same project; there is n
 
 Each syntax edge's `properties` carries `{"candidates": n, "narrowed_by": "<step>"}`, so its trust is auditable. Edge types: `calls` (method/function to method/function/constructor), `inherits` (class to base class; every Python base), and `implements` (C# class, struct, or record to an interface, decided by the target symbol's kind).
 
-Go edges keep their `callgraph`/`parser` provenance and do not use these rules. Each Go edge matches its symbols by exact SCIP id, built from the declaring file's directory, the receiver, and the name, and looked up among `language = 'go'` symbols only. A generic instance resolves to its generic declaration. There is no fallback: an id with no symbol row stores no edge (logged as `no_symbol_row`), and a call made inside a closure stores none either.
+Go edges keep their `callgraph`/`parser` provenance and do not use these rules. Each Go edge matches its symbols by exact SCIP id, built from the declaring file's directory, the receiver, and the name, and looked up among `language = 'go'` symbols only. A generic instance resolves to its generic declaration. There is no fallback: an id with no symbol row stores no edge (logged as `no_symbol_row`), and a call made inside a closure stores none either. A receiver with several type parameters is written as in source (`*Cache[K, V]`); before 2026-11-30 the id held the literal `*ast.IndexListExpr`, which collided across types, so those symbols' SCIP ids changed. ProjectLens itself has no such receiver.
 
 #### Per-language run metrics
 

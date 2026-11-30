@@ -449,7 +449,7 @@ For docs, pair a Gephi screenshot with a small legend:
 
 | Shape | Edge types |
 |---|---|
-| `symbol -> symbol` | `calls`, `implements`, `inherits`, `imports` |
+| `symbol -> symbol` | `calls`, `implements`, `inherits` (a database indexed before 2026-11-30 may still hold Go `imports` edges until a full reindex) |
 | `file -> file` | `co_changes` |
 | `symbol -> table` | `reads_table`, `writes_table` |
 | `knowledge -> target` | `knowledge_about` |
