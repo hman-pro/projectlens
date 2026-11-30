@@ -44,7 +44,7 @@ flowchart TD
 5. Files and symbols are written first because chunks and edges point back to them. Each work file's old symbols are deleted (cascading to chunks and embeddings) and new ones inserted.
 6. Orphan-edge cleanup deletes edges whose symbol endpoint no longer exists, for every provenance except `knowledge`. Knowledge anchors keep dangling, as before, until a re-anchoring feature exists.
 7. Chunks are symbol-shaped in every language, not arbitrary token windows, and stay bounded before embedding.
-8. Graph construction: the Go call graph emits `calls` and `implements` edges and runs only when the census found Go files; if it fails, the Go language is recorded as degraded and the run continues. The syntax resolver replaces all `syntax` edges (see below).
+8. Graph construction: the Go call graph emits `calls` and `implements` edges and runs only when the census found Go files; if it fails, the Go language is recorded as degraded and the run continues. Go `callgraph` and `parser` edges are replaced each run the same way, deleted just before the new set is inserted and only once the graph has built, so a failed build leaves the old edges. The syntax resolver replaces all `syntax` edges (see below).
 9. Per-language results are written to the code stage's `index_runs.metrics.languages` (see [Per-language run metrics](#per-language-run-metrics)).
 10. Summaries and embeddings are generated for missing work, depending on the command and provider configuration.
 

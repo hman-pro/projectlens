@@ -292,7 +292,7 @@ Out of scope:
 
 ## 5. Exact Go Edge Matching
 
-Shipped: see the [design](superpowers/specs/2026-11-30-go-edge-exact-match-design.md) and
+Shipped (upgrade: run `lens reindex --full` once per member, see [`operations.md`](operations.md#index)): see the [design](superpowers/specs/2026-11-30-go-edge-exact-match-design.md) and
 [`internals.md`](internals.md#resolution-rules). Measured on ProjectLens itself at
 `63794a3`: `lens reindex --full` with the `main` binary (before) and with the fix (after).
 

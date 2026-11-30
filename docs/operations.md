@@ -337,6 +337,8 @@ Raw equivalents:
 ./bin/lens index-backfill-provenance
 ```
 
+After upgrading to a build with exact Go edge matching, run `lens reindex --full` once per member. A run that finds no changed files exits early and never rebuilds the Go edges, and methods on receivers with several type parameters in unchanged files keep their old symbol ids until a full reindex.
+
 Mutating indexer commands acquire the member's writer lock: `bootstrap`, `reindex`, `index-datastore`, `index-history`, `index-embed`, `index-summarize`, `index-all`, and `index-backfill-provenance`. Each member has its own lock, so two members can index at the same time.
 
 One code index run covers Go, C#, and Python files together. Go keeps its type-checked `go/packages` + CHA path; C# and Python are parsed with tree-sitter and resolved best-effort from source text (pipeline: [`internals.md`](internals.md#syntax-pipeline-c-and-python)). A failure in one language marks that language `degraded` in the run's metrics and `index_status.languages`; the others still index. Known limitation: if one language's extractor cannot start (status `failed`), syntax edges for all languages are rebuilt without that language's files, so that language has no syntax edges until the next good run. Not covered for C#/Python: cross-service edges (HTTP, gRPC, queues, generated clients), import edges, test code (for any language), SQL or ORM table references from C#/Python code (migration-file schemas still index), `.pyi` stubs, and notebooks.
@@ -449,7 +451,7 @@ For docs, pair a Gephi screenshot with a small legend:
 
 | Shape | Edge types |
 |---|---|
-| `symbol -> symbol` | `calls`, `implements`, `inherits` (a database indexed before 2026-11-30 may still hold Go `imports` edges until a full reindex) |
+| `symbol -> symbol` | `calls`, `implements`, `inherits` |
 | `file -> file` | `co_changes` |
 | `symbol -> table` | `reads_table`, `writes_table` |
 | `knowledge -> target` | `knowledge_about` |
@@ -675,6 +677,7 @@ Multi-language changes (all additive; tool names as of 0.1; contract: [`contract
 | `search_code` semantic hits | **Behavior correction:** now returns multiple semantic hits; before, a deduplication bug collapsed them into one. |
 | `search_code` routing | snake_case and dotted identifiers (`save_widget`, `Widget.Save`) route to exact-symbol lookup, like Go identifiers, except file names whose last segment is a common extension (`main.go`, `index.yaml`, `Billing.csproj`), which keep semantic + lexical search. In that lookup and in `find_symbol`, a dotted name matches its last segment inside the named type, namespace, or module (`Widget.Save` finds `Save` in `Widget`; `reports.service.build_rows` finds `build_rows` in `reports.service`). |
 | `get_symbol_context` `callers`, `callees` | **Behavior correction:** now `calls` edges only. Before, any symbol-to-symbol edge leaked in, including `implements` and `imports`. Same shape. |
+| `get_symbol_context` `callers`, `callees` of Go symbols | **Behavior correction:** now exact. Each Go edge is matched to its symbol by exact SCIP id, so same-named functions and methods in other packages no longer appear; reindex fully once after upgrading (see [Index](#index)). Same shape. |
 | `get_symbol_context` `implementors` | Returned for any type with incoming `implements` edges, not only interfaces. |
 | `get_symbol_context` `bases`, `derived` | New: `bases` are targets of outgoing `inherits`/`implements` edges, `derived` are sources of incoming `inherits` edges. `trust.worst_class` covers them. |
 | Relationship hits | C#/Python edges carry `provenance: syntax` and `confidence_class` `inferred` (one candidate) or `ambiguous` (one of 2..cap candidates). |
