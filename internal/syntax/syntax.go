@@ -1,6 +1,11 @@
 package syntax
 
-import "github.com/hman-pro/projectlens/internal/parser"
+import (
+	"strconv"
+	"strings"
+
+	"github.com/hman-pro/projectlens/internal/parser"
+)
 
 // Reference kinds (data-model.md § Reference).
 const (
@@ -59,6 +64,122 @@ type FileResult struct {
 	Symbols    []parser.Symbol
 	Refs       []Reference
 	ErrorNodes int // count of ERROR/MISSING nodes skipped (FR-005)
+
+	// Facts for data-access recognition (internal/dataaccess). They are
+	// collected in the same walk as Symbols and Refs.
+	Calls     []Call     // every call expression, nested ones included
+	Assigns   []Assign   // simple-name assignments
+	Constants []Constant // class-body string constants
+}
+
+// Expression kinds (Expr.Kind).
+const (
+	ExprName      = "name"      // users, db, self, this
+	ExprAttr      = "attr"      // a.b: Text "b", Recv a
+	ExprCall      = "call"      // a.f(x): Text "f", Recv a (nil for f(x)), Args [x]
+	ExprSubscript = "subscript" // a[i]: Recv a, Args [i]
+	ExprString    = "string"    // a plain string literal: Text is the unquoted value
+	ExprOther     = "other"     // anything else, or deeper than MaxExprDepth
+)
+
+// MaxExprDepth bounds an expression tree: a node nested deeper than this
+// (the root is depth 1) is recorded as ExprOther.
+const MaxExprDepth = 4
+
+// Expr is a small, bounded expression tree (research R2). Parentheses,
+// `await` and C# `?.` are transparent; `self`/`this` stay as a name receiver.
+type Expr struct {
+	Kind string // one of the Expr* kinds
+	// Text is the name (name), attribute or member name (attr), called simple
+	// name without generic arguments (call; "" when the callee is neither a
+	// name nor a member access, and Recv then holds the callee), or the
+	// literal value as written between the quotes (string).
+	Text string
+	Key  string // keyword-argument name (Python `k=v`, C# `k: v`); "" if positional
+	Recv *Expr  // attr: object; call: object the method is called on (nil for a bare name); subscript: object
+	Args []Expr // call: arguments in order; subscript: index expressions
+}
+
+// String renders e compactly for tests and diagnostics, for example
+// `self.containers[C.users].query_items(q, key="k")`. ExprOther renders as "?".
+func (e Expr) String() string {
+	var b strings.Builder
+	e.write(&b)
+	return b.String()
+}
+
+func (e Expr) write(b *strings.Builder) {
+	if e.Key != "" {
+		b.WriteString(e.Key + "=")
+	}
+	switch e.Kind {
+	case ExprName:
+		b.WriteString(e.Text)
+	case ExprAttr:
+		e.writeRecv(b, true)
+		b.WriteString(e.Text)
+	case ExprCall:
+		e.writeRecv(b, e.Text != "")
+		b.WriteString(e.Text)
+		writeArgs(b, "(", e.Args, ")")
+	case ExprSubscript:
+		e.writeRecv(b, false)
+		writeArgs(b, "[", e.Args, "]")
+	case ExprString:
+		b.WriteString(strconv.Quote(e.Text))
+	default:
+		b.WriteString("?")
+	}
+}
+
+func (e Expr) writeRecv(b *strings.Builder, dot bool) {
+	if e.Recv == nil {
+		return
+	}
+	r := *e.Recv
+	r.Key = ""
+	r.write(b)
+	if dot {
+		b.WriteString(".")
+	}
+}
+
+func writeArgs(b *strings.Builder, open string, args []Expr, end string) {
+	b.WriteString(open)
+	for i, a := range args {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		a.write(b)
+	}
+	b.WriteString(end)
+}
+
+// Call is one call expression. Expr.Kind is ExprCall; Expr.Recv carries the
+// receiver chain and Expr.Args the arguments.
+type Call struct {
+	FromSymbol int // as Reference.FromSymbol: innermost enclosing symbol, -1 at file/module level
+	Expr       Expr
+	Line       int // 1-based line of the called name
+}
+
+// Assign is an assignment to a single simple name: Python `x = <expr>`
+// (functions and module level), C# `var x = <expr>;`, `T x = <expr>;` and
+// `x = <expr>;`. Attribute, subscript and tuple targets are not recorded.
+type Assign struct {
+	FromSymbol int
+	Target     string
+	Value      Expr
+	Line       int
+}
+
+// Constant is a class-body string constant: Python `NAME = "v"` in a class
+// body, C# `const string` or `static readonly string` field with a literal
+// initializer. Class is qualified: Python `<module>.<Class>[.<Nested>]`,
+// C# `<Namespace>.<Class>[.<Nested>]`.
+type Constant struct {
+	Class, Name, Value string
+	Line               int
 }
 
 // Extractor parses one file of a single language. Implementations are not

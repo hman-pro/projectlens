@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
@@ -66,16 +67,20 @@ func (e *Extractor) Extract(fc syntax.FileContext, src []byte) (syntax.FileResul
 		fc:      fc,
 		seen:    make(map[string]int),
 		partial: make(map[string]bool),
+		g:       grammarIDs(),
 	}
 	root := tree.RootNode()
 	w.walk(root, scope{manager: syntax.ScipManager(fc.Project), from: -1})
 
 	res := syntax.FileResult{
-		Path:     fc.RelPath,
-		Language: Language,
-		Package:  w.filePkg,
-		Symbols:  w.symbols,
-		Refs:     w.refs,
+		Path:      fc.RelPath,
+		Language:  Language,
+		Package:   w.filePkg,
+		Symbols:   w.symbols,
+		Refs:      w.refs,
+		Calls:     w.calls,
+		Assigns:   w.assigns,
+		Constants: w.constants,
 	}
 	if root.HasError() {
 		res.ErrorNodes = countErrors(root)
@@ -149,8 +154,13 @@ type walker struct {
 	nsSeen  bool
 	symbols []parser.Symbol
 	refs    []syntax.Reference
-	seen    map[string]int  // Scip -> occurrences so far, for the [n] suffix
-	partial map[string]bool // Scips first declared as a partial type or member
+	// Data-access facts (data-model.md § In-memory facts).
+	calls     []syntax.Call
+	assigns   []syntax.Assign
+	constants []syntax.Constant
+	g         grammar
+	seen      map[string]int  // Scip -> occurrences so far, for the [n] suffix
+	partial   map[string]bool // Scips first declared as a partial type or member
 }
 
 var typeKinds = map[string]string{
@@ -234,6 +244,15 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 		w.fieldDecl(n, sc)
 	case "invocation_expression":
 		w.addCall(n, sc)
+		w.addCallFact(n, sc)
+		w.walkChildren(n, sc)
+	case "variable_declaration":
+		// Locals (`var x = ...;`, `T x = ...;`, using and for declarations);
+		// fieldDecl reads field declarations without coming here.
+		w.localAssigns(n, sc)
+		w.walkChildren(n, sc)
+	case "assignment_expression":
+		w.assignFact(n, sc)
 		w.walkChildren(n, sc)
 	case "object_creation_expression":
 		w.addConstruction(n, sc)
@@ -328,6 +347,8 @@ func (w *walker) fieldDecl(n *sitter.Node, sc scope) {
 	if n.Kind() == "event_field_declaration" {
 		kind = "event"
 	}
+	constant := len(sc.types) > 0 && !sc.inInterface() && typ != nil && isStringType(typ.Utf8Text(w.src)) &&
+		(hasModifier(n, w.src, "const") || (hasModifier(n, w.src, "static") && hasModifier(n, w.src, "readonly")))
 	// Header: modifiers and type as written, before the declarators.
 	header := ""
 	if typ != nil {
@@ -345,6 +366,9 @@ func (w *walker) fieldDecl(n *sitter.Node, sc scope) {
 		simple := name.Utf8Text(w.src)
 		idx := w.addSymbol(n, sc, simple, kind, sc.scipPrefix()+simple+".", false)
 		w.symbols[idx].Signature = collapseSpace(header + " " + simple)
+		if constant {
+			w.addConstant(sc, simple, d)
+		}
 		dsc := sc
 		dsc.from = idx
 		w.walkChildren(d, dsc) // initializer
@@ -721,6 +745,318 @@ func (w *walker) addConstruction(n *sitter.Node, sc scope) {
 		IsConstructor: true,
 		Line:          int(t.StartPosition().Row) + 1,
 	})
+}
+
+// --- data-access facts (data-model.md § In-memory facts) ---
+
+// grammar holds the field and node-kind ids the fact code compares against.
+// Ids avoid the C string ChildByFieldName allocates and the Go string Kind
+// allocates on every call, which matter on a walk over every call site.
+type grammar struct {
+	// fields
+	function, arguments, expression, name, condition, subscript, left, right, operator uint16
+	// node kinds
+	kIdentifier, kPredefinedType, kThis, kThisNamed, kBase, kBaseNamed, kGenericName,
+	kMemberAccess, kConditionalAccess, kMemberBinding, kElementBinding, kInvocation,
+	kElementAccess, kStringLiteral, kVerbatimString, kAwait, kParenthesized, kArgument,
+	kVariableDeclarator, kEquals uint16
+}
+
+// grammarIDs are constants of the C# grammar, looked up once.
+var grammarIDs = sync.OnceValue(func() grammar {
+	l := sitter.NewLanguage(tscsharp.Language())
+	f := l.FieldIdForName
+	k := func(kind string) uint16 { return l.IdForNodeKind(kind, true) }
+	return grammar{
+		function: f("function"), arguments: f("arguments"), expression: f("expression"), name: f("name"),
+		condition: f("condition"), subscript: f("subscript"), left: f("left"), right: f("right"), operator: f("operator"),
+		kIdentifier: k("identifier"), kPredefinedType: k("predefined_type"),
+		kThis: l.IdForNodeKind("this", false), kThisNamed: k("this"),
+		kBase: l.IdForNodeKind("base", false), kBaseNamed: k("base"),
+		kGenericName: k("generic_name"), kMemberAccess: k("member_access_expression"),
+		kConditionalAccess: k("conditional_access_expression"), kMemberBinding: k("member_binding_expression"),
+		kElementBinding: k("element_binding_expression"), kInvocation: k("invocation_expression"),
+		kElementAccess: k("element_access_expression"), kStringLiteral: k("string_literal"),
+		kVerbatimString: k("verbatim_string_literal"), kAwait: k("await_expression"),
+		kParenthesized: k("parenthesized_expression"), kArgument: k("argument"),
+		kVariableDeclarator: k("variable_declarator"), kEquals: l.IdForNodeKind("=", false),
+	}
+})
+
+var otherExpr = syntax.Expr{Kind: syntax.ExprOther}
+
+// addCallFact records invocation n as a Call fact.
+func (w *walker) addCallFact(n *sitter.Node, sc scope) {
+	e, name := w.callExpr(n, 1)
+	if name == nil {
+		name = n
+	}
+	w.calls = append(w.calls, syntax.Call{
+		FromSymbol: sc.from,
+		Expr:       e,
+		Line:       int(name.StartPosition().Row) + 1,
+	})
+}
+
+// localAssigns records each `x = <expr>` declarator of a local declaration.
+func (w *walker) localAssigns(n *sitter.Node, sc scope) {
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		d := n.NamedChild(i)
+		if d.KindId() != w.g.kVariableDeclarator || d.HasError() {
+			continue
+		}
+		name := w.ident(d.ChildByFieldId(w.g.name))
+		value := w.declaratorValue(d)
+		if name == "" || value == nil {
+			continue
+		}
+		w.assigns = append(w.assigns, syntax.Assign{
+			FromSymbol: sc.from,
+			Target:     name,
+			Value:      w.expr(value, 1),
+			Line:       int(d.StartPosition().Row) + 1,
+		})
+	}
+}
+
+// assignFact records a simple `x = <expr>` assignment; compound operators
+// and member, element or tuple targets are skipped.
+func (w *walker) assignFact(n *sitter.Node, sc scope) {
+	name := w.ident(n.ChildByFieldId(w.g.left))
+	op, right := n.ChildByFieldId(w.g.operator), n.ChildByFieldId(w.g.right)
+	if name == "" || op == nil || op.KindId() != w.g.kEquals || right == nil {
+		return
+	}
+	w.assigns = append(w.assigns, syntax.Assign{
+		FromSymbol: sc.from,
+		Target:     name,
+		Value:      w.expr(right, 1),
+		Line:       int(n.StartPosition().Row) + 1,
+	})
+}
+
+// addConstant records a const or static readonly string field declarator
+// initialised with a string literal.
+func (w *walker) addConstant(sc scope, name string, d *sitter.Node) {
+	value, ok := w.literal(w.declaratorValue(d))
+	if !ok {
+		return
+	}
+	class := sc.receiver()
+	if sc.ns != "" {
+		class = sc.ns + "." + class
+	}
+	w.constants = append(w.constants, syntax.Constant{
+		Class: class,
+		Name:  name,
+		Value: value,
+		Line:  int(d.StartPosition().Row) + 1,
+	})
+}
+
+// expr builds the bounded expression tree of n at the given depth (root 1).
+func (w *walker) expr(n *sitter.Node, depth int) syntax.Expr {
+	if n == nil || depth > syntax.MaxExprDepth || n.IsMissing() {
+		return otherExpr
+	}
+	switch n.KindId() {
+	case w.g.kIdentifier, w.g.kPredefinedType:
+		return syntax.Expr{Kind: syntax.ExprName, Text: n.Utf8Text(w.src)}
+	case w.g.kThis, w.g.kThisNamed:
+		return syntax.Expr{Kind: syntax.ExprName, Text: "this"}
+	case w.g.kBase, w.g.kBaseNamed:
+		return syntax.Expr{Kind: syntax.ExprName, Text: "base"}
+	case w.g.kGenericName:
+		if name := w.simpleName(n); name != "" {
+			return syntax.Expr{Kind: syntax.ExprName, Text: name}
+		}
+	case w.g.kMemberAccess:
+		if name := w.simpleName(n.ChildByFieldId(w.g.name)); name != "" {
+			recv := w.expr(n.ChildByFieldId(w.g.expression), depth+1)
+			return syntax.Expr{Kind: syntax.ExprAttr, Text: name, Recv: &recv}
+		}
+	case w.g.kConditionalAccess:
+		// a?.b and a?[i]: `?` is transparent. In this grammar the node is
+		// the condition plus one member or element binding.
+		binding := w.binding(n)
+		if binding == nil {
+			break
+		}
+		recv := w.expr(n.ChildByFieldId(w.g.condition), depth+1)
+		if binding.KindId() == w.g.kElementBinding {
+			return syntax.Expr{Kind: syntax.ExprSubscript, Recv: &recv, Args: w.args(binding, depth+1)}
+		}
+		if name := w.simpleName(binding.ChildByFieldId(w.g.name)); name != "" {
+			return syntax.Expr{Kind: syntax.ExprAttr, Text: name, Recv: &recv}
+		}
+	case w.g.kInvocation:
+		e, _ := w.callExpr(n, depth)
+		return e
+	case w.g.kElementAccess:
+		recv := w.expr(n.ChildByFieldId(w.g.expression), depth+1)
+		e := syntax.Expr{Kind: syntax.ExprSubscript, Recv: &recv}
+		if sub := n.ChildByFieldId(w.g.subscript); sub != nil {
+			e.Args = w.args(sub, depth+1)
+		}
+		return e
+	case w.g.kStringLiteral, w.g.kVerbatimString:
+		if value, ok := w.literal(n); ok {
+			return syntax.Expr{Kind: syntax.ExprString, Text: value}
+		}
+	case w.g.kAwait, w.g.kParenthesized:
+		if n.NamedChildCount() == 1 {
+			return w.expr(n.NamedChild(0), depth) // transparent
+		}
+	}
+	return otherExpr
+}
+
+// callExpr builds invocation n: x.M(a) and x?.M(a) have Text "M" and Recv x,
+// M(a) and M<T>(a) have no Recv, and any other callee is kept whole in Recv
+// with Text "". It also returns the called name's node (nil when the callee
+// is not a name or member access), whose line a Call fact carries.
+func (w *walker) callExpr(n *sitter.Node, depth int) (syntax.Expr, *sitter.Node) {
+	e := syntax.Expr{Kind: syntax.ExprCall}
+	fn := n.ChildByFieldId(w.g.function)
+	var name, recv *sitter.Node
+	if fn != nil {
+		switch fn.KindId() {
+		case w.g.kIdentifier, w.g.kGenericName:
+			name = fn
+		case w.g.kMemberAccess:
+			name, recv = fn.ChildByFieldId(w.g.name), fn.ChildByFieldId(w.g.expression)
+		case w.g.kConditionalAccess:
+			if b := w.binding(fn); b != nil && b.KindId() == w.g.kMemberBinding {
+				name, recv = b.ChildByFieldId(w.g.name), fn.ChildByFieldId(w.g.condition)
+			}
+		}
+		if e.Text = w.simpleName(name); e.Text == "" {
+			name, recv = nil, fn // keep an unusual callee whole
+		}
+		if recv != nil {
+			r := w.expr(recv, depth+1)
+			e.Recv = &r
+		}
+	}
+	if args := n.ChildByFieldId(w.g.arguments); args != nil {
+		e.Args = w.args(args, depth+1)
+	}
+	return e, name
+}
+
+// args builds the arguments of an argument_list, bracketed_argument_list or
+// element_binding_expression. A named argument `k: v` keeps its name in Key;
+// ref, out and in modifiers are dropped.
+func (w *walker) args(list *sitter.Node, depth int) []syntax.Expr {
+	count := list.NamedChildCount()
+	if count == 0 {
+		return nil
+	}
+	out := make([]syntax.Expr, 0, count)
+	for i := uint(0); i < count; i++ {
+		a := list.NamedChild(i)
+		if a.KindId() != w.g.kArgument {
+			continue
+		}
+		var key string
+		var value *sitter.Node
+		for j := uint(0); j < a.NamedChildCount(); j++ {
+			c := a.NamedChild(j)
+			if j == 0 && a.NamedChildCount() > 1 && c.KindId() == w.g.kIdentifier &&
+				a.ChildByFieldId(w.g.name) != nil {
+				key = c.Utf8Text(w.src) // `name: value`
+				continue
+			}
+			value = c
+		}
+		e := w.expr(value, depth)
+		e.Key = key
+		out = append(out, e)
+	}
+	return out
+}
+
+// literal returns the value of a regular or verbatim string literal as
+// written between its quotes (verbatim `""` unescaped). Interpolated and raw
+// string literals are not literals here.
+func (w *walker) literal(n *sitter.Node) (string, bool) {
+	if n == nil || n.HasError() {
+		return "", false
+	}
+	switch n.KindId() {
+	case w.g.kStringLiteral:
+		text := n.Utf8Text(w.src)
+		if len(text) >= 2 && text[0] == '"' && text[len(text)-1] == '"' {
+			return text[1 : len(text)-1], true
+		}
+	case w.g.kVerbatimString:
+		text := n.Utf8Text(w.src)
+		if len(text) >= 3 && strings.HasPrefix(text, `@"`) && text[len(text)-1] == '"' {
+			return strings.ReplaceAll(text[2:len(text)-1], `""`, `"`), true
+		}
+	}
+	return "", false
+}
+
+// binding returns the member or element binding of a conditional access.
+func (w *walker) binding(n *sitter.Node) *sitter.Node {
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		c := n.NamedChild(i)
+		if id := c.KindId(); id == w.g.kMemberBinding || id == w.g.kElementBinding {
+			return c
+		}
+	}
+	return nil
+}
+
+// simpleName is the text of an identifier, or of a generic_name without its
+// type arguments; "" for anything else.
+func (w *walker) simpleName(n *sitter.Node) string {
+	if n == nil || n.IsMissing() {
+		return ""
+	}
+	switch n.KindId() {
+	case w.g.kIdentifier:
+		return n.Utf8Text(w.src)
+	case w.g.kGenericName:
+		if n.NamedChildCount() > 0 {
+			return w.ident(n.NamedChild(0))
+		}
+	}
+	return ""
+}
+
+// ident returns the text of a valid identifier node, or "".
+func (w *walker) ident(n *sitter.Node) string {
+	if n == nil || n.KindId() != w.g.kIdentifier || n.IsMissing() {
+		return ""
+	}
+	return n.Utf8Text(w.src)
+}
+
+// declaratorValue returns the initializer of a variable_declarator (the named
+// node after `=`), or nil.
+func (w *walker) declaratorValue(d *sitter.Node) *sitter.Node {
+	seenEq := false
+	for i := uint(0); i < d.ChildCount(); i++ {
+		c := d.Child(i)
+		if !c.IsNamed() {
+			seenEq = seenEq || c.KindId() == w.g.kEquals
+			continue
+		}
+		if seenEq {
+			return c
+		}
+	}
+	return nil
+}
+
+func isStringType(t string) bool {
+	switch stripSpace(t) {
+	case "string", "String", "System.String", "global::System.String":
+		return true
+	}
+	return false
 }
 
 func firstNamedOfKind(n *sitter.Node, kind string) *sitter.Node {

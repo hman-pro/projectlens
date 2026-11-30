@@ -57,23 +57,45 @@ write edge to the node.
 
 ```go
 // syntax.FileResult gains:
-Calls     []Call      // every call expression inside a function body or at module level
-Assigns   []Assign    // simple-name assignments (Python `x = ...`, C# `var x = ...` / `T x = ...`)
+Calls     []Call      // every call expression, nested ones included (in a receiver chain or an argument)
+Assigns   []Assign    // simple-name assignments (Python `x = ...`, C# `var x = ...` / `T x = ...` / `x = ...`)
 Constants []Constant  // class-body string constants
 
+const ( ExprName = "name"; ExprAttr = "attr"; ExprCall = "call"; ExprSubscript = "subscript";
+        ExprString = "string"; ExprOther = "other" )
+const MaxExprDepth = 4 // root is depth 1; a deeper node is ExprOther
+
 type Expr struct {
-    Kind string   // "name","attr","call","subscript","string","other"
-    Text string   // name or attribute name; literal value for "string"
-    Key  string   // keyword-argument name, "" if positional
-    Recv *Expr    // attr: object; call: callee's object (nil for a bare name call); subscript: object
-    Args []Expr   // call arguments; subscript: the index expression
+    Kind string   // one of the Expr* kinds
+    Text string   // name; attr: member name; call: called simple name without generic args
+                  // ("" when the callee is neither a name nor a member access: Recv then holds it);
+                  // string: literal value as written between the quotes
+    Key  string   // keyword-argument name (Python `k=v`, C# `k: v`), "" if positional
+    Recv *Expr    // attr: object; call: object the method is called on (nil for a bare-name call); subscript: object
+    Args []Expr   // call: arguments in order; subscript: the index expressions
 }
-type Call     struct { FromSymbol int; Callee Expr; Line int }   // Callee.Kind is name or attr; Callee.Recv carries the chain
+type Call     struct { FromSymbol int; Expr Expr; Line int }   // Expr.Kind == "call"; Line of the called name
 type Assign   struct { FromSymbol int; Target string; Value Expr; Line int }
 type Constant struct { Class, Name, Value string; Line int }
 ```
 
-`FromSymbol` follows `Reference.FromSymbol` (-1 = module level). The existing `Refs` are
+- `a.b.c(x)` is `{call c, Recv: {attr b, Recv: {name a}}, Args: [x]}`; `a[i]` is
+  `{subscript, Recv: a, Args: [i]}`. `containers(X).UpsertItemAsync(y)` yields two Call facts: the
+  outer one (Recv is the inner call) and the inner one.
+- Transparent: parentheses, `await`, C# `?.` (`x?.M()` is `x.M()`). `self`/`this`/`base` stay a
+  `name` receiver, so a recogniser can tell self-calls apart.
+- `string`: Python plain, r/u-prefixed, single/double/triple-quoted (f-, t- and b-strings are
+  `other`); C# regular and verbatim `@"..."` (`""` unescaped); interpolated `$"..."` and raw
+  literals are `other`. Escape sequences are kept as written.
+- `Assign` only for a single simple-name target: Python in functions and at module level (a class
+  body gives Constants instead); C# local declarations (including `using`/`for` declarators) and
+  `x = ...` with the plain `=` operator.
+- `Constant`: Python class-body `NAME = "literal"` (also annotated, any class including enums) in a
+  class nested only in classes, `Class = <module>.<Class>[.<Nested>]`; C# `const string` and
+  `static readonly string` fields with a literal initializer in a non-interface type,
+  `Class = <Namespace>.<Outer>.<Type>`.
+
+`FromSymbol` follows `Reference.FromSymbol` (-1 = module or file level). The existing `Refs` are
 unchanged, so call resolution and Go output are untouched.
 
 ## Declaration (config.DataDeclaration)

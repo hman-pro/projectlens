@@ -1,8 +1,10 @@
 package python_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -773,5 +775,181 @@ func TestScipManagerSlotCarriesProject(t *testing.T) {
 		if got := scips(res); len(got) != 1 || got[0] != c.want {
 			t.Errorf("project %q: scips = %v, want [%s]", c.project.Key, got, c.want)
 		}
+	}
+}
+
+// --- data-access facts (spec 003, data-model.md § In-memory facts) ---
+
+const factsSrc = `from shop_lib.data import thing
+
+TABLE = "users"
+db.connect("main")
+
+
+class Containers(StrEnum):
+    users = "users"
+    invoices: str = 'invoices'
+    groups = auto()
+    archive = f"arc"
+
+    class Nested:
+        GROUPS = """groups"""
+
+    def method(self):
+        LOCAL = "x"
+
+
+class Repo:
+    async def get(self, q):
+        items = self.containers[Containers.users].query_items(q)
+        c = self.containers[Containers.users]
+        c.read_item("id-1", partition_key=r"pk")
+        await (db.query(Containers.users, *rest, **kw))
+        deep = a.b.c.d.e
+        self.cache = c
+        x, y = 1, 2
+        super().get(q)
+        return items
+`
+
+// fromName is the enclosing symbol's name, or "-" at module level.
+func fromName(t *testing.T, res syntax.FileResult, from int) string {
+	t.Helper()
+	switch {
+	case from == -1:
+		return "-"
+	case from >= 0 && from < len(res.Symbols):
+		return res.Symbols[from].Name
+	}
+	t.Fatalf("FromSymbol %d out of range", from)
+	return ""
+}
+
+func callFacts(t *testing.T, res syntax.FileResult) []string {
+	t.Helper()
+	var out []string
+	for _, c := range res.Calls {
+		if c.Expr.Kind != syntax.ExprCall {
+			t.Errorf("call fact at line %d has kind %q", c.Line, c.Expr.Kind)
+		}
+		out = append(out, fmt.Sprintf("%d %s %s", c.Line, fromName(t, res, c.FromSymbol), c.Expr))
+	}
+	sort.Strings(out)
+	return out
+}
+
+func assignFacts(t *testing.T, res syntax.FileResult) []string {
+	t.Helper()
+	var out []string
+	for _, a := range res.Assigns {
+		out = append(out, fmt.Sprintf("%d %s %s = %s", a.Line, fromName(t, res, a.FromSymbol), a.Target, a.Value))
+	}
+	sort.Strings(out)
+	return out
+}
+
+func compareFacts(t *testing.T, what string, got, want []string) {
+	t.Helper()
+	sort.Strings(want)
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("%s:\n got:\n  %s\n want:\n  %s", what, strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+}
+
+func TestFactsCalls(t *testing.T) {
+	res := extract(t, "svc/pkg/data/containers.py", "pkg.data.containers", factsSrc)
+	compareFacts(t, "calls", callFacts(t, res), []string{
+		`4 - db.connect("main")`,
+		`10 Containers auto()`,
+		`22 get self.containers[Containers.users].query_items(q)`,
+		`24 get c.read_item("id-1", partition_key="pk")`,
+		`25 get db.query(Containers.users, ?, ?)`,
+		`29 get super().get(q)`,
+		`29 get super()`,
+	})
+
+	// The receiver chain, structurally (research R2).
+	var qi *syntax.Call
+	for i := range res.Calls {
+		if res.Calls[i].Expr.Text == "query_items" {
+			qi = &res.Calls[i]
+		}
+	}
+	if qi == nil {
+		t.Fatal("no query_items call fact")
+	}
+	sub := qi.Expr.Recv
+	if sub == nil || sub.Kind != syntax.ExprSubscript || len(sub.Args) != 1 {
+		t.Fatalf("query_items Recv = %+v, want a subscript with one index", sub)
+	}
+	if r := sub.Recv; r == nil || r.Kind != syntax.ExprAttr || r.Text != "containers" ||
+		r.Recv == nil || r.Recv.Kind != syntax.ExprName || r.Recv.Text != "self" {
+		t.Errorf("subscript Recv = %+v, want attr containers on name self", r)
+	}
+	if idx := sub.Args[0]; idx.Kind != syntax.ExprAttr || idx.Text != "users" || idx.Recv.Text != "Containers" {
+		t.Errorf("subscript index = %+v, want attr Containers.users", idx)
+	}
+	if len(qi.Expr.Args) != 1 || qi.Expr.Args[0].Kind != syntax.ExprName || qi.Expr.Args[0].Text != "q" {
+		t.Errorf("query_items args = %+v, want [name q]", qi.Expr.Args)
+	}
+
+	for _, c := range res.Calls {
+		if c.Expr.Text != "read_item" {
+			continue
+		}
+		if len(c.Expr.Args) != 2 {
+			t.Fatalf("read_item args = %+v", c.Expr.Args)
+		}
+		if a := c.Expr.Args[0]; a.Kind != syntax.ExprString || a.Text != "id-1" || a.Key != "" {
+			t.Errorf("read_item arg 0 = %+v, want positional string id-1", a)
+		}
+		if a := c.Expr.Args[1]; a.Kind != syntax.ExprString || a.Text != "pk" || a.Key != "partition_key" {
+			t.Errorf("read_item arg 1 = %+v, want keyword partition_key string pk", a)
+		}
+	}
+}
+
+func TestFactsAssigns(t *testing.T) {
+	res := extract(t, "svc/pkg/data/containers.py", "pkg.data.containers", factsSrc)
+	compareFacts(t, "assigns", assignFacts(t, res), []string{
+		`3 - TABLE = "users"`,
+		`17 method LOCAL = "x"`,
+		`22 get items = self.containers[Containers.users].query_items(q)`,
+		`23 get c = self.containers[Containers.users]`,
+		`26 get deep = ?.b.c.d.e`, // depth > 4 is other
+	})
+}
+
+func TestFactsConstants(t *testing.T) {
+	res := extract(t, "svc/pkg/data/containers.py", "pkg.data.containers", factsSrc)
+	want := []syntax.Constant{
+		{Class: "pkg.data.containers.Containers", Name: "users", Value: "users", Line: 8},
+		{Class: "pkg.data.containers.Containers", Name: "invoices", Value: "invoices", Line: 9},
+		{Class: "pkg.data.containers.Containers.Nested", Name: "GROUPS", Value: "groups", Line: 14},
+	}
+	if !reflect.DeepEqual(res.Constants, want) {
+		t.Errorf("constants:\n got  %+v\n want %+v", res.Constants, want)
+	}
+}
+
+func TestFactsDoNotChangeSymbolsOrRefs(t *testing.T) {
+	res := extract(t, "svc/pkg/data/containers.py", "pkg.data.containers", factsSrc)
+	p := "python svc pkg.data.containers . "
+	wantSyms := []string{
+		p + "TABLE.", p + "Containers#", p + "Containers#Nested#", p + "Containers#method().",
+		p + "Repo#", p + "Repo#get().",
+	}
+	if got := scips(res); strings.Join(got, "\n") != strings.Join(wantSyms, "\n") {
+		t.Errorf("symbols:\n got  %v\n want %v", got, wantSyms)
+	}
+	var calls []string
+	for _, r := range res.Refs {
+		if r.Kind == syntax.RefCall {
+			calls = append(calls, fmt.Sprintf("%d %s.%s", r.Line, r.Qualifier, r.Name))
+		}
+	}
+	wantCalls := []string{"4 db.connect", "10 .auto", "22 .query_items", "24 c.read_item", "25 db.query", "29 super().get"}
+	if strings.Join(calls, "|") != strings.Join(wantCalls, "|") {
+		t.Errorf("call refs:\n got  %v\n want %v", calls, wantCalls)
 	}
 }

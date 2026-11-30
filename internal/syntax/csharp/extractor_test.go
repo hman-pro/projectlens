@@ -1,6 +1,7 @@
 package csharp
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -843,5 +844,188 @@ func TestScipManagerSlotCarriesProject(t *testing.T) {
 		if got := scips(res); strings.Join(got, "|") != strings.Join(c.want, "|") {
 			t.Errorf("project %q: scips = %v, want %v", c.project.Key, got, c.want)
 		}
+	}
+}
+
+// --- data-access facts (spec 003, data-model.md § In-memory facts) ---
+
+const factsSrc = `using System;
+
+namespace Shop.Data
+{
+    public class Outer
+    {
+        public static class ContainerNames
+        {
+            public const string Users = "users";
+            internal static readonly string Groups = @"gr""oups";
+            public const string Invoices = "inv" + "oices";
+            public static string Mutable = "archive";
+            public const int Count = 3;
+            private const string A = "a", B = "b";
+        }
+    }
+
+    public struct Keys { public const string Main = "main"; }
+
+    public class Repo
+    {
+        public async Task Save(Item x, string q)
+        {
+            await this.containers(ContainerNames.Users).UpsertItemAsync(x);
+            await (repo.QueryAsync(ContainerNames.Users, q, partitionKey: "pk"));
+            var c = GetContainer(ContainerNames.Users);
+            Container d = this._db.GetContainer("main", "groups");
+            d = c;
+            this.e = c;
+            c?.GetItemQueryIterator<Item>($"select {q}");
+            var v = Ctx.Items[Keys.Main];
+        }
+    }
+}
+`
+
+// fromName is the enclosing symbol's name, or "-" at file level.
+func fromName(t *testing.T, res syntax.FileResult, from int) string {
+	t.Helper()
+	switch {
+	case from == -1:
+		return "-"
+	case from >= 0 && from < len(res.Symbols):
+		return res.Symbols[from].Name
+	}
+	t.Fatalf("FromSymbol %d out of range", from)
+	return ""
+}
+
+func callFacts(t *testing.T, res syntax.FileResult) []string {
+	t.Helper()
+	var out []string
+	for _, c := range res.Calls {
+		if c.Expr.Kind != syntax.ExprCall {
+			t.Errorf("call fact at line %d has kind %q", c.Line, c.Expr.Kind)
+		}
+		out = append(out, fmt.Sprintf("%d %s %s", c.Line, fromName(t, res, c.FromSymbol), c.Expr))
+	}
+	sort.Strings(out)
+	return out
+}
+
+func assignFacts(t *testing.T, res syntax.FileResult) []string {
+	t.Helper()
+	var out []string
+	for _, a := range res.Assigns {
+		out = append(out, fmt.Sprintf("%d %s %s = %s", a.Line, fromName(t, res, a.FromSymbol), a.Target, a.Value))
+	}
+	sort.Strings(out)
+	return out
+}
+
+func compareFacts(t *testing.T, what string, got, want []string) {
+	t.Helper()
+	sort.Strings(want)
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("%s:\n got:\n  %s\n want:\n  %s", what, strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+}
+
+func TestFacts_Calls(t *testing.T) {
+	res := extract(t, "Shop/Data/Repo.cs", factsSrc)
+	compareFacts(t, "calls", callFacts(t, res), []string{
+		`24 Save this.containers(ContainerNames.Users).UpsertItemAsync(x)`,
+		`24 Save this.containers(ContainerNames.Users)`,
+		`25 Save repo.QueryAsync(ContainerNames.Users, q, partitionKey="pk")`,
+		`26 Save GetContainer(ContainerNames.Users)`,
+		`27 Save this._db.GetContainer("main", "groups")`,
+		`30 Save c.GetItemQueryIterator(?)`, // ?. is transparent; generic args dropped; $"" is other
+	})
+
+	// The receiver chain, structurally (research R2).
+	for _, c := range res.Calls {
+		if c.Expr.Text != "UpsertItemAsync" {
+			continue
+		}
+		inner := c.Expr.Recv
+		if inner == nil || inner.Kind != syntax.ExprCall || inner.Text != "containers" {
+			t.Fatalf("UpsertItemAsync Recv = %+v, want call containers", inner)
+		}
+		if this := inner.Recv; this == nil || this.Kind != syntax.ExprName || this.Text != "this" {
+			t.Errorf("containers Recv = %+v, want name this", this)
+		}
+		if len(inner.Args) != 1 || inner.Args[0].Kind != syntax.ExprAttr || inner.Args[0].Text != "Users" ||
+			inner.Args[0].Recv.Kind != syntax.ExprName || inner.Args[0].Recv.Text != "ContainerNames" {
+			t.Errorf("containers args = %+v, want [attr ContainerNames.Users]", inner.Args)
+		}
+	}
+	for _, c := range res.Calls {
+		if c.Expr.Text != "QueryAsync" {
+			continue
+		}
+		if a := c.Expr.Args[2]; a.Kind != syntax.ExprString || a.Text != "pk" || a.Key != "partitionKey" {
+			t.Errorf("QueryAsync arg 2 = %+v, want named partitionKey string pk", a)
+		}
+	}
+}
+
+func TestFacts_Assigns(t *testing.T) {
+	res := extract(t, "Shop/Data/Repo.cs", factsSrc)
+	compareFacts(t, "assigns", assignFacts(t, res), []string{
+		`26 Save c = GetContainer(ContainerNames.Users)`,
+		`27 Save d = this._db.GetContainer("main", "groups")`,
+		`28 Save d = c`,
+		`31 Save v = Ctx.Items[Keys.Main]`,
+	})
+}
+
+func TestFacts_Constants(t *testing.T) {
+	res := extract(t, "Shop/Data/Repo.cs", factsSrc)
+	want := []syntax.Constant{
+		{Class: "Shop.Data.Outer.ContainerNames", Name: "Users", Value: "users", Line: 9},
+		{Class: "Shop.Data.Outer.ContainerNames", Name: "Groups", Value: `gr"oups`, Line: 10},
+		{Class: "Shop.Data.Outer.ContainerNames", Name: "A", Value: "a", Line: 14},
+		{Class: "Shop.Data.Outer.ContainerNames", Name: "B", Value: "b", Line: 14},
+		{Class: "Shop.Data.Keys", Name: "Main", Value: "main", Line: 18},
+	}
+	if !reflect.DeepEqual(res.Constants, want) {
+		t.Errorf("constants:\n got  %+v\n want %+v", res.Constants, want)
+	}
+}
+
+func TestFacts_FileLevelAndDepth(t *testing.T) {
+	src := `Console.WriteLine("hi");
+var z = a.b.c.d.e;
+class Holder
+{
+    private static readonly Container _c = Factory.Make(@"C:\data");
+}
+`
+	res := extract(t, "Program.cs", src)
+	compareFacts(t, "calls", callFacts(t, res), []string{
+		`1 - Console.WriteLine("hi")`,
+		`5 _c Factory.Make("C:\\data")`,
+	})
+	compareFacts(t, "assigns", assignFacts(t, res), []string{
+		`2 - z = ?.b.c.d.e`, // depth > 4 is other
+	})
+	if len(res.Constants) != 0 {
+		t.Errorf("constants = %+v, want none (not a string field)", res.Constants)
+	}
+}
+
+func TestFacts_DoNotChangeSymbolsOrRefs(t *testing.T) {
+	res := extract(t, "Shop/Data/Repo.cs", factsSrc)
+	var calls []string
+	for _, r := range res.Refs {
+		if r.Kind == syntax.RefCall {
+			calls = append(calls, fmt.Sprintf("%d %s.%s", r.Line, r.Qualifier, r.Name))
+		}
+	}
+	want := []string{"24 .UpsertItemAsync", "24 this.containers", "25 repo.QueryAsync", "26 .GetContainer",
+		"27 .GetContainer", "30 c.GetItemQueryIterator"}
+	if strings.Join(calls, "|") != strings.Join(want, "|") {
+		t.Errorf("call refs:\n got  %v\n want %v", calls, want)
+	}
+	if n := len(res.Symbols); n != 13 {
+		t.Errorf("got %d symbols, want 13: %v", n, scips(res))
 	}
 }
