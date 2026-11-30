@@ -119,3 +119,16 @@ func TestDeriveSuggestions_OnlyForHealthyStages(t *testing.T) {
 		t.Fatalf("want at least 4 suggestions, got %d: %+v", len(got), got)
 	}
 }
+
+func TestDeriveSuggestions_TableUsesGetDataContext(t *testing.T) {
+	r := &Report{
+		Stages: freshStages(map[string]indexstate.StageFreshness{
+			"datastore": {Stage: "datastore", Status: "completed", AgeMinutes: 5},
+		}),
+		TopTables: []storage.TableStat{{Schema: "public", Name: "orders"}},
+	}
+	got := deriveSuggestions(r)
+	if len(got) != 1 || got[0].SuggestedTool != "get_data_context" || got[0].Example != "get_data_context public.orders" {
+		t.Fatalf("suggestions = %+v, want one get_data_context public.orders", got)
+	}
+}
