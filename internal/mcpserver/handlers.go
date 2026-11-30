@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -38,7 +39,8 @@ type (
 		name, scip, filePath string
 		// values loads catalog values from every member, only when a data
 		// edge needs them; nil maps none.
-		values func(context.Context) catalogValues
+		// It also returns the members whose values could not be read.
+		values func(context.Context) (catalogValues, []SkippedMember)
 	}
 	packageSummaryArgs struct{ packageName, language string }
 	changeHistoryArgs  struct {
@@ -285,16 +287,26 @@ func (m *member) symbolContext(ctx context.Context, a symbolContextArgs) (Symbol
 		}
 	}
 
-	if lines, err := m.db.DataAccessBySource(ctx, target.SymbolID); err == nil && len(lines) > 0 {
+	lines, err := m.db.DataAccessBySource(ctx, target.SymbolID)
+	if err != nil {
+		slog.Warn("get_symbol_context: data access lookup failed", "member", m.slug, "error", err)
+	}
+	if len(lines) > 0 {
 		values := catalogValues{}
+		var skipped []SkippedMember
 		for _, l := range lines {
 			if l.Node.Catalog != "" && a.values != nil {
-				values = a.values(ctx)
+				values, skipped = a.values(ctx)
 				break
 			}
 		}
 		payload.DataAccess = buildDataAccessHits(lines, values)
 		b.WriteString(dataAccessText(payload.DataAccess))
+		if len(skipped) > 0 {
+			// Unmapped catalog accesses may only be unread values: say so.
+			payload.Scope = &ScopeReport{Requested: m.slug, Members: []string{m.slug}, Counts: map[string]int{m.slug: 1}, Skipped: skipped}
+			b.WriteString(scopeNote(payload.Scope))
+		}
 	}
 
 	if target.SymbolID > 0 {

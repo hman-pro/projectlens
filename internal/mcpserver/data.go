@@ -619,7 +619,7 @@ func buildDataAccessHits(lines []storage.DataAccessLine, values catalogValues) [
 		if k.ambiguous {
 			h.CandidateDatabases = g.candidates
 			sort.Strings(h.CandidateDatabases)
-			h.CandidateDatabases = slicesNonEmpty(h.CandidateDatabases)
+			h.CandidateDatabases = dropEmpty(h.CandidateDatabases)
 		} else {
 			h.CandidateDatabases = propertyStrings(m.Properties, "candidate_databases")
 		}
@@ -649,8 +649,8 @@ func appendUnique(xs []string, s string) []string {
 	return append(xs, s)
 }
 
-// slicesNonEmpty drops empty strings, returning nil when none remain.
-func slicesNonEmpty(xs []string) []string {
+// dropEmpty drops empty strings, returning nil when none remain.
+func dropEmpty(xs []string) []string {
 	var out []string
 	for _, x := range xs {
 		if x != "" {

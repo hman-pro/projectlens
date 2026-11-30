@@ -487,16 +487,29 @@ func (w *Workspace) handleGetSymbolContext(ctx context.Context, req mcp.CallTool
 	// values once, and only if a data edge needs them.
 	var once sync.Once
 	var values catalogValues
-	a.values = func(ctx context.Context) catalogValues {
-		once.Do(func() { values, _, _, _ = w.loadCatalogValues(ctx, resolution{}, "get_symbol_context") })
+	var skipped []SkippedMember
+	a.values = func(ctx context.Context) (catalogValues, []SkippedMember) {
+		once.Do(func() {
+			var fail *mcp.CallToolResult
+			values, skipped, _, fail = w.loadCatalogValues(ctx, resolution{}, "get_symbol_context")
+			if fail != nil || len(skipped) > 0 {
+				slog.Warn("get_symbol_context: catalog values incomplete", "skipped", skipped)
+			}
+		})
 		if values == nil {
-			return catalogValues{}
+			values = catalogValues{}
 		}
-		return values
+		return values, skipped
 	}
 	return singleMemberTool(ctx, res, query, bindMethod((*member).symbolContext, a),
 		func(p SymbolContextPayload) bool { return p.NotFound },
-		func(p SymbolContextPayload, sc *ScopeReport) SymbolContextPayload { p.Scope = sc; return p },
+		func(p SymbolContextPayload, sc *ScopeReport) SymbolContextPayload {
+			if p.Scope != nil { // catalog members that could not be read
+				sc.Skipped = append(sc.Skipped, p.Scope.Skipped...)
+			}
+			p.Scope = sc
+			return p
+		},
 		func(sc *ScopeReport) (SymbolContextPayload, string) {
 			return SymbolContextPayload{Query: query, NotFound: true, Scope: sc},
 				fmt.Sprintf("No symbol found matching %q in any member.", query)
