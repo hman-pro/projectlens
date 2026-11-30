@@ -1085,3 +1085,28 @@ public class Repo
 		}
 	}
 }
+
+// `new T(...)` is a call expression named after the type, so an assignment
+// `var x = new T(...)` can bind x to a declared access class (research R7).
+func TestFacts_ObjectCreation(t *testing.T) {
+	src := `namespace Shop.Svc;
+class Reader {
+    void Read() {
+        var a = new Records(db);
+        var b = new Shop.Data.Records<int>(db, "main");
+        Records c = new(db);
+        var d = new int[3];
+    }
+}
+`
+	res := extractFacts(t, "Shop/Svc/Reader.cs", src)
+	compareFacts(t, "assigns", assignFacts(t, res), []string{
+		`4 Read a = Records(db)`,
+		`5 Read b = Shop.Data.Records(db, "main")`,
+		`6 Read c = ?`,
+		`7 Read d = ?`,
+	})
+	if len(res.Calls) != 0 {
+		t.Errorf("object creation recorded as call facts: %+v", res.Calls)
+	}
+}

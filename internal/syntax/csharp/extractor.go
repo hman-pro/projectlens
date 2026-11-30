@@ -760,12 +760,12 @@ func (w *walker) addConstruction(n *sitter.Node, sc scope) {
 // allocates on every call, which matter on a walk over every call site.
 type grammar struct {
 	// fields
-	function, arguments, expression, name, condition, subscript, left, right, operator uint16
+	function, arguments, expression, name, condition, subscript, left, right, operator, typ, qualifier uint16
 	// node kinds
 	kIdentifier, kPredefinedType, kThis, kThisNamed, kBase, kBaseNamed, kGenericName,
 	kMemberAccess, kConditionalAccess, kMemberBinding, kElementBinding, kInvocation,
 	kElementAccess, kStringLiteral, kVerbatimString, kAwait, kParenthesized, kArgument,
-	kVariableDeclarator, kEquals uint16
+	kVariableDeclarator, kEquals, kObjectCreation, kQualifiedName uint16
 }
 
 // grammarIDs are constants of the C# grammar, looked up once.
@@ -776,6 +776,7 @@ var grammarIDs = sync.OnceValue(func() grammar {
 	return grammar{
 		function: f("function"), arguments: f("arguments"), expression: f("expression"), name: f("name"),
 		condition: f("condition"), subscript: f("subscript"), left: f("left"), right: f("right"), operator: f("operator"),
+		typ: f("type"), qualifier: f("qualifier"),
 		kIdentifier: k("identifier"), kPredefinedType: k("predefined_type"),
 		kThis: l.IdForNodeKind("this", false), kThisNamed: k("this"),
 		kBase: l.IdForNodeKind("base", false), kBaseNamed: k("base"),
@@ -786,6 +787,7 @@ var grammarIDs = sync.OnceValue(func() grammar {
 		kVerbatimString: k("verbatim_string_literal"), kAwait: k("await_expression"),
 		kParenthesized: k("parenthesized_expression"), kArgument: k("argument"),
 		kVariableDeclarator: k("variable_declarator"), kEquals: l.IdForNodeKind("=", false),
+		kObjectCreation: k("object_creation_expression"), kQualifiedName: k("qualified_name"),
 	}
 })
 
@@ -913,6 +915,46 @@ func (w *walker) expr(n *sitter.Node, depth int) syntax.Expr {
 		if n.NamedChildCount() == 1 {
 			return w.expr(n.NamedChild(0), depth) // transparent
 		}
+	case w.g.kObjectCreation:
+		// `new T(a)` is a call named T (`new A.B.T(a)`: Recv A.B), so a
+		// local assigned one can be bound to a declared class (research R7).
+		// It is not a Call fact: no method is invoked.
+		t := n.ChildByFieldId(w.g.typ)
+		if t == nil {
+			break
+		}
+		e := syntax.Expr{Kind: syntax.ExprCall}
+		if t.KindId() == w.g.kQualifiedName {
+			q := w.typeExpr(t.ChildByFieldId(w.g.qualifier), depth+1)
+			e.Recv = &q
+			t = t.ChildByFieldId(w.g.name)
+		}
+		if e.Text = w.simpleName(t); e.Text == "" || (e.Recv != nil && e.Recv.Kind == syntax.ExprOther) {
+			break
+		}
+		if args := n.ChildByFieldId(w.g.arguments); args != nil {
+			e.Args = w.args(args, depth+1)
+		}
+		return e
+	}
+	return otherExpr
+}
+
+// typeExpr turns a type qualifier (`A`, `A.B`) into a name or attr chain.
+func (w *walker) typeExpr(n *sitter.Node, depth int) syntax.Expr {
+	if n == nil || depth > syntax.MaxExprDepth {
+		return otherExpr
+	}
+	if n.KindId() == w.g.kQualifiedName {
+		name := w.simpleName(n.ChildByFieldId(w.g.name))
+		if name == "" {
+			return otherExpr
+		}
+		recv := w.typeExpr(n.ChildByFieldId(w.g.qualifier), depth+1)
+		return syntax.Expr{Kind: syntax.ExprAttr, Text: name, Recv: &recv}
+	}
+	if name := w.simpleName(n); name != "" {
+		return syntax.Expr{Kind: syntax.ExprName, Text: name}
 	}
 	return otherExpr
 }
