@@ -109,7 +109,7 @@ func sharedScips(files []syntax.FileResult) map[string]bool {
 	return out
 }
 
-func loadDecl(t testing.TB) (*dataaccess.Compiled, *config.DataDeclaration) {
+func loadDecl(t testing.TB) (*dataaccess.Compiled, *config.DataDeclaration, int) {
 	t.Helper()
 	cfg, err := config.Load(filepath.Join(fixtureRoot, "index.yaml"))
 	if err != nil {
@@ -126,7 +126,7 @@ func loadDecl(t testing.TB) (*dataaccess.Compiled, *config.DataDeclaration) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return c, d
+	return c, d, cfg.Resolution.AmbiguityCap
 }
 
 // expectations reads every `expect:` comment of a member, keyed by
@@ -190,12 +190,12 @@ func describe(a dataaccess.Access, values map[[2]string]string) string {
 }
 
 func TestFixtureExpectations(t *testing.T) {
-	decl, d := loadDecl(t)
+	decl, d, cap := loadDecl(t)
 	results := map[string]dataaccess.Result{}
 	values := map[[2]string]string{}
 	matched := map[string]bool{}
 	for _, name := range fixtureMembers {
-		m := loadMember(t, name, 5)
+		m := loadMember(t, name, cap)
 		res := dataaccess.Recognise(m.files, m.calls, decl)
 		results[name] = res
 		for _, v := range res.CatalogValues {
@@ -287,10 +287,10 @@ func TestFixtureExpectations(t *testing.T) {
 }
 
 func BenchmarkRecognise(b *testing.B) {
-	decl, _ := loadDecl(b)
+	decl, _, cap := loadDecl(b)
 	var members []member
 	for _, name := range fixtureMembers {
-		members = append(members, loadMember(b, name, 5))
+		members = append(members, loadMember(b, name, cap))
 	}
 	b.ReportAllocs()
 	b.ResetTimer()

@@ -71,6 +71,9 @@ func (r *recogniser) propagate(ctxs []*fileCtx, calls []resolve.Edge) {
 							continue
 						}
 						seen[c] = true
+						if ref, ok := byScip[c]; ok && r.skip(ref.fc, ref.sym) {
+							continue // excluded code passes nothing on
+						}
 						hs = append(hs, hop{scip: c, callee: callee, hops: h})
 						next = append(next, c)
 					}
@@ -136,7 +139,8 @@ type sourceKey struct {
 
 // finalise keeps one access per (source, node, direction) — a direct access
 // over an inferred one, then the smallest line, then the fewest hops — drops
-// references of a node the same source reads or writes, and sorts.
+// references of a node the same source reads or writes (an ambiguous
+// reference as a whole when it reads or writes any candidate), and sorts.
 func finalise(in []Access) []Access {
 	type key struct {
 		src  sourceKey
@@ -179,9 +183,24 @@ func finalise(in []Access) []Access {
 		}
 		accessed[src][a.Node] = true
 	}
+	// An ambiguous reference goes as a whole when any candidate is accessed.
+	touched := func(a Access) bool {
+		seen := accessed[sourceKey{a.File, a.FromSymbol}]
+		if seen[a.Node] {
+			return true
+		}
+		for _, db := range a.CandidateDatabases {
+			n := a.Node
+			n.Database = db
+			if seen[n] {
+				return true
+			}
+		}
+		return false
+	}
 	out := kept[:0]
 	for _, a := range kept {
-		if a.Direction == DirReference && accessed[sourceKey{a.File, a.FromSymbol}][a.Node] {
+		if a.Direction == DirReference && touched(a) {
 			continue
 		}
 		out = append(out, a)

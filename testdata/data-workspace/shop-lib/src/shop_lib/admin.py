@@ -1,6 +1,6 @@
 """Back-office helpers outside any access class."""
 
-from shop_lib.catalog import Containers
+from shop_lib.catalog import Containers, register_keys
 from shop_lib.db import MainDb
 
 
@@ -11,6 +11,11 @@ def read_user_raw(client, user_id):
 
 def audit_names():
     return [str(c) for c in sorted(Containers)]  # expect: none
+
+
+def reset_group_keys():
+    # A catalog member passed to an undeclared function: a reference.
+    register_keys(Containers.groups, "/id")  # expect: reference ambiguous main groups; reference ambiguous archive groups
 
 
 def checked(container):

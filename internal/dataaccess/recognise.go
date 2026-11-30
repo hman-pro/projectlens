@@ -83,6 +83,7 @@ func Recognise(files []syntax.FileResult, calls []resolve.Edge, decl *Compiled) 
 			continue
 		}
 		fc := newFileCtx(f)
+		fc.catalogFile = r.definesCatalog(fc)
 		ctxs[i] = fc
 		values = append(values, r.catalogValues(fc)...)
 		r.matchExcludedClasses(fc)
@@ -128,10 +129,10 @@ func (r *recogniser) moduleExcluded(name string) bool {
 	return false
 }
 
-// skip applies rule 1 to code in sym: excluded module, excluded class, or
-// the body of a declared catalog.
+// skip applies rule 1 to code in sym: a declared catalog's file, an
+// excluded module or an excluded class.
 func (r *recogniser) skip(fc *fileCtx, sym int) bool {
-	if r.moduleExcluded(fc.namespace(sym)) {
+	if fc.catalogFile || r.moduleExcluded(fc.namespace(sym)) {
 		return true
 	}
 	enc := fc.enclosingClass(sym)
@@ -143,9 +144,20 @@ func (r *recogniser) skip(fc *fileCtx, sym int) bool {
 			return true
 		}
 	}
-	for p := enc; p != ""; p = parentOf(p) {
-		if r.decl.catalogs[langKey(fc.f.Language, p)] != nil {
-			return true
+	return false
+}
+
+// definesCatalog reports whether the file declares a type that is a
+// declared catalog (or nested in one).
+func (r *recogniser) definesCatalog(fc *fileCtx) bool {
+	for i, s := range fc.f.Symbols {
+		if !typeKinds[s.Kind] {
+			continue
+		}
+		for p := fc.enclosingClass(i); p != ""; p = parentOf(p) {
+			if r.decl.catalogs[langKey(fc.f.Language, p)] != nil {
+				return true
+			}
 		}
 	}
 	return false
@@ -253,8 +265,10 @@ func (r *recogniser) kindTarget(kind string) target {
 
 // classesTarget binds to classes found by name (research R7 step 4): one
 // class is extracted; several are ambiguous over their distinct databases.
-func classesTarget(classes []*accessClass) target {
-	if len(classes) == 1 {
+// multiKind marks classes of one kind among several matching kinds: the
+// store is then unknown, so even one class is only a candidate.
+func classesTarget(classes []*accessClass, multiKind bool) target {
+	if len(classes) == 1 && !multiKind {
 		return target{kind: classes[0].kind, database: classes[0].database, class: classes[0]}
 	}
 	var dbs []string
@@ -262,6 +276,35 @@ func classesTarget(classes []*accessClass) target {
 		dbs = append(dbs, c.database)
 	}
 	return target{kind: classes[0].kind, candidates: uniqueSorted(dbs), ambiguous: true}
+}
+
+// byKind groups classes by store kind, in kind order.
+func byKind(classes []*accessClass) [][]*accessClass {
+	groups := map[string][]*accessClass{}
+	var kinds []string
+	for _, c := range classes {
+		if groups[c.kind] == nil {
+			kinds = append(kinds, c.kind)
+		}
+		groups[c.kind] = append(groups[c.kind], c)
+	}
+	sort.Strings(kinds)
+	out := make([][]*accessClass, len(kinds))
+	for i, k := range kinds {
+		out[i] = groups[k]
+	}
+	return out
+}
+
+// ofKind keeps the classes of kind.
+func ofKind(classes []*accessClass, kind string) []*accessClass {
+	var out []*accessClass
+	for _, c := range classes {
+		if c.kind == kind {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // argument picks the declared container argument of a call.
@@ -302,8 +345,8 @@ func (r *recogniser) call(fc *fileCtx, c syntax.Call) {
 		if ct == nil {
 			continue
 		}
-		if ts := forCatalog(getterTargets, ct); i == getterArg && len(ts) > 0 {
-			for _, t := range ts {
+		if i == getterArg && len(getterTargets) > 0 {
+			for _, t := range getterTargets {
 				r.emit(fc, c.FromSymbol, c.Line, container{catalog: ct, member: member}, t, DirReference)
 			}
 			continue
@@ -341,34 +384,42 @@ func (r *recogniser) accessMethodCall(fc *fileCtx, c syntax.Call) (int, bool) {
 	if len(classes) == 0 {
 		return -1, false
 	}
-	// Classes whose declared argument names a container, grouped by
-	// direction so differing declarations stay apart.
-	byDir := map[string][]*accessClass{}
+	// Classes whose declared argument names a container. Bound by name, a
+	// class of another store than the catalog's is no candidate.
+	var cands []*accessClass
 	var cont container
 	idx := -1
 	for _, ac := range classes {
 		m := ac.methods[e.Text]
 		i, arg := argument(e.Args, m.arg.Pos, m.arg.Key)
 		ct, ok := r.containerOf(fc, c.FromSymbol, arg)
-		if !ok {
+		if !ok || (b.class == nil && ct.catalog != nil && ac.kind != ct.catalog.kind) {
 			continue
 		}
-		cont, idx = ct, i
-		r.matched[m.id] = true
-		if len(classes) == 1 {
-			r.matched[ac.id] = true
+		if idx < 0 {
+			cont, idx = ct, i
 		}
-		byDir[m.direction] = append(byDir[m.direction], ac)
+		r.matched[m.id] = true
+		cands = append(cands, ac)
 	}
 	if idx < 0 {
 		return -1, false
 	}
-	if cont.catalog != nil {
-		r.matched[cont.catalog.id] = true
+	if len(cands) == 1 {
+		r.matched[cands[0].id] = true
 	}
-	for _, dir := range []string{DirRead, DirWrite, DirReadWrite} {
-		if cs := byDir[dir]; len(cs) > 0 {
-			r.emit(fc, c.FromSymbol, c.Line, cont, classesTarget(cs), dir)
+	groups := byKind(cands)
+	for _, g := range groups {
+		for _, dir := range []string{DirRead, DirWrite, DirReadWrite} {
+			var cs []*accessClass
+			for _, ac := range g {
+				if ac.methods[e.Text].direction == dir {
+					cs = append(cs, ac)
+				}
+			}
+			if len(cs) > 0 {
+				r.emit(fc, c.FromSymbol, c.Line, cont, classesTarget(cs, len(groups) > 1), dir)
+			}
 		}
 	}
 	return idx, true
@@ -419,9 +470,6 @@ func (r *recogniser) containerObject(fc *fileCtx, sym, line int, recv *syntax.Ex
 		cont, ok := r.containerOf(fc, sym, &recv.Args[argIdx])
 		if !ok {
 			return nil
-		}
-		if cont.catalog != nil {
-			targets = forCatalog(targets, cont.catalog)
 		}
 		out := make([]object, 0, len(targets))
 		for _, t := range targets {
@@ -482,6 +530,14 @@ func (r *recogniser) getterCall(fc *fileCtx, sym, line int, e *syntax.Expr) ([]t
 		return g.arg
 	}
 
+	argCatalog := func(i int) *catalog {
+		if i < 0 || i >= len(e.Args) {
+			return nil
+		}
+		ct, _ := r.catalogMember(fc, sym, &e.Args[i])
+		return ct
+	}
+
 	b := r.bindReceiver(fc, sym, line, recv, 0)
 	if b.class != nil {
 		if g, ok := match(b.class.getters); ok {
@@ -495,7 +551,18 @@ func (r *recogniser) getterCall(fc *fileCtx, sym, line int, e *syntax.Expr) ([]t
 		}
 		if classes := idx[langKey(fc.f.Language, name)]; len(classes) > 0 {
 			g, _ := match(classes[0].getters)
-			return []target{classesTarget(classes)}, argIdx(g)
+			ai := argIdx(g)
+			if ct := argCatalog(ai); ct != nil {
+				classes = ofKind(classes, ct.kind)
+			}
+			if len(classes) > 0 {
+				groups := byKind(classes)
+				out := make([]target, 0, len(groups))
+				for _, cs := range groups {
+					out = append(out, classesTarget(cs, len(groups) > 1))
+				}
+				return out, ai
+			}
 		}
 	}
 	var out []target
@@ -505,6 +572,9 @@ func (r *recogniser) getterCall(fc *fileCtx, sym, line int, e *syntax.Expr) ([]t
 		if !ok {
 			continue
 		}
+		if ct := argCatalog(argIdx(g)); ct != nil && ct.kind != k {
+			continue // a getter of another store than the catalog's
+		}
 		arg = argIdx(g)
 		if b.class != nil && b.class.kind == k {
 			out = append(out, target{kind: k, database: b.class.database, class: b.class})
@@ -513,18 +583,6 @@ func (r *recogniser) getterCall(fc *fileCtx, sym, line int, e *syntax.Expr) ([]t
 		}
 	}
 	return out, arg
-}
-
-// forCatalog drops kind-level getter targets of a store other than the
-// catalog's.
-func forCatalog(ts []target, ct *catalog) []target {
-	var out []target
-	for _, t := range ts {
-		if t.class != nil || t.kind == ct.kind {
-			out = append(out, t)
-		}
-	}
-	return out
 }
 
 func dedupeValues(vs []CatalogValue) []CatalogValue {

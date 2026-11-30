@@ -141,8 +141,10 @@ func Recognise(files []syntax.FileResult, calls []resolve.Edge, decl *Compiled) 
 ## Recognition rules (order per call fact)
 
 1. Skip the fact if its file matches `exclude.paths`, its module/namespace is under
-   `exclude.modules`, it sits inside an excluded class, or it sits inside a declared catalog
-   class. A container passed in as a parameter is not followed (nothing is recorded).
+   `exclude.modules`, it sits inside an excluded class, or it sits in a declared catalog's file
+   (the file that defines the catalog class: the class and its own definitions beside it, such
+   as partition-key or index tables). A container passed in as a parameter is not followed
+   (nothing is recorded).
 2. **Access method:** callee name is a declared access method of the class bound by R7 and the
    declared container argument is a catalog member or literal → access with the method's
    direction; `none` → nothing.
@@ -156,9 +158,9 @@ func Recognise(files []syntax.FileResult, calls []resolve.Edge, decl *Compiled) 
    or assignment value → `reference` direction, database from the enclosing access class if
    any, else ambiguous over the kind's databases.
 
-A catalog member is an `attr` expression whose object resolves (same-file class, Python
+A catalog member is an `attr` expression whose object resolves (same-module class, Python
 `from m import C` / `import m as x`, C# `using` namespaces or same namespace) to a declared
-catalog, or a bare `name` inside that catalog's own file is ignored (rule 1).
+catalog; any use inside that catalog's own file is ignored (rule 1).
 
 ## Lifecycle per code run (declaration present)
 

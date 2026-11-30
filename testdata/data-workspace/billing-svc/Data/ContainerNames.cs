@@ -14,3 +14,15 @@ public static class ContainerNames
 
     public static string KeyFor(string name) => PartitionKeys.GetValueOrDefault(Users, name); // expect: none
 }
+
+// Code beside the catalog in its own file contributes nothing either.
+public static class ContainerKeys
+{
+    public static void RegisterAll() =>
+        Keys.Register(ContainerNames.Users, "/id"); // expect: none
+}
+
+public static class Keys
+{
+    public static void Register(string container, string key) { }
+}

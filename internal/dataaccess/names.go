@@ -19,6 +19,10 @@ type fileCtx struct {
 	f       *syntax.FileResult
 	imports []syntax.Reference
 	assigns map[int][]syntax.Assign // by FromSymbol, in source order
+	// catalogFile marks a file that defines a declared catalog: its own
+	// definitions beside the class (partition-key or index tables)
+	// contribute nothing (rule 1).
+	catalogFile bool
 }
 
 func newFileCtx(f *syntax.FileResult) *fileCtx {
@@ -244,7 +248,9 @@ const maxAliasDepth = 3
 
 // assignment finds the assignment that gives name its value at line in sym:
 // the last one at or before line in the same function, else (for a function)
-// the last module-level one.
+// the last module-level one. Facts carry no parameters, so a parameter that
+// shadows a module-level name binds to that module-level value: a known,
+// accepted imprecision.
 func (fc *fileCtx) assignment(sym, line int, name string) (syntax.Assign, bool) {
 	var best syntax.Assign
 	found := false

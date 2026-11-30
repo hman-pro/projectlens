@@ -19,3 +19,11 @@ PARTITION_KEYS = {
     Containers.invoices: "/customer_id",  # expect: none
     Containers.groups: "/id",  # expect: none
 }
+
+
+def register_keys(container, key):
+    PARTITION_KEYS[container] = key
+
+
+# Module-level code beside the catalog is part of its own definitions.
+register_keys(Containers.users, "/id")  # expect: none

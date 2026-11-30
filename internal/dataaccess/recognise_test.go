@@ -245,6 +245,9 @@ func TestExclusions(t *testing.T) {
 	cm := cat.method("C", "all")
 	cat.call(cm, 5, `register(C.users)`)
 	cat.call(cm, 6, `list(cls)`)
+	cat.call(-1, 7, `register_keys(C.users, "/id")`) // module level beside the catalog
+	kf := cat.fn("keys")
+	cat.assign(kf, 8, "k", `C.groups`)
 	cat.constant("pkg.catalog.C", "users", "users", 2)
 
 	local := pyFile(t, "pkg/local.py", "pkg.local").imp("C", "pkg.catalog", "C").imp("MainDb", "pkg.db", "MainDb")
@@ -293,7 +296,7 @@ func TestCatalogResolution(t *testing.T) {
 	same := pyFile(t, "pkg/catalog.py", "pkg.catalog")
 	same.class("C", "")
 	sf := same.fn("g")
-	same.call(sf, 6, `log(C.users)`) // the catalog's own module, outside the class
+	same.call(sf, 6, `log(C.users)`) // the catalog's own file contributes nothing
 
 	cs := csFile(t, "Svc/Reader.cs", "Acme.Svc").imp("", "Acme.Data", "")
 	cs.class("Reader", "")
@@ -319,7 +322,6 @@ func TestCatalogResolution(t *testing.T) {
 		"Svc/Reader.cs Acme.Data.Names Users",
 		"Svc/Reader.cs Acme.Data.Outer.Names Users",
 		"Svc/Reader.cs Acme.Data.Names Invoices",
-		"pkg/catalog.py pkg.catalog.C users",
 		"svc/imports.py pkg.catalog.C users",
 		"svc/imports.py pkg.catalog.C invoices",
 		"svc/imports.py pkg.catalog.C groups",
@@ -560,4 +562,75 @@ func TestNoFactsNoResult(t *testing.T) {
 	if len(res.Accesses)+len(res.CatalogValues)+len(res.MatchedDecls) != 0 {
 		t.Errorf("Recognise on an empty file = %+v", res)
 	}
+}
+
+// Binding by method or getter name never mixes store kinds (research R7
+// step 4: classes "of the store kind").
+func TestNameBindingKeepsStoreKindsApart(t *testing.T) {
+	d := testDecl()
+	d.AccessClasses = append(d.AccessClasses, config.DataAccessClass{
+		Language: "python", Class: "pkg.docs.DocDb", Kind: "docstore", Database: "docsdb",
+		Methods:          []config.DataMethod{{Name: "query", ContainerArg: config.DataArg{Pos: 0}, Direction: "read"}},
+		ContainerGetters: []config.DataGetter{{Subscript: "containers"}},
+	})
+	svc := svcFile(t)
+	f := svc.fn("search") // db is a parameter throughout
+	svc.call(f, 1, `db.query(C.users, q)`)
+	svc.call(f, 2, `db.query("orders", q)`)
+	svc.call(f, 3, `db.containers[C.groups].read_all_items()`)
+	f4 := svc.fn("find")
+	svc.call(f4, 4, `db.containers["orders"].find_one(q)`)
+	fr := files(svc)
+	wantRows(t, rows(fr, Recognise(fr, nil, compileT(t, d, 5))),
+		"svc/app.py:1 from=search read ambiguous cosmos/archive/pkg.catalog.C#users cands=archive,main",
+		"svc/app.py:1 from=search read ambiguous "+users+" cands=archive,main",
+		"svc/app.py:2 from=search read ambiguous cosmos/archive/orders cands=archive,main",
+		"svc/app.py:2 from=search read ambiguous cosmos/main/orders cands=archive,main",
+		"svc/app.py:2 from=search read ambiguous docstore/docsdb/orders cands=docsdb",
+		"svc/app.py:3 from=search read ambiguous cosmos/archive/pkg.catalog.C#groups cands=archive,main",
+		"svc/app.py:3 from=search read ambiguous "+groups+" cands=archive,main",
+		"svc/app.py:4 from=find read ambiguous docstore/docsdb/orders cands=docsdb",
+	)
+}
+
+// An ambiguous reference is dropped as a whole when the source reads or
+// writes one of its candidate nodes.
+func TestAmbiguousReferenceGroupDroppedWithAccess(t *testing.T) {
+	svc := svcFile(t)
+	f := svc.fn("both")
+	svc.assign(f, 1, "db", `MainDb(?)`)
+	svc.call(f, 2, `db.query(C.users, q)`)
+	svc.call(f, 3, `log(C.users)`)
+	wantRows(t, recognise(t, 5, svc),
+		"svc/app.py:2 from=both read extracted "+users,
+	)
+}
+
+// Hops do not pass through an excluded class.
+func TestHopsStopAtExcludedCallers(t *testing.T) {
+	db, edges := hopChain(t)
+	local := pyFile(t, "pkg/local.py", "pkg.local")
+	local.class("LocalCache", "")
+	lm := local.method("LocalCache", "warm")
+	local.call(lm, 5, `db.find(x)`)
+	svc := svcFile(t)
+	f := svc.fn("handler")
+	svc.call(f, 7, `cache.warm()`)
+	edges = []resolve.Edge{callEdge(local.scip(lm), db.scip(1)), callEdge(svc.scip(f), local.scip(lm))}
+	fr := files(db, local, svc)
+	wantRows(t, rows(fr, Recognise(fr, edges, compileT(t, testDecl(), 5))),
+		"pkg/db.py:10 from=MainDb.find read extracted "+users,
+	)
+}
+
+// A call cycle neither loops nor gives the helper an inferred copy of its own access.
+func TestHopsCycle(t *testing.T) {
+	db, edges := hopChain(t)
+	db.call(1, 11, `self.p1(x)`)
+	edges = []resolve.Edge{edges[0], callEdge(db.scip(1), db.scip(2))} // find <-> p1
+	fr := files(db)
+	wantRows(t, rows(fr, Recognise(fr, edges, compileT(t, testDecl(), 5))),
+		"pkg/db.py:10 from=MainDb.find read extracted "+users,
+		"pkg/db.py:20 from=MainDb.p1 read inferred "+users+" via=MainDb.find hops=1",
+	)
 }
