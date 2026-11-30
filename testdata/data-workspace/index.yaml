@@ -1,0 +1,58 @@
+# Workspace index config for the spec 003 fixture (three members: shop-lib,
+# orders-svc, billing-svc). The data declaration applies to every member.
+# Each seeded access line in the members ends with an `expect:` comment:
+#   expect: <direction> <class> <database> <container>[; ...]   ("-" = unknown database)
+#   expect: none                                                 (nothing recorded)
+resolution:
+  ambiguity_cap: 5
+
+datastore:
+  data:
+    stores:
+      - kind: cosmos
+        databases: [main, archive]
+      - kind: docstore
+        sdk_methods:
+          read: [find, find_one]
+          write: [insert_one, update_one, delete_one]
+        container_getters:
+          - { call: collection, arg: 0 }
+
+    catalogs:
+      - { language: python, class: shop_lib.catalog.Containers, kind: cosmos }
+      - { language: csharp, class: Billing.Data.ContainerNames, kind: cosmos }
+
+    access_classes:
+      - language: python
+        class: shop_lib.db.MainDb
+        kind: cosmos
+        database: main
+        inner: { archive: shop_lib.db.ArchiveDb }
+        methods:
+          - { name: query,         container_arg: 0, direction: read }
+          - { name: upsert,        container_arg: 1, direction: write }
+          - { name: merge,         container_arg: 0, direction: readwrite }
+          - { name: partition_key, container_arg: 0, direction: none }
+        container_getters:
+          - { subscript: containers }
+      - language: python
+        class: shop_lib.db.ArchiveDb
+        kind: cosmos
+        database: archive
+        methods:
+          - { name: query, container_arg: 0, direction: read }
+        container_getters:
+          - { subscript: containers }
+      - language: csharp
+        class: Billing.Data.SharedRecords
+        kind: cosmos
+        database: main
+        methods:
+          - { name: QueryAsync, container_arg: 0, direction: read }
+        container_getters:
+          - { call: containers, arg: 0 }
+
+    exclude:
+      classes: [shop_lib.local.LocalCache]
+      modules: [shop_lib.migrations]
+      paths: ["**/vendored/**"]
