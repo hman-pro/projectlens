@@ -30,7 +30,7 @@ func (w *Workspace) toolRegistry(home string) []toolRegistration {
 		{searchCodeTool(), bind(w.handleSearchCode)},
 		{getSymbolContextTool(), bind(w.handleGetSymbolContext)},
 		{getPackageSummaryTool(), bind(w.handleGetPackageSummary)},
-		{getTableContextTool(), bind(w.handleGetTableContext)},
+		{getDataContextTool(), bind(w.handleGetDataContext)},
 		{indexStatusTool(), bind(w.handleIndexStatus)},
 		{getChangeHistoryTool(), bind(w.handleGetChangeHistory)},
 		{getCouplingTool(), bind(w.handleGetCoupling)},
@@ -132,16 +132,25 @@ func getPackageSummaryTool() mcp.Tool {
 	)
 }
 
-// getTableContextTool defines the get_table_context tool.
-func getTableContextTool() mcp.Tool {
-	return mcp.NewTool("get_table_context",
-		mcp.WithDescription("Get database table schema, columns, and which code reads/writes it. Use with table names like 'rounding.sets' or just 'sets'."),
+// getDataContextTool defines the get_data_context tool (replaces
+// get_table_context; spec 003).
+func getDataContextTool() mcp.Tool {
+	return mcp.NewTool("get_data_context",
+		mcp.WithDescription("Who reads and writes one SQL table or data container (e.g. a document-database container), across every member of the workspace by default. Lines are grouped by repo with direction (read, write, both, reference), symbol, file:line and trust (extracted, inferred with the helper it goes through, ambiguous with its candidate databases); per-repo counts are always complete, lines are capped at 200. SQL tables also return their columns. When a name exists in more than one database the answer is ambiguous and lists the candidates: call again with database (and kind)."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
-		repoParam(),
-		mcp.WithString("table_name",
+		mcp.WithString("repo",
+			mcp.Description(`Optional workspace member whose accesses to list, or "*". Default: every member, even on a member endpoint. Catalog values are read from every member either way.`),
+		),
+		mcp.WithString("name",
 			mcp.Required(),
-			mcp.Description("Table name, optionally schema-qualified (e.g., 'rounding.sets' or 'sets')"),
+			mcp.Description("Stored name: a container name (e.g. 'users') or a table name, optionally schema-qualified (e.g. 'edges' or 'public.edges')"),
+		),
+		mcp.WithString("database",
+			mcp.Description("Optional database; needed when the name exists in more than one database"),
+		),
+		mcp.WithString("kind",
+			mcp.Description("Optional store kind (e.g. 'postgres', 'cosmos')"),
 		),
 	)
 }

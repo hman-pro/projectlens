@@ -259,31 +259,75 @@ type TableColumn struct {
 	ForeignKey   string `json:"foreign_key,omitempty"`
 }
 
-// TableEdgeHit is a code reference to a table — used in TableContextPayload
-// to expose reads_table / writes_table edges with evidence spans.
-// Provenance + ConfidenceClass identify the trust class of the edge.
-type TableEdgeHit struct {
-	Kind            string       `json:"kind"`
-	Name            string       `json:"name"`
-	Evidence        EvidenceSpan `json:"evidence"`
-	Provenance      string       `json:"provenance,omitempty"`
-	ConfidenceClass string       `json:"confidence_class,omitempty"`
+// DataContextPayload is the structured response for get_data_context
+// (spec 003 contracts/mcp-tools.md): who reads and writes one data
+// container or SQL table across the workspace. Name, Kind and Database
+// describe the answer; on an ambiguous or not-found answer they echo the
+// request. Ambiguous carries only Candidates; NotFound carries nothing else.
+type DataContextPayload struct {
+	Name       string           `json:"name"`
+	Kind       string           `json:"kind"`
+	Database   string           `json:"database"`
+	NotFound   bool             `json:"not_found"`
+	Ambiguous  bool             `json:"ambiguous"`
+	Candidates []DataCandidate  `json:"candidates,omitempty"`
+	Columns    []TableColumn    `json:"columns,omitempty"` // SQL tables only
+	Repos      []RepoDataAccess `json:"repos,omitempty"`
+	// Unresolved lists catalog-named accesses of the answer's kind whose
+	// catalog member has no value in any member (capped); UnresolvedCount
+	// is the full number.
+	Unresolved      []UnresolvedAccess `json:"unresolved,omitempty"`
+	UnresolvedCount int                `json:"unresolved_count,omitempty"`
+	// Truncated is set when the line cap cut lines; counts stay complete.
+	Truncated bool         `json:"truncated"`
+	Trust     *Trust       `json:"trust,omitempty"`
+	Scope     *ScopeReport `json:"scope"`
 }
 
-// TableContextPayload is the structured response for get_table_context.
-// NotFound is set when the table lookup didn't match anything; in that
-// case Columns/ReadBy/WrittenBy are nil and TableName echoes the query.
-// Trust summarizes the worst class across ReadBy + WrittenBy edges.
-type TableContextPayload struct {
-	Repo      string         `json:"repo,omitempty"`
-	TableName string         `json:"table_name"`
-	NotFound  bool           `json:"not_found,omitempty"`
-	Engine    string         `json:"engine,omitempty"`
-	Columns   []TableColumn  `json:"columns,omitempty"`
-	ReadBy    []TableEdgeHit `json:"read_by,omitempty"`
-	WrittenBy []TableEdgeHit `json:"written_by,omitempty"`
-	Trust     *Trust         `json:"trust,omitempty"`
-	Scope     *ScopeReport   `json:"scope,omitempty"`
+// DataCandidate is one (kind, database) an ambiguous name exists in.
+type DataCandidate struct {
+	Kind     string `json:"kind"`
+	Database string `json:"database"`
+}
+
+// RepoDataAccess is one member's accesses to the container. Readers,
+// Writers and References are full counts of distinct sources; Lines and
+// ReferenceLines may be cut by the line cap.
+type RepoDataAccess struct {
+	Repo           string     `json:"repo"`
+	Readers        int        `json:"readers"`
+	Writers        int        `json:"writers"`
+	References     int        `json:"references"`
+	Lines          []DataLine `json:"lines"`
+	ReferenceLines []DataLine `json:"reference_lines"`
+}
+
+// DataLine is one source's access to a container: a symbol, or a file for
+// module-level code (Symbol, Kind and ScipSymbol empty). Direction is read,
+// write, both or reference. Via and Hops are set on inferred lines,
+// CandidateDatabases on ambiguous ones.
+type DataLine struct {
+	Direction          string   `json:"direction"`
+	Symbol             string   `json:"symbol"`
+	Kind               string   `json:"kind"`
+	ScipSymbol         string   `json:"scip_symbol"`
+	FilePath           string   `json:"file_path"`
+	Line               int      `json:"line"`
+	ConfidenceClass    string   `json:"confidence_class"`
+	Provenance         string   `json:"provenance"`
+	Via                string   `json:"via,omitempty"`
+	Hops               int      `json:"hops,omitempty"`
+	CandidateDatabases []string `json:"candidate_databases,omitempty"`
+}
+
+// UnresolvedAccess is an access through a catalog member that no indexed
+// member defines a value for (FR-018).
+type UnresolvedAccess struct {
+	Repo     string `json:"repo"`
+	Catalog  string `json:"catalog"`
+	Member   string `json:"member"`
+	FilePath string `json:"file_path"`
+	Line     int    `json:"line"`
 }
 
 // ChangeRecord is one structured change-history entry. Subject is the

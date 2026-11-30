@@ -1,0 +1,159 @@
+package mcpserver
+
+import (
+	"fmt"
+	"reflect"
+	"testing"
+
+	"github.com/hman-pro/projectlens/internal/storage"
+)
+
+func usersMain(id int64) dataMatch {
+	return dataMatch{row: storage.DataNodeRow{
+		DataNode: storage.DataNode{Kind: "cosmos", Database: "main", Name: "users"}, ID: id, Origin: "code",
+	}, name: "users"}
+}
+
+func accessLine(node int64, edge string, src int64, file string, line int) storage.DataAccessLine {
+	return storage.DataAccessLine{
+		NodeID: node, Node: storage.DataNode{Kind: "cosmos", Database: "main", Name: "users"},
+		EdgeType: edge, Provenance: "data_access", ConfidenceClass: "extracted", Confidence: 1,
+		SourceType: "symbol", SourceID: src, SymbolName: fmt.Sprintf("f%d", src), SymbolKind: "function",
+		Scip: fmt.Sprintf("python . m . f%d().", src), FilePath: file, LineStart: line, Line: line,
+	}
+}
+
+// TestBuildDataContext_Cap: 200 lines across every group, readers and
+// writers before references, per-repo counts always complete.
+func TestBuildDataContext_Cap(t *testing.T) {
+	alpha := memberDataAccess{repo: "alpha", nodes: []dataMatch{usersMain(1)}}
+	for i := 0; i < 150; i++ {
+		alpha.lines = append(alpha.lines, accessLine(1, "reads_table", int64(i+1), "a.py", i+1))
+	}
+	for i := 0; i < 10; i++ {
+		alpha.lines = append(alpha.lines, accessLine(1, "references_table", int64(1000+i), "r.py", i+1))
+	}
+	beta := memberDataAccess{repo: "beta", nodes: []dataMatch{usersMain(7)}}
+	for i := 0; i < 100; i++ {
+		beta.lines = append(beta.lines, accessLine(7, "writes_table", int64(i+1), "b.py", i+1))
+	}
+
+	p, counts := buildDataContext(dataQuery{name: "users", database: "main"}, []memberDataAccess{beta, alpha})
+	if counts["alpha"] != 160 || counts["beta"] != 100 {
+		t.Errorf("counts = %v, want lines before the cap: alpha 160, beta 100", counts)
+	}
+	if p.NotFound || p.Ambiguous || p.Kind != "cosmos" || p.Database != "main" || p.Name != "users" {
+		t.Fatalf("payload head = %+v", p)
+	}
+	if !p.Truncated {
+		t.Error("truncated = false, want true")
+	}
+	if len(p.Repos) != 2 || p.Repos[0].Repo != "alpha" || p.Repos[1].Repo != "beta" {
+		t.Fatalf("repos = %+v, want alpha then beta", p.Repos)
+	}
+	a, b := p.Repos[0], p.Repos[1]
+	if a.Readers != 150 || a.Writers != 0 || a.References != 10 || b.Readers != 0 || b.Writers != 100 || b.References != 0 {
+		t.Errorf("counts alpha %d/%d/%d beta %d/%d/%d, want full counts 150/0/10 and 0/100/0",
+			a.Readers, a.Writers, a.References, b.Readers, b.Writers, b.References)
+	}
+	if len(a.Lines) != 150 || len(b.Lines) != 50 || len(a.ReferenceLines) != 0 {
+		t.Errorf("lines alpha %d (+%d refs) beta %d, want 150, 0 refs, 50", len(a.Lines), len(a.ReferenceLines), len(b.Lines))
+	}
+	if b.Lines[49].Line != 50 || b.Lines[0].Direction != "write" {
+		t.Errorf("beta lines not in file/line order: first %+v last %+v", b.Lines[0], b.Lines[49])
+	}
+	if p.Scope != nil {
+		t.Errorf("builder sets no scope; got %+v", p.Scope)
+	}
+
+	// Under the cap, references fit and truncated stays false.
+	small := memberDataAccess{repo: "alpha", nodes: []dataMatch{usersMain(1)}, lines: alpha.lines[140:]}
+	p, _ = buildDataContext(dataQuery{name: "users"}, []memberDataAccess{small})
+	if p.Truncated || len(p.Repos) != 1 || len(p.Repos[0].Lines) != 10 || len(p.Repos[0].ReferenceLines) != 10 {
+		t.Errorf("small payload = %+v", p)
+	}
+}
+
+// TestBuildDataContext_Merge: a read and a write of one source are one
+// "both" line at the smaller line; a reference from a source that also
+// reads is dropped; ambiguous and inferred lines carry their properties.
+func TestBuildDataContext_Merge(t *testing.T) {
+	read := accessLine(1, "reads_table", 1, "a.py", 12)
+	write := accessLine(1, "writes_table", 1, "a.py", 10)
+	ref := accessLine(1, "references_table", 1, "a.py", 14)
+	inferred := accessLine(1, "reads_table", 2, "a.py", 20)
+	inferred.ConfidenceClass, inferred.Receiver = "inferred", "Db"
+	inferred.Properties = map[string]any{"line": float64(20), "via": "Db.find", "via_scip": "x", "hops": float64(2)}
+	amb := accessLine(1, "reads_table", 3, "b.py", 5)
+	amb.ConfidenceClass = "ambiguous"
+	amb.Properties = map[string]any{"line": float64(5), "candidate_databases": []any{"archive", "main"}}
+	file := accessLine(1, "writes_table", 9, "c.py", 3)
+	file.SourceType, file.SymbolName, file.SymbolKind, file.Scip = "file", "", "", ""
+
+	m := memberDataAccess{repo: "alpha", nodes: []dataMatch{usersMain(1)}, lines: []storage.DataAccessLine{read, write, ref, inferred, amb, file}}
+	p, _ := buildDataContext(dataQuery{name: "users"}, []memberDataAccess{m})
+	got := p.Repos[0]
+	want := RepoDataAccess{
+		Repo: "alpha", Readers: 3, Writers: 2, References: 0,
+		Lines: []DataLine{
+			{Direction: "both", Symbol: "f1", Kind: "function", ScipSymbol: "python . m . f1().", FilePath: "a.py", Line: 10, ConfidenceClass: "extracted", Provenance: "data_access"},
+			{Direction: "read", Symbol: "Db.f2", Kind: "function", ScipSymbol: "python . m . f2().", FilePath: "a.py", Line: 20, ConfidenceClass: "inferred", Provenance: "data_access", Via: "Db.find", Hops: 2},
+			{Direction: "read", Symbol: "f3", Kind: "function", ScipSymbol: "python . m . f3().", FilePath: "b.py", Line: 5, ConfidenceClass: "ambiguous", Provenance: "data_access", CandidateDatabases: []string{"archive", "main"}},
+			{Direction: "write", Symbol: "", Kind: "", ScipSymbol: "", FilePath: "c.py", Line: 3, ConfidenceClass: "extracted", Provenance: "data_access"},
+		},
+		ReferenceLines: []DataLine{},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("repo =\n  %+v\nwant\n  %+v", got, want)
+	}
+	if p.Trust == nil || p.Trust.WorstClass != "ambiguous" {
+		t.Errorf("trust = %+v, want ambiguous", p.Trust)
+	}
+}
+
+// TestBuildDataContext_AmbiguousAndNotFound: matches over two databases
+// answer ambiguous with sorted candidates and nothing else; no match is
+// not_found.
+func TestBuildDataContext_AmbiguousAndNotFound(t *testing.T) {
+	archive := usersMain(2)
+	archive.row.Database = "archive"
+	m := memberDataAccess{repo: "alpha", nodes: []dataMatch{usersMain(1), archive},
+		lines: []storage.DataAccessLine{accessLine(1, "reads_table", 1, "a.py", 1)}}
+	p, _ := buildDataContext(dataQuery{name: "users"}, []memberDataAccess{m})
+	want := []DataCandidate{{Kind: "cosmos", Database: "archive"}, {Kind: "cosmos", Database: "main"}}
+	if !p.Ambiguous || !reflect.DeepEqual(p.Candidates, want) || p.Repos != nil || p.Kind != "" || p.Trust != nil {
+		t.Errorf("ambiguous payload = %+v", p)
+	}
+
+	p, _ = buildDataContext(dataQuery{name: "nope", kind: "cosmos"}, []memberDataAccess{{repo: "alpha"}})
+	if !p.NotFound || p.Ambiguous || p.Repos != nil || p.Candidates != nil || p.Kind != "cosmos" || p.Name != "nope" {
+		t.Errorf("not-found payload = %+v", p)
+	}
+}
+
+// TestBuildDataContext_Unresolved: unresolved catalog accesses of the
+// answer's kind are listed once per (repo, catalog, member, file, line),
+// capped at 20 with the full count.
+func TestBuildDataContext_Unresolved(t *testing.T) {
+	m := memberDataAccess{repo: "beta", nodes: []dataMatch{usersMain(1)}}
+	for i := 0; i < 25; i++ {
+		l := accessLine(5, "reads_table", int64(i+1), "u.py", i+1)
+		l.Node = storage.DataNode{Kind: "cosmos", Database: "main", Catalog: "lib.Containers", Member: "users"}
+		m.unresolved = append(m.unresolved, l)
+		if i == 0 { // the same access into the archive node: listed once
+			l.Node.Database = "archive"
+			m.unresolved = append(m.unresolved, l)
+		}
+	}
+	other := accessLine(6, "reads_table", 99, "d.py", 1)
+	other.Node = storage.DataNode{Kind: "docstore", Catalog: "lib.Names", Member: "orders"}
+	m.unresolved = append(m.unresolved, other)
+
+	p, _ := buildDataContext(dataQuery{name: "users"}, []memberDataAccess{m})
+	if p.UnresolvedCount != 25 || len(p.Unresolved) != 20 {
+		t.Fatalf("unresolved %d listed, count %d; want 20 of 25", len(p.Unresolved), p.UnresolvedCount)
+	}
+	if got := p.Unresolved[0]; got != (UnresolvedAccess{Repo: "beta", Catalog: "lib.Containers", Member: "users", FilePath: "u.py", Line: 1}) {
+		t.Errorf("first unresolved = %+v", got)
+	}
+}

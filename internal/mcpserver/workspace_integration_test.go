@@ -392,17 +392,6 @@ func TestIntegration_Workspace(t *testing.T) {
 
 	t.Run("empty-index hints name the member's --repo", func(t *testing.T) {
 		m := w.members["alpha"]
-		if _, text, err := m.tableContext(ctx, tableContextArgs{tableName: "nope"}); err != nil ||
-			!strings.Contains(text, "Run 'lens index-datastore --repo alpha'") {
-			t.Errorf("table not found = %q, %v", text, err)
-		}
-		if err := dbs["alpha"].UpsertDatastoreTable(ctx, &storage.DatastoreTableRecord{Name: "orders", Engine: "postgres"}); err != nil {
-			t.Fatal(err)
-		}
-		if _, text, err := m.tableContext(ctx, tableContextArgs{tableName: "orders"}); err != nil ||
-			!strings.Contains(text, "Run 'lens index-datastore --repo alpha' to scan for SQL usage") {
-			t.Errorf("no references = %q, %v", text, err)
-		}
 		if _, text, err := m.changeHistory(ctx, changeHistoryArgs{name: "greet/types.go", limit: 5}); err != nil ||
 			!strings.Contains(text, "Run 'lens index-history --repo alpha'") {
 			t.Errorf("no history = %q, %v", text, err)

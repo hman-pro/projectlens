@@ -46,10 +46,6 @@ func (s *testServer) handleGetPackageSummary(ctx context.Context, r mcp.CallTool
 	return s.h["get_package_summary"](ctx, r)
 }
 
-func (s *testServer) handleGetTableContext(ctx context.Context, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	return s.h["get_table_context"](ctx, r)
-}
-
 func (s *testServer) handleIndexStatus(ctx context.Context, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	return s.h["index_status"](ctx, r)
 }

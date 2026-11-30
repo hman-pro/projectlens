@@ -224,13 +224,32 @@ func TestCouplingPayloadJSONKeys(t *testing.T) {
 		"target", "not_found", "min_strength", "coupled", "scope")
 }
 
-func TestTableContextPayloadJSONKeys(t *testing.T) {
-	assertKeys(t, "populated TableContextPayload",
-		TableContextPayload{Repo: "alpha", TableName: "widgets", Engine: "postgres", Columns: []TableColumn{{Name: "id"}}},
-		"repo", "table_name", "engine", "columns")
-	assertKeys(t, "workspace not-found TableContextPayload",
-		TableContextPayload{TableName: "widgets", NotFound: true, Scope: fullScope()},
-		"table_name", "not_found", "scope")
+func TestDataContextPayloadJSONKeys(t *testing.T) {
+	assertKeys(t, "answer DataContextPayload",
+		DataContextPayload{
+			Name: "users", Kind: "cosmos", Database: "main", Columns: []TableColumn{{Name: "id"}},
+			Repos:      []RepoDataAccess{{Repo: "alpha", Lines: []DataLine{}, ReferenceLines: []DataLine{}}},
+			Unresolved: []UnresolvedAccess{{Repo: "alpha"}}, UnresolvedCount: 1,
+			Trust: &Trust{WorstClass: "inferred"}, Scope: fullScope(),
+		},
+		"name", "kind", "database", "not_found", "ambiguous", "columns", "repos", "unresolved", "unresolved_count",
+		"truncated", "trust", "scope")
+	assertKeys(t, "ambiguous DataContextPayload",
+		DataContextPayload{Name: "groups", Ambiguous: true, Candidates: []DataCandidate{{Kind: "cosmos", Database: "main"}}, Scope: fullScope()},
+		"name", "kind", "database", "not_found", "ambiguous", "candidates", "truncated", "scope")
+	assertKeys(t, "not-found DataContextPayload", DataContextPayload{Name: "nope", NotFound: true, Scope: fullScope()},
+		"name", "kind", "database", "not_found", "ambiguous", "truncated", "scope")
+	assertKeys(t, "RepoDataAccess", RepoDataAccess{Repo: "alpha", Lines: []DataLine{}, ReferenceLines: []DataLine{}},
+		"repo", "readers", "writers", "references", "lines", "reference_lines")
+	assertKeys(t, "extracted DataLine", DataLine{Direction: "read", ConfidenceClass: "extracted", Provenance: "data_access"},
+		"direction", "symbol", "kind", "scip_symbol", "file_path", "line", "confidence_class", "provenance")
+	assertKeys(t, "inferred DataLine", DataLine{Direction: "read", Via: "Db.find", Hops: 1},
+		"direction", "symbol", "kind", "scip_symbol", "file_path", "line", "confidence_class", "provenance", "via", "hops")
+	assertKeys(t, "ambiguous DataLine", DataLine{Direction: "read", CandidateDatabases: []string{"archive", "main"}},
+		"direction", "symbol", "kind", "scip_symbol", "file_path", "line", "confidence_class", "provenance", "candidate_databases")
+	assertKeys(t, "UnresolvedAccess", UnresolvedAccess{Repo: "alpha", Catalog: "c", Member: "m", FilePath: "f.py", Line: 7},
+		"repo", "catalog", "member", "file_path", "line")
+	assertKeys(t, "DataCandidate", DataCandidate{Kind: "cosmos", Database: "main"}, "kind", "database")
 }
 
 func TestLanguageStatusJSONShape(t *testing.T) {

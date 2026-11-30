@@ -478,22 +478,74 @@ func (w *Workspace) handleGetSymbolContext(ctx context.Context, req mcp.CallTool
 		}), nil
 }
 
-func (w *Workspace) handleGetTableContext(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
-	tableName, err := req.RequireString("table_name")
-	if err != nil {
-		return mcp.NewToolResultError("get_table_context: missing required argument 'table_name'"), nil
+// handleGetDataContext answers get_data_context. The default scope is
+// every member, even on a home endpoint; repo limits whose accesses are
+// listed. Catalog values are read from every member regardless, since a
+// catalog usually lives in another member (research R6).
+func (w *Workspace) handleGetDataContext(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
+	name, err := req.RequireString("name")
+	if err != nil || name == "" {
+		return mcp.NewToolResultError("get_data_context: missing required argument 'name'"), nil
 	}
-	res, err := w.resolve(ctx, home, req.GetString("repo", ""))
+	q := dataQuery{name: name, database: req.GetString("database", ""), kind: req.GetString("kind", "")}
+	repo := req.GetString("repo", "")
+	if repo == "" {
+		repo = "*"
+	}
+	res, err := w.resolve(ctx, home, repo)
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	return singleMemberTool(ctx, res, tableName, bindMethod((*member).tableContext, tableContextArgs{tableName: tableName}),
-		func(p TableContextPayload) bool { return p.NotFound },
-		func(p TableContextPayload, sc *ScopeReport) TableContextPayload { p.Scope = sc; return p },
-		func(sc *ScopeReport) (TableContextPayload, string) {
-			return TableContextPayload{TableName: tableName, NotFound: true, Scope: sc},
-				fmt.Sprintf("No table found matching %q in any member. Run 'lens index-datastore' to index database schemas.", tableName)
-		}), nil
+	if res.single {
+		if why := unavailable(res.targets[0]); why != "" {
+			return mcp.NewToolResultError(why), nil
+		}
+	}
+
+	everyone := make([]*member, 0, len(w.order))
+	for _, slug := range w.order {
+		everyone = append(everyone, w.members[slug])
+	}
+	valueOuts := fanOutEligible(ctx, everyone,
+		func(ctx context.Context, m *member) string { return m.eligibility(ctx, false) },
+		func(ctx context.Context, m *member) ([]storage.CatalogValue, error) { return m.db.CatalogValues(ctx) })
+	values := catalogValues{}
+	skippedRepos := map[string]bool{}
+	var skipped []SkippedMember
+	for _, o := range valueOuts {
+		if o.reason != "" {
+			if res.single && o.m == res.targets[0] {
+				return mcp.NewToolResultError(fmt.Sprintf("get_data_context: %s", o.reason)), nil
+			}
+			skipped = append(skipped, SkippedMember{Repo: o.repo, Reason: o.reason})
+			skippedRepos[o.repo] = true
+			continue
+		}
+		values.add(o.val)
+	}
+
+	outs := fanOutFor(ctx, res, func(ctx context.Context, m *member) (memberDataAccess, error) {
+		return m.dataAccess(ctx, q, values)
+	})
+	if r := singleFailure(res, outs); r != nil {
+		return r, nil
+	}
+	var answers []memberDataAccess
+	for _, o := range outs {
+		if o.reason != "" {
+			if !skippedRepos[o.repo] {
+				skipped = append(skipped, SkippedMember{Repo: o.repo, Reason: o.reason})
+				skippedRepos[o.repo] = true
+			}
+			continue
+		}
+		answers = append(answers, o.val)
+	}
+	sort.SliceStable(skipped, func(i, j int) bool { return skipped[i].Repo < skipped[j].Repo })
+
+	payload, counts := buildDataContext(q, answers)
+	payload.Scope = scopeFor(res, counts, skipped, payload.Truncated)
+	return mcp.NewToolResultStructured(payload, renderDataContext(payload, payload.Scope.Members)+scopeNote(payload.Scope)), nil
 }
 
 func (w *Workspace) handleGetChangeHistory(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
