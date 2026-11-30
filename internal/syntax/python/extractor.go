@@ -164,7 +164,9 @@ func (w *walker) walk(n *sitter.Node) {
 		if len(w.scopes) == 0 {
 			w.moduleAssignment(n)
 		}
-		w.assignmentFact(n)
+		if w.fc.Facts {
+			w.assignmentFact(n)
+		}
 	case "augmented_assignment":
 		if len(w.scopes) == 0 && w.isAllIdent(n.ChildByFieldName("left")) {
 			w.all.dynamic = true
@@ -457,7 +459,9 @@ func (w *walker) call(n *sitter.Node) {
 		return
 	}
 	w.callRef(fn)
-	w.addCallFact(n, fn)
+	if w.fc.Facts {
+		w.addCallFact(n, fn)
+	}
 	w.walkChildren(n, fn) // arguments
 
 	switch fn.Kind() {
@@ -470,7 +474,9 @@ func (w *walker) call(n *sitter.Node) {
 		if obj != nil && !isSuperCall(obj, w.src) {
 			w.walkChildren(fn, nil)
 		} else if obj != nil {
-			w.addCallFact(obj, obj.ChildByFieldName("function"))
+			if w.fc.Facts {
+				w.addCallFact(obj, obj.ChildByFieldName("function"))
+			}
 			w.walkChildren(obj, obj.ChildByFieldName("function")) // super(...) arguments
 		}
 	default:
@@ -763,10 +769,8 @@ func (w *walker) expr(n *sitter.Node, depth int) syntax.Expr {
 	case w.g.kSubscript:
 		recv := w.expr(n.ChildByFieldId(w.g.value), depth+1)
 		e := syntax.Expr{Kind: syntax.ExprSubscript, Recv: &recv}
-		for i := uint(0); i < n.NamedChildCount(); i++ {
-			if n.FieldNameForNamedChild(uint32(i)) == "subscript" {
-				e.Args = append(e.Args, w.expr(n.NamedChild(i), depth+1))
-			}
+		for _, c := range w.fieldChildren(n, w.g.subscript) {
+			e.Args = append(e.Args, w.expr(&c, depth+1))
 		}
 		return e
 	case w.g.kString:
@@ -854,6 +858,19 @@ func (w *walker) literal(n *sitter.Node) (string, bool) {
 		}
 	}
 	return string(w.src[start.EndByte():end.StartByte()]), true
+}
+
+// fieldChildren returns n's children under field id (a subscript may have
+// several indexes).
+func (w *walker) fieldChildren(n *sitter.Node, field uint16) []sitter.Node {
+	var out []sitter.Node
+	w.cursor.Reset(*n)
+	for ok := w.cursor.GotoFirstChild(); ok; ok = w.cursor.GotoNextSibling() {
+		if w.cursor.FieldId() == field {
+			out = append(out, *w.cursor.Node())
+		}
+	}
+	return out
 }
 
 // ident returns the text of a valid identifier node, or "".

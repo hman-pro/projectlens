@@ -244,15 +244,21 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 		w.fieldDecl(n, sc)
 	case "invocation_expression":
 		w.addCall(n, sc)
-		w.addCallFact(n, sc)
+		if w.fc.Facts {
+			w.addCallFact(n, sc)
+		}
 		w.walkChildren(n, sc)
 	case "variable_declaration":
 		// Locals (`var x = ...;`, `T x = ...;`, using and for declarations);
 		// fieldDecl reads field declarations without coming here.
-		w.localAssigns(n, sc)
+		if w.fc.Facts {
+			w.localAssigns(n, sc)
+		}
 		w.walkChildren(n, sc)
 	case "assignment_expression":
-		w.assignFact(n, sc)
+		if w.fc.Facts {
+			w.assignFact(n, sc)
+		}
 		w.walkChildren(n, sc)
 	case "object_creation_expression":
 		w.addConstruction(n, sc)
@@ -347,7 +353,7 @@ func (w *walker) fieldDecl(n *sitter.Node, sc scope) {
 	if n.Kind() == "event_field_declaration" {
 		kind = "event"
 	}
-	constant := len(sc.types) > 0 && !sc.inInterface() && typ != nil && isStringType(typ.Utf8Text(w.src)) &&
+	constant := w.fc.Facts && len(sc.types) > 0 && !sc.inInterface() && typ != nil && isStringType(typ.Utf8Text(w.src)) &&
 		(hasModifier(n, w.src, "const") || (hasModifier(n, w.src, "static") && hasModifier(n, w.src, "readonly")))
 	// Header: modifiers and type as written, before the declarators.
 	header := ""
@@ -1052,7 +1058,7 @@ func (w *walker) declaratorValue(d *sitter.Node) *sitter.Node {
 }
 
 func isStringType(t string) bool {
-	switch stripSpace(t) {
+	switch strings.TrimSuffix(stripSpace(t), "?") { // string? is a nullable reference annotation
 	case "string", "String", "System.String", "global::System.String":
 		return true
 	}

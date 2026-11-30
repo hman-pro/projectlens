@@ -56,6 +56,8 @@ write edge to the node.
 ## In-memory facts (internal/syntax)
 
 ```go
+// syntax.FileContext gains Facts bool: the extractor collects the three fact lists only when it
+// is set (the indexer sets it when the workspace has a data declaration; SC-005).
 // syntax.FileResult gains:
 Calls     []Call      // every call expression, nested ones included (in a receiver chain or an argument)
 Assigns   []Assign    // simple-name assignments (Python `x = ...`, C# `var x = ...` / `T x = ...` / `x = ...`)
@@ -63,7 +65,8 @@ Constants []Constant  // class-body string constants
 
 const ( ExprName = "name"; ExprAttr = "attr"; ExprCall = "call"; ExprSubscript = "subscript";
         ExprString = "string"; ExprOther = "other" )
-const MaxExprDepth = 4 // root is depth 1; a deeper node is ExprOther
+const MaxExprDepth = 6 // root is depth 1; a deeper node is ExprOther. Six keeps `self` in
+                       // self.archive.containers[C.users].query_items(q) (five levels)
 
 type Expr struct {
     Kind string   // one of the Expr* kinds
@@ -93,7 +96,7 @@ type Constant struct { Class, Name, Value string; Line int }
 - `Constant`: Python class-body `NAME = "literal"` (also annotated, any class including enums) in a
   class nested only in classes, `Class = <module>.<Class>[.<Nested>]`; C# `const string` and
   `static readonly string` fields with a literal initializer in a non-interface type,
-  `Class = <Namespace>.<Outer>.<Type>`.
+  `Class = <Namespace>.<Outer>.<Type>` (`string?` included).
 
 `FromSymbol` follows `Reference.FromSymbol` (-1 = module or file level). The existing `Refs` are
 unchanged, so call resolution and Go output are untouched.

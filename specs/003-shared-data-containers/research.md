@@ -20,7 +20,10 @@ Decisions taken while planning spec 003. Each: decision, rationale, alternatives
 
 - **Decision:** `syntax.Expr{Kind, Text, Recv *Expr, Args []Expr}` with kinds `name`
   (`users`, `db`), `attr` (`Catalog.users`, `self.db`), `call`, `subscript`, `string` (literal
-  value, unquoted) and `other`. Depth is capped at 4; anything deeper or unsupported is `other`.
+  value, unquoted) and `other`. Depth is capped at 6 (enough for
+  `self.archive.containers[Catalog.users].query_items(q)` to keep its `self` root); anything deeper
+  or unsupported is `other`. Facts are collected only when `FileContext.Facts` is set, which the
+  indexer does for a workspace with a data declaration (SC-005).
   Calls record the full callee expression, so `self.containers[Catalog.users].query_items(...)`
   is a `call` whose `Recv` is a `subscript` whose `Recv` is `attr self.containers` and whose
   first argument is `attr Catalog.users`. C# `containers(Consts.Users).UpsertAsync(...)` is a

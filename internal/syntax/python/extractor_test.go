@@ -812,6 +812,16 @@ class Repo:
         return items
 `
 
+// extractFacts is extract with FileContext.Facts set.
+func extractFacts(t *testing.T, relPath, module, src string) syntax.FileResult {
+	t.Helper()
+	res, err := newExtractor(t).Extract(syntax.FileContext{RelPath: relPath, Project: testProject, Module: module, Facts: true}, []byte(src))
+	if err != nil {
+		t.Fatalf("Extract: %v", err)
+	}
+	return res
+}
+
 // fromName is the enclosing symbol's name, or "-" at module level.
 func fromName(t *testing.T, res syntax.FileResult, from int) string {
 	t.Helper()
@@ -857,7 +867,7 @@ func compareFacts(t *testing.T, what string, got, want []string) {
 }
 
 func TestFactsCalls(t *testing.T) {
-	res := extract(t, "svc/pkg/data/containers.py", "pkg.data.containers", factsSrc)
+	res := extractFacts(t, "svc/pkg/data/containers.py", "pkg.data.containers", factsSrc)
 	compareFacts(t, "calls", callFacts(t, res), []string{
 		`4 - db.connect("main")`,
 		`10 Containers auto()`,
@@ -910,18 +920,18 @@ func TestFactsCalls(t *testing.T) {
 }
 
 func TestFactsAssigns(t *testing.T) {
-	res := extract(t, "svc/pkg/data/containers.py", "pkg.data.containers", factsSrc)
+	res := extractFacts(t, "svc/pkg/data/containers.py", "pkg.data.containers", factsSrc)
 	compareFacts(t, "assigns", assignFacts(t, res), []string{
 		`3 - TABLE = "users"`,
 		`17 method LOCAL = "x"`,
 		`22 get items = self.containers[Containers.users].query_items(q)`,
 		`23 get c = self.containers[Containers.users]`,
-		`26 get deep = ?.b.c.d.e`, // depth > 4 is other
+		`26 get deep = a.b.c.d.e`,
 	})
 }
 
 func TestFactsConstants(t *testing.T) {
-	res := extract(t, "svc/pkg/data/containers.py", "pkg.data.containers", factsSrc)
+	res := extractFacts(t, "svc/pkg/data/containers.py", "pkg.data.containers", factsSrc)
 	want := []syntax.Constant{
 		{Class: "pkg.data.containers.Containers", Name: "users", Value: "users", Line: 8},
 		{Class: "pkg.data.containers.Containers", Name: "invoices", Value: "invoices", Line: 9},
@@ -933,7 +943,7 @@ func TestFactsConstants(t *testing.T) {
 }
 
 func TestFactsDoNotChangeSymbolsOrRefs(t *testing.T) {
-	res := extract(t, "svc/pkg/data/containers.py", "pkg.data.containers", factsSrc)
+	res := extractFacts(t, "svc/pkg/data/containers.py", "pkg.data.containers", factsSrc)
 	p := "python svc pkg.data.containers . "
 	wantSyms := []string{
 		p + "TABLE.", p + "Containers#", p + "Containers#Nested#", p + "Containers#method().",
@@ -951,5 +961,43 @@ func TestFactsDoNotChangeSymbolsOrRefs(t *testing.T) {
 	wantCalls := []string{"4 db.connect", "10 .auto", "22 .query_items", "24 c.read_item", "25 db.query", "29 super().get"}
 	if strings.Join(calls, "|") != strings.Join(wantCalls, "|") {
 		t.Errorf("call refs:\n got  %v\n want %v", calls, wantCalls)
+	}
+}
+
+func TestFactsOffByDefault(t *testing.T) {
+	res := extract(t, "svc/pkg/data/containers.py", "pkg.data.containers", factsSrc)
+	if res.Calls != nil || res.Assigns != nil || res.Constants != nil {
+		t.Errorf("Facts false: got %d calls, %d assigns, %d constants; want none",
+			len(res.Calls), len(res.Assigns), len(res.Constants))
+	}
+}
+
+func TestFactsDeepReceiverKeepsSelf(t *testing.T) {
+	src := `class Repo:
+    def get(self, q):
+        self.archive.containers[C.groups].query_items(q)
+        self.containers[shop_lib.data.Names.users].read_item(q)
+        deep = a.b.c.d.e.f.g
+`
+	res := extractFacts(t, "svc/pkg/repo.py", "pkg.repo", src)
+	compareFacts(t, "calls", callFacts(t, res), []string{
+		`3 get self.archive.containers[C.groups].query_items(q)`,
+		`4 get self.containers[shop_lib.data.Names.users].read_item(q)`,
+	})
+	compareFacts(t, "assigns", assignFacts(t, res), []string{
+		`5 get deep = ?.b.c.d.e.f.g`, // depth > MaxExprDepth is other
+	})
+	// call(1) -> subscript(2) -> attr containers(3) -> attr archive(4) -> name self(5)
+	r := res.Calls[0].Expr.Recv.Recv.Recv.Recv
+	if r == nil || r.Kind != syntax.ExprName || r.Text != "self" {
+		t.Errorf("chain root = %+v, want name self", r)
+	}
+}
+
+func TestFactsConstantInProjectRootInit(t *testing.T) {
+	res := extractFacts(t, "svc/__init__.py", "", "class Names:\n    USERS = \"users\"\n")
+	want := []syntax.Constant{{Class: "Names", Name: "USERS", Value: "users", Line: 2}}
+	if !reflect.DeepEqual(res.Constants, want) {
+		t.Errorf("constants = %+v, want %+v", res.Constants, want)
 	}
 }

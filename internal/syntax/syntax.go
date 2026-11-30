@@ -52,6 +52,11 @@ type FileContext struct {
 	RelPath string  // repo-relative, slash-separated
 	Project Project // from ProjectIndex.ProjectFor
 	Module  string  // Python dotted module path (ProjectIndex.PythonModulePath); empty for C#
+
+	// Facts asks the extractor for FileResult.Calls, Assigns and Constants.
+	// Off by default: a workspace without a data declaration pays nothing
+	// for them (spec 003 SC-005).
+	Facts bool
 }
 
 // FileResult is everything an extractor produced for one file.
@@ -65,8 +70,8 @@ type FileResult struct {
 	Refs       []Reference
 	ErrorNodes int // count of ERROR/MISSING nodes skipped (FR-005)
 
-	// Facts for data-access recognition (internal/dataaccess). They are
-	// collected in the same walk as Symbols and Refs.
+	// Facts for data-access recognition (internal/dataaccess), collected in
+	// the same walk as Symbols and Refs when FileContext.Facts is set.
 	Calls     []Call     // every call expression, nested ones included
 	Assigns   []Assign   // simple-name assignments
 	Constants []Constant // class-body string constants
@@ -83,8 +88,10 @@ const (
 )
 
 // MaxExprDepth bounds an expression tree: a node nested deeper than this
-// (the root is depth 1) is recorded as ExprOther.
-const MaxExprDepth = 4
+// (the root is depth 1) is recorded as ExprOther. Six keeps the root of
+// `self.archive.containers[C.users].query_items(q)` (five levels) and of a
+// qualified catalog member inside a subscript.
+const MaxExprDepth = 6
 
 // Expr is a small, bounded expression tree (research R2). Parentheses,
 // `await` and C# `?.` are transparent; `self`/`this` stay as a name receiver.

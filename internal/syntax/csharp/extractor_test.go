@@ -885,6 +885,16 @@ namespace Shop.Data
 }
 `
 
+// extractFacts is extract with FileContext.Facts set.
+func extractFacts(t *testing.T, relPath, src string) syntax.FileResult {
+	t.Helper()
+	res, err := newExtractor(t).Extract(syntax.FileContext{RelPath: relPath, Project: testProject, Facts: true}, []byte(src))
+	if err != nil {
+		t.Fatalf("Extract: %v", err)
+	}
+	return res
+}
+
 // fromName is the enclosing symbol's name, or "-" at file level.
 func fromName(t *testing.T, res syntax.FileResult, from int) string {
 	t.Helper()
@@ -930,7 +940,7 @@ func compareFacts(t *testing.T, what string, got, want []string) {
 }
 
 func TestFacts_Calls(t *testing.T) {
-	res := extract(t, "Shop/Data/Repo.cs", factsSrc)
+	res := extractFacts(t, "Shop/Data/Repo.cs", factsSrc)
 	compareFacts(t, "calls", callFacts(t, res), []string{
 		`24 Save this.containers(ContainerNames.Users).UpsertItemAsync(x)`,
 		`24 Save this.containers(ContainerNames.Users)`,
@@ -968,7 +978,7 @@ func TestFacts_Calls(t *testing.T) {
 }
 
 func TestFacts_Assigns(t *testing.T) {
-	res := extract(t, "Shop/Data/Repo.cs", factsSrc)
+	res := extractFacts(t, "Shop/Data/Repo.cs", factsSrc)
 	compareFacts(t, "assigns", assignFacts(t, res), []string{
 		`26 Save c = GetContainer(ContainerNames.Users)`,
 		`27 Save d = this._db.GetContainer("main", "groups")`,
@@ -978,7 +988,7 @@ func TestFacts_Assigns(t *testing.T) {
 }
 
 func TestFacts_Constants(t *testing.T) {
-	res := extract(t, "Shop/Data/Repo.cs", factsSrc)
+	res := extractFacts(t, "Shop/Data/Repo.cs", factsSrc)
 	want := []syntax.Constant{
 		{Class: "Shop.Data.Outer.ContainerNames", Name: "Users", Value: "users", Line: 9},
 		{Class: "Shop.Data.Outer.ContainerNames", Name: "Groups", Value: `gr"oups`, Line: 10},
@@ -993,19 +1003,19 @@ func TestFacts_Constants(t *testing.T) {
 
 func TestFacts_FileLevelAndDepth(t *testing.T) {
 	src := `Console.WriteLine("hi");
-var z = a.b.c.d.e;
+var z = a.b.c.d.e.f.g;
 class Holder
 {
     private static readonly Container _c = Factory.Make(@"C:\data");
 }
 `
-	res := extract(t, "Program.cs", src)
+	res := extractFacts(t, "Program.cs", src)
 	compareFacts(t, "calls", callFacts(t, res), []string{
 		`1 - Console.WriteLine("hi")`,
 		`5 _c Factory.Make("C:\\data")`,
 	})
 	compareFacts(t, "assigns", assignFacts(t, res), []string{
-		`2 - z = ?.b.c.d.e`, // depth > 4 is other
+		`2 - z = ?.b.c.d.e.f.g`, // depth > MaxExprDepth is other
 	})
 	if len(res.Constants) != 0 {
 		t.Errorf("constants = %+v, want none (not a string field)", res.Constants)
@@ -1013,7 +1023,7 @@ class Holder
 }
 
 func TestFacts_DoNotChangeSymbolsOrRefs(t *testing.T) {
-	res := extract(t, "Shop/Data/Repo.cs", factsSrc)
+	res := extractFacts(t, "Shop/Data/Repo.cs", factsSrc)
 	var calls []string
 	for _, r := range res.Refs {
 		if r.Kind == syntax.RefCall {
@@ -1027,5 +1037,51 @@ func TestFacts_DoNotChangeSymbolsOrRefs(t *testing.T) {
 	}
 	if n := len(res.Symbols); n != 13 {
 		t.Errorf("got %d symbols, want 13: %v", n, scips(res))
+	}
+}
+
+func TestFacts_OffByDefault(t *testing.T) {
+	res := extract(t, "Shop/Data/Repo.cs", factsSrc)
+	if res.Calls != nil || res.Assigns != nil || res.Constants != nil {
+		t.Errorf("Facts false: got %d calls, %d assigns, %d constants; want none",
+			len(res.Calls), len(res.Assigns), len(res.Constants))
+	}
+}
+
+func TestFacts_DeepReceiverAndMore(t *testing.T) {
+	src := `namespace Shop.Data;
+public static class Names { public static readonly string? Groups = "groups"; }
+public class Repo
+{
+    public async Task Read(Item x)
+    {
+        await this.Archive.Containers[Names.Users].ReadItemAsync(x);
+        using var c = GetContainer(Names.Groups);
+        var v = c?[Names.Users];
+    }
+}
+`
+	res := extractFacts(t, "Repo.cs", src)
+	compareFacts(t, "calls", callFacts(t, res), []string{
+		`7 Read this.Archive.Containers[Names.Users].ReadItemAsync(x)`,
+		`8 Read GetContainer(Names.Groups)`,
+	})
+	compareFacts(t, "assigns", assignFacts(t, res), []string{
+		`8 Read c = GetContainer(Names.Groups)`,
+		`9 Read v = c[Names.Users]`, // ?[ is transparent
+	})
+	want := []syntax.Constant{{Class: "Shop.Data.Names", Name: "Groups", Value: "groups", Line: 2}}
+	if !reflect.DeepEqual(res.Constants, want) {
+		t.Errorf("constants = %+v, want %+v", res.Constants, want)
+	}
+	// call(1) -> subscript(2) -> attr Containers(3) -> attr Archive(4) -> name this(5)
+	for _, c := range res.Calls {
+		if c.Expr.Text != "ReadItemAsync" {
+			continue
+		}
+		r := c.Expr.Recv.Recv.Recv.Recv
+		if r == nil || r.Kind != syntax.ExprName || r.Text != "this" {
+			t.Errorf("chain root = %+v, want name this", r)
+		}
 	}
 }
