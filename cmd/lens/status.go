@@ -32,12 +32,9 @@ func newStatusCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var rt *workspace.Runtime
-			if sc.Repo != "" {
-				rt, err = workspace.OpenMember(ctx, sc.Registry, sc.Workspace, sc.Repo, workspace.CLIMemberMaxConns)
-			} else {
-				rt, err = workspace.Open(ctx, sc.Registry, sc.Workspace)
-			}
+			// Always every member, even with --repo: the data block's
+			// unresolved count reads every member's catalog values.
+			rt, err := workspace.Open(ctx, sc.Registry, sc.Workspace)
 			if err != nil {
 				return err
 			}
@@ -69,11 +66,20 @@ func newStatusCmd() *cobra.Command {
 // skipped (FR-022).
 func buildStatusReport(ctx context.Context, rt *workspace.Runtime, slugs []string, git workspace.GitFunc) (statusReport, error) {
 	report := statusReport{Workspace: rt.Workspace.Slug, Members: []workspace.MemberStatus{}}
+	known, err := catalogKeys(ctx, rt)
+	if err != nil {
+		return statusReport{}, err
+	}
 	for _, slug := range slugs {
 		m := rt.Members[slug]
 		st, err := workspace.BuildMemberStatus(ctx, slug, m.Path, m.DB, m.NotReady, git)
 		if err != nil {
 			return statusReport{}, err
+		}
+		if known != nil {
+			if err := workspace.AddDataStatus(ctx, &st, m.DB, known); err != nil {
+				return statusReport{}, err
+			}
 		}
 		report.Members = append(report.Members, st)
 	}
@@ -83,6 +89,35 @@ func buildStatusReport(ctx context.Context, rt *workspace.Runtime, slugs []strin
 	}
 	report.WorkspaceRun = run
 	return report, nil
+}
+
+// catalogKeys collects every opened member's catalog values when the
+// workspace declares data (every member's config carries the declaration);
+// nil otherwise, which leaves the data block off.
+func catalogKeys(ctx context.Context, rt *workspace.Runtime) (workspace.CatalogKeys, error) {
+	declared := false
+	for _, m := range rt.Members {
+		if m.Config != nil && m.Config.Datastore.Data != nil {
+			declared = true
+			break
+		}
+	}
+	if !declared {
+		return nil, nil
+	}
+	known := workspace.CatalogKeys{}
+	for _, slug := range rt.Order {
+		m := rt.Members[slug]
+		if m.DB == nil || m.NotReady != "" {
+			continue
+		}
+		values, err := m.DB.CatalogValues(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("member %s catalog values: %w", slug, err)
+		}
+		known.Add(values)
+	}
+	return known, nil
 }
 
 func shortSHA(sha string) string {
@@ -109,6 +144,10 @@ func renderStatusReport(out io.Writer, r statusReport) {
 		fmt.Fprintf(out, "  HEAD:          %s (dirty=%v)\n", shortSHA(m.Head), m.Dirty)
 		if m.Stale != nil {
 			fmt.Fprintf(out, "  stale:         %v\n", *m.Stale)
+		}
+		if d := m.Data; d != nil {
+			fmt.Fprintf(out, "  data:          accesses=%d extracted=%d inferred=%d ambiguous=%d references=%d unresolved=%d\n",
+				d.Accesses, d.Extracted, d.Inferred, d.Ambiguous, d.References, d.Unresolved)
 		}
 		if m.LastRun != nil {
 			fmt.Fprintf(out, "  last run:      %s %s", m.LastRun.Stage, m.LastRun.Status)

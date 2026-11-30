@@ -2,11 +2,13 @@ package workspace
 
 import (
 	"encoding/json"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/hman-pro/projectlens/internal/config"
 	"github.com/hman-pro/projectlens/internal/storage"
 )
 
@@ -151,5 +153,95 @@ func TestLanguagesFromMetrics(t *testing.T) {
 		if got := LanguagesFromMetrics(m); got != nil {
 			t.Errorf("LanguagesFromMetrics(%v) = %v, want nil", m, got)
 		}
+	}
+}
+
+func TestDataFromMetrics(t *testing.T) {
+	metrics := map[string]any{"data": map[string]any{
+		"accesses": float64(12), "extracted": float64(9), "inferred": float64(2),
+		"ambiguous": float64(1), "references": float64(1),
+		"matched_decls": []any{"catalogs[0] a.B", "access_classes[0] a.C"},
+	}}
+	d := DataFromMetrics(metrics, 3)
+	want := MemberData{Accesses: 12, Extracted: 9, Inferred: 2, Ambiguous: 1, References: 1, Unresolved: 3,
+		MatchedDecls: []string{"catalogs[0] a.B", "access_classes[0] a.C"}}
+	if !reflect.DeepEqual(*d, want) {
+		t.Fatalf("data = %+v, want %+v", *d, want)
+	}
+	b, _ := json.Marshal(d)
+	if got := string(b); got != `{"accesses":12,"extracted":9,"inferred":2,"ambiguous":1,"references":1,"unresolved":3}` {
+		t.Fatalf("json = %s", got)
+	}
+	// A run from before the declaration has no data metric: zero counts, no
+	// matched list (so the unmatched check knows it cannot judge).
+	z := DataFromMetrics(map[string]any{}, 0)
+	if z == nil || z.Accesses != 0 || z.MatchedDecls != nil {
+		t.Fatalf("zero = %+v", z)
+	}
+}
+
+func TestDeriveMemberStatusDataBlock(t *testing.T) {
+	at := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	done := codeRun("aaa", "completed", "", at)
+	done.Metrics = map[string]any{"data": map[string]any{"accesses": float64(4)}}
+	in := StatusInputs{Slug: "a", Indexed: done, Latest: done, Head: "aaa", DataDeclared: true, Unresolved: 2}
+	s := DeriveMemberStatus(in)
+	if s.Data == nil || s.Data.Accesses != 4 || s.Data.Unresolved != 2 {
+		t.Fatalf("data = %+v", s.Data)
+	}
+	in.DataDeclared = false
+	if DeriveMemberStatus(in).Data != nil {
+		t.Fatal("no declaration, no data block")
+	}
+	in.DataDeclared, in.Indexed = true, nil
+	if DeriveMemberStatus(in).Data != nil {
+		t.Fatal("a member never indexed has no data block")
+	}
+}
+
+func TestCountUnresolved(t *testing.T) {
+	node := func(cat, mem string) storage.DataNodeRow {
+		return storage.DataNodeRow{DataNode: storage.DataNode{Kind: "cosmos", Name: mem, Catalog: cat, Member: mem}}
+	}
+	nodes := []storage.DataNodeRow{
+		node("c", "USERS"), node("c", "GONE"), node("c", "GONE"), // duplicates count once
+		{DataNode: storage.DataNode{Kind: "cosmos", Name: "users"}}, // not a catalog node
+	}
+	known := CatalogKeys{}
+	known.Add([]storage.CatalogValue{{Catalog: "c", Member: "USERS", Value: "users"}})
+	if got := CountUnresolved(nodes, known); got != 1 {
+		t.Fatalf("unresolved = %d, want 1", got)
+	}
+}
+
+func TestUnmatchedDecls(t *testing.T) {
+	decl := &config.DataDeclaration{
+		Catalogs:      []config.DataCatalog{{Class: "a.B"}, {Class: "x.Y"}},
+		AccessClasses: []config.DataAccessClass{{Class: "a.C", Methods: []config.DataMethod{{Name: "q"}}}},
+	}
+	ready := func(matched ...string) MemberStatus {
+		return MemberStatus{State: StateReady, Data: &MemberData{MatchedDecls: matched}}
+	}
+	got, ok := UnmatchedDecls(decl, []MemberStatus{ready("catalogs[0] a.B"), ready("access_classes[0] a.C")})
+	if !ok || !reflect.DeepEqual(got, []string{"catalogs[1] x.Y", "access_classes[0].methods[0] q"}) {
+		t.Fatalf("unmatched = %v ok=%v", got, ok)
+	}
+	for name, ms := range map[string][]MemberStatus{
+		"member not indexed": {ready("catalogs[0] a.B"), {State: StateNotIndexed}},
+		"member missing":     {ready(), {State: StateMissing}},
+		"no data metric":     {ready("catalogs[0] a.B"), {State: StateReady, Data: &MemberData{}}},
+		"no members":         nil,
+	} {
+		if _, ok := UnmatchedDecls(decl, ms); ok {
+			t.Errorf("%s: must not compute", name)
+		}
+	}
+	if _, ok := UnmatchedDecls(nil, []MemberStatus{ready()}); ok {
+		t.Error("no declaration: must not compute")
+	}
+	// Everything matched: computed, empty.
+	all := decl.IDs()
+	if got, ok := UnmatchedDecls(decl, []MemberStatus{ready(all...)}); !ok || len(got) != 0 {
+		t.Fatalf("all matched = %v ok=%v", got, ok)
 	}
 }

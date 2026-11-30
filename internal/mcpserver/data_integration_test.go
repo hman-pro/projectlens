@@ -60,9 +60,20 @@ func scratchMemberDB(t *testing.T, prefix string) *storage.DB {
 // indexDataMember indexes one fixture member with the fixture declaration.
 func indexDataMember(t *testing.T, slug string) *storage.DB {
 	t.Helper()
+	db, _ := indexDataMemberWith(t, slug, nil)
+	return db
+}
+
+// indexDataMemberWith is indexDataMember after amend edited the fixture
+// declaration (nil leaves it alone); it also returns that declaration.
+func indexDataMemberWith(t *testing.T, slug string, amend func(*config.DataDeclaration)) (*storage.DB, *config.DataDeclaration) {
+	t.Helper()
 	cfg, err := config.Load(filepath.Join(dataFixture, "index.yaml"))
 	if err != nil {
 		t.Fatalf("load fixture config: %v", err)
+	}
+	if amend != nil {
+		amend(cfg.Datastore.Data)
 	}
 	compiled, err := dataaccess.Compile(cfg.Datastore.Data, cfg.Resolution.AmbiguityCap)
 	if err != nil {
@@ -74,7 +85,7 @@ func indexDataMember(t *testing.T, slug string) *storage.DB {
 	if _, err := indexer.New(db, nil, nil, repo, classifier.DefaultConfig(), opts).Run(context.Background(), true); err != nil {
 		t.Fatalf("index %s: %v", slug, err)
 	}
-	return db
+	return db, cfg.Datastore.Data
 }
 
 func dataWorkspace(dbs map[string]*storage.DB, slugs ...string) *Workspace {
@@ -414,5 +425,82 @@ func TestIntegration_GetDataContext_SQLTable(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("widgets lines:\n  got:  %v\n  want: %v", got, want)
 		}
+	}
+}
+
+// index_status (spec 003 T017): member data blocks come from the run
+// metrics and match the stored edges; a declared catalog no member defines is
+// listed as unmatched; nothing else is.
+func TestIntegration_IndexStatusData(t *testing.T) {
+	slugs := []string{"billing-svc", "orders-svc", "shop-lib"}
+	statusOf := func(extra bool) (IndexStatusPayload, map[string]*storage.DB) {
+		dbs := map[string]*storage.DB{}
+		var decl *config.DataDeclaration
+		for _, slug := range slugs {
+			var amend func(*config.DataDeclaration)
+			if extra {
+				amend = func(d *config.DataDeclaration) {
+					d.Catalogs = append(d.Catalogs, config.DataCatalog{Language: "python", Class: "shop_lib.catalog.Nowhere", Kind: "cosmos"})
+				}
+			}
+			dbs[slug], decl = indexDataMemberWith(t, slug, amend)
+		}
+		w := dataWorkspace(dbs, slugs...)
+		w.data = decl
+		p, _ := wsCall[IndexStatusPayload](t, w, "", "index_status", nil)
+		return p, dbs
+	}
+
+	base, _ := statusOf(false)
+	p, dbs := statusOf(true)
+
+	if len(p.Members) != 3 {
+		t.Fatalf("members = %+v", p.Members)
+	}
+	total := 0
+	for _, m := range p.Members {
+		if m.State != "ready" || m.Data == nil {
+			t.Fatalf("member %s = %+v", m.Repo, m)
+		}
+		var edges, refs int
+		for _, q := range []struct {
+			dst *int
+			sql string
+		}{
+			{&edges, `SELECT count(*) FROM edges WHERE provenance = 'data_access'`},
+			{&refs, `SELECT count(*) FROM edges WHERE provenance = 'data_access' AND edge_type = 'references_table'`},
+		} {
+			if err := dbs[m.Repo].Pool.QueryRow(context.Background(), q.sql).Scan(q.dst); err != nil {
+				t.Fatal(err)
+			}
+		}
+		d := m.Data
+		if d.Accesses != edges || d.References != refs || d.Extracted+d.Inferred+d.Ambiguous != edges {
+			t.Errorf("%s data = %+v, stored edges %d (references %d)", m.Repo, *d, edges, refs)
+		}
+		total += d.Accesses
+	}
+	if total == 0 {
+		t.Fatal("fixture recorded no accesses")
+	}
+
+	if p.DataDeclarationsUnmatched == nil {
+		t.Fatal("every member is indexed: unmatched must be computed")
+	}
+	// (An empty baseline is omitted by omitempty, so only the extra shows.)
+	// The undefined catalog is the last catalog, so it shifts no other index
+	// in the id list's catalogs section; it is the one addition.
+	var added []string
+	have := map[string]bool{}
+	for _, id := range base.DataDeclarationsUnmatched {
+		have[id] = true
+	}
+	for _, id := range p.DataDeclarationsUnmatched {
+		if !have[id] {
+			added = append(added, id)
+		}
+	}
+	if len(added) != 1 || !strings.HasSuffix(added[0], " shop_lib.catalog.Nowhere") || !strings.HasPrefix(added[0], "catalogs[") {
+		t.Fatalf("added unmatched = %v (base %v, got %v)", added, base.DataDeclarationsUnmatched, p.DataDeclarationsUnmatched)
 	}
 }

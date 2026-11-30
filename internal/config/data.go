@@ -355,3 +355,27 @@ func validateGetters(p string, gs []DataGetter) error {
 	}
 	return nil
 }
+
+// IDs lists every declaration entry that can match something, in the id
+// format the indexer reports as matched_decls: "catalogs[i] <class>",
+// "access_classes[i] <class>", "access_classes[i].methods[j] <name>" and
+// "exclude.classes[i] <class>". Nil for a nil declaration.
+func (d *DataDeclaration) IDs() []string {
+	if d == nil {
+		return nil
+	}
+	var ids []string
+	for i, c := range d.Catalogs {
+		ids = append(ids, fmt.Sprintf("catalogs[%d] %s", i, c.Class))
+	}
+	for i, a := range d.AccessClasses {
+		ids = append(ids, fmt.Sprintf("access_classes[%d] %s", i, a.Class))
+		for j, m := range a.Methods {
+			ids = append(ids, fmt.Sprintf("access_classes[%d].methods[%d] %s", i, j, m.Name))
+		}
+	}
+	for i, c := range d.Exclude.Classes {
+		ids = append(ids, fmt.Sprintf("exclude.classes[%d] %s", i, c))
+	}
+	return ids
+}

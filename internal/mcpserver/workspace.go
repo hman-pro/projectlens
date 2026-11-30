@@ -13,6 +13,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/hman-pro/projectlens/internal/config"
 	"github.com/hman-pro/projectlens/internal/retrieval"
 	"github.com/hman-pro/projectlens/internal/storage"
 	"github.com/hman-pro/projectlens/internal/workspace"
@@ -34,6 +35,9 @@ type Workspace struct {
 	catalog *storage.DB
 	// embedder is the shared memoized query embedder, or nil.
 	embedder retrieval.QueryEmbedder
+	// data is the workspace's data declaration, nil when it has none; it
+	// switches on the data block of index_status.
+	data *config.DataDeclaration
 }
 
 // newWorkspace assembles a Workspace from built members.
@@ -95,7 +99,16 @@ func NewWorkspace(rt *workspace.Runtime, embedder retrieval.QueryEmbedder, summa
 			DB: mr.DB, NotReady: notReady, Summarizer: summarizer,
 		})
 	}
-	return NewWorkspaceFromParts(rt.Workspace.Slug, rt.Catalog, parts, embedder)
+	w := NewWorkspaceFromParts(rt.Workspace.Slug, rt.Catalog, parts, embedder)
+	// Every member's config carries the workspace's declaration
+	// (workspace.LoadMemberConfig), so any loaded one will do.
+	for _, slug := range rt.Order {
+		if cfg := rt.Members[slug].Config; cfg != nil && cfg.Datastore.Data != nil {
+			w.data = cfg.Datastore.Data
+			break
+		}
+	}
+	return w
 }
 
 // Slug is the workspace slug.
@@ -607,8 +620,13 @@ func (w *Workspace) handleIndexStatus(ctx context.Context, req mcp.CallToolReque
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 	payload := IndexStatusPayload{Workspace: w.slug, Home: home, Members: []workspace.MemberStatus{}}
+	known := w.catalogKeys(ctx)
 	outs := fanOutAll(ctx, res.targets, func(ctx context.Context, m *member) (workspace.MemberStatus, error) {
-		return m.status(ctx)
+		st, err := m.status(ctx)
+		if err == nil && known != nil {
+			err = workspace.AddDataStatus(ctx, &st, m.db, known)
+		}
+		return st, err
 	})
 	var skipped []SkippedMember
 	var prober *member
@@ -640,6 +658,35 @@ func (w *Workspace) handleIndexStatus(ctx context.Context, req mcp.CallToolReque
 		}
 		payload.WorkspaceRun = run
 	}
+	// The unmatched check needs every workspace member, not just the scope.
+	if len(payload.Members) == len(w.order) {
+		if un, ok := workspace.UnmatchedDecls(w.data, payload.Members); ok {
+			payload.DataDeclarationsUnmatched = un
+		}
+	}
 	payload.Scope = scopeFor(res, nil, skipped, false)
 	return mcp.NewToolResultStructured(payload, renderIndexStatus(payload)+runNote), nil
+}
+
+// catalogKeys reads every ready member's catalog values (the keys that
+// resolve to a value anywhere in the workspace). nil when the workspace
+// declares no data, which also switches the data block off.
+func (w *Workspace) catalogKeys(ctx context.Context) workspace.CatalogKeys {
+	if w.data == nil {
+		return nil
+	}
+	everyone := make([]*member, 0, len(w.order))
+	for _, slug := range w.order {
+		everyone = append(everyone, w.members[slug])
+	}
+	outs := fanOutEligible(ctx, everyone,
+		func(ctx context.Context, m *member) string { return m.eligibility(ctx, false) },
+		func(ctx context.Context, m *member) ([]storage.CatalogValue, error) { return m.db.CatalogValues(ctx) })
+	known := workspace.CatalogKeys{}
+	for _, o := range outs {
+		if o.reason == "" {
+			known.Add(o.val)
+		}
+	}
+	return known
 }

@@ -173,3 +173,23 @@ func TestData_ValidateRequiredStoreAndCatalogKeys(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestDataDeclarationIDs(t *testing.T) {
+	got := strings.Join(loadData(t, dataExample).IDs(), "\n")
+	for _, want := range []string{
+		"catalogs[0] shop_lib.catalog.Containers",
+		"catalogs[1] Orders.Data.ContainerNames",
+		"access_classes[0] shop_lib.db.MainDb",
+		"access_classes[0].methods[0] query",
+		"access_classes[0].methods[3] partition_key",
+		"access_classes[1] shop_lib.db.ArchiveDb",
+		"exclude.classes[0] shop_lib.local.LocalCache",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("IDs missing %q in:\n%s", want, got)
+		}
+	}
+	if (*DataDeclaration)(nil).IDs() != nil {
+		t.Error("nil declaration must have no ids")
+	}
+}

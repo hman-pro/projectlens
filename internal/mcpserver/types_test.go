@@ -289,9 +289,10 @@ func TestIndexStatusPayloadJSONKeys(t *testing.T) {
 	full := IndexStatusPayload{
 		Workspace: "w", Home: "a", Members: []workspace.MemberStatus{}, Providers: []ProviderHealth{},
 		WorkspaceRun: &workspace.WorkspaceRunView{ID: 1}, Scope: fullScope(),
+		DataDeclarationsUnmatched: []string{"catalogs[0] a.B"},
 	}
 	assertKeys(t, "full IndexStatusPayload", full,
-		"workspace", "home", "members", "workspace_run", "providers", "scope")
+		"workspace", "home", "members", "workspace_run", "providers", "scope", "data_declarations_unmatched")
 	assertKeys(t, "IndexStatusPayload without home and run", IndexStatusPayload{},
 		"workspace", "members", "providers", "scope")
 }

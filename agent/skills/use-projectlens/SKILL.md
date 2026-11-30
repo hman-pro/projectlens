@@ -346,7 +346,7 @@ payload — text is for humans, fields are for you.
 | `get_table_context` | `TableContextPayload` | `repo`, `columns[]`, `read_by[]`, `written_by[]` (each carries an evidence span) |
 | `get_change_history` | `ChangeHistoryPayload` | `repo`, `target_kind` ∈ `file\|symbol`, `evidence` (set when symbol), `records[]`; or `ambiguous`, `candidates[]`, `candidate_count` |
 | `get_coupling` | `CouplingPayload` | `repo`, `coupled[].strength`, `min_strength` |
-| `index_status` | `IndexStatusPayload` | `workspace`, `home?`, `members[]` (`repo`, `state` ∈ `ready\|missing\|not_indexed\|not_ready`, `indexed_commit`, `head`, `dirty`, `stale` (ready only), `last_run`, `stages`, `languages`), `workspace_run?`, `providers[].state` ∈ `reachable\|configured\|not_configured\|error`, `scope`; `repo: "*"` or no home lists every member |
+| `index_status` | `IndexStatusPayload` | `workspace`, `home?`, `members[]` (`repo`, `state` ∈ `ready\|missing\|not_indexed\|not_ready`, `indexed_commit`, `head`, `dirty`, `stale` (ready only), `last_run`, `stages`, `languages`, `data?` (when the workspace declares data: `accesses`, `extracted`, `inferred`, `ambiguous`, `references`, `unresolved`)), `data_declarations_unmatched?` (declared entries no member matched), `workspace_run?`, `providers[].state` ∈ `reachable\|configured\|not_configured\|error`, `scope`; `repo: "*"` or no home lists every member |
 | `save_knowledge` | `SaveKnowledgePayload` | `knowledge_scope`, `repo`, `id`, `embedded`, `deduped`, `anchors_resolved`, `anchors_unresolved[]` |
 | `search_knowledge` | `SearchKnowledgePayload` | `entries[].knowledge_scope` ∈ `repo\|workspace`, `entries[].repo` (repo entries), `entries[].matched_via` ∈ `vector\|anchor\|both`, `scope` |
 

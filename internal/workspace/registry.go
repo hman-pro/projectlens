@@ -185,6 +185,10 @@ func (r *Registry) Validate() error {
 	return nil
 }
 
+// LoadConfig loads the workspace's own config (defaults when it has no
+// config_path). It never validates datastore.data.
+func (w *Workspace) LoadConfig() (*config.Config, error) { return loadWorkspaceConfig(w) }
+
 func loadWorkspaceConfig(w *Workspace) (*config.Config, error) {
 	if w.ConfigPath == "" {
 		return config.NewWithDefaults(), nil

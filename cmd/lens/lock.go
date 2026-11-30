@@ -61,6 +61,9 @@ func indexRunE(cmdName string, migrateFirst bool, run LockedCmd) func(*cobra.Com
 		if err != nil {
 			return err
 		}
+		if err := validateDataDeclaration(sc); err != nil {
+			return err
+		}
 		if sc.Repo == "" {
 			return runIndexAll(ctx, cmd, sc, cmdName, run)
 		}
@@ -195,4 +198,23 @@ look live).`,
 	}
 	cmd.Flags().BoolVar(&force, "force", false, "required acknowledgement")
 	return cmd
+}
+
+// validateDataDeclaration checks the workspace config's datastore.data once,
+// before any member or stage runs (spec 003 FR-019). The workspace owns the
+// declaration, so a malformed one fails the whole command (exit 1) instead of
+// failing every member alike. config.Load never validates it, so status and
+// lens-mcp still start.
+func validateDataDeclaration(sc *scope) error {
+	cfg, err := sc.Workspace.LoadConfig()
+	if err != nil {
+		return err
+	}
+	if cfg.Datastore.Data == nil {
+		return nil
+	}
+	if err := cfg.Datastore.Data.Validate(); err != nil {
+		return fmt.Errorf("workspace %s: %w", sc.Workspace.Slug, err)
+	}
+	return nil
 }

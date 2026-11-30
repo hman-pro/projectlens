@@ -446,4 +446,8 @@ type IndexStatusPayload struct {
 	WorkspaceRun *workspace.WorkspaceRunView `json:"workspace_run,omitempty"`
 	Providers    []ProviderHealth            `json:"providers"`
 	Scope        *ScopeReport                `json:"scope"`
+	// DataDeclarationsUnmatched lists declaration entries no member's latest
+	// code run matched; omitted unless every member is indexed and the
+	// workspace declares data.
+	DataDeclarationsUnmatched []string `json:"data_declarations_unmatched,omitempty"`
 }

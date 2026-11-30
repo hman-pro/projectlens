@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/hman-pro/projectlens/internal/config"
 	"github.com/hman-pro/projectlens/internal/indexstate"
 	"github.com/hman-pro/projectlens/internal/storage"
 )
@@ -50,6 +51,115 @@ type MemberStatus struct {
 	LastRun   *LastRun                             `json:"last_run,omitempty"`
 	Stages    map[string]indexstate.StageFreshness `json:"stages,omitempty"`
 	Languages map[string]LanguageStatus            `json:"languages,omitempty"`
+	// Data is the data-access summary of the latest completed code run; nil
+	// unless the workspace declares data and the member has been indexed.
+	Data *MemberData `json:"data,omitempty"`
+}
+
+// MemberData is a member's data-access summary (contracts/mcp-tools.md
+// index_status): the counts come from the code run's metrics.data, Unresolved
+// is computed at query time.
+type MemberData struct {
+	Accesses   int `json:"accesses"`
+	Extracted  int `json:"extracted"`
+	Inferred   int `json:"inferred"`
+	Ambiguous  int `json:"ambiguous"`
+	References int `json:"references"`
+	Unresolved int `json:"unresolved"`
+	// MatchedDecls are the declaration ids the run matched; nil when the run
+	// recorded no data metric. Not part of the payload.
+	MatchedDecls []string `json:"-"`
+}
+
+// DataFromMetrics reads a code run's metrics.data (JSONB, so numbers are
+// float64). A run without it yields zero counts and nil MatchedDecls.
+func DataFromMetrics(metrics map[string]any, unresolved int) *MemberData {
+	d := &MemberData{Unresolved: unresolved}
+	m, ok := metrics["data"].(map[string]any)
+	if !ok {
+		return d
+	}
+	d.Accesses, d.Extracted, d.Inferred = metricInt(m["accesses"]), metricInt(m["extracted"]), metricInt(m["inferred"])
+	d.Ambiguous, d.References = metricInt(m["ambiguous"]), metricInt(m["references"])
+	if raw, ok := m["matched_decls"].([]any); ok {
+		d.MatchedDecls = []string{}
+		for _, v := range raw {
+			if s, ok := v.(string); ok {
+				d.MatchedDecls = append(d.MatchedDecls, s)
+			}
+		}
+	}
+	return d
+}
+
+// CatalogKeys is the set of (catalog, member) pairs that have a value in at
+// least one workspace member.
+type CatalogKeys map[[2]string]bool
+
+// Add records the keys of one member's catalog values.
+func (k CatalogKeys) Add(values []storage.CatalogValue) {
+	for _, v := range values {
+		k[[2]string{v.Catalog, v.Member}] = true
+	}
+}
+
+// CountUnresolved counts the distinct catalog-member nodes with no value in
+// any member.
+func CountUnresolved(nodes []storage.DataNodeRow, known CatalogKeys) int {
+	seen := map[[2]string]bool{}
+	for _, n := range nodes {
+		key := [2]string{n.Catalog, n.Member}
+		if n.Catalog != "" && !known[key] {
+			seen[key] = true
+		}
+	}
+	return len(seen)
+}
+
+// AddDataStatus fills st.Data for a ready member by reading its catalog
+// nodes; known is the workspace-wide set of catalog keys with values.
+func AddDataStatus(ctx context.Context, st *MemberStatus, db *storage.DB, known CatalogKeys) error {
+	if db == nil || st.State != StateReady {
+		return nil
+	}
+	run, err := db.GetLatestCompletedCodeRun(ctx)
+	if err != nil {
+		return fmt.Errorf("member %s data status: %w", st.Repo, err)
+	}
+	if run == nil {
+		return nil
+	}
+	nodes, err := db.DataNodes(ctx, storage.DataNodeFilter{})
+	if err != nil {
+		return fmt.Errorf("member %s data status: %w", st.Repo, err)
+	}
+	st.Data = DataFromMetrics(run.Metrics, CountUnresolved(nodes, known))
+	return nil
+}
+
+// UnmatchedDecls lists the declaration ids no member's latest code run
+// matched. ok is false when it cannot be judged: no declaration, no members,
+// or a member that is not indexed or whose run recorded no data metric.
+func UnmatchedDecls(decl *config.DataDeclaration, members []MemberStatus) (unmatched []string, ok bool) {
+	if decl == nil || len(members) == 0 {
+		return nil, false
+	}
+	matched := map[string]bool{}
+	for _, m := range members {
+		if m.State != StateReady || m.Data == nil || m.Data.MatchedDecls == nil {
+			return nil, false
+		}
+		for _, id := range m.Data.MatchedDecls {
+			matched[id] = true
+		}
+	}
+	unmatched = []string{}
+	for _, id := range decl.IDs() {
+		if !matched[id] {
+			unmatched = append(unmatched, id)
+		}
+	}
+	return unmatched, true
 }
 
 // StatusInputs are the facts a MemberStatus is derived from.
@@ -64,6 +174,10 @@ type StatusInputs struct {
 	Head    string
 	Dirty   bool
 	Now     time.Time // for stage ages; zero means time.Now()
+	// DataDeclared is true when the workspace declares data; Unresolved is
+	// then the member's unresolved catalog-member count.
+	DataDeclared bool
+	Unresolved   int
 }
 
 // DeriveMemberStatus is the pure state and staleness logic.
@@ -86,6 +200,9 @@ func DeriveMemberStatus(in StatusInputs) MemberStatus {
 		}
 		stale := in.Indexed.CommitSHA != in.Head || in.Dirty
 		s.Stale = &stale
+		if in.DataDeclared {
+			s.Data = DataFromMetrics(in.Indexed.Metrics, in.Unresolved)
+		}
 	}
 	if in.Latest != nil {
 		s.LastRun = &LastRun{Stage: in.Latest.Stage, Status: in.Latest.Status, Error: in.Latest.ErrorText}
