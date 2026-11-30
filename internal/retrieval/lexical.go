@@ -15,6 +15,7 @@ import (
 type SearchResult struct {
 	SymbolID     int64   `json:"symbol_id"`
 	SymbolName   string  `json:"symbol_name"`
+	ScipSymbol   string  `json:"scip_symbol,omitempty"`
 	Kind         string  `json:"kind"`
 	PackageName  string  `json:"package_name"`
 	Language     string  `json:"language,omitempty"` // "go", "csharp", "python"; empty for non-code hits
@@ -136,7 +137,8 @@ func sortLexical(rs []SearchResult) {
 // definition symbols (roles <> 0) are returned.
 const lexicalSelect = `
 		SELECT s.id, s.name, s.kind, s.package_name, s.language, f.path,
-		       s.line_start, s.line_end, s.signature, s.doc_comment
+		       s.line_start, s.line_end, s.signature, s.doc_comment,
+		       COALESCE(s.scip_symbol, '')
 		FROM symbols s
 		JOIN files f ON f.id = s.file_id
 		WHERE s.roles <> 0 AND ($1 = '' OR s.language = $1)
@@ -204,7 +206,7 @@ func scanLexicalRows(ctx context.Context, db *storage.DB, query string, score fl
 		var docComment *string
 		if err := rows.Scan(
 			&r.SymbolID, &r.SymbolName, &r.Kind, &r.PackageName, &r.Language, &r.FilePath,
-			&r.LineStart, &r.LineEnd, &r.Signature, &docComment,
+			&r.LineStart, &r.LineEnd, &r.Signature, &docComment, &r.ScipSymbol,
 		); err != nil {
 			return nil, fmt.Errorf("retrieval: lexical scan: %w", err)
 		}
@@ -256,5 +258,13 @@ func symbolRecordToSearchResult(s storage.SymbolRecord, filePath string, score f
 		Source:       source,
 		Relationship: relationship,
 		SourceType:   "code",
+		ScipSymbol:   deref(s.ScipSymbol),
 	}
+}
+
+func deref(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
 }

@@ -29,6 +29,7 @@ type SemanticSearchResult struct {
 	SourceType  string  `json:"source_type"`
 	SourceURI   *string `json:"source_uri,omitempty"`
 	Language    string  `json:"language,omitempty"` // "" for a chunk without a symbol
+	ScipSymbol  string  `json:"scip_symbol,omitempty"`
 }
 
 // UpsertEmbedding inserts or updates an embedding keyed by (chunk_id, model_version).
@@ -64,7 +65,8 @@ func (db *DB) SemanticSearch(ctx context.Context, queryVector []float32, languag
 		       e.embedding <=> $1 AS distance,
 		       c.source_type,
 		       c.source_uri,
-		       COALESCE(s.language, '') AS language
+		       COALESCE(s.language, '') AS language,
+		       COALESCE(s.scip_symbol, '') AS scip_symbol
 		FROM embeddings e
 		JOIN chunks c ON c.id = e.chunk_id
 		LEFT JOIN symbols s ON s.id = c.symbol_id
@@ -88,7 +90,7 @@ func (db *DB) SemanticSearch(ctx context.Context, queryVector []float32, languag
 		if err := rows.Scan(
 			&r.ChunkID, &r.SymbolID, &r.SymbolName, &r.SymbolKind, &r.PackageName,
 			&r.FilePath, &r.LineStart, &r.LineEnd, &r.Distance,
-			&r.SourceType, &r.SourceURI, &r.Language,
+			&r.SourceType, &r.SourceURI, &r.Language, &r.ScipSymbol,
 		); err != nil {
 			return nil, fmt.Errorf("storage: semantic search scan: %w", err)
 		}

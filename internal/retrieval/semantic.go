@@ -66,5 +66,6 @@ func semanticResultToSearchResult(r storage.SemanticSearchResult) SearchResult {
 		Source:      "semantic",
 		SourceType:  r.SourceType,
 		SourceURI:   sourceURI,
+		ScipSymbol:  r.ScipSymbol,
 	}
 }
