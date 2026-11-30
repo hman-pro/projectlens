@@ -162,6 +162,9 @@ func TestSmoke_FullLoop(t *testing.T) {
 		if h.Repo != "fixture" {
 			t.Errorf("find_symbol hit %s repo = %q, want fixture", h.Name, h.Repo)
 		}
+		if h.ScipSymbol == "" {
+			t.Errorf("find_symbol hit %s has no scip_symbol", h.Name)
+		}
 	}
 
 	sg := callTool[mcpserver.SearchCodePayload](t, c, "search_code", map[string]any{"query": "save a widget"})
@@ -175,6 +178,9 @@ func TestSmoke_FullLoop(t *testing.T) {
 	sc := callTool[mcpserver.SymbolContextPayload](t, c, "get_symbol_context", map[string]any{"name": "NewWidget"})
 	if sc.NotFound {
 		t.Fatalf("get_symbol_context NewWidget not found")
+	}
+	if sc.Target.ScipSymbol == "" {
+		t.Errorf("NewWidget target has no scip_symbol: %+v", sc.Target)
 	}
 	if !hasHit(sc.Callers, "main") {
 		t.Errorf("NewWidget callers = %+v, want one named main", sc.Callers)
@@ -464,7 +470,7 @@ func checkMultiLangHistoryKnowledge(t *testing.T, c *client.Client, db, schema s
 	if !slices.Contains(chargeScips, csScip) {
 		t.Fatalf("Charge scip_symbols = %v, want %q", chargeScips, csScip)
 	}
-	pyScip := symbolContext(t, c, "make_report", "python").ScipSymbol
+	pyScip := symbolContext(t, c, "make_report", "python").Target.ScipSymbol
 	if pyScip != "python services/reports reports.service . make_report()." {
 		t.Fatalf("make_report scip_symbol = %q, want %q", pyScip, "python services/reports reports.service . make_report().")
 	}

@@ -263,8 +263,8 @@ func TestIntegration_MultiLanguageTools(t *testing.T) {
 		if repo.Trust == nil || repo.Trust.WorstClass == "" {
 			t.Errorf("IRepo trust missing: %+v", repo.Trust)
 		}
-		if repo.ScipSymbol != "csharp services/billing/Billing.csproj Acme.Billing . IRepo#" {
-			t.Errorf("IRepo scip_symbol = %q", repo.ScipSymbol)
+		if repo.Target.ScipSymbol != "csharp services/billing/Billing.csproj Acme.Billing . IRepo#" {
+			t.Errorf("IRepo scip_symbol = %q", repo.Target.ScipSymbol)
 		}
 
 		base, _ := call[SymbolContextPayload](t, srv.handleGetSymbolContext, map[string]any{"name": "ServiceBase"})

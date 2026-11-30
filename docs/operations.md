@@ -634,7 +634,7 @@ Every tool takes an optional `repo` string:
 - A slug not in the catalog is a tool error: `unknown repo "x"; members: a, b, c`.
 - Fan-out tools (`find_symbol`, `search_code`, `get_package_summary`, `search_knowledge`, `index_status`) return a `scope` object: `requested` (`home`, a slug, or `*`), `members`, `counts` (matches per member before the cap), `skipped` (`{repo, reason}` with reason `missing`, `not_indexed`, `not_ready`, or `error: <msg>`), and `truncated`. Scored lists merge by score; ties go to the home member, then slug order. The cap is the requested count or the tool default.
 - Under `repo: "*"` (or no home), a `not_indexed` member is skipped. Named directly (home or slug), it answers like an unindexed repository always did.
-- Single-member tools (`get_symbol_context`, `get_change_history`, `get_coupling`, `get_table_context`) with `repo: "*"` or no home ask every eligible member: one match returns that member's payload; none returns `not_found` with `scope`; several return `AmbiguousMemberPayload` `{query, ambiguous_repo: true, candidates, hint}`, and the agent should call again with `repo`.
+- Single-member tools (`get_symbol_context`, `get_change_history`, `get_coupling`, `get_table_context`) with `repo: "*"` or no home ask every eligible member: one match returns that member's payload; none returns `not_found` with `scope`; several return `AmbiguousMemberPayload` `{query, ambiguous_repo: true, candidate_repos, hint}`, and the agent should call again with `repo`.
 - Text output tags every hit with its member, `[repo]`; knowledge hits are tagged `[repo]` or `[workspace]`. A cross-member text answer ends with the skipped members and a truncation note when they apply.
 
 MCP tools, from `internal/mcpserver/tools.go` and `internal/mcpserver/knowledge_tools.go`:
@@ -643,14 +643,36 @@ MCP tools, from `internal/mcpserver/tools.go` and `internal/mcpserver/knowledge_
 |---|---|
 | `find_symbol` | Find a symbol (Go, C#, or Python) by name, optionally filtered by kind and language. |
 | `search_code` | Natural-language search for relevant code in any indexed language, optionally filtered by language. Renamed from `search_go_context` in 0.1. |
-| `get_symbol_context` | Symbol, callers, callees, implementors, bases, and derived types. |
+| `get_symbol_context` | Symbol, callers, callees, implementors, bases, and derived types. Takes `name` or `scip_symbol` (below). |
 | `get_package_summary` | Purpose, exports, and dependencies of a Go package, C# namespace, or Python module. |
 | `get_table_context` | Table schema plus code readers/writers found by the SQL scanner (`datastore.sql_scan_paths`; C#/Python ORM access is not detected). |
 | `index_status` | Index freshness per member, the latest workspace run, and provider health. The home member by default; `repo: "*"` (or no home) lists every member. Fields: the workspace changes table below, or [`contracts/mcp-tools.md`](../specs/002-workspaces/contracts/mcp-tools.md). |
-| `get_change_history` | Recent commits for a file or symbol. |
+| `get_change_history` | Recent commits for a file or symbol. Takes `name` (a file path is tried first) or `scip_symbol` (below). |
 | `get_coupling` | Files that frequently change with a target file. |
 | `save_knowledge` | Persist durable lessons, conventions, decisions, and similar entries, for one member (`scope: "repo"`, default) or the whole workspace (`scope: "workspace"`). |
 | `search_knowledge` | Search captured knowledge by query, category, or anchor. Workspace-wide entries are always included. |
+
+`get_symbol_context` and `get_change_history` resolve one symbol exactly. They never pick among several matches:
+
+| Argument or answer | Rule |
+|---|---|
+| `scip_symbol` | The exact symbol id, from a `find_symbol` hit or a `candidates` list. When set, it is the only lookup, and `name` may be omitted. One of the two is required. |
+| `name` | Go spellings `*T.N`, `(*T).N`, `(T).N` and `T.N()` are normalized to `T.N`. A dotted `Q.N` matches `N` with receiver `Q` (`*` ignored) or package `Q` (last path or namespace segment), case-sensitive, then case-insensitive. Otherwise, symbols named exactly `name`, case-sensitive, then case-insensitive. A C# type that matches with only its own constructors resolves to the type. Mechanism: [`internals.md`](internals.md#mcp-query-flow). |
+| `file_path` | Keeps only candidates declared in that repo-relative file. If none remain, the answer is not found. |
+| One match | The normal answer. Its `target` carries `scip_symbol`. |
+| Several matches | `ambiguous: true`, `candidates` (`SymbolHit`s with `scip_symbol`, sorted by path then line, at most 20), and `candidate_count` (the total). No callers, callees, or history. The text lists `scip_symbol kind file:line` per candidate. Call again with one candidate's `scip_symbol` (and `repo`, from a workspace endpoint). When all candidates share one `scip_symbol` (several Go `func init` in a package), narrow with `file_path` instead. |
+| No match | `not_found`. |
+
+Across members (`repo: "*"` or no home), an ambiguous member answer counts as a match, so the [`repo` rules](#the-repo-argument) apply.
+
+Exact symbol resolution changes (breaking; design: [`2026-11-30-exact-symbol-resolution-design.md`](superpowers/specs/2026-11-30-exact-symbol-resolution-design.md)):
+
+| Tool or field | Change |
+|---|---|
+| `get_symbol_context`, `get_change_history` | **Behavior correction:** a name that matches several symbols returns `ambiguous` with `candidates`. Before, the top lexical hit was used and ties went to the first file path, so the agent could silently get the wrong symbol. `file_path` now filters every exact match, not only the top 10 hits. |
+| `get_symbol_context`, `get_change_history` | New optional `scip_symbol`. `name` is no longer required when `scip_symbol` is set. |
+| `SymbolHit` | New `scip_symbol` field: `find_symbol` and `search_code` hits, `get_symbol_context` targets, candidates, and graph lists. |
+| `get_symbol_context` | Top-level `scip_symbol` removed; read `target.scip_symbol`. |
 
 Workspace changes in 0.1 (breaking; contract: [`contracts/mcp-tools.md`](../specs/002-workspaces/contracts/mcp-tools.md)):
 

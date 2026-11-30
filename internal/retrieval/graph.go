@@ -166,5 +166,6 @@ func edgeResultToSearchResult(e storage.EdgeResult, score float64, relationship 
 		Relationship:    relationship,
 		Provenance:      e.Provenance,
 		ConfidenceClass: e.ConfidenceClass,
+		ScipSymbol:      e.ScipSymbol,
 	}
 }

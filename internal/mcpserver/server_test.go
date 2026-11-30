@@ -107,11 +107,11 @@ func TestGetSymbolContextSchema(t *testing.T) {
 		t.Fatalf("expected name get_symbol_context, got %s", tool.Name)
 	}
 
-	if len(tool.InputSchema.Required) != 1 || tool.InputSchema.Required[0] != "name" {
-		t.Errorf("expected required=[name], got %v", tool.InputSchema.Required)
+	if len(tool.InputSchema.Required) != 0 {
+		t.Errorf("name and scip_symbol are alternatives, so none is required, got %v", tool.InputSchema.Required)
 	}
 
-	for _, prop := range []string{"name", "file_path"} {
+	for _, prop := range []string{"name", "scip_symbol", "file_path"} {
 		if _, ok := tool.InputSchema.Properties[prop]; !ok {
 			t.Errorf("missing %q property", prop)
 		}
@@ -228,11 +228,11 @@ func TestGetChangeHistorySchema(t *testing.T) {
 		t.Fatalf("expected name get_change_history, got %s", tool.Name)
 	}
 
-	if len(tool.InputSchema.Required) != 1 || tool.InputSchema.Required[0] != "name" {
-		t.Errorf("expected required=[name], got %v", tool.InputSchema.Required)
+	if len(tool.InputSchema.Required) != 0 {
+		t.Errorf("name and scip_symbol are alternatives, so none is required, got %v", tool.InputSchema.Required)
 	}
 
-	for _, prop := range []string{"name", "limit"} {
+	for _, prop := range []string{"name", "scip_symbol", "limit"} {
 		if _, ok := tool.InputSchema.Properties[prop]; !ok {
 			t.Errorf("missing %q property", prop)
 		}

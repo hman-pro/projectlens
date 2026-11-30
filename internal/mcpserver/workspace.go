@@ -449,28 +449,32 @@ func singleMemberTool[P any](ctx context.Context, res resolution, query string,
 		candidates = append(candidates, h.repo)
 	}
 	payload := AmbiguousMemberPayload{
-		Query: query, AmbiguousRepo: true, Candidates: candidates,
+		Query: query, AmbiguousRepo: true, CandidateRepos: candidates,
 		Hint: fmt.Sprintf("%q exists in members %s; call again with repo set to one of them", query, strings.Join(candidates, ", ")),
 	}
 	return mcp.NewToolResultStructured(payload, payload.Hint+".")
 }
 
 func (w *Workspace) handleGetSymbolContext(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
-	name, err := req.RequireString("name")
-	if err != nil {
-		return mcp.NewToolResultError("get_symbol_context: missing required argument 'name'"), nil
+	name, scip := req.GetString("name", ""), req.GetString("scip_symbol", "")
+	if name == "" && scip == "" {
+		return mcp.NewToolResultError("get_symbol_context: missing required argument 'name' or 'scip_symbol'"), nil
+	}
+	query := name
+	if scip != "" {
+		query = scip
 	}
 	res, err := w.resolve(ctx, home, req.GetString("repo", ""))
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	a := symbolContextArgs{name: name, filePath: req.GetString("file_path", "")}
-	return singleMemberTool(ctx, res, name, bindMethod((*member).symbolContext, a),
+	a := symbolContextArgs{name: name, scip: scip, filePath: req.GetString("file_path", "")}
+	return singleMemberTool(ctx, res, query, bindMethod((*member).symbolContext, a),
 		func(p SymbolContextPayload) bool { return p.NotFound },
 		func(p SymbolContextPayload, sc *ScopeReport) SymbolContextPayload { p.Scope = sc; return p },
 		func(sc *ScopeReport) (SymbolContextPayload, string) {
-			return SymbolContextPayload{Query: name, NotFound: true, Scope: sc},
-				fmt.Sprintf("No symbol found matching %q in any member.", name)
+			return SymbolContextPayload{Query: query, NotFound: true, Scope: sc},
+				fmt.Sprintf("No symbol found matching %q in any member.", query)
 		}), nil
 }
 
@@ -493,9 +497,13 @@ func (w *Workspace) handleGetTableContext(ctx context.Context, req mcp.CallToolR
 }
 
 func (w *Workspace) handleGetChangeHistory(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
-	name, err := req.RequireString("name")
-	if err != nil {
-		return mcp.NewToolResultError("get_change_history: missing required argument 'name'"), nil
+	name, scip := req.GetString("name", ""), req.GetString("scip_symbol", "")
+	if name == "" && scip == "" {
+		return mcp.NewToolResultError("get_change_history: missing required argument 'name' or 'scip_symbol'"), nil
+	}
+	query := name
+	if scip != "" {
+		query = scip
 	}
 	limit := req.GetInt("limit", 10)
 	if limit <= 0 {
@@ -505,12 +513,12 @@ func (w *Workspace) handleGetChangeHistory(ctx context.Context, req mcp.CallTool
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	return singleMemberTool(ctx, res, name, bindMethod((*member).changeHistory, changeHistoryArgs{name: name, limit: limit}),
+	return singleMemberTool(ctx, res, query, bindMethod((*member).changeHistory, changeHistoryArgs{name: name, scip: scip, filePath: req.GetString("file_path", ""), limit: limit}),
 		func(p ChangeHistoryPayload) bool { return p.NotFound },
 		func(p ChangeHistoryPayload, sc *ScopeReport) ChangeHistoryPayload { p.Scope = sc; return p },
 		func(sc *ScopeReport) (ChangeHistoryPayload, string) {
-			return ChangeHistoryPayload{Target: name, NotFound: true, Records: []ChangeRecord{}, Scope: sc},
-				fmt.Sprintf("No file or symbol found matching %q in any member.", name)
+			return ChangeHistoryPayload{Target: query, NotFound: true, Records: []ChangeRecord{}, Scope: sc},
+				fmt.Sprintf("No file or symbol found matching %q in any member.", query)
 		}), nil
 }
 

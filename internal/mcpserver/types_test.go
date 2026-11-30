@@ -188,18 +188,18 @@ func TestPackageSummaryListPayloadJSONKeys(t *testing.T) {
 
 func TestAmbiguousMemberPayloadJSONKeys(t *testing.T) {
 	assertKeys(t, "AmbiguousMemberPayload",
-		AmbiguousMemberPayload{Query: "Greeter", AmbiguousRepo: true, Candidates: []string{"alpha", "beta"}, Hint: "pass repo"},
-		"query", "ambiguous_repo", "candidates", "hint")
+		AmbiguousMemberPayload{Query: "Greeter", AmbiguousRepo: true, CandidateRepos: []string{"alpha", "beta"}, Hint: "pass repo"},
+		"query", "ambiguous_repo", "candidate_repos", "hint")
 }
 
 func TestSymbolContextPayloadJSONKeys(t *testing.T) {
 	h := []SymbolHit{fullHit()}
 	assertKeys(t, "populated SymbolContextPayload",
 		SymbolContextPayload{
-			Repo: "alpha", Query: "InvoiceService", Target: fullHit(), ScipSymbol: "csharp . Acme.Billing . InvoiceService#",
+			Repo: "alpha", Query: "InvoiceService", Target: fullHit(),
 			Callers: h, Callees: h, Implementors: h, Bases: h, Derived: h, Trust: &Trust{WorstClass: "inferred"},
 		},
-		"repo", "query", "target", "scip_symbol", "callers", "callees", "implementors", "bases", "derived", "trust")
+		"repo", "query", "target", "callers", "callees", "implementors", "bases", "derived", "trust")
 	assertKeys(t, "not-found SymbolContextPayload", SymbolContextPayload{Repo: "alpha", Query: "Nope", NotFound: true},
 		"repo", "query", "not_found", "target")
 	assertKeys(t, "workspace not-found SymbolContextPayload", SymbolContextPayload{Query: "Nope", NotFound: true, Scope: fullScope()},

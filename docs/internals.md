@@ -339,14 +339,16 @@ Tool behavior:
 |---|---|
 | `find_symbol` | Symbol lexical lookup, optional kind and language filters. |
 | `search_code` | Retrieval router across indexed code (all languages) and available context, optional language filter. Identifier-only queries, including snake_case and dotted names, route to exact-symbol lookup; dotted file names (`main.go`, `index.yaml`) keep the semantic + lexical route. |
-| `get_symbol_context` | Symbol lookup plus callers and callees (`calls` edges only), implementors (any type with incoming `implements`), bases (outgoing `inherits`/`implements`), derived (incoming `inherits`), and related knowledge. Edge-bearing hits carry `provenance` + `confidence_class`; payload includes top-level `Trust.worst_class`. |
+| `get_symbol_context` | Exact symbol lookup (`retrieval.ResolveSymbol`) plus callers and callees (`calls` edges only), implementors (any type with incoming `implements`), bases (outgoing `inherits`/`implements`), derived (incoming `inherits`), and related knowledge. Edge-bearing hits carry `provenance` + `confidence_class`; payload includes top-level `Trust.worst_class`. |
 | `get_package_summary` | Summary and exported symbol lookup (stored `exported` flag) for a Go package, C# namespace, or Python module, plus related knowledge. Exact match first, then last-segment match, within the optional language filter. |
 | `get_table_context` | Datastore table lookup plus reader/writer edge resolution. Edge hits carry `provenance` + `confidence_class`; payload includes `Trust.worst_class`. |
 | `index_status` | Per-member state, indexed commit vs HEAD, staleness, last run, stage freshness, and per-language results; the latest workspace run from the catalog; provider probes. |
-| `get_change_history` | File or symbol history lookup. |
+| `get_change_history` | File history lookup, else exact symbol lookup (`retrieval.ResolveSymbol`) and that symbol's history. |
 | `get_coupling` | Co-change file coupling lookup. Entries carry `provenance` + `confidence_class`; payload includes `Trust.worst_class`. |
 | `save_knowledge` | Knowledge row, chunk, and anchor-edge write in the member schema (`scope: repo`), or in the catalog with `knowledge_member_anchors` (`scope: workspace`). |
 | `search_knowledge` | Knowledge vector/metadata/anchor search over the selected members plus the catalog's workspace entries. |
+
+`retrieval.ResolveSymbol` returns every matching definition, sorted by file path then line, and never picks one. It runs the lookup stages of the [`name` rules](operations.md#mcp) in order (`scip_symbol` alone; qualified `Q.N`; exact name; each case-sensitive before case-insensitive) as SQL against `symbols`, and stops at the first stage that returns rows. `file_path` filters that stage's rows and never falls through to a looser stage. A type plus only its own constructors (C# constructors share the type's name) collapses to the type. The handler answers one row normally and several as `ambiguous` with up to 20 `candidates`.
 
 Handlers should return grounded prose and typed `structuredContent`; agents should prefer structured fields for automation and use prose for human display.
 
