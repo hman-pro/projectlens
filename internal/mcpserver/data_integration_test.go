@@ -767,7 +767,7 @@ func TestIntegration_ListDataContainers(t *testing.T) {
 	})
 }
 
-// SQL migration tables appear under their kind with database ” and the
+// SQL migration tables appear under their kind with an empty database and the
 // counts the scanner edges give; 0 when none.
 func TestIntegration_ListDataContainers_SQLTables(t *testing.T) {
 	db := scratchMemberDB(t, "ld_sql")

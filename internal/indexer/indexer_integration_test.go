@@ -1306,3 +1306,49 @@ func anyStrings(xs []any) []string {
 	}
 	return out
 }
+
+// TestIndexer_GoOnlyMemberWithDeclaration: a Go-only member of a workspace
+// that declares data indexes without error, records no data rows, records
+// an empty match list (so status can judge unmatched declarations), and
+// stores the same Go rows as a run without the declaration (SC-006).
+func TestIndexer_GoOnlyMemberWithDeclaration(t *testing.T) {
+	plain := scratchIndexDB(t, "ix_go_plain")
+	declared := scratchIndexDB(t, "ix_go_decl")
+	goOnly := func(dir string) { removeAll(t, dir, "services") }
+	runIndexer(t, plain, fixtureRepo(t, goOnly), true)
+	runIndexerWith(t, declared, fixtureRepo(t, goOnly), true, Options{Data: dataDeclaration(t)})
+
+	for _, q := range []string{
+		`SELECT count(*) FROM edges WHERE provenance = 'data_access'`,
+		`SELECT count(*) FROM datastore_tables WHERE origin = 'code'`,
+		`SELECT count(*) FROM data_catalog_values`,
+	} {
+		if n := count(t, declared, q); n != 0 {
+			t.Errorf("%s = %d, want 0", q, n)
+		}
+	}
+	run, err := declared.GetLatestCompletedCodeRun(context.Background())
+	if err != nil || run == nil {
+		t.Fatalf("latest code run = %v, %v", run, err)
+	}
+	data, ok := run.Metrics["data"].(map[string]any)
+	if !ok {
+		t.Fatalf("metrics.data missing: %v", run.Metrics)
+	}
+	if m, ok := data["matched_decls"].([]any); !ok || len(m) != 0 || data["accesses"] != float64(0) {
+		t.Errorf("metrics.data = %v, want no accesses and an empty matched_decls", data)
+	}
+
+	for name, q := range map[string]string{
+		"files":   `SELECT concat_ws('|', path, package_name, checksum, language) FROM files ORDER BY 1`,
+		"symbols": `SELECT concat_ws('|', scip_symbol, name, kind, line_start, line_end, checksum) FROM symbols ORDER BY 1`,
+	} {
+		a, b := queryStrings(t, plain, q), queryStrings(t, declared, q)
+		if len(a) == 0 || !reflect.DeepEqual(a, b) {
+			t.Errorf("%s differ with the declaration:\n%s", name, diffLines(a, b))
+		}
+	}
+	if a, b := edgeRows(t, plain, "true"), edgeRows(t, declared, "true"); !reflect.DeepEqual(a, b) {
+		t.Errorf("edges differ with the declaration:\n%s", diffLines(a, b))
+	}
+}

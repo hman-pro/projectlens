@@ -19,7 +19,7 @@ type DatastoreTableRecord struct {
 }
 
 // UpsertDatastoreTable inserts or updates a datastore table record keyed by (name, engine) among origin='migration' rows
-// (database, catalog and catalog_member stay ”).
+// (database, catalog and catalog_member stay empty).
 func (db *DB) UpsertDatastoreTable(ctx context.Context, r *DatastoreTableRecord) error {
 	const query = `
 		INSERT INTO datastore_tables (name, engine, schema_name, columns, source_file_id)
