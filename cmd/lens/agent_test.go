@@ -72,6 +72,14 @@ func agentFixture(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The repo is the only member of workspace acme, so URL derivation works
+	// without --url. The registry sits outside the repo to keep it clean.
+	reg := filepath.Join(t.TempDir(), "workspaces.yaml")
+	body := "database_url: postgres://u:p@localhost/db\nworkspaces:\n  - slug: acme\n    repos:\n      - slug: shop\n        path: " + resolved + "\n"
+	if err := os.WriteFile(reg, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PROJECTLENS_REGISTRY", reg)
 	return resolved
 }
 
@@ -83,8 +91,8 @@ func runAgent(t *testing.T, args ...string) (string, string, error) {
 	root.PersistentFlags().String("config", "configs/index.yaml", "")
 	root.PersistentFlags().String("db", "", "")
 	root.PersistentFlags().String("repo", "", "")
-	root.PersistentFlags().String("project", "", "")
-	root.PersistentFlags().String("projects", "configs/projects.yaml", "")
+	root.PersistentFlags().String("registry", "", "")
+	root.PersistentFlags().String("workspace", "", "")
 	root.AddCommand(newAgentCmd())
 	var out, errb bytes.Buffer
 	root.SetOut(&out)
@@ -116,6 +124,33 @@ func TestAgentCmd_InstallMissingArgExits2(t *testing.T) {
 	_, _, err := runAgent(t, "install")
 	if exitCode(t, err) != 2 {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestAgentCmd_InstallDerivesURLFromWorkspaceRegistry(t *testing.T) {
+	root := agentFixture(t)
+	reg := filepath.Join(t.TempDir(), "workspaces.yaml")
+	body := "database_url: postgres://u:p@localhost/db\nworkspaces:\n  - slug: acme\n    repos:\n      - slug: shop\n        path: " + root + "\n"
+	if err := os.WriteFile(reg, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// By git root, then by explicit --workspace/--repo; both reach the member URL.
+	for _, args := range [][]string{
+		{"install", "claude", "--registry", reg, "--dry-run"},
+		{"install", "claude", "--registry", reg, "--workspace", "acme", "--repo", "shop", "--dry-run"},
+	} {
+		out, _, err := runAgent(t, args...)
+		if err != nil || !strings.Contains(out, "URL: http://localhost:8484/acme/shop/mcp") {
+			t.Fatalf("%v: %v\n%s", args, err, out)
+		}
+	}
+	_, _, err := runAgent(t, "install", "claude", "--registry", reg, "--repo", "nope", "--dry-run")
+	if err == nil || !strings.Contains(err.Error(), "no repository") {
+		t.Fatalf("unknown repo: %v", err)
+	}
+	_, _, err = runAgent(t, "install", "claude", "--project", "x")
+	if err == nil {
+		t.Fatal("--project must be gone")
 	}
 }
 

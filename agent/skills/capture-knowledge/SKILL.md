@@ -83,12 +83,27 @@ still cite the returned id — there is no "failure" to recover from.
 
 Required: `category`, `title`, `body`. Optional but strongly preferred: `anchors`, `tags`, `source`.
 
+**Scope** (`scope`):
+- `repo` (default) — the entry belongs to one repository: the session's home,
+  or the member named in `repo`. Most lessons are this.
+- `workspace` — the entry holds for every repository in the workspace (a
+  shared convention, a cross-service decision). Every member's
+  `search_knowledge` finds it. Use it only when the rule really holds
+  across repositories.
+
+Anchors resolve in the entry's repository by default. To anchor in another
+repository, set `anchors[].repo` to its slug — and save with
+`scope: "workspace"`: a repo-scoped entry whose anchors name another
+repository is rejected ("anchors span repos a, b: save with scope
+workspace"). `repo: "*"` is not allowed here.
+
 **Anchor selection** (most specific that applies):
 - `symbol` — about a specific function/type. `ref` = full SCIP symbol (e.g., `go . internal/storage . DB.UpsertChunk()`).
 - `package` — about a layer or subsystem. `ref` = package name (e.g., `internal/embeddings`).
 - `file` — about a single non-code file (config, migration). `ref` = repo-relative path.
 - `table` — about a datastore concern. `ref` = table name.
 - *no anchor* — broad/cross-cutting wisdom only.
+- Each anchor may add `repo` (a member slug) when it lives in another repository; see Scope.
 
 **Body content**: lead with the rule or finding. Then a "Why:" line (the reason — incident, constraint, preference). Then a "How to apply:" line (when this kicks in). The Why is what makes the entry useful in 6 months when the surrounding context has changed.
 
@@ -107,8 +122,10 @@ To force immediate semantic availability, the user can run
 `make index-embed`. Otherwise the next scheduled reindex covers it.
 
 Anchored entries auto-surface inside `get_symbol_context`,
-`get_package_summary`, and `search_go_context` — no extra
-`search_knowledge` call required from the consuming agent.
+`get_package_summary`, and `search_code` — no extra
+`search_knowledge` call required from the consuming agent. Workspace-scoped
+entries are found by `search_knowledge` from every repository, but do not
+auto-surface in those tools yet.
 
 ## Examples
 
@@ -132,6 +149,19 @@ save_knowledge(
   body="Each external API gets its own subdirectory under internal/providers/. Constructor takes config + http.Client.\n\n**Why:** Keeps boundary tests isolated and makes provider swaps trivial.\n**How to apply:** Adding a new external API → create internal/providers/<name>/, expose Client struct, add config block in configs/index.yaml.",
   tags=["architecture"],
   anchors=[{"type":"package","ref":"internal/providers"}],
+  source="claude"
+)
+```
+
+**Convention for every repository in the workspace:**
+```
+save_knowledge(
+  scope="workspace",
+  category="convention",
+  title="Services return RFC 7807 problem details on errors",
+  body="Every HTTP service in the workspace returns application/problem+json for 4xx/5xx.\n\n**Why:** Clients share one error decoder.\n**How to apply:** New handlers use the shared problem helper; never return bare strings.",
+  tags=["http", "errors"],
+  anchors=[{"type":"package","ref":"internal/httpx","repo":"platform"}],
   source="claude"
 )
 ```

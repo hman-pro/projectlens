@@ -1,6 +1,0 @@
-bin/
-.claude/
-.superpowers/
-*.log
-.env
-.DS_Store

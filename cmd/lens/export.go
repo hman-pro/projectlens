@@ -40,7 +40,7 @@ func newExportGraphCmd() *cobra.Command {
 			if ctx == nil {
 				ctx = context.Background()
 			}
-			cs, err := openCmdStorage(ctx, cmd)
+			cs, err := openMember(ctx, cmd)
 			if err != nil {
 				return err
 			}
@@ -49,9 +49,7 @@ func newExportGraphCmd() *cobra.Command {
 			cfg := cs.Config()
 			repoPath := cs.RepoPath()
 
-			if slug := cs.Slug(); slug != "" {
-				fmt.Fprintf(os.Stderr, "project: %s (storage_schema=%s)\n", slug, cs.StorageSchema())
-			}
+			fmt.Fprintf(os.Stderr, "repo: %s/%s (storage_schema=%s)\n", cs.Workspace(), cs.Slug(), cs.StorageSchema())
 
 			insp := buildInspector(cfg, db, repoPath)
 

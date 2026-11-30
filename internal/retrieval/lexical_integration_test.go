@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/migrations"
 )
 
 // scratchDB migrates a throwaway schema, dropped when the test ends.
@@ -29,10 +30,10 @@ func scratchDB(t *testing.T, prefix string) *storage.DB {
 		_, _ = root.Pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+storage.QuoteSchema(schema)+" CASCADE")
 		root.Close()
 	})
-	if err := root.MigrateInSchema(ctx, "../../migrations", schema); err != nil {
+	if err := root.MigrateInSchema(ctx, migrations.FS, schema); err != nil {
 		t.Fatalf("migrate %s: %v", schema, err)
 	}
-	db, err := storage.ConnectScoped(ctx, url, schema)
+	db, err := storage.ConnectScoped(ctx, url, schema, storage.PoolOptions{})
 	if err != nil {
 		t.Fatalf("connect scoped %s: %v", schema, err)
 	}

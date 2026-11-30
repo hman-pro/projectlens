@@ -12,7 +12,7 @@ import (
 // registryTools returns the canonical tool list via the live registry —
 // the same list Start() and MCPServer() iterate.
 func registryTools() []toolRegistration {
-	return New(nil, nil, 8484, "").toolRegistry()
+	return newWorkspace("test", nil, nil).toolRegistry("")
 }
 
 func TestRegistryCount(t *testing.T) {
@@ -32,7 +32,7 @@ func TestRegistryNames(t *testing.T) {
 		"get_table_context",
 		"index_status",
 		"save_knowledge",
-		"search_go_context",
+		"search_code",
 		"search_knowledge",
 	}
 
@@ -82,11 +82,11 @@ func TestFindSymbolSchema(t *testing.T) {
 	}
 }
 
-func TestSearchGoContextSchema(t *testing.T) {
-	tool := searchGoContextTool()
+func TestSearchCodeSchema(t *testing.T) {
+	tool := searchCodeTool()
 
-	if tool.Name != "search_go_context" {
-		t.Fatalf("expected name search_go_context, got %s", tool.Name)
+	if tool.Name != "search_code" {
+		t.Fatalf("expected name search_code, got %s", tool.Name)
 	}
 
 	if len(tool.InputSchema.Required) != 1 || tool.InputSchema.Required[0] != "query" {
@@ -164,8 +164,7 @@ func TestIndexStatusSchema(t *testing.T) {
 }
 
 func TestServerRegistersAllTools(t *testing.T) {
-	srv := New(nil, nil, 8484, "")
-	mcpSrv := srv.MCPServer()
+	mcpSrv := newWorkspace("test", nil, nil).MCPServer("")
 
 	tools := mcpSrv.ListTools()
 	if len(tools) != 10 {
@@ -174,7 +173,7 @@ func TestServerRegistersAllTools(t *testing.T) {
 
 	expected := map[string]bool{
 		"find_symbol":         true,
-		"search_go_context":   true,
+		"search_code":         true,
 		"get_symbol_context":  true,
 		"get_package_summary": true,
 		"get_table_context":   true,
@@ -316,14 +315,35 @@ func TestFormatHelpers(t *testing.T) {
 	})
 }
 
-func TestNew_NoSummarizer_ProbeProvidersSafe(t *testing.T) {
-	srv := New(nil, nil, 8484, "")
+func TestNewMember_NoSummarizer_ProbeProvidersSafe(t *testing.T) {
+	m := newMember(MemberParts{Slug: "demo"}, nil)
 	defer func() {
 		if r := recover(); r != nil {
 			t.Fatalf("panic on probeProviders without summarizer: %v", r)
 		}
 	}()
-	_ = srv.probeProviders(context.Background())
+	_ = m.probeProviders(context.Background())
+}
+
+// TestEveryToolTakesRepo pins the optional repo argument on every tool
+// (contracts/mcp-tools.md, "The repo argument").
+func TestEveryToolTakesRepo(t *testing.T) {
+	for _, r := range registryTools() {
+		if _, ok := r.tool.InputSchema.Properties["repo"]; !ok {
+			t.Errorf("tool %q lacks the repo argument", r.tool.Name)
+		}
+		for _, req := range r.tool.InputSchema.Required {
+			if req == "repo" {
+				t.Errorf("tool %q: repo must stay optional", r.tool.Name)
+			}
+		}
+	}
+}
+
+func TestVersion(t *testing.T) {
+	if Version != "0.1.0-alpha" {
+		t.Fatalf("Version = %q, want 0.1.0-alpha (research R20)", Version)
+	}
 }
 
 // enumOf returns the enum values of a tool's string property, or nil.
@@ -352,7 +372,7 @@ func enumOf(t *testing.T, tool mcp.Tool, prop string) []string {
 // TestLanguageParams pins the optional language enum on the three tools that
 // take it (contracts/mcp-tools.md); none of them makes it required.
 func TestLanguageParams(t *testing.T) {
-	for _, tool := range []mcp.Tool{findSymbolTool(), searchGoContextTool(), getPackageSummaryTool()} {
+	for _, tool := range []mcp.Tool{findSymbolTool(), searchCodeTool(), getPackageSummaryTool()} {
 		got := enumOf(t, tool, "language")
 		if strings.Join(got, ",") != "go,csharp,python" {
 			t.Errorf("%s language enum = %v, want [go csharp python]", tool.Name, got)
@@ -375,7 +395,7 @@ func TestFindSymbolKindEnum(t *testing.T) {
 // TestDescriptionsLanguageNeutral: tools that work for every language no
 // longer describe themselves as Go-only.
 func TestDescriptionsLanguageNeutral(t *testing.T) {
-	for _, tool := range []mcp.Tool{findSymbolTool(), searchGoContextTool(), getPackageSummaryTool(), getTableContextTool()} {
+	for _, tool := range []mcp.Tool{findSymbolTool(), searchCodeTool(), getPackageSummaryTool(), getTableContextTool()} {
 		if strings.Contains(tool.Description, "Go code") || strings.Contains(tool.Description, "Go symbol") ||
 			strings.Contains(tool.Description, "Go package including") {
 			t.Errorf("%s description is Go-only: %q", tool.Name, tool.Description)

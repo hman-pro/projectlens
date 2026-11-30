@@ -47,43 +47,6 @@ func TestProbeRenderer_EnabledSummarizer(t *testing.T) {
 	}
 }
 
-// TestLanguagesFromMetrics reads index_status.languages from a code run's
-// metrics as stored in JSONB (numbers decode as float64). Languages with
-// zero files and malformed entries are dropped; a missing or empty map
-// yields nil so the payload omits the field.
-func TestLanguagesFromMetrics(t *testing.T) {
-	metrics := map[string]any{
-		"files": float64(5),
-		"languages": map[string]any{
-			"go":     map[string]any{"files": float64(2), "symbols": float64(9), "edges": float64(3), "status": "ok"},
-			"csharp": map[string]any{"files": float64(3), "symbols": float64(20), "edges": float64(7), "status": "degraded", "reason": "parse errors"},
-			"python": map[string]any{"files": float64(0), "symbols": float64(0), "edges": float64(0), "status": "ok"},
-			"ruby":   map[string]any{"files": float64(1), "symbols": float64(2), "edges": float64(0), "status": "ok", "dropped_edges": float64(4)},
-			"bogus":  "not a map",
-		},
-	}
-	got := languagesFromMetrics(metrics)
-	want := map[string]LanguageStatus{
-		"go":     {Files: 2, Symbols: 9, Edges: 3, Status: "ok"},
-		"csharp": {Files: 3, Symbols: 20, Edges: 7, Status: "degraded", Reason: "parse errors"},
-		"ruby":   {Files: 1, Symbols: 2, Status: "ok", DroppedEdges: 4},
-	}
-	if len(got) != len(want) {
-		t.Fatalf("languages = %+v, want %+v", got, want)
-	}
-	for lang, w := range want {
-		if got[lang] != w {
-			t.Errorf("languages[%s] = %+v, want %+v", lang, got[lang], w)
-		}
-	}
-
-	for _, m := range []map[string]any{nil, {}, {"languages": map[string]any{}}, {"languages": "x"}} {
-		if got := languagesFromMetrics(m); got != nil {
-			t.Errorf("languagesFromMetrics(%v) = %v, want nil", m, got)
-		}
-	}
-}
-
 // TestRenderLanguages prints one line per language, Go first, then sorted,
 // with the reason for a degraded language.
 func TestRenderLanguages(t *testing.T) {

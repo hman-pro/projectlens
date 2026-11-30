@@ -1,6 +1,6 @@
 # ProjectLens Internals
 
-Last verified against: `cmd/lens`, `internal/indexer`, `internal/syntax`, `internal/datastore`, `internal/history`, `internal/mcpserver`, `internal/tui`, `internal/storage`, and `migrations/*.up.sql` on 2026-11-29 (the multi-language sections follow [`specs/001-multi-language-indexing/`](../specs/001-multi-language-indexing/)).
+Last verified against: `cmd/lens`, `internal/indexer`, `internal/syntax`, `internal/datastore`, `internal/history`, `internal/mcpserver`, `internal/workspace`, `internal/tui`, `internal/storage`, `migrations/*.up.sql`, and `migrations/catalog/` on 2026-11-30 (the multi-language sections follow [`specs/001-multi-language-indexing/`](../specs/001-multi-language-indexing/); the workspace sections follow [`specs/002-workspaces/`](../specs/002-workspaces/)).
 
 This guide explains how ProjectLens works under the hood without requiring a code walk.
 
@@ -222,67 +222,88 @@ APIs only; importers, edge writers, native chunk linkage, and the
 2. `ContextParticipantRecord.IsCurrent` is `*bool` so the column's `DEFAULT TRUE` applies when callers leave it unset. Pass `&falseVar` for explicit false.
 3. Same-hash version reingest does not refresh item metadata inside `UpsertContextItemVersion`. Importers MUST call `UpsertContextItem` with fresh metadata before each `UpsertContextItemVersion` call. The version helper handles body lineage only.
 
-## Per-Project Schema Isolation
+## Workspaces And Storage Schemas
 
-ProjectLens can host multiple repositories in one Postgres database by
-giving each project its own storage schema. The mechanics live in three
-places:
+One Postgres database holds every workspace. Each workspace gets one **catalog** schema, and each member repository gets one **member** schema with the full repository table set described above. Registry format and commands: [`operations.md`](operations.md#workspaces).
 
 | File | Owns |
 |---|---|
+| [`internal/workspace/registry.go`](../internal/workspace/registry.go) | Loading, path resolution, and validation of `configs/workspaces.yaml`; database URL precedence; old-format rejection. |
+| [`internal/workspace/discover.go`](../internal/workspace/discover.go) | Member discovery below a `root`, and explicit `repos` entries. |
+| [`internal/workspace/schema.go`](../internal/workspace/schema.go) | Schema naming and reserved slugs. |
+| [`internal/workspace/sync.go`](../internal/workspace/sync.go) | `Sync`, `Migrate`, and `Prune`. |
+| [`internal/workspace/runtime.go`](../internal/workspace/runtime.go) | Opening the catalog and per-member pools (`Runtime`, `MemberRuntime`). |
+| [`internal/workspace/status.go`](../internal/workspace/status.go) | Member state, staleness, and the latest workspace run, shared by `lens status` and `index_status`. |
 | [`internal/storage/db.go`](../internal/storage/db.go) | `ConnectScoped` and `MigrateInSchema`. |
 | [`internal/storage/schema.go`](../internal/storage/schema.go) | `QuoteSchema`, `AssertSchemaExists`, identifier safety. |
-| [`internal/projects/runtime.go`](../internal/projects/runtime.go) | Resolves `Runtime{Slug, StorageSchema, RepoPath, Config, DB}` from a registry entry. |
+| [`internal/storage/catalog.go`](../internal/storage/catalog.go) | `MigrateCatalog` and the catalog table queries. |
 
-`ConnectScoped(ctx, databaseURL, storageSchema)` builds a `pgxpool` whose
-`AfterConnect` hook fires on every borrowed connection. It:
+### Schema Naming
 
-1. Asserts the schema exists (`information_schema.schemata` lookup). A
-   missing schema surfaces an actionable error pointing at
-   `lens migrate --project <slug>` — this is the trigger for the
-   MCP server's HTTP 503 hint and the CLI bootstrap branch.
-2. Runs `SET search_path TO "<schema>",public`. The schema identifier is
-   quoted via `pgx.Identifier{}.Sanitize()` (`QuoteSchema`) AFTER passing
-   `projects.ValidateStorageSchema`, which is the only safe way to splice
-   an identifier into SQL.
+| Schema | Name | Example |
+|---|---|---|
+| Catalog | `ws_<w>` | `ws_projectlens` |
+| Member | `ws_<w>__<r>` | `ws_projectlens__projectlens` |
 
-Because every connection re-runs `AfterConnect`, the search path survives
-pool checkout/release cycles. The `public` suffix is what lets schema-local
-tables resolve `vector` / `halfvec` types (pgvector is global), so the
-extension is created once at the database level and never re-installed per
-schema.
+`<w>` and `<r>` are the workspace and member slugs with `-` mapped to `_`. The `ws_` prefix guarantees a leading letter even for a slug that starts with a digit. Slugs may not contain `__`, so a catalog name can never equal a member name. Every name must pass `projects.ValidateStorageSchema`, be at most 63 bytes, and be unique across the registry (`a-b` and `a_b` collide and are rejected). A workspace or `repos` entry can set `storage_schema` to override the derived name; it is validated the same way. The repo slugs `mcp` and `workspace` are reserved: `mcp` would collide with the `/{ws}/mcp` endpoint, and `workspace` labels workspace-wide knowledge in MCP output.
 
-`MigrateInSchema(ctx, dir, storageSchema)` extends the existing migration
-runner to be schema-aware:
+### Catalog Tables
 
-1. `CREATE EXTENSION IF NOT EXISTS vector` runs at the database scope
-   (idempotent).
-2. `CREATE SCHEMA IF NOT EXISTS "<schema>"` creates the schema if missing.
-3. The runner acquires a connection, pins its `search_path`, and creates a
-   `schema_migrations` bookkeeping table **inside that schema**. Tracking
-   is therefore per-schema — re-running migrations against a fresh schema
-   replays every `*.up.sql` file regardless of what `public.schema_migrations`
-   contains.
-4. Each pending migration file runs against the pinned connection so
-   `CREATE TABLE`, indexes, and references resolve inside the project's
-   schema.
+The catalog runs the full repository migration chain first (so it has `knowledge_entries`, `chunks`, `embeddings`, `edges`, `index_runs`, and the rest), then the catalog-only chain in `migrations/catalog/` (`c001_catalog.up.sql`). The `c` prefix keeps the names distinct inside the catalog's own `schema_migrations`. The repository chain never reads `catalog/`, because `ReadMigrationFiles` skips subdirectories.
 
-This is invoked from `cmd/lens/migrate` when `--project` is set, and
-from the CLI bootstrap branch in
-[`cmd/lens/lock.go`](../cmd/lens/lock.go) when the scoped pool
-fails to open because the project schema does not yet exist.
+| Table | Contents |
+|---|---|
+| `repos` | Observed membership: `slug`, `path`, `storage_schema`, `status` (`active` or `missing`), `discovered_at`, `last_seen_at`, `missing_since`. `lens-mcp` mounts one endpoint per row. |
+| `workspace_runs` | One row per workspace-wide CLI index run (no `--repo`): `command`, `started_at`, `completed_at`, `status` (`running`, then `completed` or `failed`), and `members` JSONB mapping each slug to `{outcome: succeeded\|failed\|skipped, reason, duration_ms}`. Single-member runs stay in that member's `index_runs`. |
+| `knowledge_member_anchors` | Anchors of workspace-wide knowledge entries: `(knowledge_id, repo, anchor_type, ref, raw_ref)`, deleted with the entry. `ref` is the canonical ref resolved in the member at save time (the SCIP id for a symbol); `raw_ref` is the ref as given. |
 
-The legacy single-project path keeps using `storage.Connect` +
-`storage.Migrate` against `public`. Both paths coexist; selection is
-driven by whether `--project` is set (CLI) or `configs/projects.yaml`
-exists (MCP server, TUI).
+### Membership Lifecycle
+
+| Step | What happens |
+|---|---|
+| Discovery | `Workspace.Members` walks `root` breadth-first up to `discover.max_depth` (default 3). A directory holding `.git` (a directory or a file, as in worktrees) is a member, and the walk does not go below it. Hidden directories, `node_modules`, and `vendor` are skipped; symlinked directories are not followed. `include`/`exclude` are doublestar globs on the path relative to `root`. Explicit `repos` entries are added after discovery, and one whose path matches a discovered repository overrides its slug, `config_path`, and `storage_schema`. |
+| Sync | `workspace.Sync` inserts new members as `active`, reactivates a `missing` member that reappeared, marks members no longer discovered or declared as `missing`, and migrates the schemas of added and reactivated members. It never deletes. `lens migrate`, `lens workspace init`, `lens workspace sync`, and every workspace-wide index command run it. |
+| Migrate | `workspace.Migrate` migrates the catalog (`MigrateCatalog`), runs Sync, then migrates every active member schema, or only `--repo`'s. |
+| Prune | `workspace.Prune` locks the member's catalog row, refuses an active member, re-checks that the row's schema is the derived name or sits under `ws_<w>__`, drops the schema, and deletes the member's anchors and row, all in one transaction. |
+
+A member that is `active` in the catalog but whose schema is absent, or whose pool cannot open, is reported `not_ready`. A member with no completed `code` run is `not_indexed`. Staleness is `indexed_commit != HEAD || dirty`, where `indexed_commit` is the latest completed `code` run's commit and `dirty` means `git status --porcelain` printed anything.
+
+### Scoped Pools
+
+`ConnectScoped(ctx, databaseURL, storageSchema, opts)` builds a `pgxpool` whose `AfterConnect` hook runs once per physical connection. It:
+
+1. Asserts the schema exists (`information_schema.schemata` lookup). A missing member schema surfaces as `not_ready` with a `lens migrate --workspace <w>` hint; a missing catalog makes `lens-mcp` mount the 503 handler for that workspace.
+2. Runs `SET search_path TO "<schema>",public`. The schema identifier is quoted via `pgx.Identifier{}.Sanitize()` (`QuoteSchema`) after passing `projects.ValidateStorageSchema`, which is the only safe way to splice an identifier into SQL.
+
+pgxpool caches the connection, so every checkout inherits the search path and storage code runs unchanged. The `public` suffix lets schema-local tables resolve the `vector`/`halfvec` types: pgvector is created once at the database level.
+
+`PoolOptions` sizes each pool. `workspace.Open` gives each member pool `MaxConns = 2` and the catalog `MaxConns = 4`, with idle connections closed after 60 s. A `lens` command that opens one member (`workspace.OpenMember` with `CLIMemberMaxConns`) caps that pool at 4, because the write lock pins one connection for the whole run. `Open` skips a catalog row whose schema name fails `CheckSchemaName` and marks that member `not_ready: invalid schema …`. A database URL that sets `pool_max_conns` overrides `MaxConns`. Small per-member pools keep every query function unchanged, and connections stay bounded: 20 members peak at 44.
+
+`MigrateInSchema(ctx, migrations, storageSchema)` reads the chain from an `fs.FS`. The binaries pass `migrations.FS` (`migrations/embed.go`), which embeds `*.up.sql` and `catalog/*.up.sql` at build time, so no command reads SQL from the working directory or a member repo:
+
+1. `CREATE EXTENSION IF NOT EXISTS vector` at the database scope (idempotent).
+2. `CREATE SCHEMA IF NOT EXISTS "<schema>"`.
+3. Acquires a connection, pins its `search_path`, and creates `schema_migrations` **inside that schema**, so tracking is per schema.
+4. Runs each pending `*.up.sql` on the pinned connection, so tables and indexes land in that schema.
+
+The writer lock is per member: its advisory lock id derives from the storage schema, so two members index concurrently while two writers on one member do not.
+
+`storage.Connect` opens the unscoped root connection that migrations and sync use. No binary reads or writes the `public` schema's tables.
+
+### Workspace Knowledge
+
+`save_knowledge` with `scope: "workspace"` writes the entry, its chunk, and its embedding into the catalog with the same storage functions a member uses. Catalog `edges` cannot point at member rows, because ids belong to one schema, so each anchor is resolved in its member (`anchors[].repo`, default the entry's `repo` or the home member) and stored in `knowledge_member_anchors`. A repo-scoped entry whose anchors name another member is rejected with "anchors span repos a, b: save with scope workspace".
+
+`search_knowledge` searches the selected members' own entries and the catalog's workspace entries, then merges them by score. On the catalog it combines vector search with a lookup in `knowledge_member_anchors`: an anchor query is resolved in each selected member first and matches either the canonical or the raw ref. The CLI's `lens knowledge search --scope workspace --anchor` matches the stored refs as given and does not resolve them in a member. Workspace knowledge is not yet surfaced in `get_symbol_context` text.
 
 ## MCP Query Flow
 
 ```mermaid
 flowchart TD
-    Tool["MCP tool call"] --> Validate["Request validation"]
-    Validate --> Exact{"Exact lookup?"}
+    Tool["MCP tool call<br/>/{ws}/{repo}/mcp or /{ws}/mcp"] --> Validate["Request validation"]
+    Validate --> Resolve["resolve repo<br/>home, a member slug, or *"]
+    Resolve --> FanOut["fan-out per member<br/>up to 8 at once, skip ineligible"]
+    FanOut --> Exact{"Exact lookup?"}
     Exact -->|symbol/table/package/history| Storage["storage package"]
     Exact -->|natural language| Router["retrieval router"]
     Router --> Lexical["lexical search"]
@@ -293,23 +314,37 @@ flowchart TD
     Graph --> Evidence
     Storage --> Knowledge["related knowledge lookup"]
     Evidence --> Knowledge
-    Knowledge --> Response["prose response + structuredContent"]
+    Knowledge --> Merge["merge members<br/>score order or home first; cap; scope report"]
+    Merge --> Response["prose response + structuredContent"]
 ```
+
+Each endpoint binds a **home**: the member in `/{ws}/{repo}/mcp`, or none for `/{ws}/mcp`. `mcpserver.Workspace` holds the members and the catalog; each `member` runs today's single-repository handler logic and sets `repo` on every payload and hit.
+
+| Step | Rule |
+|---|---|
+| Resolve `repo` | Omitted: the home member, or every member with no home. A member slug: that member. `"*"`: every member, home first, then by slug. A slug not in the catalog is a tool error listing the members; a slug in the catalog but not served (added after start-up) asks for a `lens-mcp` restart. |
+| Eligibility | Before a cross-member call, a member is skipped as `missing`, `not_ready` (no schema or pool), or `not_indexed` (no completed `code` run). A member named directly (home or slug) is queried even when `not_indexed`, as a single-repository server did. `search_knowledge` skips only `missing` and `not_ready`, since knowledge can exist before indexing. `index_status` lists every member with its state. |
+| Fan-out | `fanOut` runs the member function with a semaphore of 8, inside the tool's 30-second deadline. A failed member goes into `scope.skipped` as `error: <msg>`; a panic is recovered the same way. A failure on a single resolved member stays a tool error. |
+| Merge (scored) | `find_symbol`, `search_code`, `search_knowledge`: each member returns up to the requested count; lists merge by score, descending; ties go to the home member, then member slug, then the member's own order. |
+| Merge (unscored) | `get_package_summary` packages and `index_status` members: home first, then by slug. |
+| Cap and report | The cap is the requested count or the tool default. `scope.counts[repo]` is each member's match count before the cap, and `scope.truncated` is true when the merged list was cut. |
+| Single-member tools | `get_symbol_context`, `get_change_history`, `get_coupling`, `get_table_context` with no home and no `repo`, or with `repo: "*"`, run on every eligible member and keep the payloads that are not `not_found`: one is returned as is; none returns `not_found` with `scope`; several return `AmbiguousMemberPayload` with the candidate members. |
+| Query embedding | `memoEmbedder` wraps the workspace's Ollama client and is shared by every member's router. It caches query vectors by text (at most 256, cleared when full), shares one call between concurrent misses, and never caches errors, so a `repo: "*"` semantic search embeds once. |
 
 Tool behavior:
 
 | Tool | Internal path |
 |---|---|
 | `find_symbol` | Symbol lexical lookup, optional kind and language filters. |
-| `search_go_context` | Retrieval router across indexed code (all languages) and available context, optional language filter. Identifier-only queries, including snake_case and dotted names, route to exact-symbol lookup; dotted file names (`main.go`, `index.yaml`) keep the semantic + lexical route. |
+| `search_code` | Retrieval router across indexed code (all languages) and available context, optional language filter. Identifier-only queries, including snake_case and dotted names, route to exact-symbol lookup; dotted file names (`main.go`, `index.yaml`) keep the semantic + lexical route. |
 | `get_symbol_context` | Symbol lookup plus callers and callees (`calls` edges only), implementors (any type with incoming `implements`), bases (outgoing `inherits`/`implements`), derived (incoming `inherits`), and related knowledge. Edge-bearing hits carry `provenance` + `confidence_class`; payload includes top-level `Trust.worst_class`. |
 | `get_package_summary` | Summary and exported symbol lookup (stored `exported` flag) for a Go package, C# namespace, or Python module, plus related knowledge. Exact match first, then last-segment match, within the optional language filter. |
 | `get_table_context` | Datastore table lookup plus reader/writer edge resolution. Edge hits carry `provenance` + `confidence_class`; payload includes `Trust.worst_class`. |
-| `index_status` | Index state, git state, provider probes, and per-language results from the latest code run. |
+| `index_status` | Per-member state, indexed commit vs HEAD, staleness, last run, stage freshness, and per-language results; the latest workspace run from the catalog; provider probes. |
 | `get_change_history` | File or symbol history lookup. |
 | `get_coupling` | Co-change file coupling lookup. Entries carry `provenance` + `confidence_class`; payload includes `Trust.worst_class`. |
-| `save_knowledge` | Knowledge row, chunk, and anchor-edge write. |
-| `search_knowledge` | Knowledge vector/metadata/anchor search. |
+| `save_knowledge` | Knowledge row, chunk, and anchor-edge write in the member schema (`scope: repo`), or in the catalog with `knowledge_member_anchors` (`scope: workspace`). |
+| `search_knowledge` | Knowledge vector/metadata/anchor search over the selected members plus the catalog's workspace entries. |
 
 Handlers should return grounded prose and typed `structuredContent`; agents should prefer structured fields for automation and use prose for human display.
 
@@ -344,9 +379,9 @@ The TUI does not reimplement indexing. It shells out to the real `lens` binary s
 
 ## Writer Lock
 
-All mutating indexer commands take one Postgres advisory lock with bookkeeping in `index_locks`. Read-only commands and the MCP server bypass it.
+All mutating indexer commands take one Postgres advisory lock per member schema, with bookkeeping in that schema's `index_locks`. Read-only commands and the MCP server bypass it.
 
-When another writer owns the lock, the command exits with code 75 and prints:
+When another writer owns the lock, a single-member run (`--repo`) exits with code 75 and prints the line below. A workspace-wide run records that member as `failed` with reason `locked by …` and continues with the others.
 
 ```text
 another writer holds the lock: pid=<n> host=<h> cmd="<c>" started=<RFC3339>

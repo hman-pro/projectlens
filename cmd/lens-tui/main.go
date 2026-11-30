@@ -9,11 +9,8 @@ import (
 	"syscall"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/joho/godotenv/autoload"
 
-	"github.com/hman-pro/projectlens/internal/config"
-	"github.com/hman-pro/projectlens/internal/projects"
 	"github.com/hman-pro/projectlens/internal/tui/app"
 	"github.com/hman-pro/projectlens/internal/tui/jobs"
 	"github.com/hman-pro/projectlens/internal/tui/sections"
@@ -24,7 +21,12 @@ import (
 	"github.com/hman-pro/projectlens/internal/tui/sections/runs"
 	"github.com/hman-pro/projectlens/internal/tui/sections/storage"
 	"github.com/hman-pro/projectlens/internal/tui/store"
+	"github.com/hman-pro/projectlens/internal/workspace"
 )
+
+// bakedCheckout is the projectlens checkout the binary was built from (set by
+// the Makefile with -X main.bakedCheckout); empty for any other build.
+var bakedCheckout string
 
 func main() {
 	if err := run(); err != nil {
@@ -37,61 +39,46 @@ func run() error {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
-	cfgPath := getEnvOr("PROJECTLENS_CONFIG", "configs/index.yaml")
-	projectsPath := getEnvOr("PROJECTLENS_PROJECTS", "configs/projects.yaml")
-	slugEnv := os.Getenv("PROJECTLENS_PROJECT")
-
-	var (
-		pool        *pgxpool.Pool
-		cfg         *config.Config
-		repoPath    string
-		dbURL       string
-		projectSlug string
-		regPathUsed string
-		runtimeDone = func() {}
-	)
-
-	if _, err := os.Stat(projectsPath); err == nil {
-		reg, rerr := projects.LoadRegistry(projectsPath)
-		if rerr != nil {
-			return fmt.Errorf("load registry: %w", rerr)
-		}
-		slug, serr := pickActiveProject(reg, slugEnv)
-		if serr != nil {
-			return serr
-		}
-		rt, rerr := projects.Resolve(ctx, reg, slug)
-		if rerr != nil {
-			return fmt.Errorf("resolve project %q: %w", slug, rerr)
-		}
-		runtimeDone = rt.Close
-		pool = rt.DB.Pool
-		cfg = rt.Config
-		repoPath = rt.RepoPath
-		dbURL = reg.DatabaseURL
-		projectSlug = rt.Slug
-		regPathUsed = projectsPath
-	} else {
-		legacyCfg, lerr := config.Load(cfgPath)
-		if lerr != nil {
-			return fmt.Errorf("load config: %w", lerr)
-		}
-		if legacyCfg.DatabaseURL == "" {
-			return fmt.Errorf("PROJECTLENS_DATABASE_URL is required (set in .env or config)")
-		}
-		p, perr := pgxpool.New(ctx, legacyCfg.DatabaseURL)
-		if perr != nil {
-			return fmt.Errorf("connect db: %w", perr)
-		}
-		runtimeDone = p.Close
-		pool = p
-		cfg = legacyCfg
-		repoPath = legacyCfg.RepoPath
-		dbURL = legacyCfg.DatabaseURL
+	cwd, err := os.Getwd()
+	if err != nil {
+		return fmt.Errorf("get working directory: %w", err)
 	}
-	defer runtimeDone()
+	reg, err := loadRegistry(os.Getenv, cwd)
+	if err != nil {
+		return err
+	}
+	regPath := reg.Path
+	ws, err := reg.Workspace(os.Getenv("WORKSPACE"))
+	if err != nil {
+		return fmt.Errorf("select workspace (set WORKSPACE): %w", err)
+	}
+	found, err := ws.Members()
+	if err != nil {
+		return fmt.Errorf("list members of workspace %s: %w", ws.Slug, err)
+	}
+	member, err := pickMember(found, os.Getenv("REPO"), cwd)
+	if err != nil {
+		return fmt.Errorf("workspace %s: %w", ws.Slug, err)
+	}
+	dbURL, err := reg.ConnectionURL()
+	if err != nil {
+		return err
+	}
+	rt, err := workspace.OpenMember(ctx, reg, ws, member.Slug, 0)
+	if err != nil {
+		return fmt.Errorf("open %s/%s: %w", ws.Slug, member.Slug, err)
+	}
+	defer rt.Close()
+	mr, err := rt.Member(member.Slug)
+	if err != nil {
+		return err
+	}
+	if mr.DB == nil || mr.Config == nil {
+		return fmt.Errorf("member %s/%s is not usable: %s", ws.Slug, member.Slug, mr.NotReady)
+	}
+	cfg := mr.Config
 
-	s := store.NewPG(pool, cfg, repoPath)
+	s := store.NewPG(mr.DB.Pool, cfg, member.Path, ws.Slug, member.Slug)
 
 	secs := []sections.Section{
 		health.New(ctx, s),
@@ -110,11 +97,10 @@ func run() error {
 	}
 	target := jobs.RunnerTarget{
 		BinaryPath:   binPath,
-		ConfigPath:   cfgPath,
 		DatabaseURL:  dbURL,
-		RepoPath:     repoPath,
-		ProjectSlug:  projectSlug,
-		ProjectsPath: regPathUsed,
+		RegistryPath: regPath,
+		Workspace:    ws.Slug,
+		Repo:         member.Slug,
 	}
 	runner := jobs.NewRunner(target, nil)
 	registry := jobs.DefaultRegistry(cfg)
@@ -126,29 +112,6 @@ func run() error {
 	// is fine: no jobs message dispatched until prog.Run() executes.
 	runner.SetSend(prog.Send)
 
-	_, err := prog.Run()
+	_, err = prog.Run()
 	return err
-}
-
-func pickActiveProject(reg *projects.Registry, explicit string) (string, error) {
-	if explicit != "" {
-		if _, err := reg.Find(explicit); err != nil {
-			return "", err
-		}
-		return explicit, nil
-	}
-	if reg.DefaultProject != "" {
-		return reg.DefaultProject, nil
-	}
-	if len(reg.Projects) == 1 {
-		return reg.Projects[0].Slug, nil
-	}
-	return "", fmt.Errorf("multiple projects configured; set PROJECT or set default_project in projects.yaml")
-}
-
-func getEnvOr(k, def string) string {
-	if v := os.Getenv(k); v != "" {
-		return v
-	}
-	return def
 }

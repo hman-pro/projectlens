@@ -16,6 +16,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/hman-pro/projectlens/internal/mcpserver"
+	"github.com/hman-pro/projectlens/internal/workspace"
 )
 
 func TestFixtureRepo_ThreeCommits(t *testing.T) {
@@ -61,16 +62,26 @@ func gitOutput(dir string, args ...string) ([]byte, error) {
 	return cmd.Output()
 }
 
+// TestSmoke_FullLoop indexes the multi-language fixture as a one-member
+// workspace and checks every tool against it (SC-007: a one-repository
+// workspace answers as the single-repository index did).
 func TestSmoke_FullLoop(t *testing.T) {
 	ollama := NewFakeOllama(1024)
 	defer ollama.Close()
 	db := freshDatabase(t)
 	repo := buildFixtureRepo(t)
-	cfg := writeConfig(t, ollama.URL, repo)
-	env := smokeEnv(ollama.URL, db, repo)
+	cfg := writeConfig(t, ollama.URL)
+	reg := writeRegistry(t, t.TempDir(), map[string]any{
+		"workspaces": []any{map[string]any{
+			"slug": "smoke1", "config_path": cfg,
+			"repos": []any{map[string]any{"slug": "fixture", "path": repo}},
+		}},
+	})
+	env := smokeEnv(ollama.URL, db, reg)
+	const schema = "ws_smoke1__fixture"
 
-	runLens(t, env, "migrate", "--config", cfg, "--db", db)
-	out := runLens(t, env, "index-all", "--config", cfg, "--db", db, "--repo", repo)
+	runLens(t, env, "migrate", "--registry", reg, "--db", db)
+	out := runLens(t, env, "index-all", "--registry", reg, "--db", db)
 	if n := ollama.EmbedCalls(); n < 1 {
 		t.Fatalf("fake Ollama served %d /api/embed calls during index-all, want >= 1 (is lens routing embeddings elsewhere?)", n)
 	}
@@ -79,22 +90,12 @@ func TestSmoke_FullLoop(t *testing.T) {
 			t.Errorf("index-all output contains %q:\n%s", bad, out)
 		}
 	}
+	if !strings.Contains(out, "fixture: succeeded\n") {
+		t.Errorf("index-all output lacks %q:\n%s", "fixture: succeeded", out)
+	}
 
 	ctx := context.Background()
-	c, err := client.NewStreamableHttpClient(startMCP(t, cfg, env))
-	if err != nil {
-		t.Fatalf("new mcp client: %v", err)
-	}
-	defer c.Close()
-	if err := c.Start(ctx); err != nil {
-		t.Fatalf("start mcp client: %v", err)
-	}
-	var initReq mcp.InitializeRequest
-	initReq.Params.ProtocolVersion = mcp.LATEST_PROTOCOL_VERSION
-	initReq.Params.ClientInfo = mcp.Implementation{Name: "smoke-test", Version: "0"}
-	if _, err := c.Initialize(ctx, initReq); err != nil {
-		t.Fatalf("initialize: %v", err)
-	}
+	c := mcpClient(t, startMCP(t, reg, env)+"/smoke1/fixture/mcp")
 
 	tools, err := c.ListTools(ctx, mcp.ListToolsRequest{})
 	if err != nil {
@@ -106,19 +107,26 @@ func TestSmoke_FullLoop(t *testing.T) {
 	}
 	sort.Strings(names)
 	wantTools := []string{"find_symbol", "get_change_history", "get_coupling", "get_package_summary",
-		"get_symbol_context", "get_table_context", "index_status", "save_knowledge", "search_go_context", "search_knowledge"}
+		"get_symbol_context", "get_table_context", "index_status", "save_knowledge", "search_code", "search_knowledge"}
 	if strings.Join(names, ",") != strings.Join(wantTools, ",") {
 		t.Fatalf("tools = %v, want %v", names, wantTools)
 	}
 
-	st := callTool[statusPayload](t, c, "index_status", nil)
+	st := callTool[mcpserver.IndexStatusPayload](t, c, "index_status", nil)
+	if st.Workspace != "smoke1" || st.Home != "fixture" || len(st.Members) != 1 || st.Members[0].Repo != "fixture" {
+		t.Fatalf("index_status = workspace %q home %q members %+v, want smoke1/fixture with one member", st.Workspace, st.Home, st.Members)
+	}
+	ms := st.Members[0]
+	if ms.State != "ready" || ms.Stale == nil || *ms.Stale {
+		t.Errorf("index_status member = state %q stale %v, want ready and fresh", ms.State, ms.Stale)
+	}
 	for _, s := range []string{"code", "datastore", "history", "embed"} {
-		if got := st.Stages[s].Status; got != "completed" {
-			t.Errorf("stage %s status = %q, want completed (%+v)", s, got, st.Stages[s])
+		if got := ms.Stages[s].Status; got != "completed" {
+			t.Errorf("stage %s status = %q, want completed (%+v)", s, got, ms.Stages[s])
 		}
 	}
-	if st.Git.Head == "" {
-		t.Error("index_status git.head is empty")
+	if ms.Head == "" || ms.IndexedCommit != ms.Head {
+		t.Errorf("index_status head %q indexed_commit %q, want equal and non-empty", ms.Head, ms.IndexedCommit)
 	}
 	var embedderOK, summarizerSeen bool
 	for _, p := range st.Providers {
@@ -150,13 +158,18 @@ func TestSmoke_FullLoop(t *testing.T) {
 	if got := fs.Hits[0].Evidence.FilePath; got != "widget/widget.go" {
 		t.Errorf("find_symbol file = %q, want widget/widget.go", got)
 	}
+	for _, h := range fs.Hits {
+		if h.Repo != "fixture" {
+			t.Errorf("find_symbol hit %s repo = %q, want fixture", h.Name, h.Repo)
+		}
+	}
 
-	sg := callTool[mcpserver.SearchGoContextPayload](t, c, "search_go_context", map[string]any{"query": "save a widget"})
+	sg := callTool[mcpserver.SearchCodePayload](t, c, "search_code", map[string]any{"query": "save a widget"})
 	if sg.Degradation.Degraded {
-		t.Errorf("search_go_context degraded: %+v", sg.Degradation)
+		t.Errorf("search_code degraded: %+v", sg.Degradation)
 	}
 	if sg.Total < 1 {
-		t.Errorf("search_go_context total = %d, want >= 1", sg.Total)
+		t.Errorf("search_code total = %d, want >= 1", sg.Total)
 	}
 
 	sc := callTool[mcpserver.SymbolContextPayload](t, c, "get_symbol_context", map[string]any{"name": "NewWidget"})
@@ -171,9 +184,9 @@ func TestSmoke_FullLoop(t *testing.T) {
 		t.Errorf("Store implementors = %+v, want SQLStore", si.Implementors)
 	}
 
-	ps := callTool[mcpserver.PackageSummaryPayload](t, c, "get_package_summary", map[string]any{"package_name": "widget"})
-	if ps.PackageName != "widget" {
-		t.Errorf("package_name = %q, want widget", ps.PackageName)
+	pl := callTool[mcpserver.PackageSummaryListPayload](t, c, "get_package_summary", map[string]any{"package_name": "widget"})
+	if len(pl.Packages) != 1 || pl.Packages[0].PackageName != "widget" {
+		t.Errorf("packages = %+v, want one named widget", pl.Packages)
 	}
 
 	tc := callTool[mcpserver.TableContextPayload](t, c, "get_table_context", map[string]any{"table_name": "widgets"})
@@ -233,16 +246,16 @@ func TestSmoke_FullLoop(t *testing.T) {
 	}
 
 	// C# and Python (spec 001, quickstart §3).
-	t.Run("multilang discovery", func(t *testing.T) { checkMultiLangDiscovery(t, c, db, st) })
+	t.Run("multilang discovery", func(t *testing.T) { checkMultiLangDiscovery(t, c, db, schema, ms) })
 	t.Run("multilang calls", func(t *testing.T) { checkMultiLangCalls(t, c) })
 	t.Run("multilang hierarchy", func(t *testing.T) { checkMultiLangHierarchy(t, c) })
-	t.Run("multilang history and knowledge", func(t *testing.T) { checkMultiLangHistoryKnowledge(t, c, db) })
+	t.Run("multilang history and knowledge", func(t *testing.T) { checkMultiLangHistoryKnowledge(t, c, db, schema) })
 }
 
 // checkMultiLangDiscovery covers US1: per-language index status, language
-// filters on find_symbol / search_go_context / get_package_summary, and the
+// filters on find_symbol / search_code / get_package_summary, and the
 // exclusion of build output, generated code and tests.
-func checkMultiLangDiscovery(t *testing.T, c *client.Client, db string, st statusPayload) {
+func checkMultiLangDiscovery(t *testing.T, c *client.Client, db, schema string, st workspace.MemberStatus) {
 	for _, lang := range []string{"go", "csharp", "python"} {
 		ls, ok := st.Languages[lang]
 		if !ok {
@@ -293,28 +306,28 @@ func checkMultiLangDiscovery(t *testing.T, c *client.Client, db string, st statu
 		{"invoice charging", "csharp", ""},
 		{"build_rows", "python", "build_rows"},
 	} {
-		sg := callTool[mcpserver.SearchGoContextPayload](t, c, "search_go_context", map[string]any{"query": q.query, "language": q.lang})
+		sg := callTool[mcpserver.SearchCodePayload](t, c, "search_code", map[string]any{"query": q.query, "language": q.lang})
 		if sg.Degradation.Degraded {
-			t.Errorf("search_go_context %q %s degraded: %+v", q.query, q.lang, sg.Degradation)
+			t.Errorf("search_code %q %s degraded: %+v", q.query, q.lang, sg.Degradation)
 		}
 		if sg.Language != q.lang || sg.Total < 1 {
-			t.Errorf("search_go_context %q %s: language %q total %d, want >= 1 hit", q.query, q.lang, sg.Language, sg.Total)
+			t.Errorf("search_code %q %s: language %q total %d, want >= 1 hit", q.query, q.lang, sg.Language, sg.Total)
 		}
 		for _, h := range sg.Hits {
 			if h.Language != q.lang {
-				t.Errorf("search_go_context %q %s leaked %s:%s", q.query, q.lang, h.Language, h.Name)
+				t.Errorf("search_code %q %s leaked %s:%s", q.query, q.lang, h.Language, h.Name)
 			}
 		}
 		if q.want != "" && !hasLangHit(sg.Hits, q.lang, q.want) {
-			t.Errorf("search_go_context %q %s = %v, want %s", q.query, q.lang, hitLabels(sg.Hits), q.want)
+			t.Errorf("search_code %q %s = %v, want %s", q.query, q.lang, hitLabels(sg.Hits), q.want)
 		}
 	}
 
-	ns := callTool[mcpserver.PackageSummaryPayload](t, c, "get_package_summary", map[string]any{"package_name": "Acme.Billing", "language": "csharp"})
+	ns := firstPackage(callTool[mcpserver.PackageSummaryListPayload](t, c, "get_package_summary", map[string]any{"package_name": "Acme.Billing", "language": "csharp"}))
 	if ns.PackageName != "Acme.Billing" || ns.Language != "csharp" || !exportsName(ns.ExportedSymbols, "InvoiceService") {
 		t.Errorf("get_package_summary Acme.Billing = %+v, want InvoiceService exported", ns)
 	}
-	mod := callTool[mcpserver.PackageSummaryPayload](t, c, "get_package_summary", map[string]any{"package_name": "reports.service"})
+	mod := firstPackage(callTool[mcpserver.PackageSummaryListPayload](t, c, "get_package_summary", map[string]any{"package_name": "reports.service"}))
 	if mod.PackageName != "reports.service" || !exportsName(mod.ExportedSymbols, "make_report") || !exportsName(mod.ExportedSymbols, "SalesReport") {
 		t.Errorf("get_package_summary reports.service = %+v, want make_report and SalesReport exported", mod)
 	}
@@ -324,7 +337,7 @@ func checkMultiLangDiscovery(t *testing.T, c *client.Client, db string, st statu
 		}
 	}
 
-	paths := queryStrings(t, db, "SELECT path FROM files ORDER BY path")
+	paths := queryStrings(t, db, "SELECT path FROM "+table(schema, "files")+" ORDER BY path")
 	for _, want := range []string{"services/billing/InvoiceService.cs", "services/billing/Broken.cs", "services/reports/reports/service.py", "services/notify/notify/send.py"} {
 		if !slices.Contains(paths, want) {
 			t.Errorf("files lacks %s: %v", want, paths)
@@ -427,7 +440,7 @@ func checkMultiLangHierarchy(t *testing.T, c *client.Client) {
 
 // checkMultiLangHistoryKnowledge covers US4: history and coupling on .cs and
 // .py paths, and knowledge anchored to C# and Python SCIP ids.
-func checkMultiLangHistoryKnowledge(t *testing.T, c *client.Client, db string) {
+func checkMultiLangHistoryKnowledge(t *testing.T, c *client.Client, db, schema string) {
 	csFile, pyFile := "services/billing/InvoiceService.cs", "services/reports/reports/service.py"
 	for file, partner := range map[string]string{csFile: pyFile, pyFile: csFile} {
 		ch := callTool[mcpserver.ChangeHistoryPayload](t, c, "get_change_history", map[string]any{"name": file})
@@ -446,7 +459,7 @@ func checkMultiLangHistoryKnowledge(t *testing.T, c *client.Client, db string) {
 
 	// Check the SCIP ids the index actually produced before anchoring to them.
 	const csScip = "csharp services/billing/Billing.csproj Acme.Billing . InvoiceService#Charge(Invoice)."
-	chargeScips := queryStrings(t, db, `SELECT s.scip_symbol FROM symbols s JOIN files f ON f.id = s.file_id
+	chargeScips := queryStrings(t, db, `SELECT s.scip_symbol FROM `+table(schema, "symbols")+` s JOIN `+table(schema, "files")+` f ON f.id = s.file_id
 		WHERE s.name = 'Charge' AND f.path = $1 AND s.roles <> 0 ORDER BY 1`, csFile)
 	if !slices.Contains(chargeScips, csScip) {
 		t.Fatalf("Charge scip_symbols = %v, want %q", chargeScips, csScip)
@@ -564,4 +577,12 @@ func hasEdge(hits []mcpserver.TableEdgeHit, name string) bool {
 		}
 	}
 	return false
+}
+
+// firstPackage returns a summary's first package, or the zero value.
+func firstPackage(p mcpserver.PackageSummaryListPayload) mcpserver.PackageSummary {
+	if len(p.Packages) == 0 {
+		return mcpserver.PackageSummary{}
+	}
+	return p.Packages[0]
 }

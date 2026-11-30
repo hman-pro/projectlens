@@ -52,3 +52,8 @@ projectlens-graph*.json
 
 # Filter-repo input files (used by the public-mirror migration; not committed)
 .filter-repo/
+
+# Binaries from go build at the repo root
+/lens
+/lens-mcp
+/lens-tui

@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"github.com/hman-pro/projectlens/internal/indexstate"
 	"github.com/hman-pro/projectlens/internal/retrieval"
+	"github.com/hman-pro/projectlens/internal/workspace"
 )
 
 // ProviderHealth reports the state of one configured provider.
@@ -37,6 +38,8 @@ type Degradation struct {
 // agent at the bytes that produced this hit so it can re-read before
 // acting.
 type SymbolHit struct {
+	// Repo is the workspace member the hit came from; always set (FR-018).
+	Repo        string       `json:"repo"`
 	Kind        string       `json:"kind"`
 	Name        string       `json:"name"`
 	Signature   string       `json:"signature,omitempty"`
@@ -53,34 +56,78 @@ type SymbolHit struct {
 	ConfidenceClass string `json:"confidence_class,omitempty"`
 }
 
+// SkippedMember is a member a cross-member query did not answer from, and
+// why: "missing", "not_indexed", "not_ready" or "error: <msg>" (FR-020).
+type SkippedMember struct {
+	Repo   string `json:"repo"`
+	Reason string `json:"reason"`
+}
+
+// ScopeReport says which members a query covered (research R8).
+// Requested is "home", a member slug, or "*". Members lists every member in
+// scope, home first and then by slug. Counts holds each queried member's
+// match count before the cap; Truncated is set when the merged list was cut.
+type ScopeReport struct {
+	Requested string          `json:"requested"`
+	Members   []string        `json:"members"`
+	Counts    map[string]int  `json:"counts"`
+	Skipped   []SkippedMember `json:"skipped,omitempty"`
+	Truncated bool            `json:"truncated"`
+}
+
+// AmbiguousMemberPayload answers a single-member tool whose target exists in
+// more than one member when no member was named (research R9).
+type AmbiguousMemberPayload struct {
+	Query         string   `json:"query"`
+	AmbiguousRepo bool     `json:"ambiguous_repo"`
+	Candidates    []string `json:"candidates"`
+	Hint          string   `json:"hint"`
+}
+
 // FindSymbolPayload is the structured response for find_symbol.
 // Kind and Language echo the request's filters.
 type FindSymbolPayload struct {
-	Query    string      `json:"query"`
-	Kind     string      `json:"kind,omitempty"`
-	Language string      `json:"language,omitempty"`
-	Hits     []SymbolHit `json:"hits"`
-	Total    int         `json:"total"`
+	Query    string       `json:"query"`
+	Kind     string       `json:"kind,omitempty"`
+	Language string       `json:"language,omitempty"`
+	Hits     []SymbolHit  `json:"hits"`
+	Total    int          `json:"total"`
+	Scope    *ScopeReport `json:"scope,omitempty"`
 }
 
-// SearchGoContextPayload is the structured response for
-// search_go_context. Degradation is non-zero when a backend was
-// unavailable — agents should treat Hits as best-effort then. Language
-// echoes the request's language filter.
-type SearchGoContextPayload struct {
-	Query       string      `json:"query"`
-	QueryType   string      `json:"query_type"`
-	Language    string      `json:"language,omitempty"`
-	Hits        []SymbolHit `json:"hits"`
-	Total       int         `json:"total"`
-	Degradation Degradation `json:"degradation"`
+// SearchCodePayload is the structured response for search_code (renamed
+// from search_go_context). Degradation is non-zero when a backend was
+// unavailable in some member — agents should treat Hits as best-effort
+// then; each reason is prefixed with the member's slug. Language echoes the
+// request's language filter.
+type SearchCodePayload struct {
+	Query       string       `json:"query"`
+	QueryType   string       `json:"query_type"`
+	Language    string       `json:"language,omitempty"`
+	Hits        []SymbolHit  `json:"hits"`
+	Total       int          `json:"total"`
+	Degradation Degradation  `json:"degradation"`
+	Scope       *ScopeReport `json:"scope,omitempty"`
+
+	// rows and warnings carry what the text rendering needs beyond Hits;
+	// they are not part of the JSON payload.
+	rows     []codeRow
+	warnings []string
 }
 
-// toSymbolHit converts a retrieval.SearchResult into the structured
-// SymbolHit shape. Defined here so multiple handlers can reuse it
-// without importing retrieval in places that don't need it.
-func toSymbolHit(r retrieval.SearchResult) SymbolHit {
+// codeRow is one search_code hit plus the display-only fields of its
+// retrieval result.
+type codeRow struct {
+	hit        SymbolHit
+	sourceType string
+	source     string
+}
+
+// toSymbolHit converts a retrieval.SearchResult from member repo into the
+// structured SymbolHit shape.
+func toSymbolHit(repo string, r retrieval.SearchResult) SymbolHit {
 	return SymbolHit{
+		Repo:            repo,
 		Kind:            r.Kind,
 		Name:            r.SymbolName,
 		Signature:       formatSignature(r),
@@ -103,6 +150,7 @@ func toSymbolHit(r retrieval.SearchResult) SymbolHit {
 // carries its own evidence span. NotFound is set when the lookup matched no
 // symbol — Target and the slices are then zero.
 type SymbolContextPayload struct {
+	Repo         string      `json:"repo,omitempty"`
 	Query        string      `json:"query,omitempty"`
 	NotFound     bool        `json:"not_found,omitempty"`
 	Target       SymbolHit   `json:"target"`
@@ -113,6 +161,8 @@ type SymbolContextPayload struct {
 	Bases        []SymbolHit `json:"bases,omitempty"`
 	Derived      []SymbolHit `json:"derived,omitempty"`
 	Trust        *Trust      `json:"trust,omitempty"`
+	// Scope is set only on a not-found answer from several members (R9).
+	Scope *ScopeReport `json:"scope,omitempty"`
 }
 
 // Trust summarizes the worst confidence class encountered across the edges
@@ -155,13 +205,14 @@ func worstClass(hits ...[]SymbolHit) string {
 	return worstClassOf(classes)
 }
 
-// PackageSummaryPayload is the structured response for
-// get_package_summary. GeneratedAt + AgeMinutes + Stale are derived
+// PackageSummary is one member's package for get_package_summary.
+// GeneratedAt + AgeMinutes + Stale are derived
 // from the summaries row at response time. Stale is set when the
 // summary is older than 7 days; agents can use it to decide whether
 // to ask for a re-summarize before quoting. PackageName is a Go package,
 // C# namespace or Python module; Language echoes the request's filter.
-type PackageSummaryPayload struct {
+type PackageSummary struct {
+	Repo            string   `json:"repo"`
 	PackageName     string   `json:"package_name"`
 	Language        string   `json:"language,omitempty"`
 	Summary         string   `json:"summary,omitempty"`
@@ -172,19 +223,22 @@ type PackageSummaryPayload struct {
 	ExportedSymbols []string `json:"exported_symbols,omitempty"`
 }
 
+// PackageSummaryListPayload is the structured response for
+// get_package_summary: the matching package in each member in scope, home
+// first and then by slug. PackageName and Language echo the request.
+type PackageSummaryListPayload struct {
+	PackageName string           `json:"package_name"`
+	Language    string           `json:"language,omitempty"`
+	Packages    []PackageSummary `json:"packages"`
+	Scope       *ScopeReport     `json:"scope"`
+}
+
 // LanguageStatus is one language's result in the latest code run, as
 // exposed by index_status.languages (contracts/mcp-tools.md § index_status).
 // Status is "ok", "degraded" or "failed"; Reason explains a non-ok status.
 // DroppedEdges counts resolved C#/Python edges skipped because an endpoint's
 // identifier is declared by more than one file; omitted when zero.
-type LanguageStatus struct {
-	Files        int    `json:"files"`
-	Symbols      int    `json:"symbols"`
-	Edges        int    `json:"edges"`
-	Status       string `json:"status"`
-	Reason       string `json:"reason,omitempty"`
-	DroppedEdges int    `json:"dropped_edges,omitempty"`
-}
+type LanguageStatus = workspace.LanguageStatus
 
 // TableColumn is one column from a datastore_tables.columns JSON blob.
 type TableColumn struct {
@@ -212,6 +266,7 @@ type TableEdgeHit struct {
 // case Columns/ReadBy/WrittenBy are nil and TableName echoes the query.
 // Trust summarizes the worst class across ReadBy + WrittenBy edges.
 type TableContextPayload struct {
+	Repo      string         `json:"repo,omitempty"`
 	TableName string         `json:"table_name"`
 	NotFound  bool           `json:"not_found,omitempty"`
 	Engine    string         `json:"engine,omitempty"`
@@ -219,6 +274,7 @@ type TableContextPayload struct {
 	ReadBy    []TableEdgeHit `json:"read_by,omitempty"`
 	WrittenBy []TableEdgeHit `json:"written_by,omitempty"`
 	Trust     *Trust         `json:"trust,omitempty"`
+	Scope     *ScopeReport   `json:"scope,omitempty"`
 }
 
 // ChangeRecord is one structured change-history entry. Subject is the
@@ -237,11 +293,13 @@ type ChangeRecord struct {
 // is populated when the target resolved to a symbol. NotFound is true
 // when neither a file nor a symbol matched the query.
 type ChangeHistoryPayload struct {
+	Repo       string         `json:"repo,omitempty"`
 	Target     string         `json:"target"`
 	TargetKind string         `json:"target_kind,omitempty"`
 	NotFound   bool           `json:"not_found,omitempty"`
 	Evidence   *EvidenceSpan  `json:"evidence,omitempty"`
 	Records    []ChangeRecord `json:"records"`
+	Scope      *ScopeReport   `json:"scope,omitempty"`
 }
 
 // CouplingEntry is one structurally exposed co-change relationship.
@@ -258,11 +316,13 @@ type CouplingEntry struct {
 // is set when the named file isn't indexed; Coupled is then nil. Trust
 // summarizes the worst class across the Coupled entries.
 type CouplingPayload struct {
+	Repo        string          `json:"repo,omitempty"`
 	Target      string          `json:"target"`
 	NotFound    bool            `json:"not_found,omitempty"`
 	MinStrength float64         `json:"min_strength"`
 	Coupled     []CouplingEntry `json:"coupled"`
 	Trust       *Trust          `json:"trust,omitempty"`
+	Scope       *ScopeReport    `json:"scope,omitempty"`
 }
 
 // SaveKnowledgePayload is the structured response for save_knowledge.
@@ -277,7 +337,12 @@ type CouplingPayload struct {
 // reason is the resolver's diagnostic ("not found", "ambiguous: N matches
 // — use SCIP id") so the agent can pick a canonical ref instead of retrying
 // with the same short name.
+//
+// KnowledgeScope is "repo" for an entry owned by one member (Repo names it)
+// or "workspace" for a catalog entry (Repo omitted), per FR-023/FR-024.
 type SaveKnowledgePayload struct {
+	Repo              string   `json:"repo,omitempty"`
+	KnowledgeScope    string   `json:"knowledge_scope"`
 	ID                int64    `json:"id"`
 	Embedded          bool     `json:"embedded"`
 	Deduped           bool     `json:"deduped,omitempty"`
@@ -286,19 +351,40 @@ type SaveKnowledgePayload struct {
 }
 
 // KnowledgeHit is one structured row used by search_knowledge.
+// KnowledgeScope is "repo" (Repo names the member) or "workspace" (Repo
+// omitted). IDs are unique per scope: a member entry and a workspace entry
+// can share an id.
 type KnowledgeHit struct {
-	ID         int64    `json:"id"`
-	Category   string   `json:"category"`
-	Title      string   `json:"title"`
-	Body       string   `json:"body"`
-	Tags       []string `json:"tags,omitempty"`
-	Score      float64  `json:"score,omitempty"`
-	MatchedVia string   `json:"matched_via"` // "vector" | "anchor" | "both"
+	Repo           string   `json:"repo,omitempty"`
+	KnowledgeScope string   `json:"knowledge_scope"`
+	ID             int64    `json:"id"`
+	Category       string   `json:"category"`
+	Title          string   `json:"title"`
+	Body           string   `json:"body"`
+	Tags           []string `json:"tags,omitempty"`
+	Score          float64  `json:"score,omitempty"`
+	MatchedVia     string   `json:"matched_via"` // "vector" | "anchor" | "both"
 }
 
 // SearchKnowledgePayload is the structured response for search_knowledge.
+// Repo names the searched member when the scope resolved to one; Scope lists
+// the members searched (workspace entries are always included, FR-025).
 type SearchKnowledgePayload struct {
+	Repo    string         `json:"repo,omitempty"`
 	Query   string         `json:"query,omitempty"`
 	Total   int            `json:"total"`
 	Entries []KnowledgeHit `json:"entries"`
+	Scope   *ScopeReport   `json:"scope,omitempty"`
+}
+
+// IndexStatusPayload is the index_status result: every resolved member's
+// freshness (listed even when missing, not ready or not indexed, FR-022),
+// the latest workspace run, and one provider probe.
+type IndexStatusPayload struct {
+	Workspace    string                      `json:"workspace"`
+	Home         string                      `json:"home,omitempty"`
+	Members      []workspace.MemberStatus    `json:"members"`
+	WorkspaceRun *workspace.WorkspaceRunView `json:"workspace_run,omitempty"`
+	Providers    []ProviderHealth            `json:"providers"`
+	Scope        *ScopeReport                `json:"scope"`
 }

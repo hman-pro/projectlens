@@ -55,17 +55,26 @@ func (db *DB) FindRecentDuplicateKnowledge(
 	source, title, body, category string,
 	window time.Duration,
 ) (int64, error) {
+	return findRecentDuplicateKnowledge(ctx, db.Pool, source, title, body, category, window)
+}
+
+func findRecentDuplicateKnowledge(
+	ctx context.Context,
+	q querier,
+	source, title, body, category string,
+	window time.Duration,
+) (int64, error) {
 	if window <= 0 {
 		return 0, nil
 	}
-	const q = `
+	const query = `
         SELECT id FROM knowledge_entries
         WHERE source = $1 AND title = $2 AND body = $3 AND category = $4
           AND created_at > NOW() - make_interval(secs => $5)
         ORDER BY created_at DESC
         LIMIT 1`
 	var id int64
-	err := db.Pool.QueryRow(ctx, q, source, title, body, category, window.Seconds()).Scan(&id)
+	err := q.QueryRow(ctx, query, source, title, body, category, window.Seconds()).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, nil
 	}
@@ -80,7 +89,11 @@ func (db *DB) FindRecentDuplicateKnowledge(
 // to report the original entry's true embedding state instead of optimistically
 // claiming Embedded:true.
 func (db *DB) IsKnowledgeEntryEmbedded(ctx context.Context, entryID int64) (bool, error) {
-	const q = `
+	return isKnowledgeEntryEmbedded(ctx, db.Pool, entryID)
+}
+
+func isKnowledgeEntryEmbedded(ctx context.Context, q querier, entryID int64) (bool, error) {
+	const query = `
         SELECT EXISTS (
           SELECT 1
           FROM embeddings e
@@ -88,7 +101,7 @@ func (db *DB) IsKnowledgeEntryEmbedded(ctx context.Context, entryID int64) (bool
           WHERE c.source_uri = $1
         )`
 	var exists bool
-	if err := db.Pool.QueryRow(ctx, q,
+	if err := q.QueryRow(ctx, query,
 		fmt.Sprintf("knowledge:%d", entryID),
 	).Scan(&exists); err != nil {
 		return false, fmt.Errorf("storage: knowledge: check embedded: %w", err)
@@ -99,6 +112,28 @@ func (db *DB) IsKnowledgeEntryEmbedded(ctx context.Context, entryID int64) (bool
 // InsertKnowledgeEntry inserts the entry and a paired knowledge-typed chunk
 // in a single transaction. Returns the new entry ID and chunk ID.
 func (db *DB) InsertKnowledgeEntry(ctx context.Context, e *KnowledgeEntry) (entryID, chunkID int64, err error) {
+	tx, err := db.Pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return 0, 0, fmt.Errorf("storage: knowledge: begin tx: %w", err)
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback(ctx)
+		}
+	}()
+	if entryID, chunkID, err = insertKnowledgeEntry(ctx, tx, e); err != nil {
+		return 0, 0, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return 0, 0, fmt.Errorf("storage: knowledge: commit: %w", err)
+	}
+	e.ID = entryID
+	return entryID, chunkID, nil
+}
+
+// insertKnowledgeEntry inserts the entry and its chunk inside tx; the caller
+// commits.
+func insertKnowledgeEntry(ctx context.Context, tx pgx.Tx, e *KnowledgeEntry) (entryID, chunkID int64, err error) {
 	if err := e.Validate(); err != nil {
 		return 0, 0, fmt.Errorf("storage: knowledge: %w", err)
 	}
@@ -110,16 +145,6 @@ func (db *DB) InsertKnowledgeEntry(ctx context.Context, e *KnowledgeEntry) (entr
 	if e.Tags == nil {
 		e.Tags = []string{}
 	}
-
-	tx, err := db.Pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return 0, 0, fmt.Errorf("storage: knowledge: begin tx: %w", err)
-	}
-	defer func() {
-		if err != nil {
-			_ = tx.Rollback(ctx)
-		}
-	}()
 
 	const insertEntry = `
         INSERT INTO knowledge_entries (category, title, body, tags, source, session_id)
@@ -143,11 +168,6 @@ func (db *DB) InsertKnowledgeEntry(ctx context.Context, e *KnowledgeEntry) (entr
 	).Scan(&chunkID); err != nil {
 		return 0, 0, fmt.Errorf("storage: knowledge: insert chunk: %w", err)
 	}
-
-	if err = tx.Commit(ctx); err != nil {
-		return 0, 0, fmt.Errorf("storage: knowledge: commit: %w", err)
-	}
-	e.ID = entryID
 	return entryID, chunkID, nil
 }
 
@@ -186,6 +206,40 @@ func (db *DB) GetKnowledgeEntry(ctx context.Context, id int64) (*KnowledgeEntry,
 		return nil, fmt.Errorf("storage: knowledge: get %d: %w", id, err)
 	}
 	return &e, nil
+}
+
+// GetKnowledgeEntries returns the entries with the given ids, in the order
+// of ids; unknown ids are skipped.
+func (db *DB) GetKnowledgeEntries(ctx context.Context, ids []int64) ([]KnowledgeEntry, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := db.Pool.Query(ctx, `
+        SELECT id, category, title, body, tags, source, session_id
+        FROM knowledge_entries
+        WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("storage: knowledge: get entries: %w", err)
+	}
+	defer rows.Close()
+	byID := make(map[int64]KnowledgeEntry, len(ids))
+	for rows.Next() {
+		var e KnowledgeEntry
+		if err := rows.Scan(&e.ID, &e.Category, &e.Title, &e.Body, &e.Tags, &e.Source, &e.SessionID); err != nil {
+			return nil, fmt.Errorf("storage: knowledge: scan: %w", err)
+		}
+		byID[e.ID] = e
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: knowledge: get entries: %w", err)
+	}
+	out := make([]KnowledgeEntry, 0, len(byID))
+	for _, id := range ids {
+		if e, ok := byID[id]; ok {
+			out = append(out, e)
+		}
+	}
+	return out, nil
 }
 
 // DeleteKnowledgeEntry removes the entry, its chunk, and any anchor edges.
@@ -286,37 +340,54 @@ type AnchorResolution struct {
 // InsertKnowledgeAnchors resolves each anchor to an existing target and writes
 // edges (knowledge → target). Unresolved anchors are returned in the result; not an error.
 func (db *DB) InsertKnowledgeAnchors(ctx context.Context, knowledgeID int64, anchors []AnchorRequest) ([]AnchorResolution, error) {
-	out := make([]AnchorResolution, 0, len(anchors))
-	edges := make([]EdgeRecord, 0, len(anchors))
+	out, err := db.ResolveKnowledgeAnchors(ctx, anchors)
+	if err != nil {
+		return nil, err
+	}
+	if err := insertKnowledgeAnchorEdges(ctx, db.Pool, knowledgeID, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
 
+// ResolveKnowledgeAnchors resolves each anchor to an existing target without
+// writing anything. Unresolved anchors carry their reason; not an error.
+func (db *DB) ResolveKnowledgeAnchors(ctx context.Context, anchors []AnchorRequest) ([]AnchorResolution, error) {
+	out := make([]AnchorResolution, 0, len(anchors))
 	for _, a := range anchors {
 		targetID, ok, reason, err := db.resolveAnchor(ctx, a)
 		if err != nil {
 			return nil, fmt.Errorf("storage: knowledge: resolve anchor %s:%s: %w", a.Type, a.Ref, err)
 		}
 		out = append(out, AnchorResolution{Anchor: a, TargetID: targetID, Resolved: ok, Reason: reason})
-		if !ok {
+	}
+	return out, nil
+}
+
+// insertKnowledgeAnchorEdges writes a knowledge_about edge for each resolved
+// anchor.
+func insertKnowledgeAnchorEdges(ctx context.Context, q querier, knowledgeID int64, resolutions []AnchorResolution) error {
+	edges := make([]EdgeRecord, 0, len(resolutions))
+	for _, r := range resolutions {
+		if !r.Resolved {
 			continue
 		}
 		conf := float32(1.0)
 		edges = append(edges, EdgeRecord{
 			SourceType:      "knowledge",
 			SourceID:        knowledgeID,
-			TargetType:      a.Type,
-			TargetID:        targetID,
+			TargetType:      r.Anchor.Type,
+			TargetID:        r.TargetID,
 			EdgeType:        "knowledge_about",
 			Confidence:      &conf,
 			Provenance:      "knowledge",
 			ConfidenceClass: "extracted",
 		})
 	}
-
-	if len(edges) > 0 {
-		if err := db.InsertEdges(ctx, edges); err != nil {
-			return nil, fmt.Errorf("storage: knowledge: insert anchor edges: %w", err)
-		}
+	if err := insertEdges(ctx, q, edges); err != nil {
+		return fmt.Errorf("storage: knowledge: insert anchor edges: %w", err)
 	}
-	return out, nil
+	return nil
 }
 
 type KnowledgeSearchHit struct {
@@ -325,7 +396,7 @@ type KnowledgeSearchHit struct {
 }
 
 // SearchKnowledgeByVector returns top-k knowledge entries ordered by cosine
-// similarity to queryVec. Optional category filter.
+// similarity to queryVec, ties by id (oldest first). Optional category filter.
 func (db *DB) SearchKnowledgeByVector(
 	ctx context.Context,
 	queryVec []float32,
@@ -353,7 +424,7 @@ func (db *DB) SearchKnowledgeByVector(
         JOIN chunks c             ON c.id = e.chunk_id
         JOIN knowledge_entries k  ON ('knowledge:' || k.id) = c.source_uri
         WHERE %s
-        ORDER BY e.embedding <=> $1
+        ORDER BY e.embedding <=> $1, k.id
         LIMIT $%d`, where, len(args))
 
 	rows, err := db.Pool.Query(ctx, q, args...)
@@ -531,6 +602,39 @@ func (db *DB) resolveAnchor(ctx context.Context, a AnchorRequest) (int64, bool, 
 	default:
 		return 0, false, "", fmt.Errorf("unknown anchor type %q", a.Type)
 	}
+}
+
+// ResolveAnchorRef resolves a in this schema with resolveAnchor's matching
+// rules and returns its canonical ref, writing nothing: the scip_symbol for a
+// symbol (its name when it has none), the path for a file, the package name
+// for a package (after the last-segment fallback), the table name for a
+// table. Workspace knowledge stores this ref in the catalog's
+// knowledge_member_anchors (research R11). reason is resolveAnchor's
+// diagnostic when ok is false.
+func (db *DB) ResolveAnchorRef(ctx context.Context, a AnchorRequest) (string, bool, string, error) {
+	id, ok, reason, err := db.resolveAnchor(ctx, a)
+	if err != nil {
+		return "", false, "", fmt.Errorf("storage: knowledge: resolve anchor %s:%s: %w", a.Type, a.Ref, err)
+	}
+	if !ok {
+		return "", false, reason, nil
+	}
+	var q string
+	switch a.Type {
+	case "symbol":
+		q = `SELECT COALESCE(NULLIF(scip_symbol, ''), name) FROM symbols WHERE id = $1`
+	case "file":
+		q = `SELECT path FROM files WHERE id = $1`
+	case "package":
+		q = `SELECT package_name FROM files WHERE id = $1`
+	case "table":
+		q = `SELECT name FROM datastore_tables WHERE id = $1`
+	}
+	var ref string
+	if err := db.Pool.QueryRow(ctx, q, id).Scan(&ref); err != nil {
+		return "", false, "", fmt.Errorf("storage: knowledge: canonical ref %s:%s: %w", a.Type, a.Ref, err)
+	}
+	return ref, true, "", nil
 }
 
 // resolveSymbolAnchor resolves a symbol anchor among definition rows

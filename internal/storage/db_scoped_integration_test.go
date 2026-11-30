@@ -4,7 +4,9 @@ package storage_test
 
 import (
 	"context"
+	"errors"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/hman-pro/projectlens/internal/storage"
@@ -30,7 +32,7 @@ func TestConnectScopedSetsSearchPath(t *testing.T) {
 		_, _ = root.Pool.Exec(context.Background(), `DROP SCHEMA IF EXISTS ri_scopetest CASCADE`)
 	})
 
-	db, err := storage.ConnectScoped(ctx, url, "ri_scopetest")
+	db, err := storage.ConnectScoped(ctx, url, "ri_scopetest", storage.PoolOptions{})
 	if err != nil {
 		t.Fatalf("ConnectScoped: %v", err)
 	}
@@ -60,8 +62,14 @@ func TestConnectScopedFailsOnMissingSchema(t *testing.T) {
 		t.Skip("DATABASE_URL not set")
 	}
 	ctx := context.Background()
-	_, err := storage.ConnectScoped(ctx, url, "ri_does_not_exist_xyz")
+	_, err := storage.ConnectScoped(ctx, url, "ri_does_not_exist_xyz", storage.PoolOptions{})
 	if err == nil {
 		t.Fatal("ConnectScoped did not error on missing schema")
+	}
+	if !errors.Is(err, storage.ErrSchemaMissing) {
+		t.Fatalf("want ErrSchemaMissing, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "lens migrate") || strings.Contains(err.Error(), "--project") {
+		t.Fatalf("hint should name lens migrate without --project: %v", err)
 	}
 }

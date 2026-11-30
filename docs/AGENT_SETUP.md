@@ -2,8 +2,9 @@
 
 How to wire ProjectLens into your AI coding assistant. This is the **end-user
 guide** — you've already followed the [Quick Start](../README.md#quick-start)
-and your MCP server is running on `http://localhost:8484` (path depends on
-single- vs. multi-project mode — see [Connect Your Agent](#connect-your-agent)).
+and your MCP server is running on `http://localhost:8484`. Each repository
+gets its own endpoint, `/<workspace>/<repo>/mcp` — see
+[Connect Your Agent](#connect-your-agent).
 
 If you're here to **contribute** to ProjectLens itself, see
 [`CLAUDE.md`](../CLAUDE.md) instead. If you need the system map before
@@ -29,28 +30,44 @@ server, CLI, TUI, Docker, and troubleshooting commands, see
 ## Connect Your Agent
 
 ProjectLens works with any agent that supports the [Model Context
-Protocol](https://modelcontextprotocol.io). The MCP URL depends on whether
-you've set up a project registry:
+Protocol](https://modelcontextprotocol.io). Every repository ProjectLens
+indexes is a member of a **workspace** (declared in
+`configs/workspaces.yaml`; see [`operations.md#workspaces`](operations.md#workspaces)),
+and the MCP URL names both:
 
-| Mode | URL shape |
+| URL | Use |
 |---|---|
-| Multi-project (`configs/projects.yaml` present) | `http://localhost:8484/<slug>/mcp` — one endpoint per registered project. |
-| Legacy single-project (no registry) | `http://localhost:8484/mcp`. |
+| `http://localhost:8484/<workspace>/<repo>/mcp` | One repository. That repository is the session's home; tools search it by default and reach the other members through their `repo` argument. This is what `lens agent install` writes. |
+| `http://localhost:8484/<workspace>/mcp` | The whole workspace, with no home. Tools search every member by default. |
 
-See [`docs/operations.md#projects`](operations.md#projects) for the
-registry format and per-project commands.
+The demo workspace is `projectlens/projectlens`:
+`http://localhost:8484/projectlens/projectlens/mcp`.
 
 `lens agent install` wires Claude Code or Codex into one repository for you
-alone. Run it from inside the target repository (or pass `--project <slug>`
-to pick a registered project). It needs a built `lens` binary; see
-[`operations.md`](operations.md) for the Make targets.
+alone. Run it from inside a member repository. It needs a built `lens`
+binary; see [`operations.md`](operations.md) for the Make targets.
 
-The URL it writes comes from, in order: `--url`; `--project <slug>` with
-`--port` (or `$PROJECTLENS_MCP_PORT`, default 8484); the project in
-`configs/projects.yaml` whose `repo_path` is this repository; otherwise the
-legacy `http://localhost:8484/mcp`. In multi-project mode, if no registered
-project matches the repository, install stops and asks for `--project` or
-`--url`.
+The URL it writes comes from, in order:
+
+1. `--url <url>`;
+2. `--repo <slug>` (with `--workspace <slug>` unless it is the default or only
+   workspace): that member's URL, and install targets that member's
+   directory;
+3. the workspace member whose path is this repository's git root (only
+   within `--workspace` when given).
+
+The port is `--port`, else `$PROJECTLENS_MCP_PORT`, else 8484. The registry
+is found as described in [`operations.md#registry`](operations.md#registry)
+(`--registry` overrides it).
+
+If the repository belongs to no workspace, install stops:
+
+```text
+repository /src/foo is not a member of any workspace in .../configs/workspaces.yaml; add it to a workspace (root: or repos:) and run lens workspace sync, or pass --url
+```
+
+Add it under a workspace's `root:` or `repos:`, run `lens workspace sync`,
+restart `lens-mcp` so it mounts the new endpoint, and install again.
 
 ### What install writes
 
@@ -122,18 +139,26 @@ server). Finish with `lens agent doctor claude`.
 optional always-on prompt text you can paste into your `CLAUDE.md`. Install
 does not write it.
 
-To wire several projects, run install in each repository; each gets the URL
-of its own registered project.
+To wire several repositories, run install in each one; each gets its own
+`/<workspace>/<repo>/mcp` URL. An agent in one repository can still query
+the others through the `repo` argument.
+
+> **Changed in 0.1 (workspaces).** The old `/mcp` and `/<slug>/mcp` URLs are
+> gone, `search_go_context` is now `search_code`, and both skills and the
+> SessionStart and Stop hooks were updated for the `repo` argument and the
+> new `index_status` shape. After upgrading, run `lens agent install
+> <claude|codex>` again in each repository: it rewrites the MCP URL and
+> refreshes the skills and hooks (`lens agent status` reports them `stale`
+> until then).
 
 ### Cursor
 
 Cursor is not covered by `lens agent`. Settings → MCP → **Add new MCP
 server**. Fill in:
 
-- **Name:** `projectlens` (or `projectlens-<slug>` when running multiple projects)
+- **Name:** `projectlens` (or `projectlens-<repo>` when wiring several repositories)
 - **Type:** `streamable-http`
-- **URL:** `http://localhost:8484/<slug>/mcp` (multi-project) or
-  `http://localhost:8484/mcp` (legacy single-project mode)
+- **URL:** `http://localhost:8484/<workspace>/<repo>/mcp`
 
 Cursor will list the ProjectLens tools the next time you open the agent
 panel.
@@ -159,9 +184,8 @@ audit trail distinguishes agents.
 These are manual steps; `lens agent` does not cover them. Any client that
 supports Streamable HTTP MCP works (Cline, Continue, Windsurf, Zed, custom
 agents built on the Anthropic / OpenAI SDKs, ...). Point it at
-`http://localhost:8484/<slug>/mcp` (multi-project mode) or
-`http://localhost:8484/mcp` (legacy single-project mode) — that one URL is
-everything the agent needs. The agent loop can call the ProjectLens tools
+`http://localhost:8484/<workspace>/<repo>/mcp` (or `/<workspace>/mcp` for
+the whole workspace) — that one URL is everything the agent needs. The agent loop can call the ProjectLens tools
 like any function-calling tool.
 
 ---
@@ -197,9 +221,16 @@ what it touches in the database, how it has changed, or what depends on it
 | Question type | Tools, in order |
 |---|---|
 | "Where is X implemented?" / "How does Y work?" | `find_symbol` → `get_symbol_context` → `get_package_summary` |
-| "Why is this test failing?" | `search_go_context` → `get_symbol_context` → read test + production file |
+| "Why is this test failing?" | `search_code` → `get_symbol_context` → read test + production file |
 | "What breaks if I change X?" | `find_symbol` → `get_symbol_context` → `get_coupling` → `get_package_summary` (per affected pkg) |
 | "Which code reads/writes table T?" | `get_table_context` → `get_symbol_context` on top writer |
+
+The skill also tells the agent when to widen a query with `repo`: the home
+repository by default, a member slug for a question about another service,
+and `"*"` for "who else defines or uses X" across services. It reads
+`scope.skipped` and `scope.truncated`, re-asks with `repo` on an
+`ambiguous_repo` answer, and checks `index_status` with `repo: "*"` before
+trusting a cross-repo answer.
 
 Full details in [`agent/skills/use-projectlens/SKILL.md`](../agent/skills/use-projectlens/SKILL.md).
 
@@ -220,11 +251,15 @@ remembering" — user corrections, revealed rules, domain-term clarifications,
 non-obvious root causes, design decisions, and so on. When a signal fires,
 the agent calls `save_knowledge` with a category, title, body (rule + Why +
 How to apply), and an anchor (symbol / package / file / table / none).
+Entries are scoped to the repository by default; a convention that holds
+across the workspace is saved with `scope: "workspace"`, which is also
+required when an anchor lives in another repository (`anchors[].repo`).
 
 Saved entries flow through the normal embedding pipeline. The next time
 someone asks about the same symbol or package, the entry surfaces
 automatically inside `get_symbol_context`, `get_package_summary`, and
-`search_go_context` — no extra call needed.
+`search_code` — no extra call needed (workspace-scoped entries are found
+through `search_knowledge`).
 
 Full details in [`agent/skills/capture-knowledge/SKILL.md`](../agent/skills/capture-knowledge/SKILL.md).
 
@@ -374,7 +409,7 @@ This section covers agent-side wiring. The full runtime architecture lives in
 │  │   Skills     │    │   Hooks     │    │  MCP Tools   │   │
 │  │              │    │             │    │              │   │
 │  │ use-         │    │ PreToolUse  │    │ find_symbol  │   │
-│  │  projectlens │    │   on Edit   │    │ search_go_…  │   │
+│  │  projectlens │    │   on Edit   │    │ search_code  │   │
 │  │ capture-     │    │ Stop x2     │    │ get_…        │   │
 │  │   knowledge  │    │             │    │ save_…       │   │
 │  └──────┬───────┘    └──────┬──────┘    └──────┬───────┘   │
@@ -389,8 +424,8 @@ This section covers agent-side wiring. The full runtime architecture lives in
 └─────────────────────────────────────┼───────────────────────┘
                                       │
                           ┌───────────▼────────────┐
-                          │   ProjectLens server    │
-                          │   localhost:8484/mcp   │
+                          │   ProjectLens server   │
+                          │ :8484/<ws>/<repo>/mcp  │
                           └────────────────────────┘
 ```
 
@@ -411,7 +446,7 @@ end:
    stage.
 2. **Skill activation.** Ask: *"Where is supplier funding approval
    implemented?"* The agent should call `find_symbol` (or
-   `search_go_context`) first, **before** any Read/Grep. If it greps
+   `search_code`) first, **before** any Read/Grep. If it greps
    first, the skill isn't loaded — run `lens agent status`.
 3. **Hook activation.** Ask the agent to make a small edit to an exported
    Go, C#, or Python function. Before the edit, the PreToolUse hook should trigger a
@@ -438,13 +473,13 @@ busy errors, and missing TUI binaries are covered in
   list, and the approval or trust step, and prints one next action per
   failure.
 - To check by hand, confirm the MCP server is reachable:
-  `curl http://localhost:8484/<slug>/mcp` (multi-project) or
-  `curl http://localhost:8484/mcp` (legacy single-project)
-  should respond (probably with a 405 or upgrade hint — that's fine, it
-  means the port is open and the server is alive). HTTP 503 from a
-  multi-project URL means the schema has not been migrated yet — run
-  `lens migrate --project <slug>`. HTTP 404 means the slug is not
-  registered in `configs/projects.yaml`.
+  `curl http://localhost:8484/<workspace>/<repo>/mcp` should respond
+  (probably with a 405 or upgrade hint — that's fine, it means the port is
+  open and the server is alive). HTTP 503 means the workspace's catalog
+  has not been migrated — run `lens migrate --workspace <workspace>`.
+  HTTP 404 means no such endpoint: the URL is an old `/mcp` or
+  `/<slug>/mcp` one (re-run `lens agent install`), the repository is not a
+  member, or it was added after `lens-mcp` started (restart it).
 - Confirm the agent sees the tools. In Claude Code, run `/mcp` and look
   for `projectlens` with its tools. If it is listed as pending, approve it.
   For Codex, check that the project is trusted.
@@ -453,10 +488,13 @@ busy errors, and missing TUI binaries are covered in
 
 ### Results look stale
 
-- Call `index_status`. If `last_run` is days old, run `make reindex` (or
-  `make index-all` for a full rebuild) in the ProjectLens directory.
+- Call `index_status` (with `repo: "*"` for every member). If a member is
+  `stale` or its `last_run` is days old, run `make reindex REPO=<slug>` (or
+  `make index-all` for every member and stage) in the ProjectLens directory.
 - The default history window is 12 months — older commits are excluded by
-  design. Edit `configs/index.yaml` (`history.window_months`) to widen it.
+  design. Edit the member's index config (`config_path` in
+  `configs/workspaces.yaml`; the demo uses `configs/index.yaml`,
+  `history.window_months`) to widen it.
 
 ### Writer lock is stuck
 
@@ -465,7 +503,7 @@ If a `make reindex` or other mutating command exits with code 75 and
 
 ```bash
 # Auto-recovery normally handles crashed holders. If it doesn't:
-go run ./cmd/lens/ unlock --force
+./bin/lens unlock --force --repo <slug>
 ```
 
 `unlock --force` kills the holder's DB session, which auto-releases the

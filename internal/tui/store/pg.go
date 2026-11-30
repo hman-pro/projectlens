@@ -20,13 +20,18 @@ import (
 )
 
 type PG struct {
-	pool     *pgxpool.Pool
-	cfg      *config.Config
-	repoPath string
+	pool      *pgxpool.Pool
+	cfg       *config.Config
+	repoPath  string
+	workspace string // workspace slug, for the member's MCP endpoint
+	repo      string // member slug, for the member's MCP endpoint
 }
 
-func NewPG(pool *pgxpool.Pool, cfg *config.Config, repoPath string) *PG {
-	return &PG{pool: pool, cfg: cfg, repoPath: repoPath}
+// NewPG reads one workspace member: pool is the member's scoped pool,
+// repoPath its directory, and workspace/repo its slugs (the Config view's
+// MCP URL is /<workspace>/<repo>/mcp).
+func NewPG(pool *pgxpool.Pool, cfg *config.Config, repoPath, workspace, repo string) *PG {
+	return &PG{pool: pool, cfg: cfg, repoPath: repoPath, workspace: workspace, repo: repo}
 }
 
 // knownTables is the static list of tables that appear in the Storage view.
@@ -246,7 +251,7 @@ func (s *PG) Runs(ctx context.Context, limit int) (RunsSnapshot, error) {
 
 func (s *PG) Config(ctx context.Context) (ConfigSnapshot, error) {
 	host, dbname := parseDSN(s.cfg.DatabaseURL)
-	mcpURL := resolveMCPURL()
+	mcpURL := resolveMCPURL(os.Getenv, s.workspace, s.repo)
 	mcpStatus, mcpLatency, mcpErr := probeMCP(ctx, mcpURL)
 	return ConfigSnapshot{
 		EmbeddingProvider:     s.cfg.Embeddings.Provider,
@@ -264,18 +269,18 @@ func (s *PG) Config(ctx context.Context) (ConfigSnapshot, error) {
 	}, nil
 }
 
-// resolveMCPURL builds the MCP server URL from env (PROJECTLENS_MCP_URL >
-// PROJECTLENS_MCP_PORT > default 8484). Path is /mcp to match the
-// http transport configured in agent/claude/mcp-config.json.
-func resolveMCPURL() string {
-	if v := os.Getenv("PROJECTLENS_MCP_URL"); v != "" {
+// resolveMCPURL builds the member's MCP endpoint: PROJECTLENS_MCP_URL when
+// set, else http://localhost:<port>/<workspace>/<repo>/mcp with the port from
+// PROJECTLENS_MCP_PORT (default 8484), the URL lens agent install writes.
+func resolveMCPURL(getenv func(string) string, workspace, repo string) string {
+	if v := getenv("PROJECTLENS_MCP_URL"); v != "" {
 		return v
 	}
 	port := "8484"
-	if v := os.Getenv("PROJECTLENS_MCP_PORT"); v != "" {
+	if v := getenv("PROJECTLENS_MCP_PORT"); v != "" {
 		port = v
 	}
-	return fmt.Sprintf("http://localhost:%s/mcp", port)
+	return fmt.Sprintf("http://localhost:%s/%s/%s/mcp", port, workspace, repo)
 }
 
 // probeMCP issues a short HTTP GET against the MCP endpoint to determine

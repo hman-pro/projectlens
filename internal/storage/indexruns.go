@@ -3,9 +3,12 @@ package storage
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // RunProviders identifies the embedding and summarization providers used
@@ -295,6 +298,34 @@ func (db *DB) GetGitRef(ctx context.Context, branch string) (*GitRefRecord, erro
 			return nil, nil
 		}
 		return nil, fmt.Errorf("storage: get git ref: %w", err)
+	}
+	return r, nil
+}
+
+// HasCompletedCodeRun reports whether the schema has at least one completed
+// code-stage run, i.e. whether it holds a usable code index. A run in
+// progress does not hide an earlier completed one.
+func (db *DB) HasCompletedCodeRun(ctx context.Context) (bool, error) {
+	var ok bool
+	if err := db.Pool.QueryRow(ctx,
+		`SELECT EXISTS(SELECT 1 FROM index_runs WHERE stage = 'code' AND status = 'completed')`).Scan(&ok); err != nil {
+		return false, fmt.Errorf("storage: has completed code run: %w", err)
+	}
+	return ok, nil
+}
+
+// GetLatestCompletedCodeRun returns the most recent completed code-stage
+// run, or nil, nil when there is none. Its commit_sha is the member's
+// indexed commit (research R13).
+func (db *DB) GetLatestCompletedCodeRun(ctx context.Context) (*IndexRunRecord, error) {
+	query := `SELECT ` + indexRunSelectCols + `
+		FROM index_runs WHERE stage = 'code' AND status = 'completed' ORDER BY id DESC LIMIT 1`
+	r := &IndexRunRecord{}
+	if err := scanIndexRun(db.Pool.QueryRow(ctx, query), r); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("storage: get latest completed code run: %w", err)
 	}
 	return r, nil
 }

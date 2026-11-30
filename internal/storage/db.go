@@ -3,10 +3,11 @@ package storage
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
+	"io/fs"
+	"net/url"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -26,15 +27,48 @@ func Connect(ctx context.Context, databaseURL string) (*DB, error) {
 	return &DB{Pool: pool}, nil
 }
 
+// PoolOptions tunes a scoped pool. Zero values keep the pgx defaults.
+type PoolOptions struct {
+	// MaxConns caps the pool size. Ignored when the URL sets pool_max_conns.
+	MaxConns int32
+	// MaxConnIdleTime closes connections idle for longer than this.
+	MaxConnIdleTime time.Duration
+}
+
+// applyPoolOptions applies opts to cfg. An explicit pool_max_conns in the
+// database URL takes precedence over opts.MaxConns.
+func applyPoolOptions(cfg *pgxpool.Config, databaseURL string, opts PoolOptions) {
+	if opts.MaxConns > 0 && !urlSetsPoolMaxConns(databaseURL) {
+		cfg.MaxConns = opts.MaxConns
+	}
+	if opts.MaxConnIdleTime > 0 {
+		cfg.MaxConnIdleTime = opts.MaxConnIdleTime
+	}
+}
+
+func urlSetsPoolMaxConns(databaseURL string) bool {
+	if u, err := url.Parse(databaseURL); err == nil && u.Query().Has("pool_max_conns") {
+		return true
+	}
+	// Key/value DSN form: "host=... pool_max_conns=4".
+	for _, f := range strings.Fields(databaseURL) {
+		if strings.HasPrefix(f, "pool_max_conns=") {
+			return true
+		}
+	}
+	return false
+}
+
 // ConnectScoped creates a pgxpool pinned to the given storage schema. Every
 // borrowed connection has search_path = "<schema>",public set in AfterConnect,
 // after asserting the schema exists. Identifier safety relies on the caller
 // passing a value already vetted by projects.ValidateStorageSchema.
-func ConnectScoped(ctx context.Context, databaseURL, storageSchema string) (*DB, error) {
+func ConnectScoped(ctx context.Context, databaseURL, storageSchema string, opts PoolOptions) (*DB, error) {
 	cfg, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("storage: parse config: %w", err)
 	}
+	applyPoolOptions(cfg, databaseURL, opts)
 	// AfterConnect runs once per physical connection (not per checkout), which
 	// is the right hook for pinning search_path: pgxpool caches the resulting
 	// conn so every borrow inherits the scope without re-issuing the SET.
@@ -66,56 +100,13 @@ func (db *DB) Ping(ctx context.Context) error {
 	return db.Pool.Ping(ctx)
 }
 
-// Migrate reads .up.sql files from migrationsDir in sorted order and executes
-// each one inside the database. Already-applied migrations are skipped by
-// checking whether the migration name exists in the schema_migrations table.
-func (db *DB) Migrate(ctx context.Context, migrationsDir string) error {
-	// Ensure the tracking table exists.
-	const createTracker = `CREATE TABLE IF NOT EXISTS schema_migrations (
-		name TEXT PRIMARY KEY,
-		applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-	)`
-	if _, err := db.Pool.Exec(ctx, createTracker); err != nil {
-		return fmt.Errorf("storage: create migration tracker: %w", err)
-	}
-
-	files, err := ReadMigrationFiles(migrationsDir)
-	if err != nil {
-		return fmt.Errorf("storage: migrate: %w", err)
-	}
-
-	for _, mf := range files {
-		// Check if already applied.
-		var exists bool
-		err := db.Pool.QueryRow(ctx,
-			"SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE name = $1)", mf.Name,
-		).Scan(&exists)
-		if err != nil {
-			return fmt.Errorf("storage: check migration %s: %w", mf.Name, err)
-		}
-		if exists {
-			continue
-		}
-
-		if _, err := db.Pool.Exec(ctx, mf.SQL); err != nil {
-			return fmt.Errorf("storage: migrate %s: %w", mf.Name, err)
-		}
-		if _, err := db.Pool.Exec(ctx,
-			"INSERT INTO schema_migrations (name) VALUES ($1)", mf.Name,
-		); err != nil {
-			return fmt.Errorf("storage: record migration %s: %w", mf.Name, err)
-		}
-	}
-	return nil
-}
-
-// MigrateInSchema runs all .up.sql files in migrationsDir inside the given
+// MigrateInSchema runs all .up.sql files at the root of migrations inside the given
 // storage schema. The pgvector extension is database-global and is created
 // in public; project tables live in the storage schema. Schema_migrations
 // bookkeeping is created inside the storage schema.
 //
 // storageSchema MUST already be vetted by projects.ValidateStorageSchema.
-func (db *DB) MigrateInSchema(ctx context.Context, migrationsDir, storageSchema string) error {
+func (db *DB) MigrateInSchema(ctx context.Context, migrations fs.FS, storageSchema string) error {
 	if storageSchema == "" {
 		return fmt.Errorf("storage: MigrateInSchema requires storage_schema")
 	}
@@ -149,7 +140,7 @@ func (db *DB) MigrateInSchema(ctx context.Context, migrationsDir, storageSchema 
 		return fmt.Errorf("storage: create migration tracker in %s: %w", quoted, err)
 	}
 
-	files, err := ReadMigrationFiles(migrationsDir)
+	files, err := ReadMigrationFiles(migrations)
 	if err != nil {
 		return fmt.Errorf("storage: migrate: %w", err)
 	}
@@ -183,9 +174,10 @@ type MigrationFile struct {
 	SQL  string
 }
 
-// ReadMigrationFiles reads all *.up.sql files from dir, sorted by name.
-func ReadMigrationFiles(dir string) ([]MigrationFile, error) {
-	entries, err := os.ReadDir(dir)
+// ReadMigrationFiles reads all *.up.sql files at the root of fsys, sorted by
+// name. Subdirectories (the catalog chain) are not descended into.
+func ReadMigrationFiles(fsys fs.FS) ([]MigrationFile, error) {
+	entries, err := fs.ReadDir(fsys, ".")
 	if err != nil {
 		return nil, fmt.Errorf("read migrations dir: %w", err)
 	}
@@ -206,7 +198,7 @@ func ReadMigrationFiles(dir string) ([]MigrationFile, error) {
 	})
 
 	for i := range files {
-		data, err := os.ReadFile(filepath.Join(dir, files[i].Name))
+		data, err := fs.ReadFile(fsys, files[i].Name)
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", files[i].Name, err)
 		}

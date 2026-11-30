@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/hman-pro/projectlens/internal/workspace"
 )
 
 func TestEvidenceSpanJSONShape(t *testing.T) {
@@ -124,54 +126,111 @@ func assertKeys(t *testing.T, name string, v any, want ...string) {
 
 func fullHit() SymbolHit {
 	return SymbolHit{
-		Kind: "class", Name: "InvoiceService", Signature: "public class InvoiceService : ServiceBase",
+		Repo: "alpha", Kind: "class", Name: "InvoiceService", Signature: "public class InvoiceService : ServiceBase",
 		PackageName: "Acme.Billing", Language: "csharp", Score: 10, DocComment: "Charges invoices.",
 		Evidence:   EvidenceSpan{FilePath: "services/billing/InvoiceService.cs", LineStart: 6, LineEnd: 48},
 		Provenance: "syntax", ConfidenceClass: "inferred",
 	}
 }
 
+func fullScope() *ScopeReport {
+	return &ScopeReport{
+		Requested: "*", Members: []string{"alpha", "beta"}, Counts: map[string]int{"alpha": 1},
+		Skipped: []SkippedMember{{Repo: "beta", Reason: "not_indexed"}}, Truncated: true,
+	}
+}
+
 func TestSymbolHitJSONKeys(t *testing.T) {
 	assertKeys(t, "populated SymbolHit", fullHit(),
-		"kind", "name", "signature", "package_name", "language", "score", "doc_comment", "evidence", "provenance", "confidence_class")
-	assertKeys(t, "zero SymbolHit", SymbolHit{}, "kind", "name", "score", "evidence")
+		"repo", "kind", "name", "signature", "package_name", "language", "score", "doc_comment", "evidence", "provenance", "confidence_class")
+	assertKeys(t, "zero SymbolHit", SymbolHit{}, "repo", "kind", "name", "score", "evidence")
+}
+
+func TestScopeReportJSONKeys(t *testing.T) {
+	assertKeys(t, "populated ScopeReport", fullScope(), "requested", "members", "counts", "skipped", "truncated")
+	assertKeys(t, "ScopeReport without skips", ScopeReport{Requested: "home", Members: []string{"a"}, Counts: map[string]int{}},
+		"requested", "members", "counts", "truncated")
+	assertKeys(t, "SkippedMember", SkippedMember{Repo: "beta", Reason: "missing"}, "repo", "reason")
 }
 
 func TestFindSymbolPayloadJSONKeys(t *testing.T) {
 	assertKeys(t, "populated FindSymbolPayload",
-		FindSymbolPayload{Query: "Save", Kind: "method", Language: "python", Hits: []SymbolHit{fullHit()}, Total: 1},
-		"query", "kind", "language", "hits", "total")
+		FindSymbolPayload{Query: "Save", Kind: "method", Language: "python", Hits: []SymbolHit{fullHit()}, Total: 1, Scope: fullScope()},
+		"query", "kind", "language", "hits", "total", "scope")
 	assertKeys(t, "unfiltered FindSymbolPayload", FindSymbolPayload{Query: "Save"}, "query", "hits", "total")
 }
 
-func TestSearchGoContextPayloadJSONKeys(t *testing.T) {
-	assertKeys(t, "populated SearchGoContextPayload",
-		SearchGoContextPayload{Query: "build rows", QueryType: "implementation_search", Language: "python", Total: 0},
-		"query", "query_type", "language", "hits", "total", "degradation")
-	assertKeys(t, "unfiltered SearchGoContextPayload", SearchGoContextPayload{Query: "x"},
+func TestSearchCodePayloadJSONKeys(t *testing.T) {
+	assertKeys(t, "populated SearchCodePayload",
+		SearchCodePayload{Query: "build rows", QueryType: "implementation_search", Language: "python", Total: 0, Scope: fullScope()},
+		"query", "query_type", "language", "hits", "total", "degradation", "scope")
+	assertKeys(t, "unfiltered SearchCodePayload", SearchCodePayload{Query: "x"},
 		"query", "query_type", "hits", "total", "degradation")
 }
 
-func TestPackageSummaryPayloadJSONKeys(t *testing.T) {
-	assertKeys(t, "populated PackageSummaryPayload",
-		PackageSummaryPayload{
-			PackageName: "Acme.Billing", Language: "csharp", Summary: "s", ModelVersion: "llm",
+func TestPackageSummaryJSONKeys(t *testing.T) {
+	assertKeys(t, "populated PackageSummary",
+		PackageSummary{
+			Repo: "alpha", PackageName: "Acme.Billing", Language: "csharp", Summary: "s", ModelVersion: "llm",
 			GeneratedAt: "2026-11-29T10:00:00Z", AgeMinutes: 1, Stale: false, ExportedSymbols: []string{"public class X"},
 		},
-		"package_name", "language", "summary", "model_version", "generated_at", "age_minutes", "stale", "exported_symbols")
-	assertKeys(t, "unfiltered PackageSummaryPayload", PackageSummaryPayload{PackageName: "widget"}, "package_name", "stale")
+		"repo", "package_name", "language", "summary", "model_version", "generated_at", "age_minutes", "stale", "exported_symbols")
+	assertKeys(t, "unfiltered PackageSummary", PackageSummary{Repo: "alpha", PackageName: "widget"}, "repo", "package_name", "stale")
+}
+
+func TestPackageSummaryListPayloadJSONKeys(t *testing.T) {
+	assertKeys(t, "populated PackageSummaryListPayload",
+		PackageSummaryListPayload{PackageName: "widget", Language: "go", Packages: []PackageSummary{{Repo: "a"}}, Scope: fullScope()},
+		"package_name", "language", "packages", "scope")
+	assertKeys(t, "empty PackageSummaryListPayload", PackageSummaryListPayload{PackageName: "widget", Packages: []PackageSummary{}, Scope: fullScope()},
+		"package_name", "packages", "scope")
+}
+
+func TestAmbiguousMemberPayloadJSONKeys(t *testing.T) {
+	assertKeys(t, "AmbiguousMemberPayload",
+		AmbiguousMemberPayload{Query: "Greeter", AmbiguousRepo: true, Candidates: []string{"alpha", "beta"}, Hint: "pass repo"},
+		"query", "ambiguous_repo", "candidates", "hint")
 }
 
 func TestSymbolContextPayloadJSONKeys(t *testing.T) {
 	h := []SymbolHit{fullHit()}
 	assertKeys(t, "populated SymbolContextPayload",
 		SymbolContextPayload{
-			Query: "InvoiceService", Target: fullHit(), ScipSymbol: "csharp . Acme.Billing . InvoiceService#",
+			Repo: "alpha", Query: "InvoiceService", Target: fullHit(), ScipSymbol: "csharp . Acme.Billing . InvoiceService#",
 			Callers: h, Callees: h, Implementors: h, Bases: h, Derived: h, Trust: &Trust{WorstClass: "inferred"},
 		},
-		"query", "target", "scip_symbol", "callers", "callees", "implementors", "bases", "derived", "trust")
-	assertKeys(t, "not-found SymbolContextPayload", SymbolContextPayload{Query: "Nope", NotFound: true},
-		"query", "not_found", "target")
+		"repo", "query", "target", "scip_symbol", "callers", "callees", "implementors", "bases", "derived", "trust")
+	assertKeys(t, "not-found SymbolContextPayload", SymbolContextPayload{Repo: "alpha", Query: "Nope", NotFound: true},
+		"repo", "query", "not_found", "target")
+	assertKeys(t, "workspace not-found SymbolContextPayload", SymbolContextPayload{Query: "Nope", NotFound: true, Scope: fullScope()},
+		"query", "not_found", "target", "scope")
+}
+
+func TestChangeHistoryPayloadJSONKeys(t *testing.T) {
+	assertKeys(t, "populated ChangeHistoryPayload",
+		ChangeHistoryPayload{Repo: "alpha", Target: "Greeter", TargetKind: "symbol", Evidence: &EvidenceSpan{}, Records: []ChangeRecord{}},
+		"repo", "target", "target_kind", "evidence", "records")
+	assertKeys(t, "workspace not-found ChangeHistoryPayload",
+		ChangeHistoryPayload{Target: "x", NotFound: true, Records: []ChangeRecord{}, Scope: fullScope()},
+		"target", "not_found", "records", "scope")
+}
+
+func TestCouplingPayloadJSONKeys(t *testing.T) {
+	assertKeys(t, "populated CouplingPayload",
+		CouplingPayload{Repo: "alpha", Target: "a.go", MinStrength: 0.3, Coupled: []CouplingEntry{}, Trust: &Trust{WorstClass: "inferred"}},
+		"repo", "target", "min_strength", "coupled", "trust")
+	assertKeys(t, "workspace not-found CouplingPayload",
+		CouplingPayload{Target: "a.go", NotFound: true, MinStrength: 0.3, Coupled: []CouplingEntry{}, Scope: fullScope()},
+		"target", "not_found", "min_strength", "coupled", "scope")
+}
+
+func TestTableContextPayloadJSONKeys(t *testing.T) {
+	assertKeys(t, "populated TableContextPayload",
+		TableContextPayload{Repo: "alpha", TableName: "widgets", Engine: "postgres", Columns: []TableColumn{{Name: "id"}}},
+		"repo", "table_name", "engine", "columns")
+	assertKeys(t, "workspace not-found TableContextPayload",
+		TableContextPayload{TableName: "widgets", NotFound: true, Scope: fullScope()},
+		"table_name", "not_found", "scope")
 }
 
 func TestLanguageStatusJSONShape(t *testing.T) {
@@ -208,12 +267,36 @@ func TestLanguageStatusJSONKeys(t *testing.T) {
 }
 
 func TestIndexStatusPayloadJSONKeys(t *testing.T) {
-	p := indexStatusPayload{
-		ProjectSlug: "demo", StorageSchema: "demo", Stages: map[string]StageFreshness{},
-		Languages: map[string]LanguageStatus{"go": {Files: 1, Status: "ok"}},
+	full := IndexStatusPayload{
+		Workspace: "w", Home: "a", Members: []workspace.MemberStatus{}, Providers: []ProviderHealth{},
+		WorkspaceRun: &workspace.WorkspaceRunView{ID: 1}, Scope: fullScope(),
 	}
-	assertKeys(t, "populated indexStatusPayload", p,
-		"project_slug", "storage_schema", "stages", "git", "providers", "languages")
-	assertKeys(t, "indexStatusPayload without languages", indexStatusPayload{Stages: map[string]StageFreshness{}},
-		"stages", "git", "providers")
+	assertKeys(t, "full IndexStatusPayload", full,
+		"workspace", "home", "members", "workspace_run", "providers", "scope")
+	assertKeys(t, "IndexStatusPayload without home and run", IndexStatusPayload{},
+		"workspace", "members", "providers", "scope")
+}
+
+func TestSaveKnowledgePayloadJSONKeys(t *testing.T) {
+	assertKeys(t, "repo SaveKnowledgePayload",
+		SaveKnowledgePayload{Repo: "alpha", KnowledgeScope: "repo", ID: 1, Embedded: true, Deduped: true, AnchorsResolved: 1, AnchorsUnresolved: []string{"symbol:X (not found)"}},
+		"repo", "knowledge_scope", "id", "embedded", "deduped", "anchors_resolved", "anchors_unresolved")
+	assertKeys(t, "workspace SaveKnowledgePayload", SaveKnowledgePayload{KnowledgeScope: "workspace", ID: 1},
+		"knowledge_scope", "id", "embedded", "anchors_resolved")
+}
+
+func TestKnowledgeHitJSONKeys(t *testing.T) {
+	assertKeys(t, "repo KnowledgeHit",
+		KnowledgeHit{Repo: "alpha", KnowledgeScope: "repo", ID: 1, Category: "lesson", Title: "t", Body: "b", Tags: []string{"x"}, Score: 1, MatchedVia: "vector"},
+		"repo", "knowledge_scope", "id", "category", "title", "body", "tags", "score", "matched_via")
+	assertKeys(t, "workspace KnowledgeHit", KnowledgeHit{KnowledgeScope: "workspace", ID: 1, MatchedVia: "anchor"},
+		"knowledge_scope", "id", "category", "title", "body", "matched_via")
+}
+
+func TestSearchKnowledgePayloadJSONKeys(t *testing.T) {
+	assertKeys(t, "single-member SearchKnowledgePayload",
+		SearchKnowledgePayload{Repo: "alpha", Query: "q", Total: 0, Entries: []KnowledgeHit{}, Scope: fullScope()},
+		"repo", "query", "total", "entries", "scope")
+	assertKeys(t, "all-members SearchKnowledgePayload", SearchKnowledgePayload{Entries: []KnowledgeHit{}, Scope: fullScope()},
+		"total", "entries", "scope")
 }

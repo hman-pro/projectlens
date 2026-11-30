@@ -20,6 +20,7 @@ import (
 	"github.com/hman-pro/projectlens/internal/indexer"
 	"github.com/hman-pro/projectlens/internal/retrieval"
 	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/migrations"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -29,8 +30,8 @@ import (
 // schema is read or written. Embedding and summarization are off.
 
 // multilangServer indexes the smoke fixture into a scratch schema and returns
-// a Server over it.
-func multilangServer(t *testing.T) *Server {
+// a one-member test server over it.
+func multilangServer(t *testing.T) *testServer {
 	t.Helper()
 	url := os.Getenv("PROJECTLENS_DATABASE_URL")
 	if url == "" {
@@ -46,10 +47,10 @@ func multilangServer(t *testing.T) *Server {
 		_, _ = root.Pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+storage.QuoteSchema(schema)+" CASCADE")
 		root.Close()
 	})
-	if err := root.MigrateInSchema(ctx, "../../migrations", schema); err != nil {
+	if err := root.MigrateInSchema(ctx, migrations.FS, schema); err != nil {
 		t.Fatalf("migrate %s: %v", schema, err)
 	}
-	db, err := storage.ConnectScoped(ctx, url, schema)
+	db, err := storage.ConnectScoped(ctx, url, schema, storage.PoolOptions{})
 	if err != nil {
 		t.Fatalf("connect scoped %s: %v", schema, err)
 	}
@@ -59,7 +60,7 @@ func multilangServer(t *testing.T) *Server {
 	if _, err := indexer.New(db, nil, nil, repo, classifier.DefaultConfig(), indexer.Options{}).Run(ctx, true); err != nil {
 		t.Fatalf("index fixture: %v", err)
 	}
-	return New(db, retrieval.NewRouter(db, nil), 0, "")
+	return newTestServer(db, nil, "")
 }
 
 // copySmokeRepo copies testdata/smoke-repo into a committed temp git repo.
@@ -219,8 +220,8 @@ func TestIntegration_MultiLanguageTools(t *testing.T) {
 		}
 	})
 
-	t.Run("search_go_context language filter and snake_case routing", func(t *testing.T) {
-		p, _ := call[SearchGoContextPayload](t, srv.handleSearchGoContext, map[string]any{"query": "build_rows", "language": "python"})
+	t.Run("search_code language filter and snake_case routing", func(t *testing.T) {
+		p, _ := call[SearchCodePayload](t, srv.handleSearchCode, map[string]any{"query": "build_rows", "language": "python"})
 		if p.QueryType != string(retrieval.ExactSymbol) {
 			t.Errorf("query_type = %q, want exact_symbol", p.QueryType)
 		}
@@ -233,12 +234,12 @@ func TestIntegration_MultiLanguageTools(t *testing.T) {
 			}
 		}
 
-		goOnly, _ := call[SearchGoContextPayload](t, srv.handleSearchGoContext, map[string]any{"query": "build_rows", "language": "go"})
+		goOnly, _ := call[SearchCodePayload](t, srv.handleSearchCode, map[string]any{"query": "build_rows", "language": "go"})
 		if containsHit(goOnly.Hits, "python", "build_rows") {
 			t.Errorf("go filter returned python hits: %v", hitNames(goOnly.Hits))
 		}
 
-		dotted, _ := call[SearchGoContextPayload](t, srv.handleSearchGoContext, map[string]any{"query": "Widget.Save"})
+		dotted, _ := call[SearchCodePayload](t, srv.handleSearchCode, map[string]any{"query": "Widget.Save"})
 		if dotted.QueryType != string(retrieval.ExactSymbol) {
 			t.Errorf("Widget.Save query_type = %q, want exact_symbol", dotted.QueryType)
 		}
@@ -293,7 +294,8 @@ func TestIntegration_MultiLanguageTools(t *testing.T) {
 	})
 
 	t.Run("get_package_summary namespace and module", func(t *testing.T) {
-		cs, _ := call[PackageSummaryPayload](t, srv.handleGetPackageSummary, map[string]any{"package_name": "Acme.Billing", "language": "csharp"})
+		csList, _ := call[PackageSummaryListPayload](t, srv.handleGetPackageSummary, map[string]any{"package_name": "Acme.Billing", "language": "csharp"})
+		cs := onlyPackage(t, csList)
 		if cs.PackageName != "Acme.Billing" || cs.Language != "csharp" {
 			t.Errorf("payload = %+v", cs)
 		}
@@ -301,7 +303,8 @@ func TestIntegration_MultiLanguageTools(t *testing.T) {
 			t.Errorf("Acme.Billing exported = %v, want InvoiceService", cs.ExportedSymbols)
 		}
 
-		py, _ := call[PackageSummaryPayload](t, srv.handleGetPackageSummary, map[string]any{"package_name": "reports.service"})
+		pyList, _ := call[PackageSummaryListPayload](t, srv.handleGetPackageSummary, map[string]any{"package_name": "reports.service"})
+		py := onlyPackage(t, pyList)
 		if py.PackageName != "reports.service" || py.Language != "" {
 			t.Errorf("payload = %+v", py)
 		}
@@ -309,14 +312,22 @@ func TestIntegration_MultiLanguageTools(t *testing.T) {
 			t.Errorf("reports.service exported = %v", py.ExportedSymbols)
 		}
 
-		wrong, _ := call[PackageSummaryPayload](t, srv.handleGetPackageSummary, map[string]any{"package_name": "Acme.Billing", "language": "python"})
+		wrongList, _ := call[PackageSummaryListPayload](t, srv.handleGetPackageSummary, map[string]any{"package_name": "Acme.Billing", "language": "python"})
+		var wrong PackageSummary
+		if len(wrongList.Packages) > 0 {
+			wrong = wrongList.Packages[0]
+		}
 		if len(wrong.ExportedSymbols) != 0 {
 			t.Errorf("python filter returned C# exports: %v", wrong.ExportedSymbols)
 		}
 	})
 
 	t.Run("index_status languages", func(t *testing.T) {
-		p, res := call[indexStatusPayload](t, srv.handleIndexStatus, nil)
+		st, res := call[IndexStatusPayload](t, srv.handleIndexStatus, nil)
+		if len(st.Members) != 1 {
+			t.Fatalf("members = %+v", st.Members)
+		}
+		p := st.Members[0]
 		for _, lang := range []string{"go", "csharp", "python"} {
 			ls, ok := p.Languages[lang]
 			if !ok {

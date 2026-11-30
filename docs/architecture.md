@@ -1,12 +1,12 @@
 # ProjectLens Architecture
 
-Last verified against: source tree on 2026-11-29 (`internal/mcpserver/tools.go`, `cmd/lens`, `internal/tui`, `internal/syntax`, `docker/Dockerfile`, `.github/workflows/ci.yml`).
+Last verified against: source tree on 2026-11-30 (`internal/mcpserver/tools.go`, `internal/mcpserver/workspace.go`, `internal/workspace`, `cmd/lens`, `cmd/lens-mcp`, `internal/tui`, `internal/syntax`, `.github/workflows/ci.yml`).
 
 Audience: first-time maintainers and agents who need to understand how ProjectLens fits together before changing it.
 
 ## System Context
 
-ProjectLens is a local intelligence service for Go, C#, and Python repositories. It indexes source code, datastore shape, git history, captured knowledge, summaries, and embeddings into Postgres, then exposes that state through a CLI, TUI, and MCP server.
+ProjectLens is a local intelligence service for Go, C#, and Python repositories. It indexes source code, datastore shape, git history, captured knowledge, summaries, and embeddings into Postgres, then exposes that state through a CLI, TUI, and MCP server. Repositories are grouped into **workspaces** (see [Workspace Layer](#workspace-layer)); every repository is a member of one workspace, and agents can query across the members.
 
 ```mermaid
 flowchart LR
@@ -15,7 +15,7 @@ flowchart LR
     TUI["lens-tui"]
     MCP["lens-mcp<br/>Streamable HTTP"]
     DB[("Postgres 16<br/>pgvector")]
-    Repo["Target repository<br/>Go, C#, Python<br/>read-only input"]
+    Repo["Workspace member repositories<br/>Go, C#, Python<br/>read-only input"]
     Providers["Providers<br/>Ollama embeddings<br/>(summaries disabled by default)"]
 
     Agent -->|MCP tools| MCP
@@ -33,10 +33,11 @@ flowchart LR
 | Component | Entry point | Role |
 |---|---|---|
 | CLI | `cmd/lens` | Builds and maintains the index, runs inspections, reports, exports, migrations, and knowledge maintenance commands. The only binary that links cgo (tree-sitter); see [Parser seam and cgo boundary](#parser-seam-and-cgo-boundary). |
-| MCP server | `cmd/lens-mcp` | Serves the indexed state to agents over Streamable HTTP at `/mcp`. Pure Go (`CGO_ENABLED=0`). |
-| TUI | `cmd/lens-tui` | Operational dashboard for health, pipeline, storage, config, runs, and indexer job execution. Pure Go (`CGO_ENABLED=0`). |
-| Postgres + pgvector | `docker/docker-compose.yml`, `migrations/` | Stores source facts, graph edges, history, chunks, embeddings, summaries, knowledge, index runs, and locks. |
-| Target repo | configured by `--repo`, `PROJECTLENS_REPO_PATH`, or config | Read-only source for census, parsing, datastore scan, and git history. |
+| MCP server | `cmd/lens-mcp` | One process serves every workspace in the registry over Streamable HTTP: `/{ws}/{repo}/mcp` per member and `/{ws}/mcp` per workspace. Pure Go (`CGO_ENABLED=0`). |
+| TUI | `cmd/lens-tui` | Operational dashboard for one workspace member (health, pipeline, storage, config, runs) and indexer job execution. Pure Go (`CGO_ENABLED=0`). |
+| Postgres + pgvector | `docker/docker-compose.yml` (Postgres only), `migrations/`, `migrations/catalog/` | One database. Each workspace has a catalog schema and one schema per member, holding source facts, graph edges, history, chunks, embeddings, summaries, knowledge, index runs, and locks. |
+| Workspace registry | `configs/workspaces.yaml`, `internal/workspace/` | Declares workspaces and their members (explicit paths or discovery under a root). Read by all three binaries. |
+| Member repos | listed or discovered by the registry | Read-only source for census, parsing, datastore scan, and git history. |
 | Providers | `internal/providers/*` | Embeddings and package summaries. Defaults are config-driven. |
 
 ## Data Layers
@@ -51,42 +52,48 @@ flowchart LR
 | Summaries | `summaries`, file heuristic summaries | `index-summarize`, code indexer | package context, reports, MCP responses |
 | Runs and locks | `index_runs`, `index_locks` | all mutating indexer commands | `status`, `index_status`, TUI pipeline/jobs |
 
-### Multi-Project Storage Layout
+## Workspace Layer
 
-ProjectLens can host several repositories in a single Postgres database
-by giving each project its own storage schema. When `configs/projects.yaml`
-is present, the same process serves N MCP mounts — one Streamable HTTP
-endpoint per registered project — backed by one schema each.
+A **workspace** is a named group of repositories, for example the services of one product. The registry, `configs/workspaces.yaml`, declares each workspace and its members: explicit `repos` entries, git repositories discovered below a `root`, or both. Format and usage: [`operations.md`](operations.md#workspaces).
 
 ```mermaid
 flowchart LR
+    Reg["configs/workspaces.yaml"]
     MCP["lens-mcp<br/>one process"]
-    Mount1["/projectlens/mcp"]
-    Mount2["/ingest/mcp"]
-    DB[("Postgres 16<br/>pgvector (public)")]
-    SchemaA[("schema: projectlens<br/>files, symbols, edges, ...")]
-    SchemaB[("schema: ingest<br/>files, symbols, edges, ...")]
+    MA["/demo/alpha/mcp<br/>home: alpha"]
+    MB["/demo/beta/mcp<br/>home: beta"]
+    MW["/demo/mcp<br/>no home"]
+    Cat[("ws_demo<br/>catalog: repos, workspace_runs,<br/>workspace knowledge")]
+    SA[("ws_demo__alpha<br/>files, symbols, edges, ...")]
+    SB[("ws_demo__beta<br/>files, symbols, edges, ...")]
 
-    MCP --> Mount1
-    MCP --> Mount2
-    Mount1 --> SchemaA
-    Mount2 --> SchemaB
-    SchemaA --> DB
-    SchemaB --> DB
+    Reg --> MCP
+    MCP --> MA
+    MCP --> MB
+    MCP --> MW
+    MA --> SA
+    MB --> SB
+    MA -.->|"repo: beta or *"| SB
+    MW --> SA
+    MW --> SB
+    MA --> Cat
+    MB --> Cat
+    MW --> Cat
 ```
 
-Identity (`slug`, `storage_schema`, `repo_path`) lives in the project
-registry (`configs/projects.yaml`, parsed by
-[`internal/projects/`](../internal/projects/)). The multi-mount HTTP layer
-in [`cmd/lens-mcp/main.go`](../cmd/lens-mcp/main.go) resolves
-one `projects.Runtime` per project, each owning a
-`storage.ConnectScoped` pgxpool pinned to its schema via `AfterConnect`.
+| Piece | What it is |
+|---|---|
+| Catalog schema `ws_<w>` | One per workspace. Holds the observed membership (`repos`), workspace-wide index runs (`workspace_runs`), and workspace-wide knowledge with its member anchors. It runs the full repository migration chain plus `migrations/catalog/`. |
+| Member schema `ws_<w>__<r>` | One per member, with the same tables a single repository always had. `-` in a slug becomes `_`. |
+| Membership | `lens workspace sync` (run implicitly by `migrate`, `workspace init`, and workspace-wide index commands) writes what discovery found into the catalog's `repos` table. Sync never deletes; `lens workspace prune` drops a missing member. |
+| Endpoints | At start-up, `lens-mcp` mounts `/{ws}/{repo}/mcp` for each catalog member and `/{ws}/mcp` for the workspace. The member in the URL is the session's **home**. A workspace whose catalog cannot be opened answers 503 with a `lens migrate` hint; the others keep serving. A member added later needs a restart. |
+| Fan-out | Every tool takes an optional `repo` argument: omitted means the home member (every member on `/{ws}/mcp`), a slug means that member, `"*"` means every member. A cross-member call runs on up to 8 members at once inside the 30-second handler deadline, merges the results, and reports a `scope` (members asked, per-member counts, skipped members, truncation). |
+| Connections | One small pgx pool per member schema (at most 2 connections, idle ones close after 60 s) and one for the catalog (at most 4). Each pool pins `search_path` to its schema, so storage queries are unchanged. 20 members peak at 44 connections. |
+| Embeddings | Every member of a workspace uses the same embedding model and size (validated at load). One memoizing query embedder is shared by the members, so a `repo: "*"` semantic search embeds its query once. |
 
-Without a registry, ProjectLens falls back to legacy single-project mode:
-one MCP mount at `/mcp` against the `public` schema. See
-[`docs/operations.md`](operations.md#projects) for usage and the
-[`docs/internals.md`](internals.md#per-project-schema-isolation) section
-for `ConnectScoped` / `MigrateInSchema` mechanics.
+Mechanics (schema naming, catalog tables, sync, merge rules): [`internals.md`](internals.md#workspaces-and-storage-schemas).
+
+### Edge Trust
 
 Edges carry two trust axes alongside the numeric `confidence` score:
 
@@ -150,7 +157,7 @@ flowchart LR
     DB --> pure
 ```
 
-**cgo boundary.** Only `internal/indexer` imports the cgo extractor packages, and only `lens` imports the indexer. `lens-mcp` imports `internal/parser` and `internal/storage` (and `lens-tui` imports `internal/storage`), but neither reaches `internal/syntax/{csharp,python}`, so they stay pure Go and their images need no C toolchain. Two guards enforce this: `docker/Dockerfile` builds `lens-mcp` with `CGO_ENABLED=0` (the build fails if cgo leaks in), and CI runs `CGO_ENABLED=0 go build ./cmd/lens-mcp ./cmd/lens-tui`. Building `lens` needs a C compiler; see [`operations.md`](operations.md#build-and-test). Pipeline and resolution detail: [`internals.md`](internals.md#syntax-pipeline-c-and-python).
+**cgo boundary.** Only `internal/indexer` imports the cgo extractor packages, and only `lens` imports the indexer. `lens-mcp` imports `internal/parser` and `internal/storage` (and `lens-tui` imports `internal/storage`), but neither reaches `internal/syntax/{csharp,python}`, so they stay pure Go and need no C toolchain. CI guards this: the step "Guard: lens-mcp and lens-tui stay pure Go" runs `CGO_ENABLED=0 go build ./cmd/lens-mcp ./cmd/lens-tui`, which fails if cgo leaks in. Building `lens` needs a C compiler; see [`operations.md`](operations.md#build-and-test). Pipeline and resolution detail: [`internals.md`](internals.md#syntax-pipeline-c-and-python).
 
 ## Query Flow
 
@@ -162,13 +169,13 @@ sequenceDiagram
     participant Retrieval as Retrieval/router
     participant Store as Postgres storage
 
-    Agent->>MCP: call tool, for example get_symbol_context
-    MCP->>Handler: validate request
-    Handler->>Store: fetch exact records and graph edges
+    Agent->>MCP: call tool on /{ws}/{repo}/mcp, for example get_symbol_context
+    MCP->>Handler: validate request, resolve repo (home, a slug, or *)
+    Handler->>Store: per member (fan-out): fetch exact records and graph edges
     Handler->>Retrieval: route lexical/semantic queries when needed
     Retrieval->>Store: read symbols, chunks, embeddings, knowledge
     Store-->>Handler: records + evidence spans + degradation info
-    Handler-->>MCP: prose + structuredContent
+    Handler-->>MCP: merge members, add scope; prose + structuredContent
     MCP-->>Agent: grounded response payload
 ```
 
@@ -180,12 +187,12 @@ Use these files before updating docs or behavior:
 |---|---|
 | Make targets | `Makefile` |
 | CLI subcommands and flags | `cmd/lens/*.go` |
-| MCP tool list | `internal/mcpserver/tools.go` |
+| MCP tool list | `internal/mcpserver/tools.go` + `internal/mcpserver/knowledge_tools.go` |
 | TUI navigation keys | `internal/tui/app/keys.go` |
 | TUI action keys | `internal/tui/jobs/registry.go` |
-| Schema | `migrations/*.up.sql` |
+| Schema | `migrations/*.up.sql` (member and catalog), `migrations/catalog/*.up.sql` (catalog only) |
 | Language extractors and resolver | `internal/syntax/` |
-| Project registry | `configs/projects.yaml` (example: `configs/projects.example.yaml`) + `internal/projects/` |
+| Workspace registry | `configs/workspaces.yaml` (example: `configs/workspaces.example.yaml`) + `internal/workspace/` |
 | Edge trust vocabulary and writer rules | `docs/2026-05-22-confidence-and-provenance-design.md` |
 | Agent setup | `agent/` and `docs/AGENT_SETUP.md` |
 
@@ -197,7 +204,7 @@ Each topic has one canonical home:
 |---|---|
 | Product overview and quick start | `README.md` |
 | System shape and component map | `docs/architecture.md` |
-| Commands, TUI, MCP usage, Docker, troubleshooting | `docs/operations.md` |
+| Commands, workspaces, TUI, MCP usage, Docker, troubleshooting | `docs/operations.md` |
 | Implementation pipeline, storage model, and internals | `docs/internals.md` |
 | Agent wiring | `docs/AGENT_SETUP.md` |
 | Maintainer conventions | `CLAUDE.md` |

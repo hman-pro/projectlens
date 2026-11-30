@@ -1,81 +1,71 @@
 package main
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 
-	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
-// runWithFlags wires the command under test into a root command that mirrors
-// the persistent flags the real CLI exposes, then executes it with the given
-// flag arguments. The validateMutex check inside openCmdStorage fires before
-// any I/O, so passing --project together with --repo deterministically yields
-// the mutex error without requiring a database.
-func runWithFlags(t *testing.T, factory func() *cobra.Command, flags ...string) error {
+// executeRoot runs the real root command with args and returns the error.
+func executeRoot(t *testing.T, args ...string) error {
 	t.Helper()
-	c := factory()
-	root := &cobra.Command{Use: "root"}
-	root.PersistentFlags().String("project", "", "")
-	root.PersistentFlags().String("projects", "configs/projects.yaml", "")
-	root.PersistentFlags().String("repo", "", "")
-	root.PersistentFlags().String("config", "configs/index.yaml", "")
-	root.PersistentFlags().String("db", "", "")
-	root.AddCommand(c)
-	// c.Use may contain positional hints (e.g. "inspect-symbol [symbol]");
-	// cobra dispatches on the Name() (first whitespace-delimited token).
-	root.SetArgs(append([]string{c.Name()}, flags...))
+	root := newRootCmd()
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&out)
+	root.SetArgs(args)
 	return root.Execute()
 }
 
-func expectMutex(t *testing.T, err error) {
-	t.Helper()
-	if err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
-		t.Fatalf("got %v", err)
+// TestRemovedFlagsAreUnknown pins the breaking change in contracts/cli.md:
+// --config, --project and --projects are gone, and passing one is a cobra
+// "unknown flag" error raised before any I/O.
+func TestRemovedFlagsAreUnknown(t *testing.T) {
+	commands := [][]string{
+		{"status"},
+		{"migrate"},
+		{"index-all"},
+		{"bootstrap"},
+		{"census"},
+		{"report"},
+		{"export", "graph"},
+		{"inspect-symbol", "Foo"},
+		{"inspect-package", "pkg"},
+		{"unlock", "--force"},
+		{"knowledge", "list"},
+		{"knowledge", "show", "1"},
+		{"workspace", "list"},
+	}
+	for _, flag := range []string{"--config", "--project", "--projects"} {
+		for _, c := range commands {
+			args := append(append([]string{}, c...), flag, "x")
+			err := executeRoot(t, args...)
+			if err == nil || !strings.Contains(err.Error(), "unknown flag: "+flag) {
+				t.Errorf("%v: got %v, want unknown flag %s", args, err, flag)
+			}
+		}
 	}
 }
 
-func TestStatusRejectsProjectAndRepo(t *testing.T) {
-	expectMutex(t, runWithFlags(t, newStatusCmd, "--project", "foo", "--repo", "/tmp"))
+func TestProjectsCommandRemoved(t *testing.T) {
+	err := executeRoot(t, "projects", "list")
+	if err == nil || !strings.Contains(err.Error(), "unknown command") {
+		t.Fatalf("got %v, want unknown command", err)
+	}
 }
 
-func TestReportRejectsProjectAndRepo(t *testing.T) {
-	expectMutex(t, runWithFlags(t, newReportCmd, "--project", "foo", "--repo", "/tmp"))
-}
-
-func TestExportRejectsProjectAndRepo(t *testing.T) {
-	// newExportCmd is a parent; the graph subcommand is what opens storage.
-	expectMutex(t, runWithFlags(t, newExportCmd, "graph", "--project", "foo", "--repo", "/tmp"))
-}
-
-func TestInspectSymbolRejectsProjectAndRepo(t *testing.T) {
-	expectMutex(t, runWithFlags(t, newInspectSymbolCmd, "Foo", "--project", "foo", "--repo", "/tmp"))
-}
-
-func TestInspectPackageRejectsProjectAndRepo(t *testing.T) {
-	expectMutex(t, runWithFlags(t, newInspectPackageCmd, "pkg", "--project", "foo", "--repo", "/tmp"))
-}
-
-func TestUnlockRejectsProjectAndRepo(t *testing.T) {
-	expectMutex(t, runWithFlags(t, newUnlockCmd, "--force", "--project", "foo", "--repo", "/tmp"))
-}
-
-func TestKnowledgeListRejectsProjectAndRepo(t *testing.T) {
-	expectMutex(t, runWithFlags(t, newKnowledgeListCmd, "--project", "foo", "--repo", "/tmp"))
-}
-
-func TestKnowledgeShowRejectsProjectAndRepo(t *testing.T) {
-	expectMutex(t, runWithFlags(t, newKnowledgeShowCmd, "1", "--project", "foo", "--repo", "/tmp"))
-}
-
-func TestKnowledgeDeleteRejectsProjectAndRepo(t *testing.T) {
-	expectMutex(t, runWithFlags(t, newKnowledgeDeleteCmd, "1", "--project", "foo", "--repo", "/tmp"))
-}
-
-func TestKnowledgeSearchRejectsProjectAndRepo(t *testing.T) {
-	expectMutex(t, runWithFlags(t, newKnowledgeSearchCmd, "q", "--project", "foo", "--repo", "/tmp"))
-}
-
-func TestMigrateRejectsProjectAndRepo(t *testing.T) {
-	expectMutex(t, runWithFlags(t, newMigrateCmd, "--project", "foo", "--repo", "/tmp"))
+func TestRootPersistentFlags(t *testing.T) {
+	root := newRootCmd()
+	for _, f := range []string{"registry", "workspace", "repo", "db"} {
+		if root.PersistentFlags().Lookup(f) == nil {
+			t.Errorf("missing root flag --%s", f)
+		}
+	}
+	n := 0
+	root.PersistentFlags().VisitAll(func(_ *pflag.Flag) { n++ })
+	if n != 4 {
+		t.Errorf("root has %d persistent flags, want exactly 4", n)
+	}
 }

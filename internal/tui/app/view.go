@@ -63,7 +63,11 @@ func (m Model) View() string {
 }
 
 func (m Model) renderHeader() string {
-	left := theme.TitleStyle().Render(" ProjectLens · dashboard ")
+	title := " ProjectLens · dashboard "
+	if m.target.Workspace != "" {
+		title = fmt.Sprintf(" ProjectLens · %s/%s ", m.target.Workspace, m.target.Repo)
+	}
+	left := theme.TitleStyle().Render(title)
 	right := ""
 	if d := m.since(); d > 0 {
 		right = theme.MutedStyle().Render(fmt.Sprintf(" refreshed %s ago ", durationShort(d)))

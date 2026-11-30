@@ -19,6 +19,8 @@ import (
 	"sort"
 	"testing"
 	"time"
+
+	"github.com/hman-pro/projectlens/migrations"
 )
 
 func TestDeleteEdgesByType(t *testing.T) {
@@ -476,10 +478,10 @@ func scratchDB(t *testing.T, prefix string) *DB {
 		_, _ = root.Pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+QuoteSchema(schema)+" CASCADE")
 		root.Close()
 	})
-	if err := root.MigrateInSchema(ctx, "../../migrations", schema); err != nil {
+	if err := root.MigrateInSchema(ctx, migrations.FS, schema); err != nil {
 		t.Fatalf("migrate %s: %v", schema, err)
 	}
-	db, err := ConnectScoped(ctx, url, schema)
+	db, err := ConnectScoped(ctx, url, schema, PoolOptions{})
 	if err != nil {
 		t.Fatalf("connect scoped %s: %v", schema, err)
 	}

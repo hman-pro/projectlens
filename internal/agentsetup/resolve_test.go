@@ -7,27 +7,40 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hman-pro/projectlens/internal/projects"
+	"github.com/hman-pro/projectlens/internal/workspace"
 )
 
-func writeRegistry(t *testing.T, dir, yaml string) string {
+// writeRegistry writes <dir>/configs/workspaces.yaml with body.
+func writeRegistry(t *testing.T, dir, body string) string {
 	t.Helper()
-	p := filepath.Join(dir, "configs", "projects.yaml")
+	p := filepath.Join(dir, "configs", "workspaces.yaml")
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(p, []byte(yaml), 0o644); err != nil {
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return p
 }
 
-func regYAML(entries ...[3]string) string {
-	s := "database_url: postgres://u:p@localhost/db\nprojects:\n"
+// wsYAML declares one workspace per entry: {workspace slug, repo slug, repo path}.
+func wsYAML(entries ...[3]string) string {
+	out := "database_url: postgres://u:p@localhost/db\nworkspaces:\n"
+	var order []string
+	byWS := map[string][][3]string{}
 	for _, e := range entries {
-		s += "  - slug: " + e[0] + "\n    storage_schema: " + e[1] + "\n    repo_path: " + e[2] + "\n"
+		if _, ok := byWS[e[0]]; !ok {
+			order = append(order, e[0])
+		}
+		byWS[e[0]] = append(byWS[e[0]], e)
 	}
-	return s
+	for _, w := range order {
+		out += "  - slug: " + w + "\n    repos:\n"
+		for _, e := range byWS[w] {
+			out += "      - slug: " + e[1] + "\n        path: " + e[2] + "\n"
+		}
+	}
+	return out
 }
 
 func evalDir(t *testing.T, p string) string {
@@ -43,147 +56,97 @@ func envFor(cwd, baked string, vars map[string]string) Env {
 	return Env{Cwd: cwd, BakedCheckout: baked, Getenv: func(k string) string { return vars[k] }}
 }
 
-func TestFindRegistry_Order(t *testing.T) {
-	explicitDir, cwdDir, bakedDir := t.TempDir(), t.TempDir(), t.TempDir()
-	ex := writeRegistry(t, explicitDir, regYAML([3]string{"a", "a", "/x"}))
-	cw := writeRegistry(t, cwdDir, regYAML([3]string{"b", "b", "/x"}))
-	bk := writeRegistry(t, bakedDir, regYAML([3]string{"c", "c", "/x"}))
+func TestResolveURL_RegistryLookup(t *testing.T) {
+	repo := newRepo(t)
+	tgt := mustTarget(t, repo)
+	body := wsYAML([3]string{"acme", "shop", repo})
 
-	path, reg, err := FindRegistry(envFor(cwdDir, bakedDir, nil), ResolveOpts{ProjectsPath: ex, ProjectsExplicit: true})
-	if err != nil || path != ex || reg.Projects[0].Slug != "a" {
-		t.Fatalf("explicit: %q %v %v", path, reg, err)
+	cwd := t.TempDir()
+	writeRegistry(t, cwd, body)
+	got, err := ResolveURL(envFor(cwd, "", nil), ResolveOpts{}, tgt)
+	if err != nil || got != "http://localhost:8484/acme/shop/mcp" {
+		t.Fatalf("cwd registry: %q %v", got, err)
 	}
-	path, reg, err = FindRegistry(envFor(cwdDir, bakedDir, nil), ResolveOpts{})
-	if err != nil || path != cw || reg.Projects[0].Slug != "b" {
-		t.Fatalf("cwd: %q %v %v", path, reg, err)
+
+	baked := t.TempDir()
+	writeRegistry(t, baked, body)
+	got, err = ResolveURL(envFor(t.TempDir(), baked, nil), ResolveOpts{}, tgt)
+	if err != nil || got != "http://localhost:8484/acme/shop/mcp" {
+		t.Fatalf("baked registry: %q %v", got, err)
 	}
-	path, reg, err = FindRegistry(envFor(t.TempDir(), bakedDir, nil), ResolveOpts{})
-	if err != nil || path != bk || reg.Projects[0].Slug != "c" {
-		t.Fatalf("baked: %q %v %v", path, reg, err)
+
+	// $PROJECTLENS_REGISTRY and --registry are honored.
+	reg := writeRegistry(t, t.TempDir(), body)
+	got, err = ResolveURL(envFor(t.TempDir(), "", map[string]string{"PROJECTLENS_REGISTRY": reg}), ResolveOpts{}, tgt)
+	if err != nil || got != "http://localhost:8484/acme/shop/mcp" {
+		t.Fatalf("env registry: %q %v", got, err)
 	}
-	path, reg, err = FindRegistry(envFor(t.TempDir(), t.TempDir(), nil), ResolveOpts{})
-	if err != nil || path != "" || reg != nil {
-		t.Fatalf("none: %q %v %v", path, reg, err)
+	got, err = ResolveURL(envFor(t.TempDir(), "", nil), ResolveOpts{RegistryPath: reg, Port: 9000}, tgt)
+	if err != nil || got != "http://localhost:9000/acme/shop/mcp" {
+		t.Fatalf("explicit registry + port: %q %v", got, err)
 	}
-	_, _, err = FindRegistry(envFor(cwdDir, bakedDir, nil), ResolveOpts{ProjectsPath: filepath.Join(t.TempDir(), "nope.yaml"), ProjectsExplicit: true})
+	got, _ = ResolveURL(envFor(t.TempDir(), "", map[string]string{"PROJECTLENS_REGISTRY": reg, "PROJECTLENS_MCP_PORT": "9100"}), ResolveOpts{}, tgt)
+	if got != "http://localhost:9100/acme/shop/mcp" {
+		t.Fatalf("env port: %q", got)
+	}
+}
+
+func TestResolveURL_NoRegistry(t *testing.T) {
+	tgt := mustTarget(t, newRepo(t))
+	cwd, baked := t.TempDir(), t.TempDir()
+	_, err := ResolveURL(envFor(cwd, baked, nil), ResolveOpts{}, tgt)
+	if err == nil || !strings.Contains(err.Error(), filepath.Join(cwd, "configs", "workspaces.yaml")) {
+		t.Fatalf("want error naming lookup locations, got %v", err)
+	}
+	_, err = ResolveURL(envFor(cwd, baked, nil), ResolveOpts{RegistryPath: filepath.Join(cwd, "nope.yaml")}, tgt)
 	if err == nil {
 		t.Fatal("expected error for missing explicit registry")
 	}
 }
 
-func TestResolveRepoPath(t *testing.T) {
-	baked, cwd, third := evalDir(t, t.TempDir()), evalDir(t, t.TempDir()), evalDir(t, t.TempDir())
-
-	abs := projects.Project{Slug: "s", RepoPath: cwd}
-	got, err := ResolveRepoPath(envFor(cwd, baked, nil), filepath.Join(third, "configs", "projects.yaml"), abs)
-	if err != nil || got != cwd {
-		t.Fatalf("absolute: %q %v", got, err)
-	}
-
-	rel := projects.Project{Slug: "s", RepoPath: "."}
-	got, err = ResolveRepoPath(envFor(cwd, baked, nil), filepath.Join(baked, "configs", "projects.yaml"), rel)
-	if err != nil || got != baked {
-		t.Fatalf("baked: %q %v", got, err)
-	}
-
-	got, err = ResolveRepoPath(envFor(cwd, "", nil), filepath.Join(cwd, "configs", "projects.yaml"), rel)
-	if err != nil || got != cwd {
-		t.Fatalf("cwd: %q %v", got, err)
-	}
-
-	_, err = ResolveRepoPath(envFor(cwd, "", nil), filepath.Join(third, "configs", "projects.yaml"), rel)
-	if !errors.Is(err, ErrRelativeRepoPath) {
-		t.Fatalf("third: want ErrRelativeRepoPath, got %v", err)
-	}
-	if !strings.Contains(err.Error(), `project "s" has relative repo_path "."; use an absolute repo_path`) {
-		t.Fatalf("error text: %v", err)
-	}
-}
-
-func TestResolveRepoPath_NeverCwdForForeignRegistry(t *testing.T) {
-	shop, pl := evalDir(t, t.TempDir()), evalDir(t, t.TempDir())
-	reg := writeRegistry(t, pl, regYAML([3]string{"pl", "pl", "."}))
-	got, err := ResolveRepoPath(envFor(shop, pl, nil), reg, projects.Project{Slug: "pl", RepoPath: "."})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != pl || got == shop {
-		t.Fatalf("got %q, want %q", got, pl)
-	}
-}
-
-func TestResolveRepoPath_SymlinkedDirs(t *testing.T) {
-	baked := evalDir(t, t.TempDir())
-	link := filepath.Join(t.TempDir(), "link")
-	if err := os.Symlink(baked, link); err != nil {
-		t.Fatal(err)
-	}
-	other := evalDir(t, t.TempDir())
-	got, err := ResolveRepoPath(envFor(other, link, nil), filepath.Join(baked, "configs", "projects.yaml"), projects.Project{Slug: "s", RepoPath: "."})
-	if err != nil || got != baked {
-		t.Fatalf("registry via real path, baked via link: %q %v", got, err)
-	}
-	got, err = ResolveRepoPath(envFor(other, baked, nil), filepath.Join(link, "configs", "projects.yaml"), projects.Project{Slug: "s", RepoPath: "."})
-	if err != nil || got != baked {
-		t.Fatalf("registry via link, baked via real path: %q %v", got, err)
-	}
-}
-
-func TestResolveURL(t *testing.T) {
+func TestResolveURL_NotAMember(t *testing.T) {
 	repo := newRepo(t)
-	tgt, err := OpenTarget(repo)
-	if err != nil {
+	tgt := mustTarget(t, repo)
+	cwd := t.TempDir()
+	reg := writeRegistry(t, cwd, wsYAML([3]string{"acme", "other", newRepo(t)}))
+	_, err := ResolveURL(envFor(cwd, "", nil), ResolveOpts{}, tgt)
+	want := "repository " + repo + " is not a member of any workspace in " + reg +
+		"; add it to a workspace (root: or repos:) and run lens workspace sync, or pass --url"
+	if err == nil || err.Error() != want {
+		t.Fatalf("got %v\nwant %q", err, want)
+	}
+}
+
+func TestResolveURL_ExplicitWorkspaceRepo(t *testing.T) {
+	repo := newRepo(t)
+	tgt := mustTarget(t, repo)
+	cwd := t.TempDir()
+	writeRegistry(t, cwd, wsYAML([3]string{"acme", "shop", repo}, [3]string{"acme", "api", newRepo(t)}))
+	got, err := ResolveURL(envFor(cwd, "", nil), ResolveOpts{Workspace: "acme", Repo: "api"}, tgt)
+	if err != nil || got != "http://localhost:8484/acme/api/mcp" {
+		t.Fatalf("explicit: %q %v", got, err)
+	}
+	if _, err = ResolveURL(envFor(cwd, "", nil), ResolveOpts{Repo: "nope"}, tgt); err == nil || !strings.Contains(err.Error(), "shop") {
+		t.Fatalf("unknown repo should list members: %v", err)
+	}
+	if _, err = ResolveURL(envFor(cwd, "", nil), ResolveOpts{Workspace: "nope"}, tgt); err == nil {
+		t.Fatal("unknown workspace should fail")
+	}
+}
+
+func TestResolveURL_OldProjectsYAML(t *testing.T) {
+	tgt := mustTarget(t, newRepo(t))
+	cwd := t.TempDir()
+	old := filepath.Join(cwd, "configs", "projects.yaml")
+	if err := os.MkdirAll(filepath.Dir(old), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	noReg := envFor(t.TempDir(), "", nil)
-
-	got, err := ResolveURL(noReg, ResolveOpts{URL: "http://x/y", Project: "shop", Port: 1}, tgt)
-	if err != nil || got != "http://x/y" {
-		t.Fatalf("url: %q %v", got, err)
+	if err := os.WriteFile(old, []byte("database_url: x\nprojects:\n  - slug: shop\n    repo_path: /x\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	got, _ = ResolveURL(noReg, ResolveOpts{Project: "shop"}, tgt)
-	if got != "http://localhost:8484/shop/mcp" {
-		t.Fatalf("project: %q", got)
-	}
-	got, _ = ResolveURL(noReg, ResolveOpts{Project: "shop", Port: 9000}, tgt)
-	if got != "http://localhost:9000/shop/mcp" {
-		t.Fatalf("port: %q", got)
-	}
-	envPort := envFor(t.TempDir(), "", map[string]string{"PROJECTLENS_MCP_PORT": "9100"})
-	got, _ = ResolveURL(envPort, ResolveOpts{Project: "shop"}, tgt)
-	if got != "http://localhost:9100/shop/mcp" {
-		t.Fatalf("env port: %q", got)
-	}
-	got, _ = ResolveURL(envPort, ResolveOpts{Project: "shop", Port: 9000}, tgt)
-	if got != "http://localhost:9000/shop/mcp" {
-		t.Fatalf("flag beats env: %q", got)
-	}
-
-	// no registry
-	got, err = ResolveURL(noReg, ResolveOpts{}, tgt)
-	if err != nil || got != "http://localhost:8484/mcp" {
-		t.Fatalf("no registry: %q %v", got, err)
-	}
-
-	// registry with a matching project (plus one unresolvable relative one that is skipped)
-	cwd := t.TempDir()
-	writeRegistry(t, cwd, regYAML([3]string{"rel", "rel", "."}, [3]string{"shop", "shop", repo}))
-	got, err = ResolveURL(envFor(cwd, "", nil), ResolveOpts{}, tgt)
-	// "." resolves to cwd (registry in cwd), which is not the repo, so shop is the only match.
-	if err != nil || got != "http://localhost:8484/shop/mcp" {
-		t.Fatalf("match: %q %v", got, err)
-	}
-
-	// registry exists, no match
-	cwd2 := t.TempDir()
-	reg := writeRegistry(t, cwd2, regYAML([3]string{"other", "other", t.TempDir()}))
-	_, err = ResolveURL(envFor(cwd2, "", nil), ResolveOpts{}, tgt)
-	if err == nil || !strings.Contains(err.Error(), "only serves /<slug>/mcp") {
-		t.Fatalf("no match: %v", err)
-	}
-	want := "registry " + reg + " has no project for " + repo + "; the server only serves /<slug>/mcp in multi-project mode: pass --project <slug> or --url <url>"
-	if err.Error() != want {
-		t.Fatalf("error text:\n got %q\nwant %q", err.Error(), want)
+	_, err := ResolveURL(envFor(cwd, "", nil), ResolveOpts{}, tgt)
+	if err == nil || !strings.Contains(err.Error(), "old projects.yaml format") {
+		t.Fatalf("want conversion error, got %v", err)
 	}
 }
 
@@ -199,30 +162,25 @@ func TestResolveTarget(t *testing.T) {
 	}
 
 	_, err = ResolveTarget(envFor(t.TempDir(), "", nil), ResolveOpts{})
-	if err == nil || !strings.Contains(err.Error(), "pass --project") {
+	if err == nil || !strings.Contains(err.Error(), "pass --repo") {
 		t.Fatalf("outside repo: %v", err)
 	}
 
-	// --project whose repo_path is not a work-tree root
+	// --repo happy path, with and without --workspace
 	cwd := t.TempDir()
-	notRoot := evalDir(t, t.TempDir())
-	writeRegistry(t, cwd, regYAML([3]string{"shop", "shop", notRoot}))
-	_, err = ResolveTarget(envFor(cwd, "", nil), ResolveOpts{Project: "shop"})
-	if err == nil {
-		t.Fatal("expected error for non-repo project path")
+	writeRegistry(t, cwd, wsYAML([3]string{"acme", "shop", repo}))
+	for _, o := range []ResolveOpts{{Repo: "shop"}, {Workspace: "acme", Repo: "shop"}} {
+		tgt, err = ResolveTarget(envFor(cwd, "", nil), o)
+		if err != nil || tgt.Root != repo {
+			t.Fatalf("%+v: %v %v", o, tgt, err)
+		}
 	}
 
-	// --project happy path
-	cwd2 := t.TempDir()
-	writeRegistry(t, cwd2, regYAML([3]string{"shop", "shop", repo}))
-	tgt, err = ResolveTarget(envFor(cwd2, "", nil), ResolveOpts{Project: "shop"})
-	if err != nil || tgt.Root != repo {
-		t.Fatalf("project: %v %v", tgt, err)
+	// unknown member; no registry
+	if _, err = ResolveTarget(envFor(cwd, "", nil), ResolveOpts{Repo: "nope"}); err == nil {
+		t.Fatal("expected error for unknown member")
 	}
-
-	// --project without any registry
-	_, err = ResolveTarget(envFor(t.TempDir(), "", nil), ResolveOpts{Project: "shop"})
-	if err == nil {
+	if _, err = ResolveTarget(envFor(t.TempDir(), "", nil), ResolveOpts{Repo: "shop"}); err == nil {
 		t.Fatal("expected error without registry")
 	}
 }
@@ -287,13 +245,20 @@ func TestResolveURL_RejectsBadFlagsAndEnv(t *testing.T) {
 			t.Errorf("PROJECTLENS_MCP_PORT=%s: %v", v, err)
 		}
 	}
+}
 
-	// Several registered projects for one repository: the caller must choose.
-	cwd := t.TempDir()
-	reg := writeRegistry(t, cwd, regYAML([3]string{"shop", "shop", repo}, [3]string{"shop2", "shop2", repo}))
-	_, err := ResolveURL(envFor(cwd, "", nil), ResolveOpts{}, tgt)
-	want := "registry " + reg + " has several projects for " + repo + " (shop, shop2): pass --project <slug> or --url <url>"
-	if err == nil || err.Error() != want {
-		t.Fatalf("several matches:\n got %v\nwant %q", err, want)
+func TestMatchMember_SeveralMatchesIsAnError(t *testing.T) {
+	repo := newRepo(t)
+	reg := &workspace.Registry{Path: "/r/workspaces.yaml", Workspaces: []workspace.Workspace{
+		{Slug: "a", Repos: []workspace.RepoDecl{{Slug: "shop", Path: repo}}},
+		{Slug: "b", Repos: []workspace.RepoDecl{{Slug: "store", Path: repo}}},
+	}}
+	_, _, err := matchMember(reg, "", repo)
+	if err == nil || !strings.Contains(err.Error(), "several members") || !strings.Contains(err.Error(), "a/shop, b/store") {
+		t.Fatalf("got %v", err)
+	}
+	ws, r, err := matchMember(reg, "b", repo)
+	if err != nil || ws != "b" || r != "store" {
+		t.Fatalf("--workspace narrows: %q %q %v", ws, r, err)
 	}
 }

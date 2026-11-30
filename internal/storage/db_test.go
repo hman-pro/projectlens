@@ -4,6 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestReadMigrationFiles(t *testing.T) {
@@ -22,7 +25,7 @@ func TestReadMigrationFiles(t *testing.T) {
 		}
 	}
 
-	mfs, err := ReadMigrationFiles(dir)
+	mfs, err := ReadMigrationFiles(os.DirFS(dir))
 	if err != nil {
 		t.Fatalf("ReadMigrationFiles: %v", err)
 	}
@@ -49,7 +52,7 @@ func TestReadMigrationFiles(t *testing.T) {
 func TestReadMigrationFiles_EmptyDir(t *testing.T) {
 	dir := t.TempDir()
 
-	mfs, err := ReadMigrationFiles(dir)
+	mfs, err := ReadMigrationFiles(os.DirFS(dir))
 	if err != nil {
 		t.Fatalf("ReadMigrationFiles: %v", err)
 	}
@@ -60,8 +63,47 @@ func TestReadMigrationFiles_EmptyDir(t *testing.T) {
 }
 
 func TestReadMigrationFiles_NonexistentDir(t *testing.T) {
-	_, err := ReadMigrationFiles("/nonexistent/path")
+	_, err := ReadMigrationFiles(os.DirFS("/nonexistent/path"))
 	if err == nil {
 		t.Fatal("expected error for nonexistent directory")
 	}
+}
+
+func TestApplyPoolOptions(t *testing.T) {
+	parse := func(url string) *pgxpool.Config {
+		t.Helper()
+		cfg, err := pgxpool.ParseConfig(url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	const base = "postgres://u:p@localhost:5432/db"
+
+	t.Run("zero options keep pgx defaults", func(t *testing.T) {
+		cfg := parse(base)
+		wantMax, wantIdle := cfg.MaxConns, cfg.MaxConnIdleTime
+		applyPoolOptions(cfg, base, PoolOptions{})
+		if cfg.MaxConns != wantMax || cfg.MaxConnIdleTime != wantIdle {
+			t.Fatalf("got %d/%v, want %d/%v", cfg.MaxConns, cfg.MaxConnIdleTime, wantMax, wantIdle)
+		}
+	})
+	t.Run("options apply", func(t *testing.T) {
+		cfg := parse(base)
+		applyPoolOptions(cfg, base, PoolOptions{MaxConns: 2, MaxConnIdleTime: time.Minute})
+		if cfg.MaxConns != 2 || cfg.MaxConnIdleTime != time.Minute {
+			t.Fatalf("got %d/%v", cfg.MaxConns, cfg.MaxConnIdleTime)
+		}
+	})
+	t.Run("pool_max_conns in URL wins", func(t *testing.T) {
+		url := base + "?pool_max_conns=7"
+		cfg := parse(url)
+		applyPoolOptions(cfg, url, PoolOptions{MaxConns: 2, MaxConnIdleTime: time.Minute})
+		if cfg.MaxConns != 7 {
+			t.Fatalf("MaxConns = %d, want 7", cfg.MaxConns)
+		}
+		if cfg.MaxConnIdleTime != time.Minute {
+			t.Fatalf("idle = %v", cfg.MaxConnIdleTime)
+		}
+	})
 }

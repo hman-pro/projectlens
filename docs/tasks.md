@@ -25,7 +25,7 @@ backlogs should be folded here instead of creating another competing list.
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
-| `P1` | C# and Python code indexing alongside Go (spec 001) | Active | Finish the remaining tasks in [`specs/001-multi-language-indexing/tasks.md`](../specs/001-multi-language-indexing/tasks.md) (smoke coverage, Go regression diff, benchmark, quality gate). | A mixed C#/Python/Go repo indexes in one run with symbols, search, `syntax` call and hierarchy edges, history, and knowledge for every language; Go output is unchanged (SC-005); the spec's success criteria pass. |
+| — | None. The next P1 is cross-service dependency edges (Planned, below). | — | — | — |
 
 ## Next Tasks
 
@@ -37,15 +37,25 @@ backlogs should be folded here instead of creating another competing list.
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
-| `P1` | Cross-service dependency edges (REST, gRPC/`.proto`, queues, OpenAPI clients) — spec 2 | Planned | Write the Spec Kit spec after 001 lands; it depends on 001 and may split by transport. | Agents can see which service calls which endpoint, RPC, or queue across C#, Python, and Go services, with trust labels. |
+| `P1` | Cross-service dependency edges (REST first; then gRPC/`.proto`, queues, OpenAPI clients) — spec 003, the next spec | Planned | Write the Spec Kit spec. It builds on 001 (C#/Python symbols) and 002 (workspaces: the services are members of one workspace, so an edge can link a caller in one member schema to an endpoint in another); it may split by transport. | Agents can see which service calls which endpoint, RPC, or queue across the members of a workspace, in C#, Python, and Go, with trust labels. |
 | `P2` | Go import edges are nearly all dropped (the package name is looked up as a symbol) | Planned | Resolve `imports` targets to packages instead of symbols, or stop emitting them; confirm with a test on ProjectLens itself. | Go `imports` edges either resolve correctly or are deliberately not produced, with docs matching. |
 | `P2` | Re-anchor knowledge edges to new symbol ids by `scip_symbol` after reindex (anchors dangle when a file changes) | Planned | Design how a reindex re-points `knowledge_about` edges whose symbol row was replaced; orphan-edge cleanup currently keeps them dangling on purpose. | A knowledge entry anchored to a symbol still resolves after its file is edited and reindexed. |
-| `P2` | Integration tests write fixture rows into the `public` schema and never clean them up | Planned | Move integration tests to per-test scratch schemas (`MigrateInSchema`) dropped at the end. | Running `make test-int` twice leaves no fixture rows behind and tests do not depend on leftover state. |
+| `P2` | Port integration tests off the `public` schema (`storage.Connect`); today they write fixture rows there and never clean up | Planned | Move integration tests to per-test scratch schemas (`storage.ConnectScoped` + `MigrateInSchema`) dropped at the end (research R16 in [`specs/002-workspaces/`](../specs/002-workspaces/); `DB.Migrate` is already gone). | No test uses the `public` schema; running `make test-int` twice leaves no fixture rows behind and tests do not depend on leftover state. |
+| `P2` | Surface workspace-scoped knowledge in `get_symbol_context` (and `get_package_summary`) text | Planned | Look up `knowledge_member_anchors` for the resolved symbol/package in the catalog next to the member's own related-knowledge block (research R11). | A workspace entry anchored to a member symbol appears in that symbol's context without a `search_knowledge` call. |
+| `P2` | Decide whether a failed history or datastore stage fails a member in a workspace-wide `index-all` | Planned | Today those stages log a warning and the member counts as `succeeded`; pick fail, warn, or a `partial` outcome, with a test. | The member outcome in `workspace_runs` and the CLI summary match the decision, and `docs/operations.md` says it. |
+| `P2` | Record a failed `index_runs` row when a member fails before its code run starts (lock busy, schema missing, config error) | Planned | Write the row from the workspace runner's failure path, or document why the `workspace_runs` entry is enough. | `index_status` and `lens status` show that member's last run as failed, with the reason. |
+| `P2` | Validate the registry per workspace, so one broken workspace does not stop the others | Planned | Today `LoadRegistry` runs discovery and config loading for every workspace; a missing root or broken member `config_path` fails every `lens` command and all of `lens-mcp`. Validate per workspace and mount `NotReadyHandler` for the broken one. | A broken workspace returns a not-ready error with its reason while the other workspaces serve and index normally. |
+| `P3` | `lens workspace init` outside the checkout writes `./configs/workspaces.yaml` in the current directory | Planned | Append to the registry `FindRegistry` would find (env, then baked checkout) when no `--registry` is given, or refuse inside a member repo. | `lens workspace init` never creates a registry inside a target repository by accident. |
+| `P3` | In-TUI workspace and member picker | Parked | Today `lens-tui` picks one member at start-up from `WORKSPACE`/`REPO` or the current directory (research R21). | The TUI can switch workspace and member without a restart. |
+| `P3` | Narrow staleness to changes in indexed files | Parked | Today any uncommitted change marks a member stale (research R13); limit `dirty` to files the classifier would index. | Editing an unindexed file (docs, configs) no longer marks a member stale. |
+| `P3` | Reload workspace membership in `lens-mcp` without a restart | Parked | Today endpoints are mounted at start-up from the catalog (FR-021); watch the catalog or add a reload signal. | A member added by `lens workspace sync` is served without restarting `lens-mcp`. |
 
 ## Recently Done
 
 | Priority | Task | Status | Evidence |
 |---|---|---|---|
+| `P1` | Workspaces: index a group of repositories as one workspace and query across them (spec 002, breaking `v0.1.0-alpha`) | Done | [`specs/002-workspaces/`](../specs/002-workspaces/); `internal/workspace/`, `migrations/catalog/`, `internal/mcpserver/workspace.go` + `fanout.go`, `lens workspace init/sync/list/prune`, `/{ws}/{repo}/mcp` endpoints, `make smoke` three-repository scenario, `docs/operations.md#workspaces` |
+| `P1` | C# and Python code indexing alongside Go (spec 001) | Done | [`specs/001-multi-language-indexing/`](../specs/001-multi-language-indexing/); `internal/syntax/`, migration 010, PR #10 |
 | `P2` | `lens agent status <agent>` flags a lost manifest instead of reporting live wiring `current` | Done | `recoverableWiring` in `cmd/lens/agent.go`, `agentsetup.UnownedPaths`, `ItemStatus.Adoptable`, `TestAgentCmd_Status*` in `cmd/lens/agent_test.go`, manifest-loss limitation in `AGENT_SETUP.md` |
 | `P2` | Agent setup follow-ups (structure refactor and small hardening) | Done | `internal/gitenv/` (every git call scrubs inherited `GIT_DIR`), `checkURL`/`checkPortFlag` in `internal/agentsetup/resolve.go`, `writeFileStaged` + `Target.stageDir`, manifest-loss limitation in `AGENT_SETUP.md` |
 | `P2` | End-to-end smoke test (`make smoke`: migrate, index fixture repo, call every MCP tool) | Done | `internal/smoketest/`, `testdata/smoke-repo/`, `make smoke`, CI `smoke` job |
@@ -303,8 +313,9 @@ Additional future-spec inputs:
 2. Done: end-to-end smoke test (`make smoke`, CI `smoke` job).
 3. Revisit Confluence only if external document/context ingestion becomes
    a product priority again.
-4. Active: C# and Python indexing (spec 001), then the Go `matchSymbol` fix,
-   then cross-service dependency edges (spec 2).
+4. Done: C# and Python indexing (spec 001), then workspaces (spec 002).
+5. Next: the Go `matchSymbol` fix, then cross-service dependency edges
+   (spec 003, REST first), which link members of one workspace.
 
 ## Planning Boundary
 
