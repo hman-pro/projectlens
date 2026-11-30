@@ -1,8 +1,10 @@
 package mcpserver
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/hman-pro/projectlens/internal/storage"
@@ -117,8 +119,10 @@ func TestBuildDataContext_Merge(t *testing.T) {
 func TestBuildDataContext_AmbiguousAndNotFound(t *testing.T) {
 	archive := usersMain(2)
 	archive.row.Database = "archive"
+	archiveRead := accessLine(2, "reads_table", 2, "a.py", 2)
+	archiveRead.Node.Database = "archive"
 	m := memberDataAccess{repo: "alpha", nodes: []dataMatch{usersMain(1), archive},
-		lines: []storage.DataAccessLine{accessLine(1, "reads_table", 1, "a.py", 1)}}
+		lines: []storage.DataAccessLine{accessLine(1, "reads_table", 1, "a.py", 1), archiveRead}}
 	p, _ := buildDataContext(dataQuery{name: "users"}, []memberDataAccess{m})
 	want := []DataCandidate{{Kind: "cosmos", Database: "archive"}, {Kind: "cosmos", Database: "main"}}
 	if !p.Ambiguous || !reflect.DeepEqual(p.Candidates, want) || p.Repos != nil || p.Kind != "" || p.Trust != nil {
@@ -156,4 +160,101 @@ func TestBuildDataContext_Unresolved(t *testing.T) {
 	if got := p.Unresolved[0]; got != (UnresolvedAccess{Repo: "beta", Catalog: "lib.Containers", Member: "users", FilePath: "u.py", Line: 1}) {
 		t.Errorf("first unresolved = %+v", got)
 	}
+}
+
+// TestBuildDataContext_MergedLineKeepsWorstClass: a merged line keeps the
+// smaller line but the least trusted edge's class and properties.
+func TestBuildDataContext_MergedLineKeepsWorstClass(t *testing.T) {
+	read := accessLine(1, "reads_table", 1, "a.py", 10)
+	write := accessLine(1, "writes_table", 1, "a.py", 30)
+	write.ConfidenceClass = "inferred"
+	write.Properties = map[string]any{"line": float64(30), "via": "Db.save", "hops": float64(1)}
+	again := accessLine(1, "reads_table", 2, "a.py", 40)
+	amb := accessLine(1, "reads_table", 2, "a.py", 50)
+	amb.ConfidenceClass = "ambiguous"
+	amb.Properties = map[string]any{"line": float64(50), "candidate_databases": []any{"archive", "main"}}
+
+	// Two read edges of one source (into two nodes of the group).
+	amb.NodeID = 3
+	main3 := usersMain(3)
+	m := memberDataAccess{repo: "alpha", nodes: []dataMatch{usersMain(1), main3}, lines: []storage.DataAccessLine{read, write, again, amb}}
+	p, _ := buildDataContext(dataQuery{name: "users"}, []memberDataAccess{m})
+	got := lineRowsOf(p.Repos[0].Lines)
+	want := []string{
+		"both inferred f1 a.py:10 via=Db.save hops=1",
+		"read ambiguous f2 a.py:40 candidates=archive,main",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("lines = %v, want %v", got, want)
+	}
+}
+
+// TestBuildDataContext_DefiniteDatabases: without a database, ambiguity
+// comes from databases with a non-ambiguous line or a migration table; a
+// database reached only by ambiguous lines does not make the name
+// ambiguous, unless every line is ambiguous.
+func TestBuildDataContext_DefiniteDatabases(t *testing.T) {
+	archive := usersMain(2)
+	archive.row.Database = "archive"
+	direct := accessLine(1, "reads_table", 1, "a.py", 1)
+	ambMain := accessLine(1, "reads_table", 2, "a.py", 5)
+	ambMain.ConfidenceClass = "ambiguous"
+	ambMain.Properties = map[string]any{"candidate_databases": []any{"archive", "main"}}
+	ambArchive := ambMain
+	ambArchive.NodeID, ambArchive.Node.Database = 2, "archive"
+
+	m := memberDataAccess{repo: "alpha", nodes: []dataMatch{usersMain(1), archive},
+		lines: []storage.DataAccessLine{direct, ambMain, ambArchive}}
+	p, counts := buildDataContext(dataQuery{name: "users"}, []memberDataAccess{m})
+	if p.Ambiguous || p.Database != "main" {
+		t.Fatalf("payload = %+v, want an answer for main", p)
+	}
+	if got := lineRowsOf(p.Repos[0].Lines); !reflect.DeepEqual(got, []string{
+		"read extracted f1 a.py:1", "read ambiguous f2 a.py:5 candidates=archive,main"}) {
+		t.Errorf("lines = %v", got)
+	}
+	if counts["alpha"] != 2 {
+		t.Errorf("counts = %v, want alpha 2", counts)
+	}
+
+	// Only ambiguous lines: every database they name is a candidate.
+	m.lines = []storage.DataAccessLine{ambMain, ambArchive}
+	p, _ = buildDataContext(dataQuery{name: "users"}, []memberDataAccess{m})
+	if !p.Ambiguous || len(p.Candidates) != 2 {
+		t.Errorf("all-ambiguous payload = %+v, want ambiguous over archive and main", p)
+	}
+
+	// A migration table is definite on its own.
+	table := dataMatch{row: storage.DataNodeRow{DataNode: storage.DataNode{Kind: "postgres", Name: "users"}, ID: 9, Origin: "migration"}, name: "users"}
+	m.nodes = append(m.nodes, table)
+	m.lines = []storage.DataAccessLine{direct, ambMain, ambArchive}
+	p, _ = buildDataContext(dataQuery{name: "users"}, []memberDataAccess{m})
+	want := []DataCandidate{{Kind: "cosmos", Database: "main"}, {Kind: "postgres", Database: ""}}
+	if !p.Ambiguous || !reflect.DeepEqual(p.Candidates, want) {
+		t.Errorf("payload = %+v, want ambiguous over %v", p, want)
+	}
+
+	// A found answer without accesses still has repos: [].
+	p, _ = buildDataContext(dataQuery{name: "users", kind: "postgres"}, []memberDataAccess{{repo: "alpha", nodes: []dataMatch{table}}})
+	if p.NotFound || p.Ambiguous || p.Repos == nil || len(p.Repos) != 0 {
+		t.Errorf("table without accesses = %+v, want repos []", p)
+	}
+	if raw, _ := json.Marshal(p); !strings.Contains(string(raw), `"repos":[]`) {
+		t.Errorf("table without accesses marshals as %s, want repos []", raw)
+	}
+}
+
+func lineRowsOf(lines []DataLine) []string {
+	var out []string
+	for _, l := range lines {
+		s := fmt.Sprintf("%s %s %s %s:%d", l.Direction, l.ConfidenceClass, l.Symbol, l.FilePath, l.Line)
+		if l.Via != "" {
+			s += fmt.Sprintf(" via=%s hops=%d", l.Via, l.Hops)
+		}
+		if len(l.CandidateDatabases) > 0 {
+			s += " candidates=" + strings.Join(l.CandidateDatabases, ",")
+		}
+		out = append(out, s)
+	}
+	return out
 }

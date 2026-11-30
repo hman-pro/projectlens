@@ -195,6 +195,22 @@ func TestIntegration_GetDataContext(t *testing.T) {
 		}
 	})
 
+	t.Run("users alone answers main: archive is reached only by ambiguous lines", func(t *testing.T) {
+		bare, _ := wsCall[DataContextPayload](t, all, "", "get_data_context", map[string]any{"name": "users"})
+		withDB, _ := wsCall[DataContextPayload](t, all, "", "get_data_context", map[string]any{"name": "users", "database": "main"})
+		if bare.Ambiguous || bare.NotFound || bare.Kind != "cosmos" || bare.Database != "main" {
+			t.Fatalf("users = %+v, want the main answer", bare)
+		}
+		if !reflect.DeepEqual(bare.Repos, withDB.Repos) {
+			t.Errorf("users without database differs from users/main:\n  %+v\n  %+v", bare.Repos, withDB.Repos)
+		}
+		// Only ambiguous lines reach archive: naming it still answers.
+		p, _ := wsCall[DataContextPayload](t, all, "", "get_data_context", map[string]any{"name": "users", "database": "archive"})
+		if p.Ambiguous || p.Database != "archive" || len(p.Repos) != 3 {
+			t.Errorf("users/archive = %+v, want the ambiguous lines of three repos", p)
+		}
+	})
+
 	t.Run("invoices in main: references are their own group", func(t *testing.T) {
 		p, text := wsCall[DataContextPayload](t, all, "", "get_data_context", map[string]any{"name": "invoices", "database": "main", "kind": "cosmos"})
 		checkRepos(t, p.Repos, []repoWant{

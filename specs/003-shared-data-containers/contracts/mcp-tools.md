@@ -24,7 +24,10 @@ Arguments:
 Matching: a node matches when its stored name (literal, or catalog value mapped at query time)
 equals `name` (exact; for SQL tables, the existing schema-qualified or bare-name match), and
 `database`/`kind` when given. When the matches span more than one `(kind, database)` and
-neither filter narrows them → ambiguous answer.
+neither filter narrows them → ambiguous answer. Without `database`, only a `(kind, database)` the
+container definitely lives in counts (a migration table or at least one non-ambiguous line), so
+ambiguous lines alone never make a name ambiguous; when no pair is definite, every pair the
+ambiguous lines name is a candidate.
 
 Structured payload:
 

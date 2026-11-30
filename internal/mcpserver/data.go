@@ -142,12 +142,7 @@ func buildDataContext(q dataQuery, members []memberDataAccess) (DataContextPaylo
 	for _, m := range members {
 		counts[m.repo] = 0
 	}
-	groups := map[DataCandidate]bool{}
-	for _, m := range members {
-		for _, n := range m.nodes {
-			groups[DataCandidate{Kind: n.row.Kind, Database: n.row.Database}] = true
-		}
-	}
+	groups := candidateGroups(q, members)
 	switch len(groups) {
 	case 0:
 		p.NotFound = true
@@ -155,21 +150,13 @@ func buildDataContext(q dataQuery, members []memberDataAccess) (DataContextPaylo
 	case 1:
 	default:
 		p.Ambiguous = true
-		for g := range groups {
-			p.Candidates = append(p.Candidates, g)
-		}
-		sort.Slice(p.Candidates, func(i, j int) bool {
-			a, b := p.Candidates[i], p.Candidates[j]
-			if a.Kind != b.Kind {
-				return a.Kind < b.Kind
-			}
-			return a.Database < b.Database
-		})
+		p.Candidates = groups
 		return p, counts
 	}
-	for g := range groups {
-		p.Kind, p.Database = g.Kind, g.Database
-	}
+	answer := groups[0]
+	p.Kind, p.Database = answer.Kind, answer.Database
+	members = inGroup(members, answer)
+	p.Repos = []RepoDataAccess{}
 
 	sorted := append([]memberDataAccess(nil), members...)
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].repo < sorted[j].repo })
@@ -204,6 +191,64 @@ func buildDataContext(q dataQuery, members []memberDataAccess) (DataContextPaylo
 	return p, counts
 }
 
+// candidateGroups returns the (kind, database) pairs the matches could
+// answer for, sorted. Without a database filter, a pair counts only when it
+// is definite: it has a migration table or a line that is not ambiguous. A
+// database reached only by ambiguous lines then adds no ambiguity; when no
+// pair is definite, every matched pair is a candidate.
+func candidateGroups(q dataQuery, members []memberDataAccess) []DataCandidate {
+	all, definite := map[DataCandidate]bool{}, map[DataCandidate]bool{}
+	for _, m := range members {
+		for _, n := range m.nodes {
+			g := DataCandidate{Kind: n.row.Kind, Database: n.row.Database}
+			all[g] = true
+			if n.row.Origin == "migration" {
+				definite[g] = true
+			}
+		}
+		for _, l := range m.lines {
+			if l.ConfidenceClass != "ambiguous" {
+				definite[DataCandidate{Kind: l.Node.Kind, Database: l.Node.Database}] = true
+			}
+		}
+	}
+	pick := all
+	if q.database == "" && len(definite) > 0 {
+		pick = definite
+	}
+	out := make([]DataCandidate, 0, len(pick))
+	for g := range pick {
+		out = append(out, g)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Kind != out[j].Kind {
+			return out[i].Kind < out[j].Kind
+		}
+		return out[i].Database < out[j].Database
+	})
+	return out
+}
+
+// inGroup keeps each member's nodes and lines of group g.
+func inGroup(members []memberDataAccess, g DataCandidate) []memberDataAccess {
+	out := make([]memberDataAccess, 0, len(members))
+	for _, m := range members {
+		k := memberDataAccess{repo: m.repo, unresolved: m.unresolved}
+		for _, n := range m.nodes {
+			if n.row.Kind == g.Kind && n.row.Database == g.Database {
+				k.nodes = append(k.nodes, n)
+			}
+		}
+		for _, l := range m.lines {
+			if l.Node.Kind == g.Kind && l.Node.Database == g.Database {
+				k.lines = append(k.lines, l)
+			}
+		}
+		out = append(out, k)
+	}
+	return out
+}
+
 // repoAccess folds one member's access lines into per-source lines: a read
 // and a write of one source are one "both" line at the smaller line; a
 // reference from a source that also reads or writes is dropped.
@@ -233,7 +278,7 @@ func repoAccess(repo string, lines []storage.DataAccessLine) RepoDataAccess {
 	for _, k := range order {
 		a := bySource[k]
 		if len(a.rw) == 0 {
-			r.ReferenceLines = append(r.ReferenceLines, dataLine("reference", earliestAccess(a.refs)))
+			r.ReferenceLines = append(r.ReferenceLines, dataLine("reference", mergeAccesses(a.refs)))
 			r.References++
 			continue
 		}
@@ -258,23 +303,28 @@ func repoAccess(repo string, lines []storage.DataAccessLine) RepoDataAccess {
 		if write {
 			r.Writers++
 		}
-		r.Lines = append(r.Lines, dataLine(dir, earliestAccess(a.rw)))
+		r.Lines = append(r.Lines, dataLine(dir, mergeAccesses(a.rw)))
 	}
 	sortDataLines(r.Lines)
 	sortDataLines(r.ReferenceLines)
 	return r
 }
 
-// earliestAccess picks the edge at the smallest line; on a tie, the less
-// trusted class, so a merged line never overstates trust.
-func earliestAccess(ls []storage.DataAccessLine) storage.DataAccessLine {
-	best := ls[0]
+// mergeAccesses folds one source's edges into one: the smallest line, with
+// the class and properties (via, hops, candidate databases) of the least
+// trusted edge, so a merged line never overstates trust or drops the
+// helper an inferred access goes through.
+func mergeAccesses(ls []storage.DataAccessLine) storage.DataAccessLine {
+	worst, first := ls[0], ls[0].Line
 	for _, l := range ls[1:] {
-		if l.Line < best.Line || (l.Line == best.Line && worstClassRank[l.ConfidenceClass] > worstClassRank[best.ConfidenceClass]) {
-			best = l
+		first = min(first, l.Line)
+		rl, rw := worstClassRank[l.ConfidenceClass], worstClassRank[worst.ConfidenceClass]
+		if rl > rw || (rl == rw && l.Line < worst.Line) {
+			worst = l
 		}
 	}
-	return best
+	worst.Line = first
+	return worst
 }
 
 func sortDataLines(ls []DataLine) {

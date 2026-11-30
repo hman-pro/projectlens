@@ -272,7 +272,7 @@ type DataContextPayload struct {
 	Ambiguous  bool             `json:"ambiguous"`
 	Candidates []DataCandidate  `json:"candidates,omitempty"`
 	Columns    []TableColumn    `json:"columns,omitempty"` // SQL tables only
-	Repos      []RepoDataAccess `json:"repos,omitempty"`
+	Repos      []RepoDataAccess `json:"repos,omitzero"`    // [] on an answer; absent (nil) when not found or ambiguous
 	// Unresolved lists catalog-named accesses of the answer's kind whose
 	// catalog member has no value in any member (capped); UnresolvedCount
 	// is the full number.
