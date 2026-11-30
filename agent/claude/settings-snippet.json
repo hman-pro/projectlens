@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": ": projectlens-hook=pre-edit-impact; echo '<system-reminder>Pre-edit impact check (use-projectlens skill). If this edit touches an exported symbol in Go, C#, or Python (including an interface or base class), or a file under migrations/, you MUST have already called the matching projectlens MCP tool: get_symbol_context for symbols/interfaces/base classes, get_table_context for migrations, plus get_coupling on the target file. If you have not, STOP, run those calls now, then proceed. If the edit is local/private/test-only, or in a language ProjectLens does not index (anything other than Go, C#, Python), ignore this reminder. Do not narrate this check.</system-reminder>'"
+            "command": ": projectlens-hook=pre-edit-impact; echo '<system-reminder>Pre-edit impact check (use-projectlens skill). If this edit touches an exported symbol in Go, C#, or Python (including an interface or base class), or a file under migrations/, you MUST have already called the matching projectlens MCP tool: get_symbol_context for symbols/interfaces/base classes, get_data_context for migrations or shared data containers, plus get_coupling on the target file. If you have not, STOP, run those calls now, then proceed. If the edit is local/private/test-only, or in a language ProjectLens does not index (anything other than Go, C#, Python), ignore this reminder. Do not narrate this check.</system-reminder>'"
           }
         ]
       }
@@ -32,7 +32,7 @@
           },
           {
             "type": "command",
-            "command": ": projectlens-hook=stop-compliance-audit; echo '<system-reminder>use-projectlens compliance check. If this turn answered a question about code structure, behavior, history, data flow, or impact AND you used Read/Grep/Glob WITHOUT first calling a projectlens MCP tool (find_symbol, search_code, get_symbol_context, get_package_summary, get_table_context, get_change_history, get_coupling), note the gap and prefer ProjectLens first next time. If the question was non-structural, or you used ProjectLens correctly, stop silently. Do not narrate this check.</system-reminder>'"
+            "command": ": projectlens-hook=stop-compliance-audit; echo '<system-reminder>use-projectlens compliance check. If this turn answered a question about code structure, behavior, history, data flow, or impact AND you used Read/Grep/Glob WITHOUT first calling a projectlens MCP tool (find_symbol, search_code, get_symbol_context, get_package_summary, get_data_context, get_change_history, get_coupling), note the gap and prefer ProjectLens first next time. If the question was non-structural, or you used ProjectLens correctly, stop silently. Do not narrate this check.</system-reminder>'"
           }
         ]
       }
