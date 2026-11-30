@@ -414,7 +414,7 @@ func (s *PG) ChangedFilesSinceLastRun(ctx context.Context) (int, error) {
 // `index-datastore` action: it says "currently N tables indexed" rather
 // than predicting work — the scan itself is fast and idempotent.
 func (s *PG) DatastoreTableCount(ctx context.Context) (int, error) {
-	const q = `SELECT COUNT(*) FROM datastore_tables`
+	const q = `SELECT COUNT(*) FROM datastore_tables WHERE origin = 'migration'`
 	var n int
 	if err := s.pool.QueryRow(ctx, q).Scan(&n); err != nil {
 		return 0, fmt.Errorf("store: datastore table count: %w", err)

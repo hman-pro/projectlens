@@ -18,12 +18,13 @@ type DatastoreTableRecord struct {
 	IndexedAt    time.Time       `json:"indexed_at"`
 }
 
-// UpsertDatastoreTable inserts or updates a datastore table record keyed by (name, engine).
+// UpsertDatastoreTable inserts or updates a datastore table record keyed by (name, engine) among origin='migration' rows
+// (database, catalog and catalog_member stay ”).
 func (db *DB) UpsertDatastoreTable(ctx context.Context, r *DatastoreTableRecord) error {
 	const query = `
 		INSERT INTO datastore_tables (name, engine, schema_name, columns, source_file_id)
 		VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT (name, engine) DO UPDATE SET
+		ON CONFLICT (engine, database, name, catalog, catalog_member, origin) DO UPDATE SET
 			schema_name = EXCLUDED.schema_name,
 			columns = EXCLUDED.columns,
 			source_file_id = EXCLUDED.source_file_id,
@@ -41,7 +42,8 @@ func (db *DB) UpsertDatastoreTable(ctx context.Context, r *DatastoreTableRecord)
 func (db *DB) GetDatastoreTableByName(ctx context.Context, name, engine string) (*DatastoreTableRecord, error) {
 	const query = `
 		SELECT id, name, engine, schema_name, columns, source_file_id, indexed_at
-		FROM datastore_tables WHERE name = $1 AND engine = $2
+		FROM datastore_tables
+		WHERE name = $1 AND engine = $2 AND database = '' AND catalog = '' AND catalog_member = '' AND origin = 'migration'
 	`
 	r := &DatastoreTableRecord{}
 	err := db.Pool.QueryRow(ctx, query, name, engine).Scan(
@@ -56,11 +58,11 @@ func (db *DB) GetDatastoreTableByName(ctx context.Context, name, engine string) 
 	return r, nil
 }
 
-// ListDatastoreTables returns all datastore table records.
+// ListDatastoreTables returns the migration-derived datastore table records.
 func (db *DB) ListDatastoreTables(ctx context.Context) ([]DatastoreTableRecord, error) {
 	const query = `
 		SELECT id, name, engine, schema_name, columns, source_file_id, indexed_at
-		FROM datastore_tables ORDER BY name
+		FROM datastore_tables WHERE origin = 'migration' ORDER BY name
 	`
 	rows, err := db.Pool.Query(ctx, query)
 	if err != nil {
