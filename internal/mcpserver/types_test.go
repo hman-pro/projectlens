@@ -188,8 +188,8 @@ func TestPackageSummaryListPayloadJSONKeys(t *testing.T) {
 
 func TestAmbiguousMemberPayloadJSONKeys(t *testing.T) {
 	assertKeys(t, "AmbiguousMemberPayload",
-		AmbiguousMemberPayload{Query: "Greeter", AmbiguousRepo: true, Candidates: []string{"alpha", "beta"}, Hint: "pass repo"},
-		"query", "ambiguous_repo", "candidates", "hint")
+		AmbiguousMemberPayload{Query: "Greeter", AmbiguousRepo: true, CandidateRepos: []string{"alpha", "beta"}, Hint: "pass repo"},
+		"query", "ambiguous_repo", "candidate_repos", "hint")
 }
 
 func TestSymbolContextPayloadJSONKeys(t *testing.T) {

@@ -74,11 +74,12 @@ symbol. They never guess between several.
   When set, it is the only lookup.
 - A unique `name` works on its own. Narrow a shared one with
   `Receiver.Name` or `package.Name` (`KnowledgeListFilters.Validate`);
-  `get_symbol_context` also takes `file_path`.
+  both tools also take `file_path`. Go spellings like `(*T).N` and `T.N()` work.
 - **`ambiguous: true`** means the name matched several symbols:
   `candidates[]` (at most 20; `candidate_count` is the total), and no
   callers, callees, or history. Pick the candidate the question is about by
-  its file and kind, and call again with its `scip_symbol`. If you cannot
+  its file and kind, and call again with its `scip_symbol` (plus `repo` from a
+  workspace endpoint; if the candidates share one `scip_symbol`, pass `file_path`). If you cannot
   tell which one, ask or check each. Never report one candidate's answer as
   the answer for the name.
 
@@ -106,7 +107,7 @@ repositories. Every tool takes an optional `repo` argument:
   gives matches per member; narrow with `repo`. Never call an answer complete
   while members were skipped.
 - **`ambiguous_repo: true`** (`AmbiguousMemberPayload`) means the name exists
-  in several members (`candidates[]`). Call again with `repo` set to one of
+  in several members (`candidate_repos[]`). Call again with `repo` set to one of
   them; do not guess.
 - An unknown slug returns an error listing the members. "added after the
   server started" means the user must restart `lens-mcp`.
@@ -352,7 +353,7 @@ payload — text is for humans, fields are for you.
 The four single-repository tools (`get_symbol_context`, `get_change_history`,
 `get_coupling`, `get_table_context`) given `repo: "*"` return the one
 member that has the target, `not_found` with `scope`, or
-`AmbiguousMemberPayload` (`ambiguous_repo`, `candidates[]`, `hint`).
+`AmbiguousMemberPayload` (`ambiguous_repo`, `candidate_repos[]`, `hint`).
 
 **`degradation.degraded == true`** means the result is best-effort — a backend
 was unavailable (e.g. the embedder). Either ask the user before acting on it

@@ -365,12 +365,12 @@ func TestIntegration_Workspace(t *testing.T) {
 		}
 
 		amb, _ := wsCall[AmbiguousMemberPayload](t, w, "", "get_symbol_context", map[string]any{"name": "Greeter"})
-		if !amb.AmbiguousRepo || strings.Join(amb.Candidates, ",") != "alpha,beta,gamma" || amb.Query != "Greeter" || amb.Hint == "" {
+		if !amb.AmbiguousRepo || strings.Join(amb.CandidateRepos, ",") != "alpha,beta,gamma" || amb.Query != "Greeter" || amb.Hint == "" {
 			t.Fatalf("Greeter without home = %+v", amb)
 		}
 		star, _ := wsCall[AmbiguousMemberPayload](t, w, "beta", "get_change_history", map[string]any{"name": "greet/types.go", "repo": "*"})
-		if strings.Join(star.Candidates, ",") != "beta,alpha,gamma" {
-			t.Fatalf("repo * candidates = %v, want home first", star.Candidates)
+		if strings.Join(star.CandidateRepos, ",") != "beta,alpha,gamma" {
+			t.Fatalf("repo * candidates = %v, want home first", star.CandidateRepos)
 		}
 
 		nf, _ := wsCall[SymbolContextPayload](t, w, "", "get_symbol_context", map[string]any{"name": "Nope"})

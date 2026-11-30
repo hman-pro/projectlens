@@ -449,7 +449,7 @@ func singleMemberTool[P any](ctx context.Context, res resolution, query string,
 		candidates = append(candidates, h.repo)
 	}
 	payload := AmbiguousMemberPayload{
-		Query: query, AmbiguousRepo: true, Candidates: candidates,
+		Query: query, AmbiguousRepo: true, CandidateRepos: candidates,
 		Hint: fmt.Sprintf("%q exists in members %s; call again with repo set to one of them", query, strings.Join(candidates, ", ")),
 	}
 	return mcp.NewToolResultStructured(payload, payload.Hint+".")
@@ -513,7 +513,7 @@ func (w *Workspace) handleGetChangeHistory(ctx context.Context, req mcp.CallTool
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	return singleMemberTool(ctx, res, query, bindMethod((*member).changeHistory, changeHistoryArgs{name: name, scip: scip, limit: limit}),
+	return singleMemberTool(ctx, res, query, bindMethod((*member).changeHistory, changeHistoryArgs{name: name, scip: scip, filePath: req.GetString("file_path", ""), limit: limit}),
 		func(p ChangeHistoryPayload) bool { return p.NotFound },
 		func(p ChangeHistoryPayload, sc *ScopeReport) ChangeHistoryPayload { p.Scope = sc; return p },
 		func(sc *ScopeReport) (ChangeHistoryPayload, string) {

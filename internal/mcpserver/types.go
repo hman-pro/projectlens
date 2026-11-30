@@ -81,10 +81,10 @@ type ScopeReport struct {
 // AmbiguousMemberPayload answers a single-member tool whose target exists in
 // more than one member when no member was named (research R9).
 type AmbiguousMemberPayload struct {
-	Query         string   `json:"query"`
-	AmbiguousRepo bool     `json:"ambiguous_repo"`
-	Candidates    []string `json:"candidates"`
-	Hint          string   `json:"hint"`
+	Query          string   `json:"query"`
+	AmbiguousRepo  bool     `json:"ambiguous_repo"`
+	CandidateRepos []string `json:"candidate_repos"`
+	Hint           string   `json:"hint"`
 }
 
 // FindSymbolPayload is the structured response for find_symbol.

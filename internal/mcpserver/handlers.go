@@ -39,8 +39,8 @@ type (
 	packageSummaryArgs struct{ packageName, language string }
 	tableContextArgs   struct{ tableName string }
 	changeHistoryArgs  struct {
-		name, scip string
-		limit      int
+		name, scip, filePath string
+		limit                int
 	}
 	couplingArgs struct {
 		name        string
@@ -591,7 +591,7 @@ func (m *member) changeHistory(ctx context.Context, a changeHistoryArgs) (Change
 	}
 
 	// Not found as file — try as symbol.
-	results, err := retrieval.ResolveSymbol(ctx, m.db, retrieval.SymbolRef{Name: name, Scip: a.scip})
+	results, err := retrieval.ResolveSymbol(ctx, m.db, retrieval.SymbolRef{Name: name, FilePath: a.filePath, Scip: a.scip})
 	if err != nil {
 		return ChangeHistoryPayload{}, "", fmt.Errorf("get_change_history: symbol lookup failed: %w", err)
 	}
@@ -825,6 +825,18 @@ func symbolCandidates(repo string, results []retrieval.SearchResult) ([]SymbolHi
 	return hits, total
 }
 
+// sameScip reports whether every candidate carries one and the same
+// scip_symbol, which then cannot tell them apart (several Go "func init" in
+// one package).
+func sameScip(c []SymbolHit) bool {
+	for _, h := range c {
+		if h.ScipSymbol == "" || h.ScipSymbol != c[0].ScipSymbol {
+			return false
+		}
+	}
+	return len(c) > 1
+}
+
 // ambiguousText renders an ambiguous answer: one line per candidate, then
 // how to pick one.
 func ambiguousText(query string, candidates []SymbolHit, total int) string {
@@ -836,6 +848,10 @@ func ambiguousText(query string, candidates []SymbolHit, total int) string {
 	if total > len(candidates) {
 		fmt.Fprintf(&b, "  ... and %d more\n", total-len(candidates))
 	}
-	b.WriteString("Call again with scip_symbol set to one of the ids above, or narrow with file_path or Receiver.Name.")
+	if sameScip(candidates) {
+		b.WriteString("These definitions share one scip_symbol; call again with file_path (repo-relative, from the list above) to pick one.")
+	} else {
+		b.WriteString("Call again with scip_symbol set to one of the ids above (and repo, from a workspace endpoint), or narrow with file_path or Receiver.Name.")
+	}
 	return b.String()
 }
