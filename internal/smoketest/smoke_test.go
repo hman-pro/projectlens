@@ -107,7 +107,7 @@ func TestSmoke_FullLoop(t *testing.T) {
 	}
 	sort.Strings(names)
 	wantTools := []string{"find_symbol", "get_change_history", "get_coupling", "get_data_context", "get_package_summary",
-		"get_symbol_context", "index_status", "save_knowledge", "search_code", "search_knowledge"}
+		"get_symbol_context", "index_status", "list_data_containers", "save_knowledge", "search_code", "search_knowledge"}
 	if strings.Join(names, ",") != strings.Join(wantTools, ",") {
 		t.Fatalf("tools = %v, want %v", names, wantTools)
 	}

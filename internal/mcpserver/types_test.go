@@ -252,6 +252,21 @@ func TestDataContextPayloadJSONKeys(t *testing.T) {
 	assertKeys(t, "DataCandidate", DataCandidate{Kind: "cosmos", Database: "main"}, "kind", "database")
 }
 
+func TestDataAccessPayloadJSONKeys(t *testing.T) {
+	assertKeys(t, "extracted DataAccessHit", DataAccessHit{Direction: "read", Kind: "cosmos", Database: "main", Name: "users", Line: 4},
+		"direction", "kind", "database", "name", "line", "confidence_class", "provenance")
+	assertKeys(t, "inferred ambiguous unresolved DataAccessHit",
+		DataAccessHit{Direction: "read", Via: "Db.find", CandidateDatabases: []string{"a"}, Catalog: "c", Member: "m"},
+		"direction", "kind", "database", "name", "catalog", "member", "line", "confidence_class", "via", "candidate_databases", "provenance")
+	assertKeys(t, "SymbolContextPayload with data_access",
+		SymbolContextPayload{Repo: "alpha", DataAccess: []DataAccessHit{{}}},
+		"repo", "target", "data_access")
+	assertKeys(t, "DataListPayload", DataListPayload{Databases: []DataDatabase{{Containers: []DataContainer{{}}}}, Scope: fullScope()},
+		"databases", "unresolved_count", "scope")
+	assertKeys(t, "DataDatabase", DataDatabase{}, "kind", "database", "containers")
+	assertKeys(t, "DataContainer", DataContainer{}, "name", "readers", "writers", "references", "repos")
+}
+
 func TestLanguageStatusJSONShape(t *testing.T) {
 	cases := []struct {
 		name string

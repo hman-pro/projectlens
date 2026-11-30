@@ -17,8 +17,8 @@ func registryTools() []toolRegistration {
 
 func TestRegistryCount(t *testing.T) {
 	regs := registryTools()
-	if got := len(regs); got != 10 {
-		t.Fatalf("expected 10 tool registrations, got %d", got)
+	if got := len(regs); got != 11 {
+		t.Fatalf("expected 11 tool registrations, got %d", got)
 	}
 }
 
@@ -31,6 +31,7 @@ func TestRegistryNames(t *testing.T) {
 		"get_package_summary",
 		"get_symbol_context",
 		"index_status",
+		"list_data_containers",
 		"save_knowledge",
 		"search_code",
 		"search_knowledge",
@@ -172,21 +173,22 @@ func TestServerRegistersAllTools(t *testing.T) {
 	mcpSrv := newWorkspace("test", nil, nil).MCPServer("")
 
 	tools := mcpSrv.ListTools()
-	if len(tools) != 10 {
-		t.Fatalf("expected 10 registered tools, got %d", len(tools))
+	if len(tools) != 11 {
+		t.Fatalf("expected 11 registered tools, got %d", len(tools))
 	}
 
 	expected := map[string]bool{
-		"find_symbol":         true,
-		"search_code":         true,
-		"get_symbol_context":  true,
-		"get_package_summary": true,
-		"get_data_context":    true,
-		"index_status":        true,
-		"get_change_history":  true,
-		"get_coupling":        true,
-		"save_knowledge":      true,
-		"search_knowledge":    true,
+		"find_symbol":          true,
+		"search_code":          true,
+		"get_symbol_context":   true,
+		"get_package_summary":  true,
+		"get_data_context":     true,
+		"list_data_containers": true,
+		"index_status":         true,
+		"get_change_history":   true,
+		"get_coupling":         true,
+		"save_knowledge":       true,
+		"search_knowledge":     true,
 	}
 
 	for name := range tools {

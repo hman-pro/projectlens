@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -482,6 +483,17 @@ func (w *Workspace) handleGetSymbolContext(ctx context.Context, req mcp.CallTool
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 	a := symbolContextArgs{name: name, scip: scip, filePath: req.GetString("file_path", "")}
+	// The target's catalog may live in another member: load every member's
+	// values once, and only if a data edge needs them.
+	var once sync.Once
+	var values catalogValues
+	a.values = func(ctx context.Context) catalogValues {
+		once.Do(func() { values, _, _, _ = w.loadCatalogValues(ctx, resolution{}, "get_symbol_context") })
+		if values == nil {
+			return catalogValues{}
+		}
+		return values
+	}
 	return singleMemberTool(ctx, res, query, bindMethod((*member).symbolContext, a),
 		func(p SymbolContextPayload) bool { return p.NotFound },
 		func(p SymbolContextPayload, sc *ScopeReport) SymbolContextPayload { p.Scope = sc; return p },
@@ -515,26 +527,9 @@ func (w *Workspace) handleGetDataContext(ctx context.Context, req mcp.CallToolRe
 		}
 	}
 
-	everyone := make([]*member, 0, len(w.order))
-	for _, slug := range w.order {
-		everyone = append(everyone, w.members[slug])
-	}
-	valueOuts := fanOutEligible(ctx, everyone,
-		func(ctx context.Context, m *member) string { return m.eligibility(ctx, false) },
-		func(ctx context.Context, m *member) ([]storage.CatalogValue, error) { return m.db.CatalogValues(ctx) })
-	values := catalogValues{}
-	skippedRepos := map[string]bool{}
-	var skipped []SkippedMember
-	for _, o := range valueOuts {
-		if o.reason != "" {
-			if res.single && o.m == res.targets[0] {
-				return mcp.NewToolResultError(fmt.Sprintf("get_data_context: %s", o.reason)), nil
-			}
-			skipped = append(skipped, SkippedMember{Repo: o.repo, Reason: o.reason})
-			skippedRepos[o.repo] = true
-			continue
-		}
-		values.add(o.val)
+	values, skipped, skippedRepos, fail := w.loadCatalogValues(ctx, res, "get_data_context")
+	if fail != nil {
+		return fail, nil
 	}
 
 	outs := fanOutFor(ctx, res, func(ctx context.Context, m *member) (memberDataAccess, error) {
@@ -559,6 +554,80 @@ func (w *Workspace) handleGetDataContext(ctx context.Context, req mcp.CallToolRe
 	payload, counts := buildDataContext(q, answers)
 	payload.Scope = scopeFor(res, counts, skipped, payload.Truncated)
 	return mcp.NewToolResultStructured(payload, renderDataContext(payload, payload.Scope.Members)+scopeNote(payload.Scope)), nil
+}
+
+// loadCatalogValues reads the catalog values of every member, whatever the
+// call's scope (a catalog usually lives in another member, research R6). A
+// member that cannot be asked is skipped, unless it is the call's single
+// target, which is a tool error (the fail result).
+func (w *Workspace) loadCatalogValues(ctx context.Context, res resolution, tool string) (values catalogValues, skipped []SkippedMember, skippedRepos map[string]bool, fail *mcp.CallToolResult) {
+	everyone := make([]*member, 0, len(w.order))
+	for _, slug := range w.order {
+		everyone = append(everyone, w.members[slug])
+	}
+	valueOuts := fanOutEligible(ctx, everyone,
+		func(ctx context.Context, m *member) string { return m.eligibility(ctx, false) },
+		func(ctx context.Context, m *member) ([]storage.CatalogValue, error) { return m.db.CatalogValues(ctx) })
+	values = catalogValues{}
+	skippedRepos = map[string]bool{}
+	for _, o := range valueOuts {
+		if o.reason != "" {
+			if res.single && o.m == res.targets[0] {
+				return nil, nil, nil, mcp.NewToolResultError(fmt.Sprintf("%s: %s", tool, o.reason))
+			}
+			skipped = append(skipped, SkippedMember{Repo: o.repo, Reason: o.reason})
+			skippedRepos[o.repo] = true
+			continue
+		}
+		values.add(o.val)
+	}
+	return values, skipped, skippedRepos, nil
+}
+
+// handleListDataContainers answers list_data_containers: every container
+// and SQL table in scope (default every member) with reader, writer and
+// reference counts.
+func (w *Workspace) handleListDataContainers(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
+	kind, database := req.GetString("kind", ""), req.GetString("database", "")
+	repo := req.GetString("repo", "")
+	if repo == "" {
+		repo = "*"
+	}
+	res, err := w.resolve(ctx, home, repo)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	if res.single {
+		if why := unavailable(res.targets[0]); why != "" {
+			return mcp.NewToolResultError(why), nil
+		}
+	}
+	values, skipped, skippedRepos, fail := w.loadCatalogValues(ctx, res, "list_data_containers")
+	if fail != nil {
+		return fail, nil
+	}
+	outs := fanOutFor(ctx, res, func(ctx context.Context, m *member) (memberContainers, error) {
+		return m.listData(ctx, kind, database)
+	})
+	if r := singleFailure(res, outs); r != nil {
+		return r, nil
+	}
+	var answers []memberContainers
+	for _, o := range outs {
+		if o.reason != "" {
+			if !skippedRepos[o.repo] {
+				skipped = append(skipped, SkippedMember{Repo: o.repo, Reason: o.reason})
+				skippedRepos[o.repo] = true
+			}
+			continue
+		}
+		answers = append(answers, o.val)
+	}
+	sort.SliceStable(skipped, func(i, j int) bool { return skipped[i].Repo < skipped[j].Repo })
+
+	payload, counts := buildDataList(answers, values)
+	payload.Scope = scopeFor(res, counts, skipped, false)
+	return mcp.NewToolResultStructured(payload, renderDataList(payload)+scopeNote(payload.Scope)), nil
 }
 
 func (w *Workspace) handleGetChangeHistory(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {

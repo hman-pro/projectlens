@@ -529,3 +529,304 @@ func columnText(col TableColumn) string {
 	}
 	return col.Name + " " + attrs
 }
+
+// --- get_symbol_context: data_access ---------------------------------------
+
+// dataAccessKey groups one symbol's access edges into one hit: the same
+// container (after mapping catalog members to values) and, for lines whose
+// database is not determined, the ambiguous group of that container.
+type dataAccessKey struct {
+	kind, database, name, catalog, member string
+	ambiguous                             bool
+}
+
+type dataAccessGroup struct {
+	rw, refs   []storage.DataAccessLine
+	candidates []string
+}
+
+// buildDataAccessHits turns one symbol's outgoing data edges into payload
+// hits. Catalog nodes map to their values (every value of the member is a
+// hit); a node no value maps stays unresolved: name "" with its catalog and
+// member. A read and a write of one container merge to "both" (smallest
+// line, worst class), a reference of a container the symbol also reads or
+// writes is dropped, and an ambiguous edge, which the indexer stores once
+// per candidate database, is one hit with candidate_databases.
+func buildDataAccessHits(lines []storage.DataAccessLine, values catalogValues) []DataAccessHit {
+	groups := map[dataAccessKey]*dataAccessGroup{}
+	for _, l := range lines {
+		names := []string{l.Node.Name}
+		k := dataAccessKey{kind: l.Node.Kind, database: l.Node.Database, ambiguous: l.ConfidenceClass == "ambiguous"}
+		if l.Node.Catalog != "" {
+			names = values[catalogKey{l.Node.Catalog, l.Node.Member}]
+			if len(names) == 0 {
+				names = []string{""}
+				k.catalog, k.member = l.Node.Catalog, l.Node.Member
+			}
+		}
+		if k.ambiguous {
+			k.database = ""
+		}
+		for _, name := range names {
+			k.name = name
+			g := groups[k]
+			if g == nil {
+				g = &dataAccessGroup{}
+				groups[k] = g
+			}
+			if l.EdgeType == "references_table" {
+				g.refs = append(g.refs, l)
+			} else {
+				g.rw = append(g.rw, l)
+			}
+			if k.ambiguous {
+				g.candidates = appendUnique(g.candidates, l.Node.Database)
+				for _, c := range propertyStrings(l.Properties, "candidate_databases") {
+					g.candidates = appendUnique(g.candidates, c)
+				}
+			}
+		}
+	}
+	hits := make([]DataAccessHit, 0, len(groups))
+	for k, g := range groups {
+		dir, src := "reference", g.refs
+		if len(g.rw) > 0 {
+			read, write := false, false
+			for _, l := range g.rw {
+				if l.EdgeType == "reads_table" {
+					read = true
+				} else {
+					write = true
+				}
+			}
+			switch {
+			case read && write:
+				dir = "both"
+			case write:
+				dir = "write"
+			default:
+				dir = "read"
+			}
+			src = g.rw
+		}
+		m := mergeAccesses(src)
+		h := DataAccessHit{
+			Direction: dir, Kind: k.kind, Database: k.database, Name: k.name,
+			Catalog: k.catalog, Member: k.member, Line: m.Line,
+			ConfidenceClass: m.ConfidenceClass, Provenance: m.Provenance,
+		}
+		h.Via, _ = m.Properties["via"].(string)
+		if k.ambiguous {
+			h.CandidateDatabases = g.candidates
+			sort.Strings(h.CandidateDatabases)
+			h.CandidateDatabases = slicesNonEmpty(h.CandidateDatabases)
+		} else {
+			h.CandidateDatabases = propertyStrings(m.Properties, "candidate_databases")
+		}
+		hits = append(hits, h)
+	}
+	sort.Slice(hits, func(i, j int) bool {
+		a, b := hits[i], hits[j]
+		switch {
+		case a.Kind != b.Kind:
+			return a.Kind < b.Kind
+		case a.Database != b.Database:
+			return a.Database < b.Database
+		case a.Name != b.Name:
+			return a.Name < b.Name
+		case a.Line != b.Line:
+			return a.Line < b.Line
+		}
+		return a.Direction < b.Direction
+	})
+	return hits
+}
+
+func appendUnique(xs []string, s string) []string {
+	if containsString(xs, s) {
+		return xs
+	}
+	return append(xs, s)
+}
+
+// slicesNonEmpty drops empty strings, returning nil when none remain.
+func slicesNonEmpty(xs []string) []string {
+	var out []string
+	for _, x := range xs {
+		if x != "" {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// propertyStrings reads a string-array edge property.
+func propertyStrings(props map[string]any, key string) []string {
+	var out []string
+	if xs, ok := props[key].([]any); ok {
+		for _, x := range xs {
+			if s, ok := x.(string); ok {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
+// dataAccessText is the "Data access" section of get_symbol_context's text.
+func dataAccessText(hits []DataAccessHit) string {
+	var b strings.Builder
+	b.WriteString("\nData access:\n")
+	for _, h := range hits {
+		name := h.Name
+		if name == "" {
+			name = fmt.Sprintf("(unresolved %s.%s)", h.Catalog, h.Member)
+		}
+		fmt.Fprintf(&b, "  %s  %s  %s %s", h.Direction, h.ConfidenceClass, h.Kind, name)
+		if h.Database != "" {
+			b.WriteString(" / " + h.Database)
+		}
+		fmt.Fprintf(&b, "  line %d", h.Line)
+		if h.Via != "" {
+			b.WriteString("  via " + h.Via)
+		}
+		if len(h.CandidateDatabases) > 0 {
+			b.WriteString("  databases " + strings.Join(h.CandidateDatabases, ", "))
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// --- list_data_containers --------------------------------------------------
+
+// memberContainers is one member's data nodes in scope and the access lines
+// into them.
+type memberContainers struct {
+	repo  string
+	nodes []storage.DataNodeRow
+	lines []storage.DataAccessLine
+}
+
+// listData reads this member's data nodes (filtered by kind and database)
+// and their access lines.
+func (m *member) listData(ctx context.Context, kind, database string) (memberContainers, error) {
+	out := memberContainers{repo: m.slug}
+	rows, err := m.db.DataNodes(ctx, storage.DataNodeFilter{Kind: kind, Database: database})
+	if err != nil {
+		return out, fmt.Errorf("list_data_containers: %w", err)
+	}
+	out.nodes = rows
+	ids := make([]int64, 0, len(rows))
+	for _, r := range rows {
+		ids = append(ids, r.ID)
+	}
+	if out.lines, err = m.db.DataAccessLines(ctx, ids); err != nil {
+		return out, fmt.Errorf("list_data_containers: %w", err)
+	}
+	return out, nil
+}
+
+type containerKey struct{ kind, database, name string }
+
+type containerAgg struct {
+	readers, writers, references int
+	repos                        []string
+}
+
+// buildDataList merges the members' nodes and lines into containers grouped
+// by (kind, database). Counts per container and repo come from repoAccess,
+// the same fold get_data_context uses, so the two always agree. counts holds
+// each member's number of containers it accesses, for the scope.
+func buildDataList(members []memberContainers, values catalogValues) (DataListPayload, map[string]int) {
+	aggs := map[containerKey]*containerAgg{}
+	counts := map[string]int{}
+	unresolved := map[catalogKey]bool{}
+	for _, m := range members {
+		counts[m.repo] = 0
+		names := map[int64][]containerKey{}
+		for _, n := range m.nodes {
+			ns := []string{n.Name}
+			if n.Catalog != "" {
+				ns = values[catalogKey{n.Catalog, n.Member}]
+				if len(ns) == 0 {
+					unresolved[catalogKey{n.Catalog, n.Member}] = true
+					continue
+				}
+			}
+			for _, name := range ns {
+				k := containerKey{n.Kind, n.Database, name}
+				if aggs[k] == nil {
+					aggs[k] = &containerAgg{}
+				}
+				names[n.ID] = append(names[n.ID], k)
+			}
+		}
+		byContainer := map[containerKey][]storage.DataAccessLine{}
+		for _, l := range m.lines {
+			for _, k := range names[l.NodeID] {
+				byContainer[k] = append(byContainer[k], l)
+			}
+		}
+		for k, ls := range byContainer {
+			r := repoAccess(m.repo, ls)
+			a := aggs[k]
+			a.readers += r.Readers
+			a.writers += r.Writers
+			a.references += r.References
+			a.repos = append(a.repos, m.repo)
+			counts[m.repo]++
+		}
+	}
+
+	keys := make([]containerKey, 0, len(aggs))
+	for k := range aggs {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := keys[i], keys[j]
+		if a.kind != b.kind {
+			return a.kind < b.kind
+		}
+		if a.database != b.database {
+			return a.database < b.database
+		}
+		return a.name < b.name
+	})
+	p := DataListPayload{Databases: []DataDatabase{}, UnresolvedCount: len(unresolved)}
+	for _, k := range keys {
+		if n := len(p.Databases); n == 0 || p.Databases[n-1].Kind != k.kind || p.Databases[n-1].Database != k.database {
+			p.Databases = append(p.Databases, DataDatabase{Kind: k.kind, Database: k.database, Containers: []DataContainer{}})
+		}
+		a := aggs[k]
+		sort.Strings(a.repos)
+		d := &p.Databases[len(p.Databases)-1]
+		d.Containers = append(d.Containers, DataContainer{
+			Name: k.name, Readers: a.readers, Writers: a.writers, References: a.references, Repos: append([]string{}, a.repos...),
+		})
+	}
+	return p, counts
+}
+
+// renderDataList is list_data_containers' text output.
+func renderDataList(p DataListPayload) string {
+	var b strings.Builder
+	if len(p.Databases) == 0 {
+		b.WriteString("No data containers or SQL tables found.\n")
+	}
+	for _, d := range p.Databases {
+		if d.Database == "" {
+			fmt.Fprintf(&b, "%s\n", d.Kind)
+		} else {
+			fmt.Fprintf(&b, "%s / %s\n", d.Kind, d.Database)
+		}
+		for _, c := range d.Containers {
+			fmt.Fprintf(&b, "  %s  readers %d  writers %d  references %d  [%s]\n",
+				c.Name, c.Readers, c.Writers, c.References, strings.Join(c.Repos, ", "))
+		}
+	}
+	if p.UnresolvedCount > 0 {
+		fmt.Fprintf(&b, "\n%d catalog member(s) have no value in any indexed member; their accesses are not listed.\n", p.UnresolvedCount)
+	}
+	return b.String()
+}

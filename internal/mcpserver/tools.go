@@ -31,6 +31,7 @@ func (w *Workspace) toolRegistry(home string) []toolRegistration {
 		{getSymbolContextTool(), bind(w.handleGetSymbolContext)},
 		{getPackageSummaryTool(), bind(w.handleGetPackageSummary)},
 		{getDataContextTool(), bind(w.handleGetDataContext)},
+		{listDataContainersTool(), bind(w.handleListDataContainers)},
 		{indexStatusTool(), bind(w.handleIndexStatus)},
 		{getChangeHistoryTool(), bind(w.handleGetChangeHistory)},
 		{getCouplingTool(), bind(w.handleGetCoupling)},
@@ -151,6 +152,24 @@ func getDataContextTool() mcp.Tool {
 		),
 		mcp.WithString("kind",
 			mcp.Description("Optional store kind (e.g. 'postgres', 'cosmos')"),
+		),
+	)
+}
+
+// listDataContainersTool defines the list_data_containers tool (spec 003).
+func listDataContainersTool() mcp.Tool {
+	return mcp.NewTool("list_data_containers",
+		mcp.WithDescription("List every data container and SQL table across the workspace, grouped by store kind and database, with the number of readers, writers and references of each and the repos that touch it. Use it to see what data the workspace has before asking get_data_context about one container; a database of '' holds SQL migration tables and containers whose database is unknown. unresolved_count is the number of catalog members that no indexed member gives a value."),
+		mcp.WithReadOnlyHintAnnotation(true),
+		mcp.WithDestructiveHintAnnotation(false),
+		mcp.WithString("repo",
+			mcp.Description(`Optional workspace member whose accesses to count, or "*". Default: every member, even on a member endpoint.`),
+		),
+		mcp.WithString("kind",
+			mcp.Description("Optional store kind (e.g. 'postgres', 'cosmos')"),
+		),
+		mcp.WithString("database",
+			mcp.Description("Optional database"),
 		),
 	)
 }

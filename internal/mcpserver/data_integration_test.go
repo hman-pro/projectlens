@@ -504,3 +504,288 @@ func TestIntegration_IndexStatusData(t *testing.T) {
 		t.Fatalf("added unmatched = %v (base %v, got %v)", added, base.DataDeclarationsUnmatched, p.DataDeclarationsUnmatched)
 	}
 }
+
+// symbolData calls get_symbol_context for name in repo and returns data_access.
+func symbolData(t *testing.T, w *Workspace, repo, name string) ([]DataAccessHit, string) {
+	t.Helper()
+	p, text := wsCall[SymbolContextPayload](t, w, "", "get_symbol_context", map[string]any{"name": name, "repo": repo})
+	if p.NotFound || p.Ambiguous {
+		t.Fatalf("get_symbol_context %s: %+v", name, p)
+	}
+	return p.DataAccess, text
+}
+
+func hitRows(hits []DataAccessHit) []string {
+	out := []string{}
+	for _, h := range hits {
+		s := fmt.Sprintf("%s %s %s/%s/%s:%d %s", h.Direction, h.Kind, h.Database, h.Name, h.Provenance, h.Line, h.ConfidenceClass)
+		if h.Via != "" {
+			s += " via=" + h.Via
+		}
+		if len(h.CandidateDatabases) > 0 {
+			s += " candidates=" + strings.Join(h.CandidateDatabases, ",")
+		}
+		if h.Catalog != "" {
+			s += " unresolved=" + h.Catalog + "." + h.Member
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// T019 / spec 003 US3: get_symbol_context carries the symbol's data access.
+func TestIntegration_GetSymbolContext_DataAccess(t *testing.T) {
+	dbs := map[string]*storage.DB{}
+	for _, slug := range []string{"shop-lib", "orders-svc", "billing-svc"} {
+		dbs[slug] = indexDataMember(t, slug)
+	}
+	all := dataWorkspace(dbs, "billing-svc", "orders-svc", "shop-lib")
+
+	check := func(t *testing.T, repo, name string, want ...string) {
+		t.Helper()
+		hits, _ := symbolData(t, all, repo, name)
+		if got := hitRows(hits); len(got)+len(want) > 0 && !reflect.DeepEqual(got, want) {
+			t.Errorf("%s data_access:\n  got:  %v\n  want: %v", name, got, want)
+		}
+	}
+
+	t.Run("C# writer: the catalog lives in another member", func(t *testing.T) {
+		check(t, "billing-svc", "SaveUserAsync", "write cosmos main/users/data_access:21 extracted")
+	})
+	t.Run("helper of a helper is inferred with via", func(t *testing.T) {
+		check(t, "shop-lib", "load_account", "read cosmos main/users/data_access:52 inferred via=MainDb.find_user")
+	})
+	t.Run("read and write of one container is both", func(t *testing.T) {
+		check(t, "shop-lib", "merge_user", "both cosmos main/users/data_access:64 extracted")
+	})
+	t.Run("an ambiguous edge is one hit with its candidates", func(t *testing.T) {
+		check(t, "shop-lib", "read_user_raw", "read cosmos /users/data_access:9 ambiguous candidates=archive,main")
+	})
+	t.Run("a reference is its own direction", func(t *testing.T) {
+		check(t, "shop-lib", "describe", "reference cosmos main/invoices/data_access:79 extracted")
+	})
+	t.Run("a symbol with no data edge has no data_access key", func(t *testing.T) {
+		check(t, "shop-lib", "load_report")
+		res := wsRaw(t, all, "", "get_symbol_context", map[string]any{"name": "load_report", "repo": "shop-lib"})
+		raw, _ := json.Marshal(res.StructuredContent)
+		if strings.Contains(string(raw), "data_access") {
+			t.Errorf("payload has data_access: %s", raw)
+		}
+	})
+	t.Run("text lists the access", func(t *testing.T) {
+		_, text := symbolData(t, all, "billing-svc", "SaveUserAsync")
+		if !strings.Contains(text, "Data access:") || !strings.Contains(text, "cosmos users / main") {
+			t.Errorf("text lacks the data access section:\n%s", text)
+		}
+	})
+	t.Run("a catalog member no member defines is unresolved", func(t *testing.T) {
+		w := dataWorkspace(dbs, "billing-svc", "orders-svc")
+		hits, _ := symbolData(t, w, "orders-svc", "get_user")
+		if len(hits) != 1 || hits[0].Name != "" || hits[0].Catalog != "shop_lib.catalog.Containers" || hits[0].Member != "users" {
+			t.Errorf("hits = %+v, want one unresolved users access", hits)
+		}
+	})
+}
+
+// A Go symbol with SQL scanner edges gets its table reads and writes.
+func TestIntegration_GetSymbolContext_DataAccess_SQLScanner(t *testing.T) {
+	db := scratchMemberDB(t, "sc_sql")
+	ctx := context.Background()
+	repo := copySmokeRepo(t)
+	if _, err := indexer.New(db, nil, nil, repo, classifier.DefaultConfig(), indexer.Options{}).Run(ctx, true); err != nil {
+		t.Fatalf("index smoke repo: %v", err)
+	}
+	if _, err := datastore.IndexDatastore(ctx, db, repo, datastore.Config{
+		Engines:      []datastore.EngineConfig{{Name: "postgres", MigrationPaths: []string{"migrations/*.up.sql"}}},
+		SQLScanPaths: []string{"**/*.go"},
+	}); err != nil {
+		t.Fatalf("index datastore: %v", err)
+	}
+	table, err := db.GetDatastoreTableByName(ctx, "widgets", "postgres")
+	if err != nil || table == nil {
+		t.Fatalf("widgets table = %v, %v", table, err)
+	}
+	w := NewWorkspaceFromParts("smoke", nil, []MemberParts{{Slug: "smoke", StorageSchema: "smoke", DB: db}}, nil)
+	checked := 0
+	for dir, edge := range map[string]string{"read": "reads_table", "write": "writes_table"} {
+		edges, err := db.GetEdgesTargetingDatastoreTable(ctx, table.ID, edge)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range edges {
+			p, _ := wsCall[SymbolContextPayload](t, w, "", "get_symbol_context", map[string]any{"scip_symbol": e.ScipSymbol})
+			found := false
+			for _, h := range p.DataAccess {
+				if h.Kind == "postgres" && h.Name == "widgets" && h.Provenance == "sql_scanner" &&
+					(h.Direction == dir || h.Direction == "both") {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("%s: data_access = %+v, want a %s of widgets", e.ScipSymbol, p.DataAccess, dir)
+			}
+			checked++
+		}
+	}
+	if checked < 2 {
+		t.Fatalf("setup: only %d scanner edges", checked)
+	}
+}
+
+type listRow struct {
+	kind, database, name   string
+	readers, writers, refs int
+	repos                  string
+}
+
+func listRows(p DataListPayload) []listRow {
+	var out []listRow
+	for _, d := range p.Databases {
+		for _, c := range d.Containers {
+			out = append(out, listRow{d.Kind, d.Database, c.Name, c.Readers, c.Writers, c.References, strings.Join(c.Repos, ",")})
+		}
+	}
+	return out
+}
+
+// T021 / spec 003 US4: list_data_containers.
+func TestIntegration_ListDataContainers(t *testing.T) {
+	dbs := map[string]*storage.DB{}
+	for _, slug := range []string{"shop-lib", "orders-svc", "billing-svc"} {
+		dbs[slug] = indexDataMember(t, slug)
+	}
+	all := dataWorkspace(dbs, "billing-svc", "orders-svc", "shop-lib")
+	list, text := wsCall[DataListPayload](t, all, "", "list_data_containers", map[string]any{})
+
+	byKey := map[string]listRow{}
+	for _, r := range listRows(list) {
+		byKey[r.kind+"/"+r.database+"/"+r.name] = r
+	}
+	if list.UnresolvedCount != 0 || list.Scope == nil || list.Scope.Requested != "*" {
+		t.Errorf("unresolved %d scope %+v", list.UnresolvedCount, list.Scope)
+	}
+
+	t.Run("main and archive apart, sorted", func(t *testing.T) {
+		for _, k := range []string{"cosmos/main/users", "cosmos/main/groups", "cosmos/archive/groups", "cosmos/main/invoices"} {
+			if _, ok := byKey[k]; !ok {
+				t.Errorf("missing %s in %v", k, listRows(list))
+			}
+		}
+		rows := listRows(list)
+		for i := 1; i < len(rows); i++ {
+			a, b := rows[i-1], rows[i]
+			if a.kind+"\x00"+a.database+"\x00"+a.name >= b.kind+"\x00"+b.database+"\x00"+b.name {
+				t.Errorf("not sorted at %v, %v", a, b)
+			}
+		}
+	})
+
+	t.Run("counts equal get_data_context", func(t *testing.T) {
+		for _, c := range []struct{ name, database string }{
+			{"users", "main"}, {"users", "archive"}, {"groups", "main"}, {"groups", "archive"}, {"invoices", "main"},
+		} {
+			p, _ := wsCall[DataContextPayload](t, all, "", "get_data_context", map[string]any{"name": c.name, "database": c.database})
+			var r, w, refs int
+			var repos []string
+			for _, ra := range p.Repos {
+				r, w, refs = r+ra.Readers, w+ra.Writers, refs+ra.References
+				if ra.Readers+ra.Writers+ra.References > 0 {
+					repos = append(repos, ra.Repo)
+				}
+			}
+			want := listRow{"cosmos", c.database, c.name, r, w, refs, strings.Join(repos, ",")}
+			if got := byKey["cosmos/"+c.database+"/"+c.name]; got != want {
+				t.Errorf("%s/%s: list %+v, get_data_context %+v", c.database, c.name, got, want)
+			}
+		}
+		if u := byKey["cosmos/main/users"]; u.readers != 12 || u.writers != 4 || u.repos != "billing-svc,orders-svc,shop-lib" {
+			t.Errorf("users/main = %+v", u)
+		}
+	})
+
+	t.Run("unknown database is database ''", func(t *testing.T) {
+		if o, ok := byKey["docstore//orders"]; !ok || o.readers != 1 || o.writers != 1 || o.repos != "orders-svc" {
+			t.Errorf("docstore orders = %+v (%v)", o, ok)
+		}
+	})
+
+	t.Run("filters", func(t *testing.T) {
+		p, _ := wsCall[DataListPayload](t, all, "", "list_data_containers", map[string]any{"kind": "cosmos", "database": "archive"})
+		for _, r := range listRows(p) {
+			if r.kind != "cosmos" || r.database != "archive" {
+				t.Errorf("filter kept %+v", r)
+			}
+		}
+		if len(listRows(p)) == 0 {
+			t.Error("archive filter lists nothing")
+		}
+		p, _ = wsCall[DataListPayload](t, all, "", "list_data_containers", map[string]any{"kind": "docstore"})
+		if rows := listRows(p); len(rows) == 0 || rows[0].kind != "docstore" || rows[len(rows)-1].kind != "docstore" {
+			t.Errorf("kind filter = %+v", rows)
+		}
+		p, _ = wsCall[DataListPayload](t, all, "", "list_data_containers", map[string]any{"repo": "orders-svc"})
+		if u := listRows(p); len(u) == 0 || p.Scope.Requested != "orders-svc" {
+			t.Fatalf("repo filter = %+v", p)
+		}
+		for _, r := range listRows(p) {
+			if r.repos != "" && r.repos != "orders-svc" {
+				t.Errorf("repo filter leaked %+v", r)
+			}
+		}
+		if len(p.Databases) == 0 || p.UnresolvedCount != 0 {
+			t.Errorf("catalog values must still come from every member: unresolved %d", p.UnresolvedCount)
+		}
+	})
+
+	t.Run("unresolved catalog members are counted", func(t *testing.T) {
+		w := dataWorkspace(dbs, "billing-svc", "orders-svc")
+		p, _ := wsCall[DataListPayload](t, w, "", "list_data_containers", map[string]any{})
+		if p.UnresolvedCount != 3 { // users, groups, invoices of the missing catalog
+			t.Errorf("unresolved = %d", p.UnresolvedCount)
+		}
+	})
+
+	t.Run("text", func(t *testing.T) {
+		for _, want := range []string{"cosmos / main\n", "  users  readers 12  writers 4  references 0  [billing-svc, orders-svc, shop-lib]"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("text lacks %q:\n%s", want, text)
+			}
+		}
+	})
+}
+
+// SQL migration tables appear under their kind with database ” and the
+// counts the scanner edges give; 0 when none.
+func TestIntegration_ListDataContainers_SQLTables(t *testing.T) {
+	db := scratchMemberDB(t, "ld_sql")
+	ctx := context.Background()
+	repo := copySmokeRepo(t)
+	if _, err := indexer.New(db, nil, nil, repo, classifier.DefaultConfig(), indexer.Options{}).Run(ctx, true); err != nil {
+		t.Fatalf("index smoke repo: %v", err)
+	}
+	if _, err := datastore.IndexDatastore(ctx, db, repo, datastore.Config{
+		Engines:      []datastore.EngineConfig{{Name: "postgres", MigrationPaths: []string{"migrations/*.up.sql"}}},
+		SQLScanPaths: []string{"**/*.go"},
+	}); err != nil {
+		t.Fatalf("index datastore: %v", err)
+	}
+	w := NewWorkspaceFromParts("smoke", nil, []MemberParts{{Slug: "smoke", StorageSchema: "smoke", DB: db}}, nil)
+	list, _ := wsCall[DataListPayload](t, w, "", "list_data_containers", map[string]any{})
+	ctxp, _ := wsCall[DataContextPayload](t, w, "", "get_data_context", map[string]any{"name": "widgets"})
+	var r, wr int
+	for _, ra := range ctxp.Repos {
+		r, wr = r+ra.Readers, wr+ra.Writers
+	}
+	found := false
+	for _, row := range listRows(list) {
+		if row.kind == "postgres" && row.database == "" && row.name == "widgets" {
+			found = true
+			if row.readers != r || row.writers != wr || row.readers+row.writers == 0 {
+				t.Errorf("widgets = %+v, get_data_context readers %d writers %d", row, r, wr)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("rows = %+v, want postgres widgets", listRows(list))
+	}
+}

@@ -169,7 +169,10 @@ type SymbolContextPayload struct {
 	Implementors   []SymbolHit `json:"implementors,omitempty"`
 	Bases          []SymbolHit `json:"bases,omitempty"`
 	Derived        []SymbolHit `json:"derived,omitempty"`
-	Trust          *Trust      `json:"trust,omitempty"`
+	// DataAccess lists the data containers and SQL tables the target reads,
+	// writes or references (spec 003).
+	DataAccess []DataAccessHit `json:"data_access,omitempty"`
+	Trust      *Trust          `json:"trust,omitempty"`
 	// Scope is set only on a not-found answer from several members (R9).
 	Scope *ScopeReport `json:"scope,omitempty"`
 }
@@ -318,6 +321,48 @@ type DataLine struct {
 	Via                string   `json:"via,omitempty"`
 	Hops               int      `json:"hops,omitempty"`
 	CandidateDatabases []string `json:"candidate_databases,omitempty"`
+}
+
+// DataAccessHit is one data container or table a symbol touches. Name is
+// empty when the access goes through a catalog member (Catalog, Member) no
+// indexed member defines a value for. Database is empty when it is unknown
+// or ambiguous (CandidateDatabases then lists the candidates).
+type DataAccessHit struct {
+	Direction          string   `json:"direction"` // read | write | both | reference
+	Kind               string   `json:"kind"`
+	Database           string   `json:"database"`
+	Name               string   `json:"name"`
+	Catalog            string   `json:"catalog,omitempty"`
+	Member             string   `json:"member,omitempty"`
+	Line               int      `json:"line"`
+	ConfidenceClass    string   `json:"confidence_class"`
+	Via                string   `json:"via,omitempty"`
+	CandidateDatabases []string `json:"candidate_databases,omitempty"`
+	Provenance         string   `json:"provenance"`
+}
+
+// DataListPayload is the structured response for list_data_containers.
+type DataListPayload struct {
+	Databases       []DataDatabase `json:"databases"`
+	UnresolvedCount int            `json:"unresolved_count"`
+	Scope           *ScopeReport   `json:"scope"`
+}
+
+// DataDatabase groups the containers of one (kind, database).
+type DataDatabase struct {
+	Kind       string          `json:"kind"`
+	Database   string          `json:"database"`
+	Containers []DataContainer `json:"containers"`
+}
+
+// DataContainer is one container with distinct reader, writer and
+// reference counts across the members in scope.
+type DataContainer struct {
+	Name       string   `json:"name"`
+	Readers    int      `json:"readers"`
+	Writers    int      `json:"writers"`
+	References int      `json:"references"`
+	Repos      []string `json:"repos"`
 }
 
 // UnresolvedAccess is an access through a catalog member that no indexed

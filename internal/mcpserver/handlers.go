@@ -34,7 +34,12 @@ type (
 		query, pkgFilter, language string
 		topK                       int
 	}
-	symbolContextArgs  struct{ name, scip, filePath string }
+	symbolContextArgs struct {
+		name, scip, filePath string
+		// values loads catalog values from every member, only when a data
+		// edge needs them; nil maps none.
+		values func(context.Context) catalogValues
+	}
 	packageSummaryArgs struct{ packageName, language string }
 	changeHistoryArgs  struct {
 		name, scip, filePath string
@@ -278,6 +283,18 @@ func (m *member) symbolContext(ctx context.Context, a symbolContextArgs) (Symbol
 			payload.Derived = append(payload.Derived, toSymbolHit(m.slug, d))
 			fmt.Fprintf(&b, "  - %s %s (%s:%d)\n", d.Kind, d.SymbolName, d.FilePath, d.LineStart)
 		}
+	}
+
+	if lines, err := m.db.DataAccessBySource(ctx, target.SymbolID); err == nil && len(lines) > 0 {
+		values := catalogValues{}
+		for _, l := range lines {
+			if l.Node.Catalog != "" && a.values != nil {
+				values = a.values(ctx)
+				break
+			}
+		}
+		payload.DataAccess = buildDataAccessHits(lines, values)
+		b.WriteString(dataAccessText(payload.DataAccess))
 	}
 
 	if target.SymbolID > 0 {
