@@ -55,6 +55,7 @@ backlogs should be folded here instead of creating another competing list.
 
 | Priority | Task | Status | Evidence |
 |---|---|---|---|
+| `P1` | `get_symbol_context` and `get_change_history` resolve a symbol exactly (`scip_symbol`, `Receiver.Name`) and answer `ambiguous` with candidates instead of taking the top lexical hit | Done | [design](superpowers/specs/2026-11-30-exact-symbol-resolution-design.md); `retrieval.ResolveSymbol` in `internal/retrieval/resolve.go`, `internal/mcpserver/handlers.go`; contract in [`operations.md`](operations.md#mcp) |
 | `P0` | Go edges match their symbols by exact SCIP id; the first-same-name fallback (`matchSymbol`) is gone | Done | [design](superpowers/specs/2026-11-30-go-edge-exact-match-design.md); endpoint identity in `internal/graph`, `goScip` in `internal/indexer/indexer.go`; edge counts in [§5](#5-exact-go-edge-matching) |
 | `P1` | Workspaces: index a group of repositories as one workspace and query across them (spec 002, breaking `v0.1.0-alpha`) | Done | [`specs/002-workspaces/`](../specs/002-workspaces/); `internal/workspace/`, `migrations/catalog/`, `internal/mcpserver/workspace.go` + `fanout.go`, `lens workspace init/sync/list/prune`, `/{ws}/{repo}/mcp` endpoints, `make smoke` three-repository scenario, `docs/operations.md#workspaces` |
 | `P1` | C# and Python code indexing alongside Go (spec 001) | Done | [`specs/001-multi-language-indexing/`](../specs/001-multi-language-indexing/); `internal/syntax/`, migration 010, PR #10 |

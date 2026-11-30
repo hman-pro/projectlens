@@ -64,6 +64,24 @@ Knowledge anchored to a symbol or package auto-surfaces inside
 `get_symbol_context`, `get_package_summary`, and `search_code` — no
 extra call needed.
 
+## Naming one symbol
+
+`get_symbol_context` and `get_change_history` answer for exactly one
+symbol. They never guess between several.
+
+- **Pass `scip_symbol`** when you have one. `find_symbol` hits,
+  `search_code` symbol hits, callers, callees, and candidates carry it.
+  When set, it is the only lookup.
+- A unique `name` works on its own. Narrow a shared one with
+  `Receiver.Name` or `package.Name` (`KnowledgeListFilters.Validate`);
+  `get_symbol_context` also takes `file_path`.
+- **`ambiguous: true`** means the name matched several symbols:
+  `candidates[]` (at most 20; `candidate_count` is the total), and no
+  callers, callees, or history. Pick the candidate the question is about by
+  its file and kind, and call again with its `scip_symbol`. If you cannot
+  tell which one, ask or check each. Never report one candidate's answer as
+  the answer for the name.
+
 ## Workspaces and the `repo` argument
 
 This repository is the session's **home**: one member of a workspace of
@@ -144,7 +162,8 @@ These are the recurring shapes. Follow them — don't reinvent.
 1. `find_symbol` for the obvious name. If miss, `search_code` with the
    natural-language description. Still nothing, and it may live in another
    service: repeat with `repo: "*"`.
-2. `get_symbol_context` on the hit → callers, callees, implementors.
+2. `get_symbol_context` with the hit's `scip_symbol` → callers, callees,
+   implementors.
 3. `get_package_summary` on its package → role in the system.
 4. Open the top 1–2 files only to verify specifics.
 5. Summarize: entry point → key steps → exit point.
@@ -164,8 +183,9 @@ These are the recurring shapes. Follow them — don't reinvent.
 
 > "What breaks if I change `SupplierFunding.Approve()`?"
 
-1. `find_symbol` to lock down the target.
-2. `get_symbol_context` → all callers + implementors + derived types. For a
+1. `find_symbol` to lock down the target and its `scip_symbol`.
+2. `get_symbol_context` with that `scip_symbol` → all callers +
+   implementors + derived types. For a
    C#/Python target, check each hit's `confidence_class`; read the call
    sites behind `ambiguous` hits before counting them.
 3. `get_package_summary` for each affected package (cap at 5).
@@ -318,12 +338,12 @@ payload — text is for humans, fields are for you.
 
 | Tool | Payload type | Notable fields |
 |------|--------------|----------------|
-| `find_symbol` | `FindSymbolPayload` | `hits[].repo`, `hits[].evidence{file_path,line_start,line_end}`, `hits[].language`, `scope` |
-| `search_code` | `SearchCodePayload` | `hits[].repo`, `degradation{degraded,reason,fallback}`, `hits[].evidence`, `hits[].language`, `scope` |
-| `get_symbol_context` | `SymbolContextPayload` | `repo`, `target.evidence`, `scip_symbol`, `callers[]`, `callees[]`, `implementors[]`, `bases[]`, `derived[]` (each with `provenance`, `confidence_class`), `trust.worst_class` |
+| `find_symbol` | `FindSymbolPayload` | `hits[].repo`, `hits[].scip_symbol`, `hits[].evidence{file_path,line_start,line_end}`, `hits[].language`, `scope` |
+| `search_code` | `SearchCodePayload` | `hits[].repo`, `hits[].scip_symbol`, `degradation{degraded,reason,fallback}`, `hits[].evidence`, `hits[].language`, `scope` |
+| `get_symbol_context` | `SymbolContextPayload` | `repo`, `target.scip_symbol`, `target.evidence`, `callers[]`, `callees[]`, `implementors[]`, `bases[]`, `derived[]` (each with `scip_symbol`, `provenance`, `confidence_class`), `trust.worst_class`; or `ambiguous`, `candidates[]`, `candidate_count` |
 | `get_package_summary` | `PackageSummaryListPayload` | `packages[]` (each: `repo`, `generated_at`, `age_minutes`, `stale`, `exported_symbols[]`), home first; `scope` |
 | `get_table_context` | `TableContextPayload` | `repo`, `columns[]`, `read_by[]`, `written_by[]` (each carries an evidence span) |
-| `get_change_history` | `ChangeHistoryPayload` | `repo`, `target_kind` ∈ `file\|symbol`, `evidence` (set when symbol), `records[]` |
+| `get_change_history` | `ChangeHistoryPayload` | `repo`, `target_kind` ∈ `file\|symbol`, `evidence` (set when symbol), `records[]`; or `ambiguous`, `candidates[]`, `candidate_count` |
 | `get_coupling` | `CouplingPayload` | `repo`, `coupled[].strength`, `min_strength` |
 | `index_status` | `IndexStatusPayload` | `workspace`, `home?`, `members[]` (`repo`, `state` ∈ `ready\|missing\|not_indexed\|not_ready`, `indexed_commit`, `head`, `dirty`, `stale` (ready only), `last_run`, `stages`, `languages`), `workspace_run?`, `providers[].state` ∈ `reachable\|configured\|not_configured\|error`, `scope`; `repo: "*"` or no home lists every member |
 | `save_knowledge` | `SaveKnowledgePayload` | `knowledge_scope`, `repo`, `id`, `embedded`, `deduped`, `anchors_resolved`, `anchors_unresolved[]` |
@@ -373,5 +393,5 @@ second body differs even slightly).
   - `ambiguous: N matches — use SCIP id` — the short name is shared by
     multiple symbols. Look up the SCIP id (e.g.
     `go . core/funding . Match` or
-    `csharp services/billing/Billing.csproj Acme.Billing . InvoiceService#Charge(Invoice).`) via
-    `get_symbol_context` and re-anchor.
+    `csharp services/billing/Billing.csproj Acme.Billing . InvoiceService#Charge(Invoice).`) in
+    `find_symbol`'s `hits[].scip_symbol` and re-anchor.

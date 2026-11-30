@@ -643,14 +643,36 @@ MCP tools, from `internal/mcpserver/tools.go` and `internal/mcpserver/knowledge_
 |---|---|
 | `find_symbol` | Find a symbol (Go, C#, or Python) by name, optionally filtered by kind and language. |
 | `search_code` | Natural-language search for relevant code in any indexed language, optionally filtered by language. Renamed from `search_go_context` in 0.1. |
-| `get_symbol_context` | Symbol, callers, callees, implementors, bases, and derived types. |
+| `get_symbol_context` | Symbol, callers, callees, implementors, bases, and derived types. Takes `name` or `scip_symbol` (below). |
 | `get_package_summary` | Purpose, exports, and dependencies of a Go package, C# namespace, or Python module. |
 | `get_table_context` | Table schema plus code readers/writers found by the SQL scanner (`datastore.sql_scan_paths`; C#/Python ORM access is not detected). |
 | `index_status` | Index freshness per member, the latest workspace run, and provider health. The home member by default; `repo: "*"` (or no home) lists every member. Fields: the workspace changes table below, or [`contracts/mcp-tools.md`](../specs/002-workspaces/contracts/mcp-tools.md). |
-| `get_change_history` | Recent commits for a file or symbol. |
+| `get_change_history` | Recent commits for a file or symbol. Takes `name` (a file path is tried first) or `scip_symbol` (below). |
 | `get_coupling` | Files that frequently change with a target file. |
 | `save_knowledge` | Persist durable lessons, conventions, decisions, and similar entries, for one member (`scope: "repo"`, default) or the whole workspace (`scope: "workspace"`). |
 | `search_knowledge` | Search captured knowledge by query, category, or anchor. Workspace-wide entries are always included. |
+
+`get_symbol_context` and `get_change_history` resolve one symbol exactly. They never pick among several matches:
+
+| Argument or answer | Rule |
+|---|---|
+| `scip_symbol` | The exact symbol id, from a `find_symbol` hit or a `candidates` list. When set, it is the only lookup, and `name` may be omitted. One of the two is required. |
+| `name` | A dotted `Q.N` matches `N` with receiver `Q` (`*` ignored) or package `Q` (last path or namespace segment), case-sensitive, then case-insensitive. Otherwise, symbols named exactly `name`, case-sensitive, then case-insensitive. A C# type that matches with only its own constructors resolves to the type. Mechanism: [`internals.md`](internals.md#mcp-query-flow). |
+| `file_path` (`get_symbol_context` only) | Keeps only candidates declared in that repo-relative file. If none remain, the answer is not found. |
+| One match | The normal answer. Its `target` carries `scip_symbol`. |
+| Several matches | `ambiguous: true`, `candidates` (`SymbolHit`s with `scip_symbol`, sorted by path then line, at most 20), and `candidate_count` (the total). No callers, callees, or history. The text lists `scip_symbol kind file:line` per candidate. Call again with one candidate's `scip_symbol`. |
+| No match | `not_found`. |
+
+Across members (`repo: "*"` or no home), an ambiguous member answer counts as a match, so the [`repo` rules](#the-repo-argument) apply.
+
+Exact symbol resolution changes (breaking; design: [`2026-11-30-exact-symbol-resolution-design.md`](superpowers/specs/2026-11-30-exact-symbol-resolution-design.md)):
+
+| Tool or field | Change |
+|---|---|
+| `get_symbol_context`, `get_change_history` | **Behavior correction:** a name that matches several symbols returns `ambiguous` with `candidates`. Before, the top lexical hit was used and ties went to the first file path, so the agent could silently get the wrong symbol. `file_path` now filters every exact match, not only the top 10 hits. |
+| `get_symbol_context`, `get_change_history` | New optional `scip_symbol`. `name` is no longer required when `scip_symbol` is set. |
+| `SymbolHit` | New `scip_symbol` field: `find_symbol` and `search_code` hits, `get_symbol_context` targets, candidates, and graph lists. |
+| `get_symbol_context` | Top-level `scip_symbol` removed; read `target.scip_symbol`. |
 
 Workspace changes in 0.1 (breaking; contract: [`contracts/mcp-tools.md`](../specs/002-workspaces/contracts/mcp-tools.md)):
 
