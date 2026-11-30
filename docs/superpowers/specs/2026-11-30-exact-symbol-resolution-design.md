@@ -42,7 +42,8 @@ never picks among several. Breaking the contract is fine before v1.
 ## Acceptance
 
 - On ProjectLens, `get_symbol_context name=Validate` returns `ambiguous` and lists the candidates,
-  including both storage `Validate` methods and `*Manifest.validate`. The
+  including both storage `Validate` methods. Lowercase `*Manifest.validate` is not listed: an
+  exact-case match exists, so the case-insensitive stage is never reached. The
   `*KnowledgeListFilters.Validate()` SCIP id from that list resolves it, with
   `ListKnowledgeEntries` among its callers.
 - `KnowledgeListFilters.Validate` (qualified) resolves to that one method without `scip_symbol`.
