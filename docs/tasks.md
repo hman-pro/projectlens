@@ -25,19 +25,23 @@ backlogs should be folded here instead of creating another competing list.
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
-| — | None. The next P1 is cross-service dependency edges (Planned, below). | — | — | — |
+| — | None. The next P1 is spec 004, consumers that reach a container through another repository's library helper (Planned, below). | — | — | — |
 
 ## Next Tasks
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
-| — | None. The next P1 is cross-service dependency edges (Planned, below). | — | — | — |
+| — | None. The next P1 is spec 004, consumers that reach a container through another repository's library helper (Planned, below). | — | — | — |
 
 ## Planned Tasks
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
-| `P1` | Cross-service dependency edges (REST first; then gRPC/`.proto`, queues, OpenAPI clients) — spec 003, the next spec | Planned | Write the Spec Kit spec. It builds on 001 (C#/Python symbols) and 002 (workspaces: the services are members of one workspace, so an edge can link a caller in one member schema to an endpoint in another); it may split by transport. | Agents can see which service calls which endpoint, RPC, or queue across the members of a workspace, in C#, Python, and Go, with trust labels. |
+| `P1` | Consumers that reach a data container through a shared library's helper in another repository — spec 004 | Planned | Write the Spec Kit spec; depends on 003. Today helper hops follow resolved calls inside one repository, so a service that calls a library helper that reads a container is not listed. Needs Python receiver typing from source (annotations, constructor assignments), declared Python source roots in a monorepo, and multi-hop chains through library repositories. | `get_data_context` lists a consumer in one member that reaches a container only through a helper defined in another member, as `inferred` with `via` naming the helper. |
+| `P1` | SQL and ORM data access from C#/Python onto the same data nodes | Planned | Write the Spec Kit spec. Raised from P2 because relational stores are the common case: recognise SQL strings and ORM entity mappings in C#/Python and attach `reads_table`/`writes_table` edges to the existing `datastore_tables` nodes, with trust labels, as spec 003 did for document containers. | `get_data_context` on a migration table lists C#/Python readers and writers beside the Go SQL scanner's. |
+| `P1` | Cross-service dependency edges (HTTP/REST first; then gRPC/`.proto`, queues, generated clients) | Planned | Write the Spec Kit spec. It builds on 001 (C#/Python symbols) and 002 (workspaces: the services are members of one workspace, so an edge can link a caller in one member schema to an endpoint in another); it may split by transport. | Agents can see which service calls which endpoint, RPC, or queue across the members of a workspace, in C#, Python, and Go, with trust labels. |
+| `P2` | TypeScript/JavaScript indexing | Planned | Add a tree-sitter extractor and resolver rules for TS/JS following spec 001 (symbols, calls, data-access facts), keeping cgo inside `lens`. | TS/JS symbols and calls index with `syntax` provenance and trust labels, and work in every MCP tool. |
+| `P2` | Python project roots inside a monorepo | Planned | Today a Python root is the nearest `pyproject.toml`/`setup.py`/`setup.cfg`; packages under source roots without a marker get wrong module paths, so imports and catalogs do not resolve. Let the config declare source roots. | Module paths, imports and catalog classes resolve for packages under declared source roots. |
 | `P2` | Go import edges are not stored (their endpoint is a package, not a symbol) | Planned | Since exact Go edge matching, the indexer skips every `imports` edge (logged as `imports_skipped`). Resolve them to packages, or keep them out on purpose; confirm with a test on ProjectLens itself. | Go `imports` edges either resolve correctly or are deliberately not produced, with docs matching. |
 | `P2` | Re-anchor knowledge edges to new symbol ids by `scip_symbol` after reindex (anchors dangle when a file changes) | Planned | Design how a reindex re-points `knowledge_about` edges whose symbol row was replaced; orphan-edge cleanup currently keeps them dangling on purpose. | A knowledge entry anchored to a symbol still resolves after its file is edited and reindexed. |
 | `P2` | Port integration tests off the `public` schema (`storage.Connect`); today they write fixture rows there and never clean up | Planned | Move integration tests to per-test scratch schemas (`storage.ConnectScoped` + `MigrateInSchema`) dropped at the end (research R16 in [`specs/002-workspaces/`](../specs/002-workspaces/); `DB.Migrate` is already gone). | No test uses the `public` schema; running `make test-int` twice leaves no fixture rows behind and tests do not depend on leftover state. |
@@ -55,13 +59,19 @@ backlogs should be folded here instead of creating another competing list.
 | `P3` | Reload workspace membership in `lens-mcp` without a restart | Parked | Today endpoints are mounted at start-up from the catalog (FR-021); watch the catalog or add a reload signal. | A member added by `lens workspace sync` is served without restarting `lens-mcp`. |
 | `P3` | Accept multi-segment `pkg.Recv.Name` qualified names in `ResolveSymbol` | Planned | Extend the qualified split beyond one `Q.N` pair. | `storage.KnowledgeListFilters.Validate` resolves to that one method. |
 | `P3` | Move `search_code`'s dependency-trace route and `lens inspect-symbol` onto `ResolveSymbol` | Planned | `internal/retrieval/router.go` ("who calls X") takes `lexResults[0]` and `cmd/lens/main.go` `inspect-symbol` picks a top hit; both should report ambiguity instead. | Neither picks among several same-named symbols silently. |
-| `P3` | `TableEdgeHit` gains `scip_symbol` | Planned | Add the field and fill it where table edges are built, as `SymbolHit` has. | Table-edge hits carry `scip_symbol` in the payload. |
+| `P3` | Data containers in `lens export graph` and as knowledge anchors | Planned | Both read only `origin = 'migration'` rows of `datastore_tables` today (spec 003 research R4). Export code nodes with kind, database and mapped catalog value, and accept a container as a knowledge anchor. | A container appears in the graph export with its access edges, and `save_knowledge` can anchor to one. |
+| `P3` | Blob containers as data nodes | Planned | Model object-storage containers (and path prefixes inside them) as data nodes with their own store kind defaults. | `get_data_context` answers for a blob container like a document container. |
+| `P3` | API contracts from design documents linked to code | Planned | Ingest endpoint contracts from design documents and link them to the implementing and calling code as typed document edges (never a flat text store). | An agent asking about an endpoint gets its documented contract and the code that implements it. |
+| `P3` | Honour `.gitignore` in the census | Planned | The census skips hidden directories and configured excludes only, so ignored build output or local copies can be indexed. | Files git ignores are not indexed (or this is configurable), with a test. |
+| `P3` | `list_data_containers` does no schema-suffix matching of migration tables | Planned | `get_data_context` matches a bare table name to a schema-qualified one; `list_data_containers` counts per stored name, so its counts for schema-qualified tables can differ from `get_data_context`'s. | Both tools give the same counts for every table. |
+| `P3` | A data-step failure on the no-op code path records no failed run | Planned | When nothing changed, `dataStep` errors return before any `index_runs` row is written, so `index_status` keeps the previous run as latest. Record a failed code run there. | A data-step failure on an up-to-date member shows as a failed code run with its reason. |
 | `P3` | Make `SymbolContextPayload.Target` a pointer, and add SCIP ids to the callers/callees text | Planned | Ambiguous and not-found payloads then omit `target`; the text lines list `scip_symbol` so a name can be pinned from them. | Ambiguous and not-found JSON has no `target` key; callers/callees text shows ids. |
 
 ## Recently Done
 
 | Priority | Task | Status | Evidence |
 |---|---|---|---|
+| `P1` | Shared data containers: who reads and writes a declared data container or SQL table across a workspace (spec 003; `get_table_context` replaced by `get_data_context`) | Done | [`specs/003-shared-data-containers/`](../specs/003-shared-data-containers/); migration 011, `internal/config/data.go`, `internal/dataaccess/`, `internal/indexer/data.go`, `get_data_context`/`list_data_containers` in `internal/mcpserver/data.go`, `testdata/data-workspace/`, `make smoke` data scenario, [`operations.md`](operations.md#data-containers) |
 | `P1` | `get_symbol_context` and `get_change_history` resolve a symbol exactly (`scip_symbol`, `Receiver.Name`) and answer `ambiguous` with candidates instead of taking the top lexical hit | Done | [design](superpowers/specs/2026-11-30-exact-symbol-resolution-design.md); `retrieval.ResolveSymbol` in `internal/retrieval/resolve.go`, `internal/mcpserver/handlers.go`; contract in [`operations.md`](operations.md#mcp) |
 | `P0` | Go edges match their symbols by exact SCIP id; the first-same-name fallback (`matchSymbol`) is gone | Done | [design](superpowers/specs/2026-11-30-go-edge-exact-match-design.md); endpoint identity in `internal/graph`, `goScip` in `internal/indexer/indexer.go`; edge counts in [§5](#5-exact-go-edge-matching) |
 | `P1` | Workspaces: index a group of repositories as one workspace and query across them (spec 002, breaking `v0.1.0-alpha`) | Done | [`specs/002-workspaces/`](../specs/002-workspaces/); `internal/workspace/`, `migrations/catalog/`, `internal/mcpserver/workspace.go` + `fanout.go`, `lens workspace init/sync/list/prune`, `/{ws}/{repo}/mcp` endpoints, `make smoke` three-repository scenario, `docs/operations.md#workspaces` |
@@ -361,8 +371,10 @@ Additional future-spec inputs:
    a product priority again.
 4. Done: C# and Python indexing (spec 001), then workspaces (spec 002).
 5. Done: exact Go edge matching (the `matchSymbol` fix).
-6. Next: cross-service dependency edges (spec 003, REST first), which link
-   members of one workspace.
+6. Done: shared data containers (spec 003).
+7. Next: consumers through another repository's library helper (spec 004),
+   then SQL/ORM data access from C#/Python and cross-service dependency
+   edges (REST first), which link members of one workspace.
 
 ## Planning Boundary
 
