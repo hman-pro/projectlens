@@ -44,7 +44,11 @@ is the next feature.
 
 ### Session 2026-11-30
 
-<!-- Filled by /speckit-clarify. -->
+- Q: How many helper-to-helper hops does inferred attribution follow inside one library? → A: At most 3 hops from the method that touches the container.
+- Q: How is a container answer ordered and capped when it has many readers and writers? → A: Lines are grouped by repository, then ordered by file and line. At most 200 lines are returned. The response always gives per-repository reader, writer and reference counts and says whether it was truncated, so the agent can narrow to one repository.
+- Q: Where do references with unknown direction appear? → A: In a separate "references" group of the container answer. They are counted separately in the workspace overview and never as readers or writers.
+- Q: How many candidate databases does an ambiguous literal list? → A: Up to 5, the same cap spec 001 uses for ambiguous edges. With more candidates, the access is recorded once under an "unknown database".
+- Q: What happens when the data declaration itself is malformed (bad syntax, unknown keys, a missing required field)? → A: The index command stops before indexing, with an error naming the problem. A well-formed declaration whose names match nothing only warns (FR-019).
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -164,8 +168,9 @@ reader, writer and repository counts against the seeded access.
 
 - **A literal with no known database.** A direct SDK call names a container with a literal, and
   no declared access class tells which database it is in. The access is labelled ambiguous, with
-  one line per declared database that has a container of that name. If no declared database has
-  it, the container is recorded under an "unknown database" and labelled ambiguous.
+  one line per declared database that has a container of that name, up to 5. With more than 5,
+  or with none, the container is recorded once under an "unknown database" and labelled
+  ambiguous.
 - **A reference that is not an access.** A catalog member is used without reaching an access
   method or a container object, for example stored in a list, or passed to a method that is not
   declared. It is shown as a reference with unknown direction. Uses inside the catalog's own
@@ -222,8 +227,8 @@ reader, writer and repository counts against the seeded access.
   definitions, inside excluded classes, modules or paths, or in calls to methods declared as
   accessing nothing.
 - **FR-008**: The system MUST attribute a helper's container access to the methods of the same
-  class or library that call it directly, up to a bounded depth, labelled inferred. It MUST NOT
-  attribute across repositories in this feature.
+  class or library that call it, up to 3 hops from the method that touches the container,
+  labelled inferred. It MUST NOT attribute across repositories in this feature.
 - **FR-009**: The system MUST attribute an access in module-level code to its file.
 - **FR-010**: The system MUST recognise nothing when the workspace declares nothing. Indexing a
   workspace without a declaration MUST behave as before.
@@ -233,14 +238,18 @@ reader, writer and repository counts against the seeded access.
 - **FR-011**: Users MUST be able to ask, for one container, every reader and every writer in the
   workspace, across all member repositories. Each line MUST carry repository, symbol (or file),
   file and line, direction (read, write, both, or reference) and trust (extracted, inferred or
-  ambiguous). An inferred line MUST name the helper it goes through.
+  ambiguous). An inferred line MUST name the helper it goes through. Readers and writers MUST be
+  listed apart from references with unknown direction, which form their own group. Lines MUST be
+  grouped by repository and ordered by file and line, capped at 200. The response MUST always give
+  per-repository reader, writer and reference counts and say whether it was truncated.
 - **FR-012**: Asking about a container name that exists in more than one database without naming
   the database MUST answer ambiguous and list the candidates with their databases, without
   merging them.
 - **FR-013**: Users MUST be able to ask, for one symbol, the containers it reads and writes,
   together with the relationships the symbol context already gives.
 - **FR-014**: Users MUST be able to list the workspace's containers grouped by database. Each
-  container MUST show its reader and writer counts and the repositories involved.
+  container MUST show its reader, writer and reference counts, with references never counted as
+  readers or writers, and the repositories involved.
 - **FR-015**: The same container question MUST answer for SQL tables already indexed from
   migrations, with the readers and writers recorded today.
 
@@ -254,7 +263,9 @@ reader, writer and repository counts against the seeded access.
 - **FR-018**: An access whose catalog member cannot be resolved (its repository is not indexed or
   not in the workspace) MUST be reported as unresolved and MUST NOT be dropped silently.
 - **FR-019**: Index status MUST report declarations that match nothing in the workspace, and the
-  number of unresolved and ambiguous accesses.
+  number of unresolved and ambiguous accesses. A malformed declaration (bad syntax, unknown keys,
+  a missing required field) MUST stop the index command before indexing, with an error naming the
+  problem.
 
 **Constraints:**
 
@@ -319,8 +330,7 @@ reader, writer and repository counts against the seeded access.
 - Most code that names a container does so through a catalog member or a literal. A container
   passed through parameters, collections or loops is not attributed in this feature.
 - Helper-to-helper attribution stays within one class or library (one project of one
-  repository). The default depth bound is small (a few hops), enough for helpers that delegate
-  once or twice.
+  repository), up to 3 hops. That covers helpers that delegate once or twice.
 - Workspaces and members behave as defined in spec 002. Exact symbol resolution and the
   `ambiguous` answer follow the exact-symbol-resolution design (2026-11-30).
 - Before v1, agent-facing contracts may change incompatibly, with the docs and skill updated in
