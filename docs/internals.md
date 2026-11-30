@@ -44,7 +44,7 @@ flowchart TD
 5. Files and symbols are written first because chunks and edges point back to them. Each work file's old symbols are deleted (cascading to chunks and embeddings) and new ones inserted.
 6. Orphan-edge cleanup deletes edges whose symbol endpoint no longer exists, for every provenance except `knowledge`. Knowledge anchors keep dangling, as before, until a re-anchoring feature exists.
 7. Chunks are symbol-shaped in every language, not arbitrary token windows, and stay bounded before embedding.
-8. Graph construction: the Go call graph emits `calls` and `implements` edges and runs only when the census found Go files; if it fails, the Go language is recorded as degraded and the run continues. The syntax resolver replaces all `syntax` edges (see below).
+8. Graph construction: the Go call graph emits `calls` and `implements` edges and runs only when the census found Go files; if it fails, the Go language is recorded as degraded and the run continues. Go `callgraph` and `parser` edges are replaced each run the same way, deleted just before the new set is inserted and only once the graph has built, so a failed build leaves the old edges. The syntax resolver replaces all `syntax` edges (see below).
 9. Per-language results are written to the code stage's `index_runs.metrics.languages` (see [Per-language run metrics](#per-language-run-metrics)).
 10. Summaries and embeddings are generated for missing work, depending on the command and provider configuration.
 
@@ -85,7 +85,7 @@ Every step is filtered to the same language **and** the same project; there is n
 
 Each syntax edge's `properties` carries `{"candidates": n, "narrowed_by": "<step>"}`, so its trust is auditable. Edge types: `calls` (method/function to method/function/constructor), `inherits` (class to base class; every Python base), and `implements` (C# class, struct, or record to an interface, decided by the target symbol's kind).
 
-Go edges keep their `callgraph`/`parser` provenance; their symbol lookups are now scoped to `language = 'go'`, so a Go edge can never resolve to a C# or Python symbol. Go's first-candidate fallback inside that scope is unchanged and tracked in [`tasks.md`](tasks.md).
+Go edges keep their `callgraph`/`parser` provenance and do not use these rules. Each Go edge matches its symbols by exact SCIP id, built from the declaring file's directory, the receiver, and the name, and looked up among `language = 'go'` symbols only. A generic instance resolves to its generic declaration. There is no fallback: an id with no symbol row stores no edge (logged as `no_symbol_row`), and a call made inside a closure stores none either. A receiver with several type parameters is written as in source (`*Cache[K, V]`); before 2026-11-30 the id held the literal `*ast.IndexListExpr`, which collided across types, so those symbols' SCIP ids changed. ProjectLens itself has no such receiver.
 
 #### Per-language run metrics
 
@@ -161,11 +161,13 @@ Writers and their defaults (see `cmd/lens/main.go::edgeProvenanceDefaults` and p
 | Writer call site | Edge type(s) | Provenance | Confidence class |
 |---|---|---|---|
 | `internal/indexer/indexer.go::edgeProvenance` | `calls` | `callgraph` | `inferred` |
-| `internal/indexer/indexer.go::edgeProvenance` | `implements`, `imports` | `parser` | `extracted` |
+| `internal/indexer/indexer.go::edgeProvenance` | `implements` | `parser` | `extracted` |
 | `internal/syntax/resolve` (via the indexer's syntax resolve step) | `calls`, `inherits`, `implements` (C#/Python) | `syntax` | `inferred` (1 candidate) or `ambiguous` (2..cap) |
 | `internal/history/indexer.go` | `co_changes` | `history` | `inferred` |
 | `internal/datastore/indexer.go` | `reads_table`, `writes_table` | `sql_scanner` | `extracted` |
 | `internal/storage/knowledge.go` | `knowledge_about` | `knowledge` | `extracted` |
+
+Go `imports` edges are not stored: their endpoint is a package, not a symbol (see the `P2` row in [`tasks.md`](tasks.md)).
 
 `internal/graph/graph.go` returns graph values only; it does not write storage. The indexer is the boundary that translates graph edges into `storage.EdgeRecord`.
 

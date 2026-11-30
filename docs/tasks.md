@@ -31,14 +31,14 @@ backlogs should be folded here instead of creating another competing list.
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
-| `P0` | Go edge resolution falls back to the first same-named candidate (`matchSymbol` in `internal/indexer/indexer.go`) | Next | When more than one Go symbol matches a name, mark the edges `ambiguous` (as the C#/Python resolver does) or drop them; decide which, with a failing test first. Also, graph.Edge drops the method receiver (cleanFuncName), so same-named methods in one package (e.g. storage KnowledgeEntry.Validate vs KnowledgeListFilters.Validate) are indistinguishable; carry the receiver and match on it. | No Go edge is attached to an arbitrarily chosen candidate, and the change in Go edge counts on ProjectLens itself is recorded. |
+| — | None. The next P1 is cross-service dependency edges (Planned, below). | — | — | — |
 
 ## Planned Tasks
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
 | `P1` | Cross-service dependency edges (REST first; then gRPC/`.proto`, queues, OpenAPI clients) — spec 003, the next spec | Planned | Write the Spec Kit spec. It builds on 001 (C#/Python symbols) and 002 (workspaces: the services are members of one workspace, so an edge can link a caller in one member schema to an endpoint in another); it may split by transport. | Agents can see which service calls which endpoint, RPC, or queue across the members of a workspace, in C#, Python, and Go, with trust labels. |
-| `P2` | Go import edges are nearly all dropped (the package name is looked up as a symbol) | Planned | Resolve `imports` targets to packages instead of symbols, or stop emitting them; confirm with a test on ProjectLens itself. | Go `imports` edges either resolve correctly or are deliberately not produced, with docs matching. |
+| `P2` | Go import edges are not stored (their endpoint is a package, not a symbol) | Planned | Since exact Go edge matching, the indexer skips every `imports` edge (logged as `imports_skipped`). Resolve them to packages, or keep them out on purpose; confirm with a test on ProjectLens itself. | Go `imports` edges either resolve correctly or are deliberately not produced, with docs matching. |
 | `P2` | Re-anchor knowledge edges to new symbol ids by `scip_symbol` after reindex (anchors dangle when a file changes) | Planned | Design how a reindex re-points `knowledge_about` edges whose symbol row was replaced; orphan-edge cleanup currently keeps them dangling on purpose. | A knowledge entry anchored to a symbol still resolves after its file is edited and reindexed. |
 | `P2` | Port integration tests off the `public` schema (`storage.Connect`); today they write fixture rows there and never clean up | Planned | Move integration tests to per-test scratch schemas (`storage.ConnectScoped` + `MigrateInSchema`) dropped at the end (research R16 in [`specs/002-workspaces/`](../specs/002-workspaces/); `DB.Migrate` is already gone). | No test uses the `public` schema; running `make test-int` twice leaves no fixture rows behind and tests do not depend on leftover state. |
 | `P2` | Surface workspace-scoped knowledge in `get_symbol_context` (and `get_package_summary`) text | Planned | Look up `knowledge_member_anchors` for the resolved symbol/package in the catalog next to the member's own related-knowledge block (research R11). | A workspace entry anchored to a member symbol appears in that symbol's context without a `search_knowledge` call. |
@@ -46,6 +46,7 @@ backlogs should be folded here instead of creating another competing list.
 | `P2` | Record a failed `index_runs` row when a member fails before its code run starts (lock busy, schema missing, config error) | Planned | Write the row from the workspace runner's failure path, or document why the `workspace_runs` entry is enough. | `index_status` and `lens status` show that member's last run as failed, with the reason. |
 | `P2` | Validate the registry per workspace, so one broken workspace does not stop the others | Planned | Today `LoadRegistry` runs discovery and config loading for every workspace; a missing root or broken member `config_path` fails every `lens` command and all of `lens-mcp`. Validate per workspace and mount `NotReadyHandler` for the broken one. | A broken workspace returns a not-ready error with its reason while the other workspaces serve and index normally. |
 | `P3` | `lens workspace init` outside the checkout writes `./configs/workspaces.yaml` in the current directory | Planned | Append to the registry `FindRegistry` would find (env, then baked checkout) when no `--registry` is given, or refuse inside a member repo. | `lens workspace init` never creates a registry inside a target repository by accident. |
+| `P3` | Credit calls made inside Go closures to the enclosing function (`ssa.Function.Parent`) | Planned | Today a call made inside a closure (`Run$1`) stores no edge, because the closure has no symbol row. Walk `Parent()` to the declared function, with a test. | A call made inside a closure is stored as a `calls` edge from the function that declares the closure. |
 | `P3` | In-TUI workspace and member picker | Parked | Today `lens-tui` picks one member at start-up from `WORKSPACE`/`REPO` or the current directory (research R21). | The TUI can switch workspace and member without a restart. |
 | `P3` | Narrow staleness to changes in indexed files | Parked | Today any uncommitted change marks a member stale (research R13); limit `dirty` to files the classifier would index. | Editing an unindexed file (docs, configs) no longer marks a member stale. |
 | `P3` | Reload workspace membership in `lens-mcp` without a restart | Parked | Today endpoints are mounted at start-up from the catalog (FR-021); watch the catalog or add a reload signal. | A member added by `lens workspace sync` is served without restarting `lens-mcp`. |
@@ -54,6 +55,7 @@ backlogs should be folded here instead of creating another competing list.
 
 | Priority | Task | Status | Evidence |
 |---|---|---|---|
+| `P0` | Go edges match their symbols by exact SCIP id; the first-same-name fallback (`matchSymbol`) is gone | Done | [design](superpowers/specs/2026-11-30-go-edge-exact-match-design.md); endpoint identity in `internal/graph`, `goScip` in `internal/indexer/indexer.go`; edge counts in [§5](#5-exact-go-edge-matching) |
 | `P1` | Workspaces: index a group of repositories as one workspace and query across them (spec 002, breaking `v0.1.0-alpha`) | Done | [`specs/002-workspaces/`](../specs/002-workspaces/); `internal/workspace/`, `migrations/catalog/`, `internal/mcpserver/workspace.go` + `fanout.go`, `lens workspace init/sync/list/prune`, `/{ws}/{repo}/mcp` endpoints, `make smoke` three-repository scenario, `docs/operations.md#workspaces` |
 | `P1` | C# and Python code indexing alongside Go (spec 001) | Done | [`specs/001-multi-language-indexing/`](../specs/001-multi-language-indexing/); `internal/syntax/`, migration 010, PR #10 |
 | `P2` | `lens agent status <agent>` flags a lost manifest instead of reporting live wiring `current` | Done | `recoverableWiring` in `cmd/lens/agent.go`, `agentsetup.UnownedPaths`, `ItemStatus.Adoptable`, `TestAgentCmd_Status*` in `cmd/lens/agent_test.go`, manifest-loss limitation in `AGENT_SETUP.md` |
@@ -288,6 +290,42 @@ Out of scope:
 - Real provider live tests.
 - TUI smoke.
 
+## 5. Exact Go Edge Matching
+
+Shipped (upgrade: run `lens reindex --full` once per member, see [`operations.md`](operations.md#index)): see the [design](superpowers/specs/2026-11-30-go-edge-exact-match-design.md) and
+[`internals.md`](internals.md#resolution-rules). Measured on ProjectLens itself at
+`63794a3`: `lens reindex --full` with the `main` binary (before) and with the fix (after).
+
+| Edge type | Provenance | Before | After |
+|---|---|---|---|
+| `calls` | `callgraph` | 2144 | 2277 |
+| `implements` | `parser` | 21 | 23 |
+| `imports` | `parser` | 1 | 0 |
+| Go total | | 2166 | 2300 |
+
+The table counts Go edges only; the 3 `syntax` edges from the one Python file are the same in
+both runs. Comparing the Go edges by source and target SCIP id, 2070 are unchanged, 96 vanished
+(95 `calls`, 1 `imports`) and 230 are new (228 `calls`, 2 `implements`):
+
+| New edges | Count | Why |
+|---|---|---|
+| Target changed | 59 | Same source; the old match picked a same-named symbol. |
+| Source changed | 37 | Same target; the old match credited a same-named caller (`cmd/lens-tui.run` was stored as `cmd/lens-mcp.run`). |
+| Generic endpoint | 43 | Generic instances now resolve to their declaration; before they were dropped. |
+| Split from a same-named symbol | 91 | CHA targets such as the three `main` functions were merged into one row and deduplicated; each now has its own edge. |
+
+Three `calls` edges that now point at a different target:
+
+| Call site | Before | After |
+|---|---|---|
+| `go . cmd/lens-mcp . run` calls `loadRegistry` (`cmd/lens-mcp/main.go:50`) | `go . cmd/lens . loadRegistry` | `go . cmd/lens-mcp . loadRegistry` |
+| `go . internal/agentsetup . Uninstall` calls `j.remove` (`internal/agentsetup/uninstall.go:85`) | `go . internal/agentsetup . *installer.remove()` | `go . internal/agentsetup . *journal.remove()` |
+| `go . internal/storage . *DB.ListKnowledgeEntries()` calls `f.Validate` (`internal/storage/knowledge.go:281`) | `go . internal/storage . *KnowledgeEntry.Validate()` | `go . internal/storage . *KnowledgeListFilters.Validate()` |
+
+The one `imports` edge stored before (`cmd/lens.main` to `*member.store()`) was itself a
+wrong match. Go `imports` edges are no longer stored; see the `P2` row. The receiver SCIP id
+change (`*Cache[K, V]`) did not show here; see [`internals.md`](internals.md#resolution-rules).
+
 ## Parked / Non-Priorities
 
 These are valuable, but not immediate:
@@ -314,8 +352,9 @@ Additional future-spec inputs:
 3. Revisit Confluence only if external document/context ingestion becomes
    a product priority again.
 4. Done: C# and Python indexing (spec 001), then workspaces (spec 002).
-5. Next: the Go `matchSymbol` fix, then cross-service dependency edges
-   (spec 003, REST first), which link members of one workspace.
+5. Done: exact Go edge matching (the `matchSymbol` fix).
+6. Next: cross-service dependency edges (spec 003, REST first), which link
+   members of one workspace.
 
 ## Planning Boundary
 

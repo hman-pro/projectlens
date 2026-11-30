@@ -2,6 +2,9 @@ package parser
 
 import (
 	"context"
+	"go/ast"
+	goparser "go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"strings"
@@ -268,5 +271,27 @@ func TestParseSetsLanguageExportedRoles(t *testing.T) {
 	}
 	if seen != len(want) {
 		t.Fatalf("saw %d of %d expected symbols", seen, len(want))
+	}
+}
+
+func TestReceiverString_MultiTypeParams(t *testing.T) {
+	src := "package a\ntype Cache[K comparable, V any] struct{}\nfunc (c *Cache[K, V]) Get() {}\n"
+	fset := token.NewFileSet()
+	f, err := goparser.ParseFile(fset, "a.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decl *ast.FuncDecl
+	for _, d := range f.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok {
+			decl = fd
+		}
+	}
+	sym := extractFunc(fset, decl, "a", "a.go", []byte(src))
+	if sym.Receiver != "*Cache[K, V]" {
+		t.Errorf("Receiver = %q, want %q", sym.Receiver, "*Cache[K, V]")
+	}
+	if got := ReceiverString(decl.Recv.List[0].Type); got != sym.Receiver {
+		t.Errorf("ReceiverString = %q, want %q", got, sym.Receiver)
 	}
 }

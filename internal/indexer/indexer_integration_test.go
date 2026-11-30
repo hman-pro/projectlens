@@ -931,3 +931,113 @@ func TestIndexer_UnhealthyPreviousRunIsNotSkipped(t *testing.T) {
 		})
 	}
 }
+
+// TestIndexer_GoEdgesExact: Go edges are matched to definition rows by exact
+// SCIP id (declared name, receiver, directory). Same-named run() in two
+// directories, a generic receiver, and value/pointer receivers of one method
+// name each land on the right row; imports edges are not stored.
+func TestIndexer_GoEdgesExact(t *testing.T) {
+	db := scratchIndexDB(t, "ix_goexact")
+	const mainSrc = "package main\n\nfunc main() { run() }\n\nfunc run() {}\n"
+	repo := tempRepo(t, map[string]string{
+		"go.mod": "module example.com/x\n\ngo 1.26\n",
+		"a/a.go": `package a
+
+type Cache[K comparable, V any] struct{ m map[K]V }
+
+func (c *Cache[K, V]) Get(k K) V { return c.m[k] }
+
+type Validator interface{ Validate() error }
+
+type E struct{}
+
+func (E) Validate() error { return nil }
+
+type F struct{}
+
+func (*F) Validate() error { return nil }
+
+func Run() {
+	c := &Cache[string, int]{m: map[string]int{}}
+	_ = c.Get("x")
+	_ = E{}.Validate()
+	_ = (&F{}).Validate()
+	func() { Helper() }()
+}
+
+func Helper() {}
+
+func ViaIface(v Validator) { _ = v.Validate() }
+
+type Outer struct{ E }
+
+func UseOuter() { _ = Outer{}.Validate() }
+`,
+		"cmd/one/main.go": mainSrc,
+		"cmd/two/main.go": mainSrc,
+	})
+	runIndexer(t, db, repo, true)
+
+	want := []string{
+		"go . a . E|go . a . Validator|implements|parser|extracted||",
+		"go . a . F|go . a . Validator|implements|parser|extracted||",
+		"go . a . Outer|go . a . Validator|implements|parser|extracted||",
+		"go . a . Run|go . a . *Cache[K, V].Get()|calls|callgraph|inferred||",
+		"go . a . Run|go . a . *F.Validate()|calls|callgraph|inferred||",
+		"go . a . Run|go . a . E.Validate()|calls|callgraph|inferred||",
+		"go . a . UseOuter|go . a . E.Validate()|calls|callgraph|inferred||",
+		"go . a . ViaIface|go . a . *F.Validate()|calls|callgraph|inferred||",
+		"go . a . ViaIface|go . a . E.Validate()|calls|callgraph|inferred||",
+		"go . cmd/one . main|go . cmd/one . run|calls|callgraph|inferred||",
+		"go . cmd/two . main|go . cmd/two . run|calls|callgraph|inferred||",
+	}
+	if got := edgeRows(t, db, "ss.language = 'go'"); !reflect.DeepEqual(got, want) {
+		t.Errorf("go edges differ:\n%s", diffLines(want, got))
+	}
+}
+
+// TestIndexer_GoEdgesReplacedEachRun: a stale Go calls or imports edge left by
+// an older build does not survive an incremental run, even though the files it
+// touches are unchanged; the Go edge set is rebuilt exactly.
+func TestIndexer_GoEdgesReplacedEachRun(t *testing.T) {
+	db := scratchIndexDB(t, "ix_goreplace")
+	repo := tempRepo(t, map[string]string{
+		"go.mod": "module example.com/x\n\ngo 1.26\n",
+		"a/a.go": "package a\n\nfunc One() {}\n\nfunc Two() { One() }\n\nfunc Three() {}\n",
+		"b/b.go": "package b\n\nfunc B() {}\n",
+		"c/c.go": "package c\n\nfunc C() {}\n",
+	})
+	runIndexer(t, db, repo, true)
+	want := edgeRows(t, db, "ss.language = 'go'")
+	if len(want) != 1 {
+		t.Fatalf("baseline go edges = %v, want exactly Two->One", want)
+	}
+
+	ctx := context.Background()
+	for _, q := range []string{
+		`INSERT INTO edges (source_type, source_id, target_type, target_id, edge_type, provenance, confidence_class)
+		 SELECT 'symbol', s.id, 'symbol', t.id, 'calls', 'callgraph', 'inferred'
+		 FROM symbols s, symbols t WHERE s.scip_symbol = 'go . a . Three' AND t.scip_symbol = 'go . a . One'`,
+		`INSERT INTO edges (source_type, source_id, target_type, target_id, edge_type, provenance, confidence_class)
+		 SELECT 'symbol', s.id, 'symbol', t.id, 'imports', 'parser', 'extracted'
+		 FROM symbols s, symbols t WHERE s.scip_symbol = 'go . a . Two' AND t.scip_symbol = 'go . b . B'`,
+	} {
+		if tag, err := db.Pool.Exec(ctx, q); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("insert stale edge: rows=%d err=%v", tag.RowsAffected(), err)
+		}
+	}
+	if got := edgeRows(t, db, "ss.language = 'go'"); len(got) != 3 {
+		t.Fatalf("setup: go edges = %v, want 3", got)
+	}
+
+	// Change an unrelated file so the incremental run is not skipped.
+	if err := os.WriteFile(filepath.Join(repo, "c/c.go"),
+		[]byte("package c\n\nfunc C() {}\n\nfunc D() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runIndexer(t, db, repo, false)
+
+	if got := edgeRows(t, db, "ss.language = 'go'"); !reflect.DeepEqual(got, want) {
+		t.Errorf("go edges after incremental run differ:\n%s", diffLines(want, got))
+	}
+}

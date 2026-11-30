@@ -964,23 +964,55 @@ func (idx *Indexer) loadGoGraph(ctx context.Context, stepStart time.Time) (*grap
 	return graph.Build(ctx, idx.repo, []string{"./..."})
 }
 
-// storeGoEdges stores the Go call-graph edges, matched to Go symbols by
-// name and package. It returns the number of edges stored.
+// storeGoEdges stores the Go call-graph edges, matched to Go definition rows
+// by exact SCIP id (declared name, receiver and directory); there is no name
+// fallback. An edge whose endpoint has no row, or lies outside the repo, is
+// skipped, and every imports edge is skipped. Go edges are replaced each run:
+// once the id map is loaded, every callgraph and parser edge is deleted before
+// the new set is inserted, so stale wrong-target edges cannot survive an
+// incremental run. It returns the number stored.
 func (idx *Indexer) storeGoEdges(ctx context.Context, graphResult *graph.BuildResult) (int, error) {
-	var edgeRecords []storage.EdgeRecord
-	for _, e := range graphResult.Edges {
-		sourceSyms, err := idx.db.GetSymbolByName(ctx, "go", e.SourceName)
+	ids, err := idx.db.GetSymbolIDsByLanguage(ctx, classifier.LangGo)
+	if err != nil {
+		return 0, fmt.Errorf("indexer: symbol ids for go: %w", err)
+	}
+	// Resolve the repo path once: relativeToRepo calls filepath.Abs, which
+	// reads the working directory for a relative path. Abs of an absolute
+	// path is a no-op, so the result is identical.
+	repo := idx.repo
+	if abs, err := filepath.Abs(repo); err == nil {
+		repo = abs
+	}
+	lookup := func(file, recv, name string) int64 {
+		rel, err := relativeToRepo(repo, file)
 		if err != nil {
-			continue
+			return 0
 		}
-		targetSyms, err := idx.db.GetSymbolByName(ctx, "go", e.TargetName)
-		if err != nil {
-			continue
-		}
+		return ids[goScip(filepath.ToSlash(filepath.Dir(rel)), recv, name)]
+	}
 
-		sourceID := matchSymbol(sourceSyms, e.SourcePackage)
-		targetID := matchSymbol(targetSyms, e.TargetPackage)
+	// Only Go edges carry callgraph or parser provenance (edgeProvenance).
+	deleted := int64(0)
+	for _, prov := range []string{"callgraph", "parser"} {
+		n, err := idx.db.DeleteEdgesByProvenance(ctx, prov)
+		if err != nil {
+			return 0, fmt.Errorf("indexer: delete go %s edges: %w", prov, err)
+		}
+		deleted += n
+	}
+	logger.Info("replaced go edges", "deleted", deleted)
+
+	var edgeRecords []storage.EdgeRecord
+	noSymbol, importsSkipped := 0, 0
+	for _, e := range graphResult.Edges {
+		if e.EdgeType == "imports" {
+			importsSkipped++
+			continue
+		}
+		sourceID := lookup(e.SourceFile, e.SourceRecv, e.SourceName)
+		targetID := lookup(e.TargetFile, e.TargetRecv, e.TargetName)
 		if sourceID == 0 || targetID == 0 {
+			noSymbol++
 			continue
 		}
 		prov, class := edgeProvenance(e.EdgeType)
@@ -993,6 +1025,9 @@ func (idx *Indexer) storeGoEdges(ctx context.Context, graphResult *graph.BuildRe
 			Provenance:      prov,
 			ConfidenceClass: class,
 		})
+	}
+	if noSymbol > 0 || importsSkipped > 0 {
+		logger.Info("skipped go edges", "no_symbol_row", noSymbol, "imports_skipped", importsSkipped)
 	}
 
 	if err := idx.db.InsertEdges(ctx, edgeRecords); err != nil {
@@ -1262,26 +1297,13 @@ func relativeToRepo(repoPath, absPath string) (string, error) {
 	return "", fmt.Errorf("path %s not under repo %s", absPath, repoPath)
 }
 
-// matchSymbol finds the symbol ID in candidates whose package name matches
-// the given package path (comparing the last segment).
-func matchSymbol(candidates []storage.SymbolRecord, pkgPath string) int64 {
-	if len(candidates) == 0 {
-		return 0
+// goScip builds the SCIP id of a Go definition: "go . <dir> . <name>" for a
+// function or type (recv == ""), "go . <dir> . <recv>.<name>()" for a method.
+func goScip(dir, recv, name string) string {
+	if recv == "" {
+		return fmt.Sprintf("go . %s . %s", dir, name)
 	}
-	// pkgPath is a full path like "github.com/foo/bar/internal/parser".
-	// The stored package_name is just the short name like "parser".
-	shortPkg := pkgPath
-	if idx := strings.LastIndex(pkgPath, "/"); idx >= 0 {
-		shortPkg = pkgPath[idx+1:]
-	}
-
-	for _, c := range candidates {
-		if c.PackageName == shortPkg {
-			return c.ID
-		}
-	}
-	// Fallback: return the first match.
-	return candidates[0].ID
+	return fmt.Sprintf("go . %s . %s.%s()", dir, recv, name)
 }
 
 // toSymbolRecord maps a parsed symbol in the file at repo-relative path rp
@@ -1302,13 +1324,11 @@ func toSymbolRecord(fileID int64, rp string, s parser.Symbol) storage.SymbolReco
 
 	scip := s.Scip
 	if scip == "" {
-		dir := filepath.Dir(rp) // e.g., "internal/indexer"
-		switch s.Kind {
-		case "method":
-			scip = fmt.Sprintf("go . %s . %s.%s()", dir, s.Receiver, s.Name)
-		default:
-			scip = fmt.Sprintf("go . %s . %s", dir, s.Name)
+		recvName := ""
+		if s.Kind == "method" {
+			recvName = s.Receiver
 		}
+		scip = goScip(filepath.Dir(rp), recvName, s.Name)
 	}
 
 	return storage.SymbolRecord{

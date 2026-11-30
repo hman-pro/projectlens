@@ -5,10 +5,13 @@ package graph
 import (
 	"context"
 	"fmt"
+	"go/ast"
 	"go/token"
 	"go/types"
 	"os"
 	"strings"
+
+	"github.com/hman-pro/projectlens/internal/parser"
 
 	"golang.org/x/tools/go/callgraph"
 	"golang.org/x/tools/go/callgraph/cha"
@@ -19,10 +22,12 @@ import (
 
 // Edge represents a dependency relationship between two symbols.
 type Edge struct {
-	SourceName    string // e.g., "Bar"
+	SourceName    string // declared identifier, e.g. "Bar"
+	SourceRecv    string // receiver as parser.ReceiverString writes it; "" for functions and types
 	SourcePackage string // e.g., "example.com/test/pkg/foo"
-	SourceFile    string // absolute path
+	SourceFile    string // absolute path of the declaring file
 	TargetName    string
+	TargetRecv    string
 	TargetPackage string
 	TargetFile    string
 	EdgeType      string // "calls", "implements", "imports"
@@ -109,13 +114,17 @@ func extractCallEdges(cg *callgraph.Graph, modulePath string, fset *token.FileSe
 			continue
 		}
 
-		callerPkg := fn.Package()
+		callerPkg := originOf(fn).Package()
 		if callerPkg == nil || !isInModule(callerPkg.Pkg.Path(), modulePath) {
 			continue
 		}
 
-		// Skip synthetic and init functions.
-		if fn.Synthetic != "" || isInitFunc(fn.Name()) {
+		// Skip init functions, closures, wrappers and other synthetics.
+		if isInitFunc(fn.Name()) {
+			continue
+		}
+		callerName, callerRecv, callerFile, ok := declOf(fn, fset)
+		if !ok {
 			continue
 		}
 
@@ -125,26 +134,28 @@ func extractCallEdges(cg *callgraph.Graph, modulePath string, fset *token.FileSe
 				continue
 			}
 
-			calleePkg := calleeFn.Package()
+			calleePkg := originOf(calleeFn).Package()
 			if calleePkg == nil || !isInModule(calleePkg.Pkg.Path(), modulePath) {
 				continue
 			}
 
-			// Skip synthetic and init callees.
-			if calleeFn.Synthetic != "" || isInitFunc(calleeFn.Name()) {
+			if isInitFunc(calleeFn.Name()) {
+				continue
+			}
+			calleeName, calleeRecv, calleeFile, ok := declOf(calleeFn, fset)
+			if !ok {
 				continue
 			}
 
-			callerName := cleanFuncName(fn.Name())
-			calleeName := cleanFuncName(calleeFn.Name())
-
 			e := Edge{
 				SourceName:    callerName,
+				SourceRecv:    callerRecv,
 				SourcePackage: callerPkg.Pkg.Path(),
-				SourceFile:    funcFile(fn, fset),
+				SourceFile:    callerFile,
 				TargetName:    calleeName,
+				TargetRecv:    calleeRecv,
 				TargetPackage: calleePkg.Pkg.Path(),
-				TargetFile:    funcFile(calleeFn, fset),
+				TargetFile:    calleeFile,
 				EdgeType:      "calls",
 			}
 			result.Edges = append(result.Edges, e)
@@ -289,34 +300,32 @@ func isInitFunc(name string) bool {
 	return name == "init" || strings.HasPrefix(name, "init$") || strings.HasPrefix(name, "init#")
 }
 
-// cleanFuncName strips receiver type prefixes from SSA function names.
-// SSA names look like "(pkg.Type).Method" — we extract just "Method".
-func cleanFuncName(name string) string {
-	// SSA function names for methods include the receiver, e.g. "(*SimpleProcessor).Run".
-	// We want just the method/function name.
-	if idx := strings.LastIndex(name, "."); idx >= 0 {
-		return name[idx+1:]
+// declOf resolves an SSA function to the identity of its declaration: the
+// declared name, the receiver as parser.ReceiverString writes it, and the
+// absolute path of the declaring file. Generic instances resolve through
+// Origin. It reports ok=false for closures and for functions without a
+// *ast.FuncDecl (wrappers, bound methods and other synthetics).
+func declOf(fn *ssa.Function, fset *token.FileSet) (name, recv, file string, ok bool) {
+	o := originOf(fn)
+	if o.Parent() != nil {
+		return "", "", "", false
 	}
-	return name
+	decl, isDecl := o.Syntax().(*ast.FuncDecl)
+	if !isDecl {
+		return "", "", "", false
+	}
+	name = decl.Name.Name
+	if decl.Recv != nil && len(decl.Recv.List) > 0 {
+		recv = parser.ReceiverString(decl.Recv.List[0].Type)
+	}
+	return name, recv, fset.Position(decl.Pos()).Filename, true
 }
 
-// funcFile returns the file path of an SSA function.
-func funcFile(fn *ssa.Function, fset *token.FileSet) string {
-	if fn.Pos().IsValid() {
-		return fset.Position(fn.Pos()).Filename
+// originOf returns the generic function a generic instance was made from, or
+// fn itself when it is not an instance.
+func originOf(fn *ssa.Function) *ssa.Function {
+	if o := fn.Origin(); o != nil {
+		return o
 	}
-	if fn.Package() != nil {
-		// Try to get the first file of the package.
-		if pkg := fn.Package().Pkg; pkg != nil {
-			scope := pkg.Scope()
-			for _, name := range scope.Names() {
-				obj := scope.Lookup(name)
-				if obj.Pos().IsValid() {
-					pos := fset.Position(obj.Pos())
-					return pos.Filename
-				}
-			}
-		}
-	}
-	return ""
+	return fn
 }
