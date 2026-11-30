@@ -246,8 +246,10 @@ func (r *Runner) run(spec Spec) {
 	go r.scan(stdout, "stdout", lines, &scanWG)
 	go r.scan(stderr, "stderr", lines, &scanWG)
 
-	waitErr := cmd.Wait()
+	// Read both pipes to EOF before Wait: Wait closes them once the child
+	// exits, which would drop lines the scanners have not read yet.
 	scanWG.Wait()
+	waitErr := cmd.Wait()
 	close(lines)
 	<-writerDone
 	close(tickStop)

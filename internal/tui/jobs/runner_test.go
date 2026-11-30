@@ -3,6 +3,7 @@ package jobs_test
 import (
 	"context"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -177,6 +178,55 @@ func TestRunner_StartReturnsErrJobInFlight(t *testing.T) {
 		msg := <-got
 		if _, ok := msg.(jobs.JobCompletedMsg); ok {
 			return
+		}
+	}
+}
+
+// TestRunner_KeepsLastLinesUnderOneCPU pins the pipe-read race: Wait closes
+// the child's pipes, so reading them must finish first or the last lines are
+// lost. One CPU made the old order lose them on nearly every run.
+func TestRunner_KeepsLastLinesUnderOneCPU(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	t.Setenv("PROJECTLENS_TUI_RUNS_DIR", t.TempDir())
+	want := []string{"out1", "out2", "err1", "out3"}
+	for i := 0; i < 20; i++ {
+		got := make(chan tea.Msg, 256)
+		r := jobs.NewRunner(jobs.RunnerTarget{BinaryPath: "/bin/sh", DatabaseURL: "postgres://x"},
+			func(m tea.Msg) { got <- m })
+		spec := jobs.Spec{
+			Key: 'X', Name: "lines",
+			Args:      []string{"-c", "echo out1; echo out2; echo err1 1>&2; echo out3"},
+			Confirm:   jobs.ConfirmYesNo,
+			Preflight: func(_ context.Context, _ store.Store) (int, string, error) { return 0, "", nil },
+			Headline:  func(int, string) string { return "" },
+		}
+		if err := r.Start(spec); err != nil {
+			t.Fatal(err)
+		}
+		var done *jobs.JobCompletedMsg
+		deadline := time.After(5 * time.Second)
+		for done == nil {
+			select {
+			case msg := <-got:
+				if c, ok := msg.(jobs.JobCompletedMsg); ok {
+					done = &c
+				}
+			case <-deadline:
+				t.Fatalf("run %d: timeout waiting for JobCompletedMsg", i)
+			}
+		}
+		tail := strings.Join(done.Tail, "\n")
+		data, err := os.ReadFile(done.LogPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, w := range want {
+			if !strings.Contains(tail, w) {
+				t.Fatalf("run %d: tail lacks %q: %v", i, w, done.Tail)
+			}
+			if !strings.Contains(string(data), w) {
+				t.Fatalf("run %d: log lacks %q: %q", i, w, data)
+			}
 		}
 	}
 }
