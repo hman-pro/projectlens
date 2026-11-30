@@ -182,12 +182,19 @@ func (r *recogniser) resolveClass(fc *fileCtx, sym int, parts []string) *accessC
 }
 
 // catalogMember returns the catalog and member an `attr` expression names.
+// In Python, `<catalog>.<member>.value` (a plain Enum's stored value) names
+// the member too.
 func (r *recogniser) catalogMember(fc *fileCtx, sym int, e *syntax.Expr) (*catalog, string) {
 	if e == nil || e.Kind != syntax.ExprAttr {
 		return nil, ""
 	}
 	if ct := r.resolveCatalog(fc, sym, e.Recv); ct != nil {
 		return ct, e.Text
+	}
+	if fc.f.Language == "python" && e.Text == "value" && e.Recv != nil && e.Recv.Kind == syntax.ExprAttr {
+		if ct := r.resolveCatalog(fc, sym, e.Recv.Recv); ct != nil {
+			return ct, e.Recv.Text
+		}
 	}
 	return nil, ""
 }

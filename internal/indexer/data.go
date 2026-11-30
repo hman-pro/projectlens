@@ -153,15 +153,7 @@ func (idx *Indexer) dataEdges(ctx context.Context, files []syntax.FileResult, ac
 		edge   storage.DataEdge
 		access dataaccess.Access
 	}
-	better := func(a, b dataaccess.Access) bool { // a preferred over b
-		if (a.Class == dataaccess.ClassInferred) != (b.Class == dataaccess.ClassInferred) {
-			return b.Class == dataaccess.ClassInferred
-		}
-		if a.Line != b.Line {
-			return a.Line < b.Line
-		}
-		return a.Hops < b.Hops
-	}
+	better := dataaccess.Preferred
 	index := map[edgeKey]int{}
 	var kept []candidate
 	noRow, sharedID := 0, 0

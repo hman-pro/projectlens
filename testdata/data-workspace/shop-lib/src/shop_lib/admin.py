@@ -26,3 +26,8 @@ def checked(container):
 # Module-level code: attributed to the file.
 seed_db = MainDb(None)
 seed_db.upsert({"id": "seed"}, Containers.users)  # expect: write extracted main users
+
+
+def cache_merge(cache, value):
+    # A literal given to a declared method name on an unrelated object: nothing.
+    cache.merge("session-key", value)  # expect: none

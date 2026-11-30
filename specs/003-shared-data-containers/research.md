@@ -38,7 +38,8 @@ Decisions taken while planning spec 003. Each: decision, rationale, alternatives
 ## R3. Catalog values from class-body constants
 
 - **Decision:** extractors emit `syntax.Constant{Class, Name, Value, Line}` for a class-body
-  assignment of a string literal (Python, including `StrEnum` and `auto()`-free enums) and for a
+  assignment of a string literal (Python, including `StrEnum` and `auto()`-free enums; a plain
+  `Enum` member used as `Catalog.member.value` names that member) and for a
   C# `const string` or `static readonly string` field initialised with a literal. `Class` is the
   qualified class (Python `module.Class`, C# `Namespace.Class`, nested types joined with `.`).
   Only constants of declared catalogs are stored.
@@ -111,10 +112,14 @@ Decisions taken while planning spec 003. Each: decision, rationale, alternatives
   4. Otherwise, the access method's name: if exactly one declared access class of the store
      kind declares it → that class (extracted). If several do → one `ambiguous` edge per
      distinct candidate database, at most `resolution.ambiguity_cap` (default 5, the cap spec
-     001 uses); more → one edge to the unknown database (`database = ''`).
+     001 uses); more → one edge to the unknown database (`database = ''`). Binding by name
+     needs a catalog member as the container argument: a string literal given to a same-named
+     method of an unbound receiver records nothing (it may be any object's method).
 
   Container getters (subscript, call, delegate) follow the same rule for their receiver; an
-  unqualified getter call inside an access class binds to that class. A literal-named direct
+  unqualified getter call inside an access class binds to that class. A getter bound only by
+  name and given a literal is ambiguous across the kind's databases (never extracted). A
+  literal-named direct
   SDK call outside any resolvable access class is ambiguous across the kind's declared
   databases (cap 5, else unknown).
 - **Rationale:** one class per database is the observed pattern; declaring it is cheap and

@@ -384,8 +384,10 @@ func (r *recogniser) accessMethodCall(fc *fileCtx, c syntax.Call) (int, bool) {
 	if len(classes) == 0 {
 		return -1, false
 	}
-	// Classes whose declared argument names a container. Bound by name, a
-	// class of another store than the catalog's is no candidate.
+	// Classes whose declared argument names a container. Bound by name, only
+	// a catalog member of the class's store counts: a literal given to a
+	// same-named method of an unbound object is no access (it may be any
+	// object's method).
 	var cands []*accessClass
 	var cont container
 	idx := -1
@@ -393,7 +395,7 @@ func (r *recogniser) accessMethodCall(fc *fileCtx, c syntax.Call) (int, bool) {
 		m := ac.methods[e.Text]
 		i, arg := argument(e.Args, m.arg.Pos, m.arg.Key)
 		ct, ok := r.containerOf(fc, c.FromSymbol, arg)
-		if !ok || (b.class == nil && ct.catalog != nil && ac.kind != ct.catalog.kind) {
+		if !ok || (b.class == nil && (ct.catalog == nil || ac.kind != ct.catalog.kind)) {
 			continue
 		}
 		if idx < 0 {
@@ -552,13 +554,20 @@ func (r *recogniser) getterCall(fc *fileCtx, sym, line int, e *syntax.Expr) ([]t
 		if classes := idx[langKey(fc.f.Language, name)]; len(classes) > 0 {
 			g, _ := match(classes[0].getters)
 			ai := argIdx(g)
-			if ct := argCatalog(ai); ct != nil {
+			ct := argCatalog(ai)
+			if ct != nil {
 				classes = ofKind(classes, ct.kind)
 			}
 			if len(classes) > 0 {
 				groups := byKind(classes)
 				out := make([]target, 0, len(groups))
 				for _, cs := range groups {
+					if ct == nil {
+						// A literal: the receiver may be an undeclared
+						// database of the kind, so never extracted.
+						out = append(out, r.kindTarget(cs[0].kind))
+						continue
+					}
 					out = append(out, classesTarget(cs, len(groups) > 1))
 				}
 				return out, ai

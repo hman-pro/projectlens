@@ -137,8 +137,26 @@ type sourceKey struct {
 	sym  int
 }
 
-// finalise keeps one access per (source, node, direction) — a direct access
-// over an inferred one, then the smallest line, then the fewest hops — drops
+// Preferred reports whether a is kept over b when both are one source's
+// access of one node in one direction: extracted over ambiguous over
+// inferred, then the smallest line, then the fewest hops.
+func Preferred(a, b Access) bool {
+	if ra, rb := classRank[a.Class], classRank[b.Class]; ra != rb {
+		return ra < rb
+	}
+	if a.Line != b.Line {
+		return a.Line < b.Line
+	}
+	if a.Hops != b.Hops {
+		return a.Hops < b.Hops
+	}
+	return a.Via < b.Via
+}
+
+// classRank orders trust classes for Preferred: lower is kept.
+var classRank = map[string]int{ClassExtracted: 0, ClassAmbiguous: 1, ClassInferred: 2}
+
+// finalise keeps one access per (source, node, direction) (see Preferred), drops
 // references of a node the same source reads or writes (an ambiguous
 // reference as a whole when it reads or writes any candidate), and sorts.
 func finalise(in []Access) []Access {
@@ -147,18 +165,7 @@ func finalise(in []Access) []Access {
 		node NodeKey
 		dir  string
 	}
-	better := func(a, b Access) bool { // a preferred over b
-		if (a.Class == ClassInferred) != (b.Class == ClassInferred) {
-			return b.Class == ClassInferred
-		}
-		if a.Line != b.Line {
-			return a.Line < b.Line
-		}
-		if a.Hops != b.Hops {
-			return a.Hops < b.Hops
-		}
-		return a.Via < b.Via
-	}
+	better := Preferred
 	best := map[key]int{}
 	var kept []Access
 	for _, a := range in {

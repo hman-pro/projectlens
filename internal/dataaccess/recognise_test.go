@@ -576,7 +576,7 @@ func TestNameBindingKeepsStoreKindsApart(t *testing.T) {
 	svc := svcFile(t)
 	f := svc.fn("search") // db is a parameter throughout
 	svc.call(f, 1, `db.query(C.users, q)`)
-	svc.call(f, 2, `db.query("orders", q)`)
+	svc.call(f, 2, `db.query("orders", q)`) // a literal on an unbound receiver: nothing
 	svc.call(f, 3, `db.containers[C.groups].read_all_items()`)
 	f4 := svc.fn("find")
 	svc.call(f4, 4, `db.containers["orders"].find_one(q)`)
@@ -584,9 +584,6 @@ func TestNameBindingKeepsStoreKindsApart(t *testing.T) {
 	wantRows(t, rows(fr, Recognise(fr, nil, compileT(t, d, 5))),
 		"svc/app.py:1 from=search read ambiguous cosmos/archive/pkg.catalog.C#users cands=archive,main",
 		"svc/app.py:1 from=search read ambiguous "+users+" cands=archive,main",
-		"svc/app.py:2 from=search read ambiguous cosmos/archive/orders cands=archive,main",
-		"svc/app.py:2 from=search read ambiguous cosmos/main/orders cands=archive,main",
-		"svc/app.py:2 from=search read ambiguous docstore/docsdb/orders cands=docsdb",
 		"svc/app.py:3 from=search read ambiguous cosmos/archive/pkg.catalog.C#groups cands=archive,main",
 		"svc/app.py:3 from=search read ambiguous "+groups+" cands=archive,main",
 		"svc/app.py:4 from=find read ambiguous docstore/docsdb/orders cands=docsdb",
@@ -632,5 +629,88 @@ func TestHopsCycle(t *testing.T) {
 	wantRows(t, rows(fr, Recognise(fr, edges, compileT(t, testDecl(), 5))),
 		"pkg/db.py:10 from=MainDb.find read extracted "+users,
 		"pkg/db.py:20 from=MainDb.p1 read inferred "+users+" via=MainDb.find hops=1",
+	)
+}
+
+// A literal passed to a declared access-method name counts only when the
+// receiver is bound to an access class: on any other object it records
+// nothing (I1).
+func TestLiteralToAccessMethodNeedsBoundReceiver(t *testing.T) {
+	svc := svcFile(t)
+	f := svc.fn("unrelated")
+	svc.call(f, 1, `cache.merge("session-key", value)`) // cache is a parameter
+	svc.assign(f, 2, "client", `bigquery.Client()`).call(f, 2, `bigquery.Client()`)
+	svc.call(f, 3, `client.upsert(row, "SELECT 1")`) // bound to a non-access class
+	g := svc.fn("bound")
+	svc.assign(g, 10, "db", `MainDb(?)`)
+	svc.call(g, 11, `db.query("orders", q)`)
+	db := pyFile(t, "pkg/db.py", "pkg.db")
+	db.class("MainDb", "")
+	m := db.method("MainDb", "raw")
+	db.call(m, 20, `self.upsert(x, "orders")`)
+	wantRows(t, recognise(t, 5, db, svc),
+		"pkg/db.py:20 from=MainDb.raw write extracted cosmos/main/orders",
+		"svc/app.py:11 from=bound read extracted cosmos/main/orders",
+	)
+}
+
+// A literal given to a getter bound only by its name is ambiguous over the
+// kind's databases, even when one declared class has that getter (I1).
+func TestLiteralNameBoundGetterIsAmbiguous(t *testing.T) {
+	cs := csFile(t, "Svc/Raw.cs", "Acme.Svc").imp("", "Acme.Data", "")
+	cs.class("Raw", "")
+	m := cs.method("Raw", "Read")
+	cs.call(m, 5, `records.containers("Users").ReadItemAsync(id, pk)`) // a field: bound by getter name
+	cs.call(m, 5, `records.containers("Users")`)
+	m2 := cs.method("Raw", "ReadNamed")
+	cs.call(m2, 6, `records.containers(Names.Users).ReadItemAsync(id, pk)`)
+	cs.call(m2, 6, `records.containers(Names.Users)`)
+	wantRows(t, recognise(t, 5, cs),
+		"Svc/Raw.cs:5 from=Raw.Read read ambiguous cosmos/archive/Users cands=archive,main",
+		"Svc/Raw.cs:5 from=Raw.Read read ambiguous cosmos/main/Users cands=archive,main",
+		"Svc/Raw.cs:6 from=Raw.ReadNamed read extracted cosmos/main/Acme.Data.Names#Users",
+	)
+}
+
+// One access per (source, node, direction): extracted over ambiguous over
+// inferred, then the smallest line (I4).
+func TestDedupeRanksExtractedOverAmbiguous(t *testing.T) {
+	svc := svcFile(t)
+	f := svc.fn("both")
+	svc.call(f, 11, `other.query(C.users, q)`) // unbound: ambiguous over main and archive
+	svc.assign(f, 12, "db", `MainDb(?)`)
+	svc.call(f, 13, `db.query(C.users, q)`)
+	wantRows(t, recognise(t, 5, svc),
+		"svc/app.py:11 from=both read ambiguous cosmos/archive/pkg.catalog.C#users cands=archive,main",
+		"svc/app.py:13 from=both read extracted "+users,
+	)
+	for _, c := range []struct {
+		a, b Access
+		want bool
+	}{
+		{Access{Class: ClassExtracted, Line: 9}, Access{Class: ClassAmbiguous, Line: 1}, true},
+		{Access{Class: ClassAmbiguous, Line: 9}, Access{Class: ClassInferred, Line: 1, Hops: 1}, true},
+		{Access{Class: ClassAmbiguous, Line: 1}, Access{Class: ClassExtracted, Line: 9}, false},
+		{Access{Class: ClassExtracted, Line: 1}, Access{Class: ClassExtracted, Line: 2}, true},
+		{Access{Class: ClassInferred, Line: 1, Hops: 2}, Access{Class: ClassInferred, Line: 1, Hops: 1}, false},
+	} {
+		if got := Preferred(c.a, c.b); got != c.want {
+			t.Errorf("Preferred(%+v, %+v) = %v, want %v", c.a, c.b, got, c.want)
+		}
+	}
+}
+
+// A Python enum member read through `.value` is that member (I5).
+func TestPythonEnumValueIsTheMember(t *testing.T) {
+	svc := svcFile(t)
+	f := svc.fn("byValue")
+	svc.assign(f, 1, "db", `MainDb(?)`)
+	svc.call(f, 2, `db.query(C.users.value, q)`)
+	svc.call(f, 3, `log(C.groups.value)`)
+	svc.call(f, 4, `log(C.groups.name)`) // the member's name, not its stored value
+	wantRows(t, recognise(t, 5, svc),
+		"svc/app.py:2 from=byValue read extracted "+users,
+		"svc/app.py:3 from=byValue reference ambiguous cosmos/archive/pkg.catalog.C#groups cands=archive,main",
+		"svc/app.py:3 from=byValue reference ambiguous "+groups+" cands=archive,main",
 	)
 }

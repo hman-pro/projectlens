@@ -50,7 +50,8 @@ edges.provenance CHECK  + 'data_access'
 | `properties` | `{"line": int, "via": "<Class.method>"?, "via_scip": "<scip>"?, "hops": n?, "candidate_databases": ["main","archive"]?}` — the single definition; contracts read these keys |
 
 One edge per (source, node, edge_type): several accesses of one container by one symbol keep
-the first line. `references_table` is not written when the same source already has a read or
+one, ranked extracted over ambiguous over inferred, then the smallest line (then the fewest
+hops). `references_table` is not written when the same source already has a read or
 write edge to the node.
 
 ## In-memory facts (internal/syntax)
