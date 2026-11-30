@@ -57,3 +57,6 @@ projectlens-graph*.json
 /lens
 /lens-mcp
 /lens-tui
+
+# Local workspace registry (copy of configs/workspaces.example.yaml)
+configs/workspaces.yaml
