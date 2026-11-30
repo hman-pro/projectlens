@@ -181,15 +181,9 @@ func lexicalPathPackageMatch(ctx context.Context, db *storage.DB, query, languag
 // (C# namespace, Python module, Go package), in full or by its last
 // segments. "Widget.Save" finds the Save method of Widget;
 // "reports.service.build_rows" finds build_rows in module reports.service.
-// $4 is qual escaped for the suffix LIKE patterns.
+// It is the case-insensitive form of qualifiedMatch, the one predicate.
 func lexicalQualifiedMatch(ctx context.Context, db *storage.DB, qual, name, language string) ([]SearchResult, error) {
-	const q = lexicalSelect + ` AND LOWER(s.name) = LOWER($2)
-		  AND (LOWER(LTRIM(COALESCE(s.receiver, ''), '*')) = LOWER($3)
-		       OR LOWER(COALESCE(s.receiver, '')) LIKE '%.' || LOWER($4) ESCAPE '\'
-		       OR LOWER(s.package_name) = LOWER($3)
-		       OR LOWER(s.package_name) LIKE '%.' || LOWER($4) ESCAPE '\'
-		       OR LOWER(s.package_name) LIKE '%/' || LOWER($4) ESCAPE '\')`
-	return scanLexicalRows(ctx, db, q, 10.0, language, name, qual, escapeLike(qual))
+	return qualifiedMatch(ctx, db, qual, name, language, true)
 }
 
 // scanLexicalRows executes a query and scans into SearchResult with the given score.

@@ -42,7 +42,7 @@ func ResolveSymbol(ctx context.Context, db *storage.DB, ref SymbolRef) ([]Search
 		if qual, name, ok := splitQualified(ref.Name); ok {
 			for _, fold := range []bool{false, true} {
 				stages = append(stages, func() ([]SearchResult, error) {
-					return resolveQualified(ctx, db, qual, name, fold)
+					return qualifiedMatch(ctx, db, qual, name, "", fold)
 				})
 			}
 		}
@@ -88,11 +88,12 @@ func ResolveSymbol(ctx context.Context, db *storage.DB, ref SymbolRef) ([]Search
 	return nil, nil
 }
 
-// resolveQualified is lexicalQualifiedMatch's receiver/package rule, with
-// the case folding switchable: name N whose receiver (a leading "*" ignored,
+// qualifiedMatch is the single receiver/package rule behind both
+// lexicalQualifiedMatch (fold=true) and ResolveSymbol, with case folding
+// switchable and language restricting results ("" = any): name N whose receiver (a leading "*" ignored,
 // or a trailing ".Q" of a nested type) or package (equal to, or ending in
 // ".Q" or "/Q") is Q.
-func resolveQualified(ctx context.Context, db *storage.DB, qual, name string, fold bool) ([]SearchResult, error) {
+func qualifiedMatch(ctx context.Context, db *storage.DB, qual, name, language string, fold bool) ([]SearchResult, error) {
 	col := func(c string) string {
 		if fold {
 			return "LOWER(" + c + ")"
@@ -105,5 +106,5 @@ func resolveQualified(ctx context.Context, db *storage.DB, qual, name string, fo
 		       OR ` + col("s.package_name") + ` = ` + col("$3") + `
 		       OR ` + col("s.package_name") + ` LIKE '%.' || ` + col("$4") + ` ESCAPE '\'
 		       OR ` + col("s.package_name") + ` LIKE '%/' || ` + col("$4") + ` ESCAPE '\')`
-	return scanLexicalRows(ctx, db, q, 10.0, "", name, qual, escapeLike(qual))
+	return scanLexicalRows(ctx, db, q, 10.0, language, name, qual, escapeLike(qual))
 }
