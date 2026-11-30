@@ -250,6 +250,10 @@ func TestDataContextPayloadJSONKeys(t *testing.T) {
 	assertKeys(t, "UnresolvedAccess", UnresolvedAccess{Repo: "alpha", Catalog: "c", Member: "m", FilePath: "f.py", Line: 7},
 		"repo", "catalog", "member", "file_path", "line")
 	assertKeys(t, "DataCandidate", DataCandidate{Kind: "cosmos", Database: "main"}, "kind", "database")
+	assertKeys(t, "migration DataCandidate", DataCandidate{Kind: "postgres", Repo: "alpha"}, "kind", "database", "repo")
+	assertKeys(t, "not-found DataContextPayload with unresolved",
+		DataContextPayload{Name: "nope", NotFound: true, Unresolved: []UnresolvedAccess{{Repo: "alpha"}}, UnresolvedCount: 1, Scope: fullScope()},
+		"name", "kind", "database", "not_found", "ambiguous", "unresolved", "unresolved_count", "truncated", "scope")
 }
 
 func TestDataAccessPayloadJSONKeys(t *testing.T) {
@@ -265,6 +269,7 @@ func TestDataAccessPayloadJSONKeys(t *testing.T) {
 		"databases", "unresolved_count", "scope")
 	assertKeys(t, "DataDatabase", DataDatabase{}, "kind", "database", "containers")
 	assertKeys(t, "DataContainer", DataContainer{}, "name", "readers", "writers", "references", "repos")
+	assertKeys(t, "migration DataContainer", DataContainer{Repo: "alpha"}, "name", "repo", "readers", "writers", "references", "repos")
 }
 
 func TestLanguageStatusJSONShape(t *testing.T) {

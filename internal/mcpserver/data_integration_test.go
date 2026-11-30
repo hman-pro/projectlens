@@ -168,10 +168,11 @@ func TestIntegration_GetDataContext(t *testing.T) {
 				"read extracted UserReader.Fresh Users/UserReader.cs:25",
 				"read ambiguous UserReader.Raw Users/UserReader.cs:29 candidates=archive,main",
 			}},
-			{repo: "orders-svc", readers: 3, lines: []string{
+			{repo: "orders-svc", readers: 4, lines: []string{
 				"read extracted get_user src/orders_svc/users_api.py:9",
 				"read extracted read_user src/orders_svc/users_api.py:15",
 				"read ambiguous search_users src/orders_svc/users_api.py:20 candidates=archive,main",
+				"read extracted get_user_by_value src/orders_svc/users_api.py:30",
 			}},
 			{repo: "shop-lib", readers: 6, writers: 3, lines: []string{
 				"read ambiguous read_user_raw src/shop_lib/admin.py:9 candidates=archive,main",
@@ -277,10 +278,11 @@ func TestIntegration_GetDataContext(t *testing.T) {
 		if p.Scope == nil || p.Scope.Requested != "orders-svc" {
 			t.Fatalf("scope = %+v", p.Scope)
 		}
-		checkRepos(t, p.Repos, []repoWant{{repo: "orders-svc", readers: 3, lines: []string{
+		checkRepos(t, p.Repos, []repoWant{{repo: "orders-svc", readers: 4, lines: []string{
 			"read extracted get_user src/orders_svc/users_api.py:9",
 			"read extracted read_user src/orders_svc/users_api.py:15",
 			"read ambiguous search_users src/orders_svc/users_api.py:20 candidates=archive,main",
+			"read extracted get_user_by_value src/orders_svc/users_api.py:30",
 		}}})
 		if p.UnresolvedCount != 0 {
 			t.Errorf("unresolved = %+v, want none: shop-lib defines the catalog", p.Unresolved)
@@ -305,6 +307,7 @@ func TestIntegration_GetDataContext(t *testing.T) {
 			{Repo: "orders-svc", Catalog: cat, Member: "users", FilePath: "src/orders_svc/users_api.py", Line: 15},
 			{Repo: "orders-svc", Catalog: cat, Member: "users", FilePath: "src/orders_svc/users_api.py", Line: 20},
 			{Repo: "orders-svc", Catalog: cat, Member: "invoices", FilePath: "src/orders_svc/users_api.py", Line: 24},
+			{Repo: "orders-svc", Catalog: cat, Member: "users", FilePath: "src/orders_svc/users_api.py", Line: 30},
 		}
 		if !reflect.DeepEqual(p.Unresolved, want) || p.UnresolvedCount != len(want) {
 			t.Errorf("unresolved = %+v (count %d)\nwant %+v", p.Unresolved, p.UnresolvedCount, want)
@@ -698,7 +701,7 @@ func TestIntegration_ListDataContainers(t *testing.T) {
 				t.Errorf("%s/%s: list %+v, get_data_context %+v", c.database, c.name, got, want)
 			}
 		}
-		if u := byKey["cosmos/main/users"]; u.readers != 12 || u.writers != 4 || u.repos != "billing-svc,orders-svc,shop-lib" {
+		if u := byKey["cosmos/main/users"]; u.readers != 13 || u.writers != 4 || u.repos != "billing-svc,orders-svc,shop-lib" {
 			t.Errorf("users/main = %+v", u)
 		}
 	})
@@ -746,7 +749,7 @@ func TestIntegration_ListDataContainers(t *testing.T) {
 	})
 
 	t.Run("text", func(t *testing.T) {
-		for _, want := range []string{"cosmos / main\n", "  users  readers 12  writers 4  references 0  [billing-svc, orders-svc, shop-lib]"} {
+		for _, want := range []string{"cosmos / main\n", "  users  readers 13  writers 4  references 0  [billing-svc, orders-svc, shop-lib]"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("text lacks %q:\n%s", want, text)
 			}
@@ -787,5 +790,75 @@ func TestIntegration_ListDataContainers_SQLTables(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("rows = %+v, want postgres widgets", listRows(list))
+	}
+}
+
+// Two members with the same migration table are two databases: no merge,
+// an ambiguous answer naming each repo, and one list entry per member (I2).
+func TestIntegration_SQLTablesStayPerMember(t *testing.T) {
+	ctx := context.Background()
+	parts := []MemberParts{}
+	for _, slug := range []string{"alpha", "beta"} {
+		db := scratchMemberDB(t, "sqlpm_"+slug)
+		repo := copySmokeRepo(t)
+		if _, err := indexer.New(db, nil, nil, repo, classifier.DefaultConfig(), indexer.Options{}).Run(ctx, true); err != nil {
+			t.Fatalf("index %s: %v", slug, err)
+		}
+		if _, err := datastore.IndexDatastore(ctx, db, repo, datastore.Config{
+			Engines:      []datastore.EngineConfig{{Name: "postgres", MigrationPaths: []string{"migrations/*.up.sql"}}},
+			SQLScanPaths: []string{"**/*.go"},
+		}); err != nil {
+			t.Fatalf("index datastore %s: %v", slug, err)
+		}
+		parts = append(parts, MemberParts{Slug: slug, StorageSchema: slug, DB: db})
+	}
+	w := NewWorkspaceFromParts("ws", nil, parts, nil)
+
+	p, text := wsCall[DataContextPayload](t, w, "", "get_data_context", map[string]any{"name": "widgets"})
+	want := []DataCandidate{{Kind: "postgres", Repo: "alpha"}, {Kind: "postgres", Repo: "beta"}}
+	if !p.Ambiguous || !reflect.DeepEqual(p.Candidates, want) || p.Repos != nil {
+		t.Fatalf("widgets = %+v, want ambiguous over %+v", p, want)
+	}
+	if !strings.Contains(text, "repo beta") {
+		t.Errorf("text does not name the repos:\n%s", text)
+	}
+
+	p, _ = wsCall[DataContextPayload](t, w, "", "get_data_context", map[string]any{"name": "widgets", "repo": "beta"})
+	if p.Ambiguous || p.NotFound || len(p.Columns) == 0 || len(p.Repos) != 1 || p.Repos[0].Repo != "beta" {
+		t.Fatalf("widgets in beta = %+v, want beta's table", p)
+	}
+
+	list, _ := wsCall[DataListPayload](t, w, "", "list_data_containers", map[string]any{"kind": "postgres"})
+	var repos []string
+	for _, d := range list.Databases {
+		for _, c := range d.Containers {
+			if c.Name == "widgets" {
+				repos = append(repos, c.Repo+":"+strings.Join(c.Repos, ","))
+			}
+		}
+	}
+	if want := []string{"alpha:alpha", "beta:beta"}; !reflect.DeepEqual(repos, want) {
+		t.Errorf("listed widgets = %v, want %v", repos, want)
+	}
+}
+
+// A not-found answer still lists unresolved catalog accesses: the container
+// may be among them (FR-018, I3).
+func TestIntegration_GetDataContext_NotFoundListsUnresolved(t *testing.T) {
+	dbs := map[string]*storage.DB{}
+	for _, slug := range []string{"orders-svc", "billing-svc"} {
+		dbs[slug] = indexDataMember(t, slug)
+	}
+	w := dataWorkspace(dbs, "billing-svc", "orders-svc") // shop-lib, which defines the catalog, is absent
+	p, text := wsCall[DataContextPayload](t, w, "", "get_data_context", map[string]any{"name": "people"})
+	if !p.NotFound || p.UnresolvedCount == 0 || len(p.Unresolved) == 0 {
+		t.Fatalf("not found = %+v, want unresolved accesses listed", p)
+	}
+	if !strings.Contains(text, "Unresolved (") {
+		t.Errorf("text lacks the unresolved list:\n%s", text)
+	}
+	p, _ = wsCall[DataContextPayload](t, w, "", "get_data_context", map[string]any{"name": "people", "kind": "docstore"})
+	if !p.NotFound || p.UnresolvedCount != 0 {
+		t.Errorf("not found, kind docstore = %+v, want no unresolved", p)
 	}
 }

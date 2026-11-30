@@ -291,6 +291,9 @@ type DataContextPayload struct {
 type DataCandidate struct {
 	Kind     string `json:"kind"`
 	Database string `json:"database"`
+	// Repo is set for a migration (SQL) table: each member's migration
+	// tables are its own database.
+	Repo string `json:"repo,omitempty"`
 }
 
 // RepoDataAccess is one member's accesses to the container. Readers,
@@ -358,7 +361,10 @@ type DataDatabase struct {
 // DataContainer is one container with distinct reader, writer and
 // reference counts across the members in scope.
 type DataContainer struct {
-	Name       string   `json:"name"`
+	Name string `json:"name"`
+	// Repo is set for a migration (SQL) table: the member whose database
+	// holds it. Code containers merge across members and leave it empty.
+	Repo       string   `json:"repo,omitempty"`
 	Readers    int      `json:"readers"`
 	Writers    int      `json:"writers"`
 	References int      `json:"references"`

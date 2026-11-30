@@ -229,7 +229,7 @@ func TestBuildDataContext_DefiniteDatabases(t *testing.T) {
 	m.nodes = append(m.nodes, table)
 	m.lines = []storage.DataAccessLine{direct, ambMain, ambArchive}
 	p, _ = buildDataContext(dataQuery{name: "users"}, []memberDataAccess{m})
-	want := []DataCandidate{{Kind: "cosmos", Database: "main"}, {Kind: "postgres", Database: ""}}
+	want := []DataCandidate{{Kind: "cosmos", Database: "main"}, {Kind: "postgres", Database: "", Repo: "alpha"}}
 	if !p.Ambiguous || !reflect.DeepEqual(p.Candidates, want) {
 		t.Errorf("payload = %+v, want ambiguous over %v", p, want)
 	}
@@ -257,4 +257,96 @@ func lineRowsOf(lines []DataLine) []string {
 		out = append(out, s)
 	}
 	return out
+}
+
+// table is a migration table match (a member's own database).
+func table(id int64, name, col string) dataMatch {
+	return dataMatch{row: storage.DataNodeRow{
+		DataNode: storage.DataNode{Kind: "postgres", Name: name}, ID: id, Origin: "migration",
+		Columns: json.RawMessage(fmt.Sprintf(`[{"name":%q,"type":"text"}]`, col)),
+	}, name: name}
+}
+
+func sqlLine(node int64, name string, src int64, file string) storage.DataAccessLine {
+	l := accessLine(node, "reads_table", src, file, 1)
+	l.Node = storage.DataNode{Kind: "postgres", Name: name}
+	l.Provenance = "sql_scanner"
+	return l
+}
+
+// TestBuildDataContext_MigrationTablesPerMember: migration tables of
+// different members are different databases: a name found in several
+// members is ambiguous over candidates carrying repo; one member answers
+// with its own columns and lines (I2).
+func TestBuildDataContext_MigrationTablesPerMember(t *testing.T) {
+	alpha := memberDataAccess{repo: "alpha", nodes: []dataMatch{table(4, "public.users", "id")},
+		lines: []storage.DataAccessLine{sqlLine(4, "public.users", 1, "a.go")}}
+	beta := memberDataAccess{repo: "beta", nodes: []dataMatch{table(4, "public.users", "email")},
+		lines: []storage.DataAccessLine{sqlLine(4, "public.users", 2, "b.go")}}
+
+	p, _ := buildDataContext(dataQuery{name: "public.users"}, []memberDataAccess{beta, alpha})
+	want := []DataCandidate{{Kind: "postgres", Repo: "alpha"}, {Kind: "postgres", Repo: "beta"}}
+	if !p.Ambiguous || !reflect.DeepEqual(p.Candidates, want) || p.Repos != nil || p.Columns != nil {
+		t.Fatalf("two members' tables = %+v, want ambiguous over %+v", p, want)
+	}
+	if text := renderDataContext(p, []string{"alpha", "beta"}); !strings.Contains(text, "repo beta") {
+		t.Errorf("ambiguous text does not name the repo:\n%s", text)
+	}
+
+	// With repo given, only that member is asked: its table, columns and lines.
+	p, _ = buildDataContext(dataQuery{name: "public.users"}, []memberDataAccess{beta})
+	if p.Ambiguous || p.NotFound || len(p.Columns) != 1 || p.Columns[0].Name != "email" ||
+		len(p.Repos) != 1 || p.Repos[0].Repo != "beta" {
+		t.Errorf("repo beta = %+v, want beta's table only", p)
+	}
+
+	// An exact table name anywhere wins over suffix matches elsewhere.
+	gamma := memberDataAccess{repo: "gamma", nodes: []dataMatch{table(2, "users", "name")},
+		lines: []storage.DataAccessLine{sqlLine(2, "users", 3, "g.go")}}
+	suffixA, suffixB := alpha, beta
+	suffixA.nodes = []dataMatch{{row: alpha.nodes[0].row, name: "public.users", suffix: true}}
+	suffixB.nodes = []dataMatch{{row: beta.nodes[0].row, name: "public.users", suffix: true}}
+	p, _ = buildDataContext(dataQuery{name: "users"}, []memberDataAccess{suffixA, suffixB, gamma})
+	if p.Ambiguous || p.Name != "users" || len(p.Repos) != 1 || p.Repos[0].Repo != "gamma" || p.Columns[0].Name != "name" {
+		t.Errorf("exact over suffix = %+v, want gamma's users only", p)
+	}
+	// Suffix matches only: each member's table is a candidate.
+	p, _ = buildDataContext(dataQuery{name: "users"}, []memberDataAccess{suffixA, suffixB})
+	if !p.Ambiguous || !reflect.DeepEqual(p.Candidates, want) {
+		t.Errorf("suffix matches in two members = %+v, want ambiguous over %+v", p, want)
+	}
+}
+
+// TestBuildDataContext_UnresolvedOnNotFoundAndAmbiguous: unresolved catalog
+// accesses are listed when nothing matches, or the match is ambiguous: the
+// container may be among them (FR-018, I3). Without kind every kind counts.
+func TestBuildDataContext_UnresolvedOnNotFoundAndAmbiguous(t *testing.T) {
+	u := accessLine(5, "reads_table", 1, "u.py", 3)
+	u.Node = storage.DataNode{Kind: "cosmos", Database: "main", Catalog: "lib.Containers", Member: "users"}
+	d := accessLine(6, "reads_table", 2, "d.py", 4)
+	d.Node = storage.DataNode{Kind: "docstore", Catalog: "lib.Names", Member: "orders"}
+	m := memberDataAccess{repo: "beta", unresolved: []storage.DataAccessLine{u, d}}
+
+	p, _ := buildDataContext(dataQuery{name: "users"}, []memberDataAccess{m})
+	if !p.NotFound || p.UnresolvedCount != 2 || len(p.Unresolved) != 2 {
+		t.Fatalf("not found = %+v, want 2 unresolved", p)
+	}
+	if text := renderDataContext(p, []string{"beta"}); !strings.Contains(text, "lib.Containers.users") {
+		t.Errorf("not-found text lists no unresolved access:\n%s", text)
+	}
+	p, _ = buildDataContext(dataQuery{name: "users", kind: "cosmos"}, []memberDataAccess{m})
+	if !p.NotFound || p.UnresolvedCount != 1 || p.Unresolved[0].Member != "users" {
+		t.Errorf("not found, kind cosmos = %+v, want the cosmos access only", p)
+	}
+
+	archive := usersMain(2)
+	archive.row.Database = "archive"
+	archiveRead := accessLine(2, "reads_table", 2, "a.py", 2)
+	archiveRead.Node.Database = "archive"
+	m.nodes = []dataMatch{usersMain(1), archive}
+	m.lines = []storage.DataAccessLine{accessLine(1, "reads_table", 1, "a.py", 1), archiveRead}
+	p, _ = buildDataContext(dataQuery{name: "users"}, []memberDataAccess{m})
+	if !p.Ambiguous || p.UnresolvedCount != 2 {
+		t.Errorf("ambiguous = %+v, want 2 unresolved", p)
+	}
 }

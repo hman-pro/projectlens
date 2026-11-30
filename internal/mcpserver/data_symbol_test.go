@@ -66,3 +66,25 @@ func TestBuildDataList(t *testing.T) {
 		t.Errorf("counts = %v", counts)
 	}
 }
+
+// TestBuildDataListMigrationTablesPerRepo: each member's migration tables
+// are listed on their own, with repo; code containers still merge (I2).
+func TestBuildDataListMigrationTablesPerRepo(t *testing.T) {
+	tbl := storage.DataNodeRow{ID: 4, Origin: "migration", DataNode: storage.DataNode{Kind: "postgres", Name: "public.users"}}
+	read := storage.DataAccessLine{NodeID: 4, Node: tbl.DataNode, EdgeType: "reads_table", SourceType: "symbol", SourceID: 1, ConfidenceClass: "extracted", Line: 1}
+	members := []memberContainers{
+		{repo: "b", nodes: []storage.DataNodeRow{tbl}, lines: []storage.DataAccessLine{read}},
+		{repo: "a", nodes: []storage.DataNodeRow{tbl}},
+	}
+	p, counts := buildDataList(members, catalogValues{})
+	want := []DataDatabase{{Kind: "postgres", Database: "", Containers: []DataContainer{
+		{Name: "public.users", Repo: "a", Repos: []string{}},
+		{Name: "public.users", Repo: "b", Readers: 1, Repos: []string{"b"}},
+	}}}
+	if !reflect.DeepEqual(p.Databases, want) {
+		t.Errorf("databases = %+v, want %+v", p.Databases, want)
+	}
+	if counts["a"] != 0 || counts["b"] != 1 {
+		t.Errorf("counts = %v", counts)
+	}
+}

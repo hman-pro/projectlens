@@ -215,8 +215,11 @@ These are the recurring shapes. Follow them — don't reinvent.
    table's columns, a container name in a catalog), and before saying who
    uses it.
 2. `ambiguous: true` means the name exists in several databases
-   (`candidates[]`): call again with `database` (and `kind`). Do not merge
-   or pick one yourself.
+   (`candidates[]`): call again with `database` (and `kind`), or with
+   `repo` for a SQL table candidate that carries one (each repository's
+   migration tables are its own database). Do not merge or pick one
+   yourself. `not_found` and `ambiguous` answers still carry
+   `unresolved[]` when there are any.
 3. Read the trust on each line: `extracted` is a direct access; `inferred`
    reaches the container through a helper (`via`, `hops`); `ambiguous`
    could not tell the database and lists `candidate_databases`, so read
@@ -369,8 +372,8 @@ payload — text is for humans, fields are for you.
 | `search_code` | `SearchCodePayload` | `hits[].repo`, `hits[].scip_symbol`, `degradation{degraded,reason,fallback}`, `hits[].evidence`, `hits[].language`, `scope` |
 | `get_symbol_context` | `SymbolContextPayload` | `repo`, `target.scip_symbol`, `target.evidence`, `callers[]`, `callees[]`, `implementors[]`, `bases[]`, `derived[]` (each with `scip_symbol`, `provenance`, `confidence_class`), `data_access[]` (`direction`, `kind`, `database`, `name`, `line`, `confidence_class`, `provenance`, `via`, `candidate_databases`; absent when none), `trust.worst_class`; or `ambiguous`, `candidates[]`, `candidate_count` |
 | `get_package_summary` | `PackageSummaryListPayload` | `packages[]` (each: `repo`, `generated_at`, `age_minutes`, `stale`, `exported_symbols[]`), home first; `scope` |
-| `get_data_context` | `DataContextPayload` | `name`, `kind`, `database`, `not_found`, `ambiguous` + `candidates[]` (`kind`, `database`), `columns[]` (SQL tables), `repos[]` (`repo`, `readers`, `writers`, `references` (full counts), `lines[]`, `reference_lines[]`: `direction` ∈ `read\|write\|both\|reference`, `symbol`, `kind`, `scip_symbol`, `file_path`, `line`, `confidence_class`, `provenance` ∈ `data_access\|sql_scanner`, `via`, `hops`, `candidate_databases`), `unresolved[]` + `unresolved_count`, `truncated` (lines capped at 200), `trust.worst_class`, `scope` |
-| `list_data_containers` | `DataListPayload` | `databases[]` (`kind`, `database`, `containers[]`: `name`, `readers`, `writers`, `references`, `repos[]`), `unresolved_count`, `scope` |
+| `get_data_context` | `DataContextPayload` | `name`, `kind`, `database`, `not_found`, `ambiguous` + `candidates[]` (`kind`, `database`, `repo` for SQL tables), `columns[]` (SQL tables), `repos[]` (`repo`, `readers`, `writers`, `references` (full counts), `lines[]`, `reference_lines[]`: `direction` ∈ `read\|write\|both\|reference`, `symbol`, `kind`, `scip_symbol`, `file_path`, `line`, `confidence_class`, `provenance` ∈ `data_access\|sql_scanner`, `via`, `hops`, `candidate_databases`), `unresolved[]` + `unresolved_count`, `truncated` (lines capped at 200), `trust.worst_class`, `scope` |
+| `list_data_containers` | `DataListPayload` | `databases[]` (`kind`, `database`, `containers[]`: `name`, `repo` (SQL tables only), `readers`, `writers`, `references`, `repos[]`), `unresolved_count`, `scope` |
 | `get_change_history` | `ChangeHistoryPayload` | `repo`, `target_kind` ∈ `file\|symbol`, `evidence` (set when symbol), `records[]`; or `ambiguous`, `candidates[]`, `candidate_count` |
 | `get_coupling` | `CouplingPayload` | `repo`, `coupled[].strength`, `min_strength` |
 | `index_status` | `IndexStatusPayload` | `workspace`, `home?`, `members[]` (`repo`, `state` ∈ `ready\|missing\|not_indexed\|not_ready`, `indexed_commit`, `head`, `dirty`, `stale` (ready only), `last_run`, `stages`, `languages`, `data?` (when the workspace declares data: `accesses`, `extracted`, `inferred`, `ambiguous`, `references`, `unresolved`)), `data_declarations_unmatched?` (declared entries no member matched), `workspace_run?`, `providers[].state` ∈ `reachable\|configured\|not_configured\|error`, `scope`; `repo: "*"` or no home lists every member |

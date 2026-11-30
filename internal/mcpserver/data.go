@@ -54,8 +54,9 @@ func containsString(xs []string, s string) bool {
 // dataMatch is a node that matches the query, with the name it matched by
 // (its stored name, or its catalog member's value).
 type dataMatch struct {
-	row  storage.DataNodeRow
-	name string
+	row    storage.DataNodeRow
+	name   string
+	suffix bool // a migration table matched by its ".<name>" suffix
 }
 
 // memberDataAccess is one member's matched nodes, the access lines into
@@ -71,7 +72,8 @@ type memberDataAccess struct {
 // access lines. A code node matches by its stored name or by its catalog
 // member's value; a migration table by its stored name, else (as
 // get_table_context did) by the first schema-qualified name ending in
-// ".<name>". Catalog nodes without any value are kept as unresolved,
+// ".<name>" (marked suffix: buildDataContext drops it when any member has
+// an exact table). Catalog nodes without any value are kept as unresolved,
 // whatever their database (contracts: of the answer's kind).
 func (m *member) dataAccess(ctx context.Context, q dataQuery, values catalogValues) (memberDataAccess, error) {
 	out := memberDataAccess{repo: m.slug}
@@ -108,7 +110,7 @@ func (m *member) dataAccess(ctx context.Context, q dataQuery, values catalogValu
 		}
 	}
 	if !exactTable && len(suffix) > 0 {
-		out.nodes = append(out.nodes, dataMatch{row: suffix[0], name: suffix[0].Name})
+		out.nodes = append(out.nodes, dataMatch{row: suffix[0], name: suffix[0].Name, suffix: true})
 	}
 
 	ids := make([]int64, 0, len(out.nodes)+len(unresolved))
@@ -133,24 +135,30 @@ func (m *member) dataAccess(ctx context.Context, q dataQuery, values catalogValu
 }
 
 // buildDataContext merges the members' matches into one answer: not found,
-// ambiguous over several (kind, database), or the container's lines grouped
-// by repo. It sets no scope; counts holds each answering member's number of
-// lines before the cap, for the scope.
+// ambiguous over several groups (a code container's (kind, database), or one
+// member's migration table), or the container's lines grouped by repo. Not
+// found and ambiguous answers still list the unresolved catalog accesses (of
+// q.kind, else any kind): the container may be among them (FR-018). It sets
+// no scope; counts holds each answering member's number of lines before the
+// cap, for the scope.
 func buildDataContext(q dataQuery, members []memberDataAccess) (DataContextPayload, map[string]int) {
 	p := DataContextPayload{Name: q.name, Kind: q.kind, Database: q.database}
 	counts := map[string]int{}
 	for _, m := range members {
 		counts[m.repo] = 0
 	}
+	members = preferExactTables(members)
 	groups := candidateGroups(q, members)
 	switch len(groups) {
 	case 0:
 		p.NotFound = true
+		p.Unresolved, p.UnresolvedCount = unresolvedOf(members, q.kind)
 		return p, counts
 	case 1:
 	default:
 		p.Ambiguous = true
 		p.Candidates = groups
+		p.Unresolved, p.UnresolvedCount = unresolvedOf(members, q.kind)
 		return p, counts
 	}
 	answer := groups[0]
@@ -191,24 +199,70 @@ func buildDataContext(q dataQuery, members []memberDataAccess) (DataContextPaylo
 	return p, counts
 }
 
-// candidateGroups returns the (kind, database) pairs the matches could
-// answer for, sorted. Without a database filter, a pair counts only when it
-// is definite: it has a migration table or a line that is not ambiguous. A
+// groupOf is the answer group of a matched node: its (kind, database), and
+// for a migration table also its member (each member's migration tables are
+// its own database; code nodes merge across members).
+func groupOf(repo string, n dataMatch) DataCandidate {
+	g := DataCandidate{Kind: n.row.Kind, Database: n.row.Database}
+	if n.row.Origin == "migration" {
+		g.Repo = repo
+	}
+	return g
+}
+
+// preferExactTables drops migration tables matched by suffix, with their
+// lines, when any member has a table of exactly the name.
+func preferExactTables(members []memberDataAccess) []memberDataAccess {
+	exact := false
+	for _, m := range members {
+		for _, n := range m.nodes {
+			exact = exact || (n.row.Origin == "migration" && !n.suffix)
+		}
+	}
+	if !exact {
+		return members
+	}
+	out := make([]memberDataAccess, 0, len(members))
+	for _, m := range members {
+		k := memberDataAccess{repo: m.repo, unresolved: m.unresolved}
+		dropped := map[int64]bool{}
+		for _, n := range m.nodes {
+			if n.suffix {
+				dropped[n.row.ID] = true
+				continue
+			}
+			k.nodes = append(k.nodes, n)
+		}
+		for _, l := range m.lines {
+			if !dropped[l.NodeID] {
+				k.lines = append(k.lines, l)
+			}
+		}
+		out = append(out, k)
+	}
+	return out
+}
+
+// candidateGroups returns the groups (see groupOf) the matches could answer
+// for, sorted. Without a database filter, a group counts only when it is
+// definite: it is a migration table or has a line that is not ambiguous. A
 // database reached only by ambiguous lines then adds no ambiguity; when no
-// pair is definite, every matched pair is a candidate.
+// group is definite, every matched group is a candidate.
 func candidateGroups(q dataQuery, members []memberDataAccess) []DataCandidate {
 	all, definite := map[DataCandidate]bool{}, map[DataCandidate]bool{}
 	for _, m := range members {
+		nodeGroup := map[int64]DataCandidate{}
 		for _, n := range m.nodes {
-			g := DataCandidate{Kind: n.row.Kind, Database: n.row.Database}
+			g := groupOf(m.repo, n)
+			nodeGroup[n.row.ID] = g
 			all[g] = true
 			if n.row.Origin == "migration" {
 				definite[g] = true
 			}
 		}
 		for _, l := range m.lines {
-			if l.ConfidenceClass != "ambiguous" {
-				definite[DataCandidate{Kind: l.Node.Kind, Database: l.Node.Database}] = true
+			if g, ok := nodeGroup[l.NodeID]; ok && l.ConfidenceClass != "ambiguous" {
+				definite[g] = true
 			}
 		}
 	}
@@ -224,23 +278,28 @@ func candidateGroups(q dataQuery, members []memberDataAccess) []DataCandidate {
 		if out[i].Kind != out[j].Kind {
 			return out[i].Kind < out[j].Kind
 		}
-		return out[i].Database < out[j].Database
+		if out[i].Database != out[j].Database {
+			return out[i].Database < out[j].Database
+		}
+		return out[i].Repo < out[j].Repo
 	})
 	return out
 }
 
-// inGroup keeps each member's nodes and lines of group g.
+// inGroup keeps each member's nodes of group g and the lines into them.
 func inGroup(members []memberDataAccess, g DataCandidate) []memberDataAccess {
 	out := make([]memberDataAccess, 0, len(members))
 	for _, m := range members {
 		k := memberDataAccess{repo: m.repo, unresolved: m.unresolved}
+		kept := map[int64]bool{}
 		for _, n := range m.nodes {
-			if n.row.Kind == g.Kind && n.row.Database == g.Database {
+			if groupOf(m.repo, n) == g {
 				k.nodes = append(k.nodes, n)
+				kept[n.row.ID] = true
 			}
 		}
 		for _, l := range m.lines {
-			if l.Node.Kind == g.Kind && l.Node.Database == g.Database {
+			if kept[l.NodeID] {
 				k.lines = append(k.lines, l)
 			}
 		}
@@ -389,7 +448,7 @@ func capDataLines(repos []RepoDataAccess, limit int) bool {
 	return cut
 }
 
-// unresolvedOf lists the unresolved catalog accesses of kind, once per
+// unresolvedOf lists the unresolved catalog accesses of kind ("" = any), once per
 // (repo, catalog, member, file, line), ordered by repo, file and line,
 // capped; it returns the full count too.
 func unresolvedOf(members []memberDataAccess, kind string) ([]UnresolvedAccess, int) {
@@ -397,7 +456,7 @@ func unresolvedOf(members []memberDataAccess, kind string) ([]UnresolvedAccess, 
 	var all []UnresolvedAccess
 	for _, m := range members {
 		for _, l := range m.unresolved {
-			if l.Node.Kind != kind {
+			if kind != "" && l.Node.Kind != kind {
 				continue
 			}
 			u := UnresolvedAccess{Repo: m.repo, Catalog: l.Node.Catalog, Member: l.Node.Member, FilePath: l.FilePath, Line: l.Line}
@@ -437,12 +496,18 @@ func renderDataContext(p DataContextPayload, members []string) string {
 	case p.NotFound:
 		fmt.Fprintf(&b, "No data container or table named %q in %s.\n", p.Name, strings.Join(members, ", "))
 		b.WriteString("SQL tables come from 'lens index-datastore'; data containers from the workspace's data declaration and 'lens reindex'.\n")
+		writeUnresolved(&b, p)
 		return b.String()
 	case p.Ambiguous:
-		fmt.Fprintf(&b, "%q exists in several databases; call again with database (and kind) set to one of:\n", p.Name)
+		fmt.Fprintf(&b, "%q exists in several databases; call again with database (and kind), or repo for a SQL table, set to one of:\n", p.Name)
 		for _, c := range p.Candidates {
-			fmt.Fprintf(&b, "  %s %s\n", c.Kind, dbLabel(c.Database))
+			if c.Repo != "" {
+				fmt.Fprintf(&b, "  %s %s  repo %s\n", c.Kind, dbLabel(c.Database), c.Repo)
+			} else {
+				fmt.Fprintf(&b, "  %s %s\n", c.Kind, dbLabel(c.Database))
+			}
 		}
+		writeUnresolved(&b, p)
 		return b.String()
 	}
 	if p.Database == "" {
@@ -472,16 +537,22 @@ func renderDataContext(p DataContextPayload, members []string) string {
 		}
 		fmt.Fprintf(&b, "  readers %d, writers %d, references %d\n", r.Readers, r.Writers, r.References)
 	}
-	if p.UnresolvedCount > 0 {
-		fmt.Fprintf(&b, "\nUnresolved (%d): catalog members no indexed member defines; they may be this container:\n", p.UnresolvedCount)
-		for _, u := range p.Unresolved {
-			fmt.Fprintf(&b, "  %s  %s.%s  %s:%d\n", u.Repo, u.Catalog, u.Member, u.FilePath, u.Line)
-		}
-	}
+	writeUnresolved(&b, p)
 	if p.Trust != nil {
 		fmt.Fprintf(&b, "\nTrust: worst edge class is %q.\n", p.Trust.WorstClass)
 	}
 	return b.String()
+}
+
+// writeUnresolved lists the unresolved catalog accesses of an answer.
+func writeUnresolved(b *strings.Builder, p DataContextPayload) {
+	if p.UnresolvedCount == 0 {
+		return
+	}
+	fmt.Fprintf(b, "\nUnresolved (%d): catalog members no indexed member defines; they may be this container:\n", p.UnresolvedCount)
+	for _, u := range p.Unresolved {
+		fmt.Fprintf(b, "  %s  %s.%s  %s:%d\n", u.Repo, u.Catalog, u.Member, u.FilePath, u.Line)
+	}
 }
 
 // dataLineText is one access line, e.g.
@@ -727,7 +798,9 @@ func (m *member) listData(ctx context.Context, kind, database string) (memberCon
 	return out, nil
 }
 
-type containerKey struct{ kind, database, name string }
+// containerKey is one listed container: code containers merge across
+// members (repo ""); a migration table is its member's own (repo set).
+type containerKey struct{ kind, database, name, repo string }
 
 type containerAgg struct {
 	readers, writers, references int
@@ -735,7 +808,7 @@ type containerAgg struct {
 }
 
 // buildDataList merges the members' nodes and lines into containers grouped
-// by (kind, database). Counts per container and repo come from repoAccess,
+// by (kind, database); each member's migration tables stay apart. Counts per container and repo come from repoAccess,
 // the same fold get_data_context uses, so the two always agree. counts holds
 // each member's number of containers it accesses, for the scope.
 func buildDataList(members []memberContainers, values catalogValues) (DataListPayload, map[string]int) {
@@ -754,8 +827,12 @@ func buildDataList(members []memberContainers, values catalogValues) (DataListPa
 					continue
 				}
 			}
+			repo := ""
+			if n.Origin == "migration" {
+				repo = m.repo
+			}
 			for _, name := range ns {
-				k := containerKey{n.Kind, n.Database, name}
+				k := containerKey{n.Kind, n.Database, name, repo}
 				if aggs[k] == nil {
 					aggs[k] = &containerAgg{}
 				}
@@ -791,7 +868,10 @@ func buildDataList(members []memberContainers, values catalogValues) (DataListPa
 		if a.database != b.database {
 			return a.database < b.database
 		}
-		return a.name < b.name
+		if a.name != b.name {
+			return a.name < b.name
+		}
+		return a.repo < b.repo
 	})
 	p := DataListPayload{Databases: []DataDatabase{}, UnresolvedCount: len(unresolved)}
 	for _, k := range keys {
@@ -802,7 +882,7 @@ func buildDataList(members []memberContainers, values catalogValues) (DataListPa
 		sort.Strings(a.repos)
 		d := &p.Databases[len(p.Databases)-1]
 		d.Containers = append(d.Containers, DataContainer{
-			Name: k.name, Readers: a.readers, Writers: a.writers, References: a.references, Repos: append([]string{}, a.repos...),
+			Name: k.name, Repo: k.repo, Readers: a.readers, Writers: a.writers, References: a.references, Repos: append([]string{}, a.repos...),
 		})
 	}
 	return p, counts
@@ -821,8 +901,12 @@ func renderDataList(p DataListPayload) string {
 			fmt.Fprintf(&b, "%s / %s\n", d.Kind, d.Database)
 		}
 		for _, c := range d.Containers {
+			name := c.Name
+			if c.Repo != "" {
+				name += " (" + c.Repo + ")"
+			}
 			fmt.Fprintf(&b, "  %s  readers %d  writers %d  references %d  [%s]\n",
-				c.Name, c.Readers, c.Writers, c.References, strings.Join(c.Repos, ", "))
+				name, c.Readers, c.Writers, c.References, strings.Join(c.Repos, ", "))
 		}
 	}
 	if p.UnresolvedCount > 0 {

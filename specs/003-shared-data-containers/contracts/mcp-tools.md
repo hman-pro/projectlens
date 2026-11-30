@@ -22,12 +22,16 @@ Arguments:
 | `repo` | string | no | Limit to one member; default every member (`*`). |
 
 Matching: a node matches when its stored name (literal, or catalog value mapped at query time)
-equals `name` (exact; for SQL tables, the existing schema-qualified or bare-name match), and
-`database`/`kind` when given. When the matches span more than one `(kind, database)` and
-neither filter narrows them → ambiguous answer. Without `database`, only a `(kind, database)` the
-container definitely lives in counts (a migration table or at least one non-ambiguous line), so
-ambiguous lines alone never make a name ambiguous; when no pair is definite, every pair the
-ambiguous lines name is a candidate.
+equals `name` (exact; for SQL tables, the existing schema-qualified or bare-name match, where an
+exact table name in any member wins over `.<name>` suffix matches), and `database`/`kind` when
+given. Matches fall into groups: a code container's `(kind, database)`, merged across members,
+or one member's migration (SQL) table — each member's migration tables are its own database, so
+the same table name in two members is two groups. When the matches span more than one group and
+the filters (`database`, `kind`, `repo`) do not narrow them → ambiguous answer. Without
+`database`, only a group the container definitely lives in counts (a migration table or at
+least one non-ambiguous line), so ambiguous lines alone never make a name ambiguous; when no
+group is definite, every group the ambiguous lines name is a candidate. A single-member
+workspace answers SQL tables exactly as `get_table_context` did.
 
 Structured payload:
 
@@ -38,7 +42,8 @@ Structured payload:
   "database": "main",
   "not_found": false,
   "ambiguous": false,
-  "candidates": [ {"kind": "cosmos", "database": "main"}, {"kind": "cosmos", "database": "archive"} ],
+  "candidates": [ {"kind": "cosmos", "database": "main"}, {"kind": "cosmos", "database": "archive"},
+                  {"kind": "postgres", "database": "", "repo": "orders-svc"} ],  // repo: migration tables only
   "columns": [ /* SQL tables only, TableColumn as before */ ],
   "repos": [
     {
@@ -75,10 +80,12 @@ Rules:
 - Lines (all groups, readers/writers and references together) are capped at **200**;
   `truncated` is then true. `readers`, `writers` and `references` per repo are always the full
   counts. References are never counted as readers or writers.
-- `ambiguous: true` → `candidates` only, no lines. `not_found: true` → nothing else.
-- `unresolved` lists catalog-named accesses (any member) of the answer's kind whose catalog
-  member has no value in any indexed member: they might be this container, so the agent is
-  told. Capped at 20, with `unresolved_count` giving the total.
+- `ambiguous: true` → `candidates` (and `unresolved`), no lines. A migration table candidate
+  carries `repo`: call again with that `repo`. `not_found: true` → only `unresolved`.
+- `unresolved` lists catalog-named accesses (any member) whose catalog member has no value in
+  any indexed member: they might be this container, so the agent is told. On an answer they are
+  of the answer's kind; on `not_found` and `ambiguous` of `kind` when given, else of any kind.
+  Capped at 20, with `unresolved_count` giving the total; both are omitted when there are none.
 - An ambiguous line (database not determined) appears under every candidate database it names,
   and under no other.
 
@@ -104,7 +111,9 @@ Payload:
       ]
     },
     { "kind": "cosmos", "database": "", "containers": [ /* unknown database (ambiguous over > 5) */ ] },
-    { "kind": "postgres", "database": "", "containers": [ /* migration tables */ ] }
+    { "kind": "postgres", "database": "", "containers": [
+        {"name": "public.users", "repo": "orders-svc", "readers": 1, "writers": 0, "references": 0, "repos": ["orders-svc"]}
+    ] }
   ],
   "unresolved_count": 0,
   "scope": { }
@@ -112,8 +121,9 @@ Payload:
 ```
 
 Counts are distinct (repo, symbol-or-file) per direction; a `both` symbol counts once as reader
-and once as writer. Ambiguous edges count under each candidate database. Sorted by kind,
-database, name.
+and once as writer. Ambiguous edges count under each candidate database. A migration table is
+its member's own: one entry per member, with `repo` (omitted on code containers, which merge
+across members). Sorted by kind, database, name, repo.
 
 ## `get_symbol_context` (changed, additive)
 
