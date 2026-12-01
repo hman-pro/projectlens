@@ -10,6 +10,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -809,8 +810,19 @@ func TestIntegration_SaveKnowledge_ConcurrentDedup(t *testing.T) {
 				results <- outcome{err: err}
 				return
 			}
+			// No t.Fatal here: this is not the test goroutine, and a Fatal would
+			// leave the receive loop below waiting forever.
+			if res == nil || len(res.Content) == 0 {
+				results <- outcome{err: errors.New("empty result")}
+				return
+			}
+			tc, ok := res.Content[0].(mcp.TextContent)
+			if !ok {
+				results <- outcome{err: fmt.Errorf("expected TextContent, got %T", res.Content[0])}
+				return
+			}
 			var p SaveKnowledgePayload
-			if err := json.Unmarshal([]byte(extractText(t, res)), &p); err != nil {
+			if err := json.Unmarshal([]byte(tc.Text), &p); err != nil {
 				results <- outcome{err: err}
 				return
 			}
