@@ -43,26 +43,41 @@ var knownTables = []string{
 	"symbol_history", "file_history", "knowledge_entries", "schema_migrations",
 }
 
+// Health reports the latest run of any stage (status, stage, commit, staleness),
+// but takes the file/symbol/edge counts from the latest code run: after index-all
+// the newest row is a later stage, which carries no such counts.
 func (s *PG) Health(ctx context.Context) (HealthSnapshot, error) {
 	const q = `
-		SELECT id, started_at, completed_at, commit_sha, stage, status, metrics
+		SELECT id, started_at, completed_at, commit_sha, stage, status
 		FROM index_runs ORDER BY id DESC LIMIT 1
 	`
 	var (
-		id         int64
-		started    time.Time
-		completed  *time.Time
-		commit     string
-		stage      string
-		status     string
-		metricsRaw []byte
+		id        int64
+		started   time.Time
+		completed *time.Time
+		commit    string
+		stage     string
+		status    string
 	)
 	row := s.pool.QueryRow(ctx, q)
-	if err := row.Scan(&id, &started, &completed, &commit, &stage, &status, &metricsRaw); err != nil {
+	if err := row.Scan(&id, &started, &completed, &commit, &stage, &status); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return HealthSnapshot{}, nil
 		}
 		return HealthSnapshot{}, fmt.Errorf("store: health: %w", err)
+	}
+	var codeRaw []byte
+	err := s.pool.QueryRow(ctx,
+		`SELECT metrics FROM index_runs WHERE stage = 'code' ORDER BY id DESC LIMIT 1`).Scan(&codeRaw)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return HealthSnapshot{}, fmt.Errorf("store: health code run: %w", err)
+	}
+	var codeMetrics map[string]any
+	if err == nil {
+		codeMetrics = decodeMetrics(codeRaw)
+		if codeMetrics == nil {
+			codeMetrics = map[string]any{}
+		}
 	}
 	head := s.gitHead()
 	return HealthSnapshot{
@@ -71,7 +86,7 @@ func (s *PG) Health(ctx context.Context) (HealthSnapshot, error) {
 		CommitSHA:   commit,
 		Stage:       stage,
 		Status:      status,
-		Metrics:     decodeMetrics(metricsRaw),
+		CodeMetrics: codeMetrics,
 		HeadCommit:  head,
 		Staleness:   time.Since(started),
 	}, nil

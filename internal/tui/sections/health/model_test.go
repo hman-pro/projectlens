@@ -15,12 +15,12 @@ import (
 func TestHealth_AbsorbsSnapshot(t *testing.T) {
 	f := store.NewFake()
 	f.SetHealth(store.HealthSnapshot{
-		StartedAt:  time.Date(2026, 4, 29, 9, 14, 2, 0, time.UTC),
-		CommitSHA:  "ffdfc82deadbeef",
-		Stage:      "code",
-		Status:     "ok",
-		Metrics:    map[string]any{"files": float64(4150), "symbols": float64(28432), "edges": float64(91000)},
-		HeadCommit: "a1b2c3def",
+		StartedAt:   time.Date(2026, 4, 29, 9, 14, 2, 0, time.UTC),
+		CommitSHA:   "ffdfc82deadbeef",
+		Stage:       "code",
+		Status:      "ok",
+		CodeMetrics: map[string]any{"files": float64(4150), "symbols": float64(28432), "edges": float64(91000)},
+		HeadCommit:  "a1b2c3def",
 	})
 	m := health.New(context.Background(), f)
 	cmd := m.Refresh()
@@ -37,14 +37,13 @@ func TestHealth_AbsorbsSnapshot(t *testing.T) {
 	}
 }
 
-// A non-code latest run has no file/symbol/edge counts: they show "—".
+// Without a code run there are no file/symbol/edge counts: they show "—".
 func TestHealth_NonCodeStageShowsDash(t *testing.T) {
 	f := store.NewFake()
 	f.SetHealth(store.HealthSnapshot{
 		StartedAt: time.Now(),
 		Stage:     "embed",
 		Status:    "completed",
-		Metrics:   map[string]any{"chunks": float64(100)},
 	})
 	m := health.New(context.Background(), f)
 	next, _ := m.Update(m.Refresh()())

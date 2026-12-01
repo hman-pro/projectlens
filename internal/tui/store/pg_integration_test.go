@@ -81,8 +81,22 @@ func TestPGStore_RunCountsFromMetrics(t *testing.T) {
 	if err != nil {
 		t.Fatalf("health: %v", err)
 	}
-	if h.Stage != "code" || storage.MetricInt(h.Metrics, "symbols") != 9 {
-		t.Fatalf("health = stage %q metrics %v, want code with symbols 9", h.Stage, h.Metrics)
+	if h.Stage != "code" || h.CodeCount("symbols") != "9" {
+		t.Fatalf("health = stage %q symbols %s, want code with symbols 9", h.Stage, h.CodeCount("symbols"))
+	}
+
+	// A later non-code run becomes the latest run, but the code counts stay.
+	if err := db.RecordStageRun(ctx, "abc", "embed", "completed", now, now,
+		storage.RunProviders{}, map[string]any{"chunks": 5}, ""); err != nil {
+		t.Fatalf("record embed: %v", err)
+	}
+	h, err = s.Health(ctx)
+	if err != nil {
+		t.Fatalf("health after embed: %v", err)
+	}
+	if h.Stage != "embed" || h.CodeCount("files") != "3" || h.CodeCount("edges") != "2" {
+		t.Fatalf("health = stage %q files %s edges %s, want embed with code files 3 edges 2",
+			h.Stage, h.CodeCount("files"), h.CodeCount("edges"))
 	}
 
 	p, err := s.Pipeline(ctx)
@@ -104,9 +118,10 @@ func TestPGStore_RunCountsFromMetrics(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runs: %v", err)
 	}
-	if len(r.Runs) != 2 || store.CodeCount(r.Runs[0].Stage, r.Runs[0].Metrics, "edges") != "2" ||
-		store.CodeCount(r.Runs[1].Stage, r.Runs[1].Metrics, "files") != "—" {
-		t.Fatalf("runs = %+v, want code (edges 2) then history (no files)", r.Runs)
+	if len(r.Runs) != 3 || store.CodeCount(r.Runs[1].Stage, r.Runs[1].Metrics, "edges") != "2" ||
+		store.CodeCount(r.Runs[0].Stage, r.Runs[0].Metrics, "files") != "—" ||
+		store.CodeCount(r.Runs[2].Stage, r.Runs[2].Metrics, "files") != "—" {
+		t.Fatalf("runs = %+v, want embed (no files), code (edges 2), history (no files)", r.Runs)
 	}
 }
 

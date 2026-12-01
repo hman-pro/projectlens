@@ -13,7 +13,7 @@ type HealthSnapshot struct {
 	CommitSHA   string
 	Stage       string
 	Status      string
-	Metrics     map[string]any
+	CodeMetrics map[string]any // metrics of the latest code run; nil when none exists
 	HeadCommit  string
 	Staleness   time.Duration
 }
@@ -85,6 +85,15 @@ func CodeCount(stage string, metrics map[string]any, key string) string {
 		return "—"
 	}
 	return strconv.Itoa(storage.MetricInt(metrics, key))
+}
+
+// CodeCount renders a code-run count (files, symbols, edges) from the latest
+// code run, or "—" when no code run exists.
+func (h HealthSnapshot) CodeCount(key string) string {
+	if h.CodeMetrics == nil {
+		return "—"
+	}
+	return strconv.Itoa(storage.MetricInt(h.CodeMetrics, key))
 }
 
 type RunsSnapshot struct {

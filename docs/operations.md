@@ -597,7 +597,7 @@ Views:
 
 | View | Purpose |
 |---|---|
-| Health | Database and overall state; code-stage Files, Symbols and Edges come from the run's `metrics`, and show `—` when the latest run is a non-code stage. |
+| Health | Database and overall state of the latest run (any stage); Files, Symbols and Edges come from the latest code run's `metrics`, so they stay visible when a later stage ran last, and show `—` only when no code run exists. |
 | Pipeline | Stage freshness and action shortcuts; each card shows the stage's primary count with its label (files, tables, commits, chunks, packages). |
 | Storage | Table sizes and indexed-state shape. |
 | Runs | Recent `index_runs`. |
