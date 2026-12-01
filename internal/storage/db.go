@@ -18,8 +18,10 @@ type DB struct {
 	Pool *pgxpool.Pool
 }
 
-// Connect creates a new connection pool to the given database URL and returns a DB.
-func Connect(ctx context.Context, databaseURL string) (*DB, error) {
+// ConnectRoot creates an unscoped connection pool to the given database URL.
+// It is the unscoped pool for migrations, sync and DDL; never for project
+// tables, which are reached only through a ConnectScoped pool.
+func ConnectRoot(ctx context.Context, databaseURL string) (*DB, error) {
 	pool, err := pgxpool.New(ctx, databaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("storage: connect: %w", err)
@@ -100,6 +102,33 @@ func (db *DB) Ping(ctx context.Context) error {
 	return db.Pool.Ping(ctx)
 }
 
+// vectorExtensionLockKey is the advisory lock key ("plvector") that
+// serializes CREATE EXTENSION vector across sessions.
+const vectorExtensionLockKey int64 = 0x706c766563746f72
+
+// EnsureVectorExtension creates the database-global pgvector extension if it
+// is missing. Two sessions running CREATE EXTENSION IF NOT EXISTS at once on
+// a database without it can both pass the existence check, and one then fails
+// on pg_extension's unique index; a transaction-scoped advisory lock makes
+// the check and the create one step.
+func (db *DB) EnsureVectorExtension(ctx context.Context) error {
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("storage: ensure vector: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", vectorExtensionLockKey); err != nil {
+		return fmt.Errorf("storage: ensure vector: lock: %w", err)
+	}
+	if _, err := tx.Exec(ctx, "CREATE EXTENSION IF NOT EXISTS vector"); err != nil {
+		return fmt.Errorf("storage: create extension vector: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("storage: ensure vector: commit: %w", err)
+	}
+	return nil
+}
+
 // MigrateInSchema runs all .up.sql files at the root of migrations inside the given
 // storage schema. The pgvector extension is database-global and is created
 // in public; project tables live in the storage schema. Schema_migrations
@@ -113,8 +142,8 @@ func (db *DB) MigrateInSchema(ctx context.Context, migrations fs.FS, storageSche
 	quoted := QuoteSchema(storageSchema)
 
 	// 1. Ensure pgvector exists at database scope (idempotent).
-	if _, err := db.Pool.Exec(ctx, `CREATE EXTENSION IF NOT EXISTS vector`); err != nil {
-		return fmt.Errorf("storage: create extension vector: %w", err)
+	if err := db.EnsureVectorExtension(ctx); err != nil {
+		return err
 	}
 	// 2. Create the storage schema if missing.
 	if _, err := db.Pool.Exec(ctx, "CREATE SCHEMA IF NOT EXISTS "+quoted); err != nil {

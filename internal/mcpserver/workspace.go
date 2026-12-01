@@ -112,12 +112,6 @@ func NewWorkspace(rt *workspace.Runtime, embedder retrieval.QueryEmbedder, summa
 	return w
 }
 
-// Slug is the workspace slug.
-func (w *Workspace) Slug() string { return w.slug }
-
-// Members returns the served member slugs, sorted.
-func (w *Workspace) Members() []string { return slices.Clone(w.order) }
-
 // MCPServer returns an mcp-go server with every tool bound to home. Tests
 // call it in process; Handler wraps it for HTTP.
 func (w *Workspace) MCPServer(home string) *server.MCPServer {

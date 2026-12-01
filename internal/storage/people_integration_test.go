@@ -10,11 +10,10 @@ import (
 )
 
 func TestPersonIdentityUpsertAndLink(t *testing.T) {
-	db := connectForIntegration(t)
+	db := scratchDB(t, "ctx")
 	ctx := context.Background()
 
 	marker := fmt.Sprintf("ctx-id-%d", time.Now().UnixNano())
-	t.Cleanup(func() { cleanupContextMarker(t, db, marker) })
 
 	// 1. New identity without a person.
 	id := &PersonIdentityRecord{

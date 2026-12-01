@@ -4,47 +4,16 @@ package retrieval
 
 import (
 	"context"
-	"fmt"
-	"os"
 	"testing"
-	"time"
 
 	"github.com/hman-pro/projectlens/internal/storage"
-	"github.com/hman-pro/projectlens/migrations"
+	"github.com/hman-pro/projectlens/internal/testdb"
 )
-
-// scratchDB migrates a throwaway schema, dropped when the test ends.
-func scratchDB(t *testing.T, prefix string) *storage.DB {
-	t.Helper()
-	url := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if url == "" {
-		t.Skip("PROJECTLENS_DATABASE_URL not set")
-	}
-	ctx := context.Background()
-	root, err := storage.Connect(ctx, url)
-	if err != nil {
-		t.Fatalf("connect root: %v", err)
-	}
-	schema := fmt.Sprintf("%s_%d", prefix, time.Now().UnixNano())
-	t.Cleanup(func() {
-		_, _ = root.Pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+storage.QuoteSchema(schema)+" CASCADE")
-		root.Close()
-	})
-	if err := root.MigrateInSchema(ctx, migrations.FS, schema); err != nil {
-		t.Fatalf("migrate %s: %v", schema, err)
-	}
-	db, err := storage.ConnectScoped(ctx, url, schema, storage.PoolOptions{})
-	if err != nil {
-		t.Fatalf("connect scoped %s: %v", schema, err)
-	}
-	t.Cleanup(db.Close)
-	return db
-}
 
 // TestLexicalSearch_LikeWildcardsAreLiteral: "_" and "%" in a query are
 // matched literally, not as LIKE wildcards.
 func TestLexicalSearch_LikeWildcardsAreLiteral(t *testing.T) {
-	db := scratchDB(t, "rt_like")
+	db := testdb.Scratch(t, "rt_like")
 	ctx := context.Background()
 	seed := []struct{ path, pkg, name string }{
 		{"src/one.py", "pkg", "xprivate"},

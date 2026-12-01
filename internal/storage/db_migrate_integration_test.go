@@ -10,46 +10,36 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/internal/testdb"
 	"github.com/hman-pro/projectlens/migrations"
 )
 
 func TestMigrateInSchemaIsolatesTwoProjects(t *testing.T) {
-	url := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if url == "" {
-		t.Skip("DATABASE_URL not set")
-	}
 	ctx := context.Background()
-
-	root, err := storage.Connect(ctx, url)
-	if err != nil {
-		t.Fatalf("connect root: %v", err)
-	}
-	defer root.Close()
-	t.Cleanup(func() {
-		_, _ = root.Pool.Exec(context.Background(), `DROP SCHEMA IF EXISTS ri_proj_a CASCADE`)
-		_, _ = root.Pool.Exec(context.Background(), `DROP SCHEMA IF EXISTS ri_proj_b CASCADE`)
-	})
+	root := testdb.Root(t)
+	schemaA := testdb.SchemaName(t, "proj_a")
+	schemaB := testdb.SchemaName(t, "proj_b")
+	testdb.DropOnCleanup(t, root, schemaA, schemaB)
 
 	dir := findMigrationsDirForTest(t)
-	if err := root.MigrateInSchema(ctx, dir, "ri_proj_a"); err != nil {
+	if err := root.MigrateInSchema(ctx, dir, schemaA); err != nil {
 		t.Fatalf("migrate proj_a: %v", err)
 	}
-	if err := root.MigrateInSchema(ctx, dir, "ri_proj_b"); err != nil {
+	if err := root.MigrateInSchema(ctx, dir, schemaB); err != nil {
 		t.Fatalf("migrate proj_b: %v", err)
 	}
 
 	var nA, nB int
 	if err := root.Pool.QueryRow(ctx,
-		`SELECT count(*) FROM information_schema.tables WHERE table_schema='ri_proj_a' AND table_name='files'`).Scan(&nA); err != nil {
+		`SELECT count(*) FROM information_schema.tables WHERE table_schema=$1 AND table_name='files'`, schemaA).Scan(&nA); err != nil {
 		t.Fatalf("count A: %v", err)
 	}
 	if err := root.Pool.QueryRow(ctx,
-		`SELECT count(*) FROM information_schema.tables WHERE table_schema='ri_proj_b' AND table_name='files'`).Scan(&nB); err != nil {
+		`SELECT count(*) FROM information_schema.tables WHERE table_schema=$1 AND table_name='files'`, schemaB).Scan(&nB); err != nil {
 		t.Fatalf("count B: %v", err)
 	}
 	if nA != 1 || nB != 1 {
@@ -57,8 +47,12 @@ func TestMigrateInSchemaIsolatesTwoProjects(t *testing.T) {
 	}
 
 	var mA, mB int
-	_ = root.Pool.QueryRow(ctx, `SELECT count(*) FROM ri_proj_a.schema_migrations`).Scan(&mA)
-	_ = root.Pool.QueryRow(ctx, `SELECT count(*) FROM ri_proj_b.schema_migrations`).Scan(&mB)
+	if err := root.Pool.QueryRow(ctx, `SELECT count(*) FROM `+storage.QuoteSchema(schemaA)+`.schema_migrations`).Scan(&mA); err != nil {
+		t.Fatalf("count migrations A: %v", err)
+	}
+	if err := root.Pool.QueryRow(ctx, `SELECT count(*) FROM `+storage.QuoteSchema(schemaB)+`.schema_migrations`).Scan(&mB); err != nil {
+		t.Fatalf("count migrations B: %v", err)
+	}
 	if mA == 0 || mB == 0 {
 		t.Fatalf("expected schema_migrations rows in each schema, got A=%d B=%d", mA, mB)
 	}
@@ -69,43 +63,6 @@ func TestMigrateInSchemaIsolatesTwoProjects(t *testing.T) {
 func findMigrationsDirForTest(t *testing.T) fs.FS {
 	t.Helper()
 	return migrations.FS
-}
-
-// scratchSchemaName returns a unique, valid storage-schema name for a
-// throwaway test schema. Tests drop it in Cleanup; nothing in public or any
-// other existing schema is touched.
-func scratchSchemaName(prefix string) string {
-	return fmt.Sprintf("%s_%d", prefix, time.Now().UnixNano())
-}
-
-// migrateScratchSchema runs every migration in migrationsDir inside a fresh
-// throwaway schema and returns a pool pinned to it. The schema is dropped in
-// t.Cleanup. Skips when PROJECTLENS_DATABASE_URL is unset.
-func migrateScratchSchema(t *testing.T, prefix string, migrationsDir fs.FS) (*storage.DB, *storage.DB, string) {
-	t.Helper()
-	url := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if url == "" {
-		t.Skip("PROJECTLENS_DATABASE_URL not set")
-	}
-	ctx := context.Background()
-	root, err := storage.Connect(ctx, url)
-	if err != nil {
-		t.Fatalf("connect root: %v", err)
-	}
-	schema := scratchSchemaName(prefix)
-	t.Cleanup(func() {
-		_, _ = root.Pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+storage.QuoteSchema(schema)+" CASCADE")
-		root.Close()
-	})
-	if err := root.MigrateInSchema(ctx, migrationsDir, schema); err != nil {
-		t.Fatalf("migrate %s: %v", schema, err)
-	}
-	db, err := storage.ConnectScoped(ctx, url, schema, storage.PoolOptions{})
-	if err != nil {
-		t.Fatalf("connect scoped %s: %v", schema, err)
-	}
-	t.Cleanup(db.Close)
-	return root, db, schema
 }
 
 // migrationsBefore copies every *.up.sql file in dir whose name sorts before
@@ -161,7 +118,8 @@ func TestMigration010MultiLanguage(t *testing.T) {
 	}
 
 	// Stop at 009, seed Go rows, then apply 010 so the backfill is exercised.
-	root, db, schema := migrateScratchSchema(t, "ml010", migrationsBefore(t, dir, "010_"))
+	db, schema := testdb.ScratchFrom(t, "ml010", migrationsBefore(t, dir, "010_"))
+	root := testdb.Root(t)
 
 	var fileID int64
 	if err := db.Pool.QueryRow(ctx,

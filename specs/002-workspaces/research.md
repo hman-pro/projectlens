@@ -239,6 +239,7 @@ departs from that input, the entry says so.
   - **Tests:** `storage.Connect` stays, because integration tests use the `public` schema
     through it. Moving those tests to scoped schemas is a follow-up; it would also retire the
     "tests leave rows in public" P2. `DB.Migrate` was removed once no test called it.
+    Superseded: integration tests now use per-test scratch schemas via `internal/testdb` (see `docs/history/superpowers/specs/2026-12-01-test-scratch-schemas-design.md`).
 - **Rationale:** the spec breaks agent-facing contracts, not test harnesses. This keeps the PR
   focused.
 

@@ -76,7 +76,7 @@ func rowsFromRuns(runs []store.IndexRun) []table.Row {
 			fmt.Sprintf("%d", r.ID),
 			r.StartedAt.UTC().Format("2006-01-02 15:04:05"),
 			r.Stage, r.Status, dur,
-			fmt.Sprintf("%d", r.FilesProcessed),
+			store.CodeCount(r.Stage, r.Metrics, "files"),
 		})
 	}
 	return out

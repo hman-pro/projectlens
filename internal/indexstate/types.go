@@ -18,15 +18,18 @@ type ProviderHealth struct {
 }
 
 // StageFreshness mirrors the per-stage shape used in index_status.
-// AgeMinutes is computed at response time from CompletedAt.
+// AgeMinutes is computed at response time from CompletedAt. Metrics is the
+// stage run's metrics as stored (code: files, symbols, edges, chunks,
+// languages; datastore: tables; history: commits; embed: chunks; summarize:
+// packages).
 type StageFreshness struct {
-	Stage          string  `json:"stage"`
-	Status         string  `json:"status"`
-	CommitSHA      string  `json:"commit_sha,omitempty"`
-	StartedAt      string  `json:"started_at,omitempty"`
-	CompletedAt    string  `json:"completed_at,omitempty"`
-	AgeMinutes     float64 `json:"age_minutes,omitempty"`
-	FilesProcessed int     `json:"files_processed,omitempty"`
+	Stage       string         `json:"stage"`
+	Status      string         `json:"status"`
+	CommitSHA   string         `json:"commit_sha,omitempty"`
+	StartedAt   string         `json:"started_at,omitempty"`
+	CompletedAt string         `json:"completed_at,omitempty"`
+	AgeMinutes  float64        `json:"age_minutes,omitempty"`
+	Metrics     map[string]any `json:"metrics,omitempty"`
 }
 
 // GitState is the working-tree snapshot at query time.

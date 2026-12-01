@@ -27,15 +27,55 @@ type IndexRunRecord struct {
 	StartedAt         time.Time      `json:"started_at"`
 	CompletedAt       *time.Time     `json:"completed_at,omitempty"`
 	CommitSHA         string         `json:"commit_sha"`
-	FilesProcessed    int            `json:"files_processed"`
-	SymbolsExtracted  int            `json:"symbols_extracted"`
-	EdgesCreated      int            `json:"edges_created"`
 	Status            string         `json:"status"`
 	Stage             string         `json:"stage"`
 	ErrorText         string         `json:"error_text,omitempty"`
 	ProviderEmbed     string         `json:"provider_embed,omitempty"`
 	ProviderSummarize string         `json:"provider_summarize,omitempty"`
 	Metrics           map[string]any `json:"metrics,omitempty"`
+}
+
+// StageItemsKey names each stage's primary metric: the count of items the
+// stage processed (files indexed, tables found, commits read, chunks
+// embedded, packages summarized).
+var StageItemsKey = map[string]string{
+	"code":      "files",
+	"datastore": "tables",
+	"history":   "commits",
+	"embed":     "chunks",
+	"summarize": "packages",
+}
+
+// Items returns the run's primary metric (StageItemsKey), or 0 when the
+// stage is unknown or the metric is absent or not a number.
+func (r IndexRunRecord) Items() int {
+	key, ok := StageItemsKey[r.Stage]
+	if !ok {
+		return 0
+	}
+	return MetricInt(r.Metrics, key)
+}
+
+// MetricInt reads an integer metric. Metrics built in process hold int;
+// metrics read back from JSONB hold float64. A missing key or a value of any
+// other type gives 0.
+func MetricInt(m map[string]any, key string) int {
+	switch v := m[key].(type) {
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case float64:
+		return int(v)
+	case json.Number:
+		n, err := v.Int64()
+		if err != nil {
+			return 0
+		}
+		return int(n)
+	default:
+		return 0
+	}
 }
 
 // GitRefRecord maps to a row in the git_refs table.
@@ -107,28 +147,21 @@ func (db *DB) StartRun(ctx context.Context, commitSHA string, providers RunProvi
 	return id, nil
 }
 
-// CompleteRun marks a run as completed and records its statistics.
-// filesProcessed/symbolsExtracted/edgesCreated are the code-stage legacy
-// counters; metrics carries the full per-stage detail. Pass nil for
-// metrics when not applicable.
-func (db *DB) CompleteRun(ctx context.Context, runID int64,
-	filesProcessed, symbolsExtracted, edgesCreated int,
-	metrics map[string]any) error {
+// CompleteRun marks a run as completed and records its metrics. Pass nil
+// for metrics when not applicable.
+func (db *DB) CompleteRun(ctx context.Context, runID int64, metrics map[string]any) error {
 	mb, err := metricsJSON(metrics)
 	if err != nil {
 		return err
 	}
 	const query = `
 		UPDATE index_runs SET
-			completed_at      = NOW(),
-			status            = 'completed',
-			files_processed   = $2,
-			symbols_extracted = $3,
-			edges_created     = $4,
-			metrics           = $5::jsonb
+			completed_at = NOW(),
+			status       = 'completed',
+			metrics      = $2::jsonb
 		WHERE id = $1
 	`
-	tag, err := db.Pool.Exec(ctx, query, runID, filesProcessed, symbolsExtracted, edgesCreated, mb)
+	tag, err := db.Pool.Exec(ctx, query, runID, mb)
 	if err != nil {
 		return fmt.Errorf("storage: complete run: %w", err)
 	}
@@ -142,15 +175,11 @@ func (db *DB) CompleteRun(ctx context.Context, runID int64,
 // the pipeline (summarize, embed, history, datastore, etc.). Used when
 // a stage runs to completion without going through Start/Complete —
 // e.g., sub-stages of indexer.Run, or short standalone commands that
-// don't need a "running" row visible while they execute.
-//
-// filesProcessed is the legacy compatibility shim — each stage writes a
-// representative "items processed" count here so the TUI pipeline/list
-// views keep rendering correct numbers; the full detail goes in metrics.
+// don't need a "running" row visible while they execute. The stage's
+// counts go in metrics (its primary one under StageItemsKey).
 func (db *DB) RecordStageRun(ctx context.Context,
 	commitSHA, stage, status string,
 	started, completed time.Time,
-	filesProcessed int,
 	providers RunProviders,
 	metrics map[string]any,
 	errText string) error {
@@ -161,13 +190,12 @@ func (db *DB) RecordStageRun(ctx context.Context,
 	const query = `
 		INSERT INTO index_runs
 			(commit_sha, started_at, completed_at, stage, status,
-			 files_processed, provider_embed, provider_summarize, metrics, error_text)
-		VALUES ($1, $2, $3, $4, $5, $6,
-		        NULLIF($7, ''), NULLIF($8, ''), $9::jsonb, NULLIF($10, ''))
+			 provider_embed, provider_summarize, metrics, error_text)
+		VALUES ($1, $2, $3, $4, $5,
+		        NULLIF($6, ''), NULLIF($7, ''), $8::jsonb, NULLIF($9, ''))
 	`
 	if _, err := db.Pool.Exec(ctx, query,
 		commitSHA, started, completed, stage, status,
-		filesProcessed,
 		providers.Embed, providers.Summarize, mb,
 		sanitizeErrText(errText),
 	); err != nil {
@@ -197,7 +225,7 @@ func (db *DB) FailRun(ctx context.Context, runID int64, errText string) error {
 }
 
 const indexRunSelectCols = `id, started_at, completed_at, commit_sha,
-	       files_processed, symbols_extracted, edges_created, status, stage,
+	       status, stage,
 	       COALESCE(error_text, ''),
 	       COALESCE(provider_embed, ''),
 	       COALESCE(provider_summarize, ''),
@@ -209,7 +237,7 @@ func scanIndexRun(scanner interface {
 	var mb []byte
 	if err := scanner.Scan(
 		&r.ID, &r.StartedAt, &r.CompletedAt, &r.CommitSHA,
-		&r.FilesProcessed, &r.SymbolsExtracted, &r.EdgesCreated, &r.Status, &r.Stage,
+		&r.Status, &r.Stage,
 		&r.ErrorText, &r.ProviderEmbed, &r.ProviderSummarize, &mb,
 	); err != nil {
 		return err

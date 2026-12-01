@@ -17,6 +17,7 @@ import (
 
 	"github.com/hman-pro/projectlens/internal/config"
 	"github.com/hman-pro/projectlens/internal/gitenv"
+	"github.com/hman-pro/projectlens/internal/storage"
 )
 
 type PG struct {
@@ -42,10 +43,12 @@ var knownTables = []string{
 	"symbol_history", "file_history", "knowledge_entries", "schema_migrations",
 }
 
+// Health reports the latest run of any stage (status, stage, commit, staleness),
+// but takes the file/symbol/edge counts from the latest code run: after index-all
+// the newest row is a later stage, which carries no such counts.
 func (s *PG) Health(ctx context.Context) (HealthSnapshot, error) {
 	const q = `
-		SELECT id, started_at, completed_at, commit_sha, stage, status,
-		       files_processed, symbols_extracted, edges_created
+		SELECT id, started_at, completed_at, commit_sha, stage, status
 		FROM index_runs ORDER BY id DESC LIMIT 1
 	`
 	var (
@@ -55,29 +58,37 @@ func (s *PG) Health(ctx context.Context) (HealthSnapshot, error) {
 		commit    string
 		stage     string
 		status    string
-		files     int
-		symbols   int
-		edges     int
 	)
 	row := s.pool.QueryRow(ctx, q)
-	if err := row.Scan(&id, &started, &completed, &commit, &stage, &status, &files, &symbols, &edges); err != nil {
+	if err := row.Scan(&id, &started, &completed, &commit, &stage, &status); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return HealthSnapshot{}, nil
 		}
 		return HealthSnapshot{}, fmt.Errorf("store: health: %w", err)
 	}
+	var codeRaw []byte
+	err := s.pool.QueryRow(ctx,
+		`SELECT metrics FROM index_runs WHERE stage = 'code' ORDER BY id DESC LIMIT 1`).Scan(&codeRaw)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return HealthSnapshot{}, fmt.Errorf("store: health code run: %w", err)
+	}
+	var codeMetrics map[string]any
+	if err == nil {
+		codeMetrics = decodeMetrics(codeRaw)
+		if codeMetrics == nil {
+			codeMetrics = map[string]any{}
+		}
+	}
 	head := s.gitHead()
 	return HealthSnapshot{
-		StartedAt:        started,
-		CompletedAt:      completed,
-		CommitSHA:        commit,
-		Stage:            stage,
-		Status:           status,
-		FilesProcessed:   files,
-		SymbolsExtracted: symbols,
-		EdgesCreated:     edges,
-		HeadCommit:       head,
-		Staleness:        time.Since(started),
+		StartedAt:   started,
+		CompletedAt: completed,
+		CommitSHA:   commit,
+		Stage:       stage,
+		Status:      status,
+		CodeMetrics: codeMetrics,
+		HeadCommit:  head,
+		Staleness:   time.Since(started),
 	}, nil
 }
 
@@ -96,7 +107,7 @@ func (s *PG) gitHead() string {
 
 func (s *PG) Pipeline(ctx context.Context) (PipelineSnapshot, error) {
 	const q = `
-		SELECT DISTINCT ON (stage) stage, started_at, completed_at, status, files_processed
+		SELECT DISTINCT ON (stage) stage, started_at, completed_at, status, metrics
 		FROM index_runs ORDER BY stage, id DESC
 	`
 	rows, err := s.pool.Query(ctx, q)
@@ -107,24 +118,26 @@ func (s *PG) Pipeline(ctx context.Context) (PipelineSnapshot, error) {
 	var stages []StageStat
 	for rows.Next() {
 		var (
-			name      string
-			started   time.Time
-			completed *time.Time
-			status    string
-			files     int
+			name       string
+			started    time.Time
+			completed  *time.Time
+			status     string
+			metricsRaw []byte
 		)
-		if err := rows.Scan(&name, &started, &completed, &status, &files); err != nil {
+		if err := rows.Scan(&name, &started, &completed, &status, &metricsRaw); err != nil {
 			return PipelineSnapshot{}, fmt.Errorf("store: pipeline scan: %w", err)
 		}
 		dur := time.Duration(0)
 		if completed != nil {
 			dur = completed.Sub(started)
 		}
+		run := storage.IndexRunRecord{Stage: name, Metrics: decodeMetrics(metricsRaw)}
 		stages = append(stages, StageStat{
 			Name:             name,
 			LastRunStartedAt: started,
 			Status:           status,
-			FilesProcessed:   files,
+			Items:            run.Items(),
+			ItemsLabel:       storage.StageItemsKey[name],
 			Duration:         dur,
 		})
 	}
@@ -141,7 +154,7 @@ func (s *PG) Storage(ctx context.Context) (StorageSnapshot, error) {
 		SELECT c.relname, pg_total_relation_size(c.oid)
 		FROM pg_class c
 		JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE n.nspname = 'public' AND c.relname = ANY($1)
+		WHERE n.nspname = current_schema() AND c.relname = ANY($1)
 	`
 	sizeRows, err := s.pool.Query(ctx, sizeQ, knownTables)
 	if err != nil {
@@ -209,7 +222,6 @@ func (s *PG) Runs(ctx context.Context, limit int) (RunsSnapshot, error) {
 	}
 	const q = `
 		SELECT id, started_at, completed_at, commit_sha, stage, status,
-		       files_processed, symbols_extracted, edges_created,
 		       COALESCE(provider_embed, ''),
 		       COALESCE(provider_summarize, ''),
 		       metrics,
@@ -227,7 +239,6 @@ func (s *PG) Runs(ctx context.Context, limit int) (RunsSnapshot, error) {
 		var completed sql.NullTime
 		var metricsRaw []byte
 		if err := rows.Scan(&r.ID, &r.StartedAt, &completed, &r.CommitSHA, &r.Stage, &r.Status,
-			&r.FilesProcessed, &r.SymbolsExtracted, &r.EdgesCreated,
 			&r.ProviderEmbed, &r.ProviderSummarize, &metricsRaw, &r.ErrorText); err != nil {
 			return RunsSnapshot{}, fmt.Errorf("store: runs scan: %w", err)
 		}
@@ -235,18 +246,27 @@ func (s *PG) Runs(ctx context.Context, limit int) (RunsSnapshot, error) {
 			t := completed.Time
 			r.CompletedAt = &t
 		}
-		trimmed := strings.TrimSpace(string(metricsRaw))
-		if trimmed != "" && trimmed != "{}" {
-			if err := json.Unmarshal(metricsRaw, &r.Metrics); err != nil {
-				r.Metrics = nil // best-effort; ignore parse errors
-			}
-		}
+		r.Metrics = decodeMetrics(metricsRaw)
 		runs = append(runs, r)
 	}
 	if err := rows.Err(); err != nil {
 		return RunsSnapshot{}, fmt.Errorf("store: runs rows: %w", err)
 	}
 	return RunsSnapshot{Runs: runs}, nil
+}
+
+// decodeMetrics parses an index_runs.metrics value. Empty or unparsable
+// metrics give nil (best-effort: a view shows zeros, not an error).
+func decodeMetrics(raw []byte) map[string]any {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "{}" {
+		return nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil
+	}
+	return m
 }
 
 func (s *PG) Config(ctx context.Context) (ConfigSnapshot, error) {

@@ -146,6 +146,7 @@ Each line is the rule; the link holds the detail.
 - Respect Postgres parameter limits in batch inserts.
 - Keep oversized chunks bounded before embedding.
 - Treat `internal/mcpserver/tools.go` and `internal/mcpserver/knowledge_tools.go` as the authoritative MCP tool list.
+- Integration tests get their database from `internal/testdb` (a scratch schema per test, dropped at the end); never the `public` schema or a hardcoded DSN.
 - Treat schema migrations as append-only history unless a migration is still local and intentionally being revised.
 - Storage schemas are quoted via `pgx.Identifier{}.Sanitize()` after passing
   `projects.ValidateStorageSchema`. Never splice an unvetted schema name into SQL.

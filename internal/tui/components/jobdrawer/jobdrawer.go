@@ -22,9 +22,8 @@ type State struct {
 
 // Model is the drawer component.
 type Model struct {
-	state  State
-	hidden bool
-	w, h   int
+	state State
+	w, h  int
 }
 
 func New() *Model { return &Model{} }
@@ -35,16 +34,9 @@ func (m *Model) SetState(s State, w, h int) {
 	m.h = h
 }
 
-func (m *Model) Toggle() { m.hidden = !m.hidden }
-
 func (m *Model) View() string {
 	if m.state.Status == "" || m.state.Status == "idle" {
 		return ""
-	}
-	if m.hidden {
-		return lipgloss.NewStyle().Faint(true).Render(
-			fmt.Sprintf("[%s %s · drawer hidden — j to show]",
-				m.state.Spec, elapsed(m.state)))
 	}
 	header := fmt.Sprintf("%s · %s · %s", m.state.Spec, elapsed(m.state), headerStatus(m.state))
 	if m.state.LogPath != "" && m.state.Status != "running" && m.state.Status != "cancelling" {

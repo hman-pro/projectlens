@@ -1,18 +1,21 @@
 package store
 
-import "time"
+import (
+	"strconv"
+	"time"
+
+	"github.com/hman-pro/projectlens/internal/storage"
+)
 
 type HealthSnapshot struct {
-	StartedAt        time.Time
-	CompletedAt      *time.Time
-	CommitSHA        string
-	Stage            string
-	Status           string
-	FilesProcessed   int
-	SymbolsExtracted int
-	EdgesCreated     int
-	HeadCommit       string
-	Staleness        time.Duration
+	StartedAt   time.Time
+	CompletedAt *time.Time
+	CommitSHA   string
+	Stage       string
+	Status      string
+	CodeMetrics map[string]any // metrics of the latest code run; nil when none exists
+	HeadCommit  string
+	Staleness   time.Duration
 }
 
 func (h HealthSnapshot) Duration() time.Duration {
@@ -22,11 +25,15 @@ func (h HealthSnapshot) Duration() time.Duration {
 	return h.CompletedAt.Sub(h.StartedAt)
 }
 
+// StageStat is one stage's latest run. Items is the stage's primary
+// metric and ItemsLabel its name (storage.StageItemsKey: files, tables,
+// commits, chunks, packages).
 type StageStat struct {
 	Name             string
 	LastRunStartedAt time.Time
 	Status           string
-	FilesProcessed   int
+	Items            int
+	ItemsLabel       string
 	Duration         time.Duration
 }
 
@@ -58,13 +65,10 @@ type IndexRun struct {
 	CommitSHA         string
 	Stage             string
 	Status            string
-	FilesProcessed    int
-	SymbolsExtracted  int
-	EdgesCreated      int
-	ProviderEmbed     string         // NEW
-	ProviderSummarize string         // NEW
-	Metrics           map[string]any // NEW
-	ErrorText         string         // NEW
+	ProviderEmbed     string
+	ProviderSummarize string
+	Metrics           map[string]any
+	ErrorText         string
 }
 
 func (r IndexRun) Duration() time.Duration {
@@ -72,6 +76,24 @@ func (r IndexRun) Duration() time.Duration {
 		return 0
 	}
 	return r.CompletedAt.Sub(r.StartedAt)
+}
+
+// CodeCount renders a code-stage count (files, symbols, edges) from a run's
+// metrics, or "—" for any other stage, which has no such count.
+func CodeCount(stage string, metrics map[string]any, key string) string {
+	if stage != "code" {
+		return "—"
+	}
+	return strconv.Itoa(storage.MetricInt(metrics, key))
+}
+
+// CodeCount renders a code-run count (files, symbols, edges) from the latest
+// code run, or "—" when no code run exists.
+func (h HealthSnapshot) CodeCount(key string) string {
+	if h.CodeMetrics == nil {
+		return "—"
+	}
+	return strconv.Itoa(storage.MetricInt(h.CodeMetrics, key))
 }
 
 type RunsSnapshot struct {

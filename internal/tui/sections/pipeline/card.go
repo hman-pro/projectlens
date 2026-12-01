@@ -36,35 +36,35 @@ var stageOrder = []stageDef{
 type StageStat = store.StageStat
 
 func subCode(s StageStat) string {
-	if s.FilesProcessed == 0 {
+	if s.Items == 0 {
 		return ""
 	}
-	return fmt.Sprintf("%d files indexed", s.FilesProcessed)
+	return fmt.Sprintf("%d files indexed", s.Items)
 }
 
 func subEmbed(s StageStat) string {
-	if s.FilesProcessed == 0 {
+	if s.Items == 0 {
 		return "missing chunks → press E to embed"
 	}
 	return ""
 }
 
 func subSummarize(s StageStat) string {
-	if s.FilesProcessed == 0 {
+	if s.Items == 0 {
 		return "missing summaries → press S to summarize"
 	}
 	return ""
 }
 
 func subHistory(s StageStat) string {
-	if s.FilesProcessed == 0 {
+	if s.Items == 0 {
 		return "no commits indexed yet → press H to start"
 	}
 	return ""
 }
 
 func subDatastore(s StageStat) string {
-	if s.FilesProcessed == 0 {
+	if s.Items == 0 {
 		return "scan migrations + SQL → press D to index"
 	}
 	return ""
@@ -119,7 +119,8 @@ func renderCard(def stageDef, stat StageStat, hasData bool, selected, focused bo
 	return border.Render(strings.Join(lines, "\n"))
 }
 
-// statusRow renders the dot + key facts line: "● ok    last: 2h ago    files: N    dur: 1m04s".
+// statusRow renders the dot + key facts line: "● ok    last: 2h ago    <label>: N    dur: 1m04s",
+// where <label> is the stage's primary metric (files, tables, commits, chunks, packages).
 func statusRow(s StageStat, hasData bool) string {
 	if !hasData {
 		return theme.MutedStyle().Render("○ never run")
@@ -131,8 +132,8 @@ func statusRow(s StageStat, hasData bool) string {
 	if !s.LastRunStartedAt.IsZero() {
 		parts = append(parts, theme.MutedStyle().Render("last: "+humanAge(time.Since(s.LastRunStartedAt))))
 	}
-	if s.FilesProcessed > 0 {
-		parts = append(parts, theme.MutedStyle().Render(fmt.Sprintf("files: %d", s.FilesProcessed)))
+	if s.Items > 0 && s.ItemsLabel != "" {
+		parts = append(parts, theme.MutedStyle().Render(fmt.Sprintf("%s: %d", s.ItemsLabel, s.Items)))
 	}
 	if s.Duration > 0 {
 		parts = append(parts, theme.MutedStyle().Render("dur: "+s.Duration.Round(time.Second).String()))

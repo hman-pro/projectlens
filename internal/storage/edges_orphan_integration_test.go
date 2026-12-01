@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/internal/testdb"
 )
 
 // TestDeleteOrphanSymbolEdges checks data-model.md § Lifecycle step 3: edges
@@ -17,7 +18,7 @@ import (
 // re-anchoring feature exists. Runs in a scratch schema because the delete is
 // global by design.
 func TestDeleteOrphanSymbolEdges(t *testing.T) {
-	_, db, _ := migrateScratchSchema(t, "ml_orphan", findMigrationsDirForTest(t))
+	db := testdb.Scratch(t, "ml_orphan")
 	ctx := context.Background()
 
 	seedLanguageSymbols(t, db, []storage.SymbolRecord{

@@ -5,7 +5,6 @@ package indexer
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -14,7 +13,6 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/hman-pro/projectlens/internal/classifier"
 	"github.com/hman-pro/projectlens/internal/config"
@@ -22,46 +20,18 @@ import (
 	"github.com/hman-pro/projectlens/internal/gitenv"
 	"github.com/hman-pro/projectlens/internal/storage"
 	"github.com/hman-pro/projectlens/internal/syntax"
-	"github.com/hman-pro/projectlens/migrations"
+	"github.com/hman-pro/projectlens/internal/testdb"
 )
 
 // Integration tests for the multi-language code stage (T020, T041). Each
 // test copies testdata/smoke-repo into a temp git repo and indexes it into a
-// throwaway schema that is dropped afterwards; no existing schema is read or
-// written. Embedding and summarization are off (nil providers).
+// testdb scratch schema that is dropped afterwards; no existing schema is
+// read or written. Embedding and summarization are off (nil providers).
 
 const (
 	csBilling = "csharp services/billing/Billing.csproj Acme.Billing . "
 	pyReports = "python services/reports reports.service . "
 )
-
-// scratchIndexDB migrates a fresh schema and returns a pool pinned to it.
-func scratchIndexDB(t *testing.T, prefix string) *storage.DB {
-	t.Helper()
-	url := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if url == "" {
-		t.Skip("PROJECTLENS_DATABASE_URL not set")
-	}
-	ctx := context.Background()
-	root, err := storage.Connect(ctx, url)
-	if err != nil {
-		t.Fatalf("connect root: %v", err)
-	}
-	schema := fmt.Sprintf("%s_%d", prefix, time.Now().UnixNano())
-	t.Cleanup(func() {
-		_, _ = root.Pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+storage.QuoteSchema(schema)+" CASCADE")
-		root.Close()
-	})
-	if err := root.MigrateInSchema(ctx, migrations.FS, schema); err != nil {
-		t.Fatalf("migrate %s: %v", schema, err)
-	}
-	db, err := storage.ConnectScoped(ctx, url, schema, storage.PoolOptions{})
-	if err != nil {
-		t.Fatalf("connect scoped %s: %v", schema, err)
-	}
-	t.Cleanup(db.Close)
-	return db
-}
 
 // gitEnv is a hermetic environment for fixture git commands.
 func gitEnv() []string {
@@ -254,7 +224,7 @@ func langStatus(t *testing.T, langs map[string]any, lang string) map[string]any 
 // excluded paths are absent; syntax edges carry honest trust labels and
 // never cross a project; metrics carry a per-language breakdown.
 func TestIndexer_Polyglot(t *testing.T) {
-	db := scratchIndexDB(t, "ix_poly")
+	db := testdb.Scratch(t, "ix_poly")
 	ctx := context.Background()
 	repo := fixtureRepo(t, nil)
 	runIndexer(t, db, repo, true)
@@ -409,8 +379,8 @@ func TestIndexer_Polyglot(t *testing.T) {
 // of the mixed fixture equal those of the same fixture with every C# and
 // Python file removed.
 func TestIndexer_GoRowsUnchanged(t *testing.T) {
-	goOnly := scratchIndexDB(t, "ix_goonly")
-	mixed := scratchIndexDB(t, "ix_mixed")
+	goOnly := testdb.Scratch(t, "ix_goonly")
+	mixed := testdb.Scratch(t, "ix_mixed")
 	runIndexer(t, goOnly, fixtureRepo(t, func(dir string) { removeAll(t, dir, "services") }), true)
 	runIndexer(t, mixed, fixtureRepo(t, nil), true)
 
@@ -445,7 +415,7 @@ func TestIndexer_GoRowsUnchanged(t *testing.T) {
 // TestIndexer_NoGo checks FR-002: with every Go file removed the run still
 // completes, and Go is absent from the per-language metrics.
 func TestIndexer_NoGo(t *testing.T) {
-	db := scratchIndexDB(t, "ix_nogo")
+	db := testdb.Scratch(t, "ix_nogo")
 	repo := fixtureRepo(t, func(dir string) { removeAll(t, dir, "main.go", "widget", "go.mod") })
 	runIndexer(t, db, repo, true)
 
@@ -468,7 +438,7 @@ func TestIndexer_NoGo(t *testing.T) {
 // load marks only the Go stage degraded, with a reason; C# and Python are
 // indexed and resolved as usual and the run completes.
 func TestIndexer_BrokenGoDegradesOnlyGo(t *testing.T) {
-	db := scratchIndexDB(t, "ix_brokengo")
+	db := testdb.Scratch(t, "ix_brokengo")
 	repo := fixtureRepo(t, func(dir string) {
 		writeFile(t, filepath.Join(dir, "widget", "broken.go"), "package widget\n\nfunc Broken( {\n")
 	})
@@ -497,7 +467,7 @@ func TestIndexer_BrokenGoDegradesOnlyGo(t *testing.T) {
 // TestIndexer_NoSupportedFiles checks T027: a repo with no Go, C# or Python
 // file completes with an explicit outcome instead of a silent success.
 func TestIndexer_NoSupportedFiles(t *testing.T) {
-	db := scratchIndexDB(t, "ix_empty")
+	db := testdb.Scratch(t, "ix_empty")
 	repo := t.TempDir()
 	writeFile(t, filepath.Join(repo, "README.md"), "# nothing to index\n")
 	runGit(t, repo, "init", "-q", "-b", "main")
@@ -526,7 +496,7 @@ func TestIndexer_NoSupportedFiles(t *testing.T) {
 // Ledger promotes the remaining, unchanged part, and a new part that sorts
 // first demotes it again.
 func TestIndexer_IncrementalReresolves(t *testing.T) {
-	db := scratchIndexDB(t, "ix_incr")
+	db := testdb.Scratch(t, "ix_incr")
 	repo := fixtureRepo(t, nil)
 	runIndexer(t, db, repo, true)
 
@@ -633,7 +603,7 @@ func assertNoOrphanEdges(t *testing.T, db *storage.DB) {
 // compares symbols and edges with db's.
 func assertMatchesFullRun(t *testing.T, db *storage.DB, repo string) {
 	t.Helper()
-	fresh := scratchIndexDB(t, "ix_fresh")
+	fresh := testdb.Scratch(t, "ix_fresh")
 	runIndexer(t, fresh, repo, true)
 	symQ := `SELECT f.path || ' ' || s.language || ' ' || s.scip_symbol || ' ' || s.roles || ' ' || s.exported
 		FROM symbols s JOIN files f ON f.id = s.file_id ORDER BY 1`
@@ -700,7 +670,7 @@ func tempRepo(t *testing.T, files map[string]string) string {
 // the SCIP manager slot keeps the ids distinct, so both edges are stored
 // (inferred) and none is dropped as a shared id.
 func TestIndexer_SameModuleInTwoProjects(t *testing.T) {
-	db := scratchIndexDB(t, "ix_twoproj")
+	db := testdb.Scratch(t, "ix_twoproj")
 	src := "def load():\n    return 1\n\n\ndef run():\n    return load()\n"
 	repo := tempRepo(t, map[string]string{
 		"svc/a/pyproject.toml": "[project]\nname = \"a\"\n",
@@ -727,7 +697,7 @@ func TestIndexer_SameModuleInTwoProjects(t *testing.T) {
 // Edges touching that shared id are dropped, and the drop is visible as
 // metrics.languages.python.dropped_edges.
 func TestIndexer_DroppedEdgesAreCounted(t *testing.T) {
-	db := scratchIndexDB(t, "ix_dropped")
+	db := testdb.Scratch(t, "ix_dropped")
 	repo := tempRepo(t, map[string]string{
 		"app.py":          "def helper():\n    return 1\n",
 		"app/__init__.py": "def helper():\n    return 2\n",
@@ -747,7 +717,7 @@ func TestIndexer_DroppedEdgesAreCounted(t *testing.T) {
 // run must re-store those files, so packages, symbols and edges match a
 // fresh full run; adding the marker back restores the original rows.
 func TestIndexer_MarkerChangeRestoresFiles(t *testing.T) {
-	db := scratchIndexDB(t, "ix_marker")
+	db := testdb.Scratch(t, "ix_marker")
 	repo := fixtureRepo(t, nil)
 	runIndexer(t, db, repo, true)
 
@@ -773,7 +743,7 @@ func TestIndexer_MarkerChangeRestoresFiles(t *testing.T) {
 	if got := queryStrings(t, db, `SELECT scip_symbol FROM symbols WHERE name = 'make_report'`); !reflect.DeepEqual(got, []string{"python . services.reports.reports.service . make_report()."}) {
 		t.Errorf("make_report scip after removing the marker = %v", got)
 	}
-	fresh := scratchIndexDB(t, "ix_marker_fresh")
+	fresh := testdb.Scratch(t, "ix_marker_fresh")
 	runIndexer(t, fresh, repo, true)
 	if a, b := edgeCount(fresh), edgeCount(db); a != b {
 		t.Errorf("edge count after marker removal = %d, fresh full run = %d", b, a)
@@ -833,7 +803,7 @@ func TestIndexer_FailedExtractionIsNotRecorded(t *testing.T) {
 	}
 
 	t.Run("new file", func(t *testing.T) {
-		db := scratchIndexDB(t, "ix_failnew")
+		db := testdb.Scratch(t, "ix_failnew")
 		repo := fixtureRepo(t, nil)
 		failPythonExtraction(t, util)
 		runIndexer(t, db, repo, true)
@@ -847,7 +817,7 @@ func TestIndexer_FailedExtractionIsNotRecorded(t *testing.T) {
 	})
 
 	t.Run("changed file keeps its previous row", func(t *testing.T) {
-		db := scratchIndexDB(t, "ix_failchg")
+		db := testdb.Scratch(t, "ix_failchg")
 		repo := fixtureRepo(t, nil)
 		runIndexer(t, db, repo, true)
 		before := checksumOf(db)
@@ -905,7 +875,7 @@ func TestIndexer_UnhealthyPreviousRunIsNotSkipped(t *testing.T) {
 	}
 	for name, damage := range cases {
 		t.Run(name, func(t *testing.T) {
-			db := scratchIndexDB(t, "ix_unhealthy")
+			db := testdb.Scratch(t, "ix_unhealthy")
 			repo := fixtureRepo(t, nil)
 			runIndexer(t, db, repo, true)
 			want := edgeRows(t, db, "true")
@@ -945,7 +915,7 @@ func TestIndexer_UnhealthyPreviousRunIsNotSkipped(t *testing.T) {
 // directories, a generic receiver, and value/pointer receivers of one method
 // name each land on the right row; imports edges are not stored.
 func TestIndexer_GoEdgesExact(t *testing.T) {
-	db := scratchIndexDB(t, "ix_goexact")
+	db := testdb.Scratch(t, "ix_goexact")
 	const mainSrc = "package main\n\nfunc main() { run() }\n\nfunc run() {}\n"
 	repo := tempRepo(t, map[string]string{
 		"go.mod": "module example.com/x\n\ngo 1.26\n",
@@ -1008,7 +978,7 @@ func UseOuter() { _ = Outer{}.Validate() }
 // an older build does not survive an incremental run, even though the files it
 // touches are unchanged; the Go edge set is rebuilt exactly.
 func TestIndexer_GoEdgesReplacedEachRun(t *testing.T) {
-	db := scratchIndexDB(t, "ix_goreplace")
+	db := testdb.Scratch(t, "ix_goreplace")
 	repo := tempRepo(t, map[string]string{
 		"go.mod": "module example.com/x\n\ngo 1.26\n",
 		"a/a.go": "package a\n\nfunc One() {}\n\nfunc Two() { One() }\n\nfunc Three() {}\n",
@@ -1138,7 +1108,7 @@ func codeRunMetrics(t *testing.T, db *storage.DB) map[string]any {
 // from an in-memory resolution) and get the same rows, then run without a
 // declaration and lose only the data_access rows.
 func TestIndexer_DataAccess(t *testing.T) {
-	db := scratchIndexDB(t, "ix_data")
+	db := testdb.Scratch(t, "ix_data")
 	ctx := context.Background()
 	repo := dataMemberRepo(t, "shop-lib")
 	opts := Options{Data: dataDeclaration(t)}
@@ -1268,7 +1238,7 @@ func TestIndexer_DataAccess(t *testing.T) {
 // TestIndexer_DataAccessClearedWithoutSources: a run that finds no source
 // file clears the data_access rows too.
 func TestIndexer_DataAccessClearedWithoutSources(t *testing.T) {
-	db := scratchIndexDB(t, "ix_data_nosrc")
+	db := testdb.Scratch(t, "ix_data_nosrc")
 	repo := dataMemberRepo(t, "shop-lib")
 	opts := Options{Data: dataDeclaration(t)}
 	runIndexerWith(t, db, repo, true, opts)
@@ -1312,8 +1282,8 @@ func anyStrings(xs []any) []string {
 // an empty match list (so status can judge unmatched declarations), and
 // stores the same Go rows as a run without the declaration (SC-006).
 func TestIndexer_GoOnlyMemberWithDeclaration(t *testing.T) {
-	plain := scratchIndexDB(t, "ix_go_plain")
-	declared := scratchIndexDB(t, "ix_go_decl")
+	plain := testdb.Scratch(t, "ix_go_plain")
+	declared := testdb.Scratch(t, "ix_go_decl")
 	goOnly := func(dir string) { removeAll(t, dir, "services") }
 	runIndexer(t, plain, fixtureRepo(t, goOnly), true)
 	runIndexerWith(t, declared, fixtureRepo(t, goOnly), true, Options{Data: dataDeclaration(t)})

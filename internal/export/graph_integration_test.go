@@ -7,35 +7,112 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/hman-pro/projectlens/internal/export"
 	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/internal/testdb"
 )
 
-func openIntegration(t *testing.T) *storage.DB {
-	t.Helper()
-	url := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if url == "" {
-		t.Skip("DATABASE_URL not set")
-	}
-	db, err := storage.Connect(context.Background(), url)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(func() { db.Close() })
-	return db
+// graphFixture is a small graph seeded into a scratch schema: one edge of
+// every exported type, plus one calls edge to a symbol that does not exist.
+type graphFixture struct {
+	edgeTypes    map[string]string // exported edge type -> expected provenance
+	danglingEdge export.SkippedEdge
 }
 
-func TestExportGraph_ClosureInvariant(t *testing.T) {
-	db := openIntegration(t)
+// seedGraph seeds two files, three symbols, a datastore table and a
+// knowledge entry, joined by one edge of each type in export.AllowedEdgeTypes.
+func seedGraph(t *testing.T, db *storage.DB) graphFixture {
+	t.Helper()
 	ctx := context.Background()
+	fileA, err := db.UpsertFile(ctx, &storage.FileRecord{Path: "widget/widget.go", PackageName: "widget", Checksum: "a", Language: "go"})
+	if err != nil {
+		t.Fatalf("upsert file: %v", err)
+	}
+	fileB, err := db.UpsertFile(ctx, &storage.FileRecord{Path: "widget/store.go", PackageName: "widget", Checksum: "b", Language: "go"})
+	if err != nil {
+		t.Fatalf("upsert file: %v", err)
+	}
+	if err := db.InsertSymbols(ctx, []storage.SymbolRecord{
+		{FileID: fileA, Name: "Widget", Kind: "type", PackageName: "widget", LineStart: 1, LineEnd: 3, Checksum: "w", Roles: 1, Exported: true},
+		{FileID: fileA, Name: "Run", Kind: "func", PackageName: "widget", LineStart: 5, LineEnd: 7, Checksum: "r", Roles: 1, Exported: true},
+		{FileID: fileB, Name: "Save", Kind: "func", PackageName: "widget", LineStart: 1, LineEnd: 4, Checksum: "s", Roles: 1, Exported: true},
+	}); err != nil {
+		t.Fatalf("insert symbols: %v", err)
+	}
+	sym := map[string]int64{}
+	for _, f := range []int64{fileA, fileB} {
+		syms, err := db.GetSymbolsByFileID(ctx, f)
+		if err != nil {
+			t.Fatalf("symbols of file %d: %v", f, err)
+		}
+		for _, s := range syms {
+			sym[s.Name] = s.ID
+		}
+	}
+	schema := "app"
+	if err := db.UpsertDatastoreTable(ctx, &storage.DatastoreTableRecord{Name: "widgets", Engine: "postgres", SchemaName: &schema}); err != nil {
+		t.Fatalf("upsert table: %v", err)
+	}
+	var tableID int64
+	if err := db.Pool.QueryRow(ctx, `SELECT id FROM datastore_tables WHERE name = 'widgets'`).Scan(&tableID); err != nil {
+		t.Fatalf("lookup table id: %v", err)
+	}
+	entryID, _, err := db.InsertKnowledgeEntry(ctx, &storage.KnowledgeEntry{
+		Category: "convention", Title: "widgets are saved once", Body: "fixture body", Source: "test",
+	})
+	if err != nil {
+		t.Fatalf("insert knowledge: %v", err)
+	}
+
+	missing := sym["Save"] + 1000
+	edge := func(st string, sid int64, tt string, tid int64, et, prov string) storage.EdgeRecord {
+		return storage.EdgeRecord{SourceType: st, SourceID: sid, TargetType: tt, TargetID: tid,
+			EdgeType: et, Provenance: prov, ConfidenceClass: "extracted"}
+	}
+	if err := db.InsertEdges(ctx, []storage.EdgeRecord{
+		edge("symbol", sym["Run"], "symbol", sym["Save"], "calls", "callgraph"),
+		edge("symbol", sym["Widget"], "symbol", sym["Save"], "implements", "parser"),
+		edge("file", fileA, "file", fileB, "imports", "parser"),
+		edge("file", fileA, "file", fileB, "co_changes", "history"),
+		edge("symbol", sym["Save"], "datastore_table", tableID, "reads_table", "sql_scanner"),
+		edge("symbol", sym["Save"], "datastore_table", tableID, "writes_table", "sql_scanner"),
+		edge("knowledge", entryID, "table", tableID, "knowledge_about", "knowledge"),
+		edge("symbol", sym["Run"], "symbol", missing, "calls", "callgraph"),
+	}); err != nil {
+		t.Fatalf("insert edges: %v", err)
+	}
+	return graphFixture{
+		edgeTypes: map[string]string{
+			"calls":           "callgraph",
+			"implements":      "parser",
+			"imports":         "parser",
+			"co_changes":      "history",
+			"knowledge_about": "knowledge",
+			"reads_table":     "sql_scanner",
+			"writes_table":    "sql_scanner",
+		},
+		danglingEdge: export.SkippedEdge{
+			Source: fmt.Sprintf("sym:%d", sym["Run"]),
+			Target: fmt.Sprintf("sym:%d", missing),
+			Type:   "calls",
+			Reason: fmt.Sprintf("target endpoint node not emitted (sym:%d)", missing),
+		},
+	}
+}
+
+// TestExportGraph_ClosureInvariant: every exported edge joins two exported
+// nodes, and the one edge to a missing symbol lands in diagnostics instead.
+func TestExportGraph_ClosureInvariant(t *testing.T) {
+	db := testdb.Scratch(t, "export_closure")
+	ctx := context.Background()
+	fx := seedGraph(t, db)
 
 	var buf bytes.Buffer
-	if _, err := export.NewGraphExporter(db, nil).Export(ctx, &buf, export.Options{}); err != nil {
+	diag, err := export.NewGraphExporter(db, nil).Export(ctx, &buf, export.Options{})
+	if err != nil {
 		t.Fatalf("export: %v", err)
 	}
 
@@ -69,11 +146,19 @@ func TestExportGraph_ClosureInvariant(t *testing.T) {
 			t.Errorf("edge target %q (type=%s) missing from node set", e.Target, e.Type)
 		}
 	}
+	if len(doc.Edges) != len(fx.edgeTypes) {
+		t.Errorf("exported %d edges, want %d", len(doc.Edges), len(fx.edgeTypes))
+	}
+	if len(diag.SkippedEdges) != 1 || diag.SkippedEdges[0] != fx.danglingEdge {
+		t.Errorf("skipped edges = %+v, want [%+v]", diag.SkippedEdges, fx.danglingEdge)
+	}
 }
 
 func TestExportGraph_EdgeFilter(t *testing.T) {
-	db := openIntegration(t)
+	db := testdb.Scratch(t, "export_filter")
 	ctx := context.Background()
+	seedGraph(t, db)
+
 	var buf bytes.Buffer
 	if _, err := export.NewGraphExporter(db, nil).Export(ctx, &buf, export.Options{Edges: []string{"calls"}}); err != nil {
 		t.Fatalf("export: %v", err)
@@ -86,6 +171,9 @@ func TestExportGraph_EdgeFilter(t *testing.T) {
 	if err := json.Unmarshal(buf.Bytes(), &doc); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
+	if len(doc.Edges) != 1 {
+		t.Errorf("exported %d edges, want the 1 resolvable calls edge", len(doc.Edges))
+	}
 	for _, e := range doc.Edges {
 		if e.Type != "calls" {
 			t.Errorf("filter leaked %s", e.Type)
@@ -94,11 +182,13 @@ func TestExportGraph_EdgeFilter(t *testing.T) {
 }
 
 // TestExportGraph_EdgeProvenance verifies that v2 edges carry top-level
-// provenance + confidence_class fields. Skips when the live DB has no
-// edges (fresh install / empty fixture).
+// provenance + confidence_class fields, with each edge type mapped to its
+// producer's provenance.
 func TestExportGraph_EdgeProvenance(t *testing.T) {
-	db := openIntegration(t)
+	db := testdb.Scratch(t, "export_prov")
 	ctx := context.Background()
+	fx := seedGraph(t, db)
+
 	var buf bytes.Buffer
 	if _, err := export.NewGraphExporter(db, nil).Export(ctx, &buf, export.Options{}); err != nil {
 		t.Fatalf("export: %v", err)
@@ -119,53 +209,21 @@ func TestExportGraph_EdgeProvenance(t *testing.T) {
 	if doc.SchemaVersion != "projectlens-graph/v2" {
 		t.Errorf("schema_version: got %s want projectlens-graph/v2", doc.SchemaVersion)
 	}
-	if len(doc.Edges) == 0 {
-		t.Skip("no edges in current index — skipping provenance assertion")
-	}
 
-	// Every edge must carry both fields after backfill + writer changes.
-	for i, e := range doc.Edges {
-		if e.Provenance == "" || e.ConfidenceClass == "" {
-			t.Errorf("edge %d (type=%s) missing provenance/class: prov=%q class=%q",
-				i, e.Type, e.Provenance, e.ConfidenceClass)
-		}
-	}
-
-	// Verify known type → provenance mappings for whichever edge types are
-	// present in the current index. Track which mappings actually got
-	// exercised so a sparse fixture (no datastore stage, no knowledge
-	// anchors, …) does not silently bypass the assertion.
-	want := map[string]string{
-		"calls":           "callgraph",
-		"implements":      "parser",
-		"imports":         "parser",
-		"co_changes":      "history",
-		"knowledge_about": "knowledge",
-		"reads_table":     "sql_scanner",
-		"writes_table":    "sql_scanner",
-	}
 	seen := map[string]struct{}{}
 	for _, e := range doc.Edges {
-		exp, ok := want[e.Type]
-		if !ok {
-			continue
-		}
 		seen[e.Type] = struct{}{}
-		if e.Provenance != exp {
-			t.Errorf("edge type=%s: provenance=%q want %q", e.Type, e.Provenance, exp)
+		if want, ok := fx.edgeTypes[e.Type]; !ok {
+			t.Errorf("unexpected edge type %s", e.Type)
+		} else if e.Provenance != want {
+			t.Errorf("edge type=%s: provenance=%q want %q", e.Type, e.Provenance, want)
+		}
+		if e.ConfidenceClass != "extracted" {
+			t.Errorf("edge type=%s: confidence_class=%q want extracted", e.Type, e.ConfidenceClass)
 		}
 	}
-	if len(seen) == 0 {
-		t.Fatalf("no known edge types found in export (%d edges total); expected at least one of %v", len(doc.Edges), keysOf(want))
-	}
-	var unseen []string
-	for k := range want {
-		if _, ok := seen[k]; !ok {
-			unseen = append(unseen, k)
-		}
-	}
-	if len(unseen) > 0 {
-		t.Logf("known type→provenance mappings not exercised by this index (sparse data, not a failure): %v", unseen)
+	if len(seen) != len(fx.edgeTypes) {
+		t.Errorf("edge types exported = %v, want all of %v", keysOf(seen), fx.edgeTypes)
 	}
 }
 
@@ -176,12 +234,11 @@ func TestExportGraph_EdgeProvenance(t *testing.T) {
 // edgeEndpoint regression where table anchors became unknown:table:<id> and
 // were silently dropped.
 func TestExportGraph_TableAnchorEdge(t *testing.T) {
-	db := openIntegration(t)
+	db := testdb.Scratch(t, "export_anchor")
 	ctx := context.Background()
 
-	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
-	tableName := "pl_export_fixture_" + suffix
-	schema := "public"
+	tableName := "widgets"
+	schema := "app"
 	engine := "postgres"
 
 	if err := db.UpsertDatastoreTable(ctx, &storage.DatastoreTableRecord{
@@ -194,7 +251,7 @@ func TestExportGraph_TableAnchorEdge(t *testing.T) {
 
 	entry := &storage.KnowledgeEntry{
 		Category: "convention",
-		Title:    "export fixture knowledge " + suffix,
+		Title:    "export fixture knowledge",
 		Body:     "fixture body for table-anchor export test",
 		Source:   "test",
 	}
@@ -202,14 +259,6 @@ func TestExportGraph_TableAnchorEdge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("insert knowledge: %v", err)
 	}
-
-	t.Cleanup(func() {
-		c := context.Background()
-		if _, err := db.DeleteKnowledgeEntry(c, entryID); err != nil {
-			t.Logf("cleanup knowledge entry %d: %v", entryID, err)
-		}
-		db.Pool.Exec(c, `DELETE FROM datastore_tables WHERE name=$1 AND engine=$2`, tableName, engine)
-	})
 
 	res, err := db.InsertKnowledgeAnchors(ctx, entryID, []storage.AnchorRequest{
 		{Type: "table", Ref: tableName},
@@ -277,12 +326,11 @@ func TestExportGraph_TableAnchorEdge(t *testing.T) {
 // in its properties must drop that blob when --include-evidence is off and
 // retain it when on, while other properties (source_attr) survive both ways.
 func TestExportGraph_IncludeEvidence(t *testing.T) {
-	db := openIntegration(t)
+	db := testdb.Scratch(t, "export_evidence")
 	ctx := context.Background()
 
-	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
-	tableName := "pl_evidence_fixture_" + suffix
-	schema := "public"
+	tableName := "widgets"
+	schema := "app"
 	engine := "postgres"
 
 	if err := db.UpsertDatastoreTable(ctx, &storage.DatastoreTableRecord{
@@ -294,21 +342,13 @@ func TestExportGraph_IncludeEvidence(t *testing.T) {
 	}
 	entryID, _, err := db.InsertKnowledgeEntry(ctx, &storage.KnowledgeEntry{
 		Category: "convention",
-		Title:    "evidence fixture " + suffix,
+		Title:    "evidence fixture",
 		Body:     "fixture body",
 		Source:   "test",
 	})
 	if err != nil {
 		t.Fatalf("insert knowledge: %v", err)
 	}
-
-	t.Cleanup(func() {
-		c := context.Background()
-		if _, err := db.DeleteKnowledgeEntry(c, entryID); err != nil {
-			t.Logf("cleanup knowledge entry %d: %v", entryID, err)
-		}
-		db.Pool.Exec(c, `DELETE FROM datastore_tables WHERE name=$1 AND engine=$2`, tableName, engine)
-	})
 
 	var tableID int64
 	if err := db.Pool.QueryRow(ctx,
@@ -374,7 +414,7 @@ func TestExportGraph_IncludeEvidence(t *testing.T) {
 	}
 }
 
-func keysOf(m map[string]string) []string {
+func keysOf(m map[string]struct{}) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
 		out = append(out, k)

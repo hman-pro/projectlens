@@ -453,13 +453,10 @@ func repoCommitSHA(repoPath string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// stageOutcome is what each stage callback returns to recordStageRun: a
-// representative items-processed count for the legacy files_processed
-// column (TUI pipeline/list compatibility) and a full metrics map for
-// the new metrics JSONB column.
+// stageOutcome is what each stage callback returns to recordStageRun: the
+// stage's metrics, with its primary count under storage.StageItemsKey.
 type stageOutcome struct {
-	FilesProcessed int
-	Metrics        map[string]any
+	Metrics map[string]any
 }
 
 // recordStageRun runs fn and writes an index_runs row for the given
@@ -484,7 +481,7 @@ func recordStageRun(_ context.Context, db *storage.DB, repoPath, stage string,
 	bg, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := db.RecordStageRun(bg, commit, stage, status, start, time.Now(),
-		out.FilesProcessed, providers, out.Metrics, errText); err != nil {
+		providers, out.Metrics, errText); err != nil {
 		logger.Warn("record stage run failed", "stage", stage, "err", err)
 	}
 	return runErr
@@ -511,7 +508,6 @@ func newIndexDatastoreCmd() *cobra.Command {
 				func() (stageOutcome, error) {
 					s, err := datastore.IndexDatastore(ctx, db, repoPath, dsCfg)
 					return stageOutcome{
-						FilesProcessed: s.Tables,
 						Metrics: map[string]any{
 							"migrations": s.Migrations,
 							"tables":     s.Tables,
@@ -543,7 +539,6 @@ func newIndexHistoryCmd() *cobra.Command {
 						FullReindex:          full,
 					})
 					return stageOutcome{
-						FilesProcessed: s.Commits,
 						Metrics: map[string]any{
 							"commits":           s.Commits,
 							"file_history_rows": s.FileHistoryRows,
@@ -580,7 +575,7 @@ func newIndexEmbedCmd() *cobra.Command {
 					if s.Batches > 0 {
 						m["batches"] = s.Batches
 					}
-					return stageOutcome{FilesProcessed: s.Chunks, Metrics: m}, err
+					return stageOutcome{Metrics: m}, err
 				})
 		})
 	return cmd
@@ -611,7 +606,7 @@ func indexSummarizeStage(ctx context.Context, db *storage.DB, cfg *config.Config
 			if s.Tokens > 0 {
 				m["tokens"] = s.Tokens
 			}
-			return stageOutcome{FilesProcessed: s.Packages, Metrics: m}, err
+			return stageOutcome{Metrics: m}, err
 		})
 }
 
@@ -724,7 +719,6 @@ func newIndexAllCmd() *cobra.Command {
 				func() (stageOutcome, error) {
 					s, err := datastore.IndexDatastore(ctx, db, repoPath, dsCfg)
 					return stageOutcome{
-						FilesProcessed: s.Tables,
 						Metrics: map[string]any{
 							"migrations": s.Migrations,
 							"tables":     s.Tables,
@@ -748,7 +742,6 @@ func newIndexAllCmd() *cobra.Command {
 				func() (stageOutcome, error) {
 					s, err := history.IndexHistory(ctx, db, repoPath, hCfg)
 					return stageOutcome{
-						FilesProcessed: s.Commits,
 						Metrics: map[string]any{
 							"commits":           s.Commits,
 							"file_history_rows": s.FileHistoryRows,
@@ -785,7 +778,7 @@ func newIndexAllCmd() *cobra.Command {
 					if s.Batches > 0 {
 						m["batches"] = s.Batches
 					}
-					return stageOutcome{FilesProcessed: s.Chunks, Metrics: m}, err
+					return stageOutcome{Metrics: m}, err
 				}); err != nil {
 				logger.Warn("embedding failed", "err", err)
 			}

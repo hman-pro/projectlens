@@ -177,7 +177,7 @@ func listDataContainersTool() mcp.Tool {
 // indexStatusTool defines the index_status tool.
 func indexStatusTool() mcp.Tool {
 	return mcp.NewTool("index_status",
-		mcp.WithDescription("Check index freshness per workspace member: state, indexed commit vs git HEAD, staleness, last run, per-stage freshness, per-language results, the latest workspace run, and provider health. The home member by default; repo \"*\" lists every member, including missing and not-indexed ones. Returns a human-readable summary plus structured content with fields workspace, home, members[].{repo, state, last_indexed_at, indexed_commit, head, dirty, stale, last_run, stages.<stage>.{status, age_minutes, completed_at, files_processed}, languages.<lang>.{files, symbols, edges, status, reason}}, workspace_run, providers, and scope."),
+		mcp.WithDescription("Check index freshness per workspace member: state, indexed commit vs git HEAD, staleness, last run, per-stage freshness, per-language results, the latest workspace run, and provider health. The home member by default; repo \"*\" lists every member, including missing and not-indexed ones. Returns a human-readable summary plus structured content with fields workspace, home, members[].{repo, state, last_indexed_at, indexed_commit, head, dirty, stale, last_run, stages.<stage>.{status, age_minutes, completed_at, metrics}, languages.<lang>.{files, symbols, edges, status, reason}}, workspace_run, providers, and scope."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 		repoParam(),

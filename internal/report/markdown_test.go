@@ -58,17 +58,16 @@ func TestMarkdownRenderer_EmptyReport(t *testing.T) {
 // not dumped into the code row's metrics cell (T031, FR-028).
 func TestMarkdownRenderer_PerLanguageLines(t *testing.T) {
 	r := fixtureReport()
-	r.Stages["code"] = StageDetail{
-		StageFreshness: r.Stages["code"].StageFreshness,
-		Metrics: map[string]any{
-			"files": float64(6), "symbols": float64(33), "edges": float64(10), "chunks": float64(30),
-			"languages": map[string]any{
-				"python": map[string]any{"files": float64(1), "symbols": float64(4), "edges": float64(0), "status": "ok"},
-				"go":     map[string]any{"files": float64(2), "symbols": float64(9), "edges": float64(3), "status": "degraded", "reason": "go/packages: broken.go"},
-				"csharp": map[string]any{"files": float64(3), "symbols": float64(20), "edges": float64(7), "status": "ok"},
-			},
+	code := r.Stages["code"]
+	code.Metrics = map[string]any{
+		"files": float64(6), "symbols": float64(33), "edges": float64(10), "chunks": float64(30),
+		"languages": map[string]any{
+			"python": map[string]any{"files": float64(1), "symbols": float64(4), "edges": float64(0), "status": "ok"},
+			"go":     map[string]any{"files": float64(2), "symbols": float64(9), "edges": float64(3), "status": "degraded", "reason": "go/packages: broken.go"},
+			"csharp": map[string]any{"files": float64(3), "symbols": float64(20), "edges": float64(7), "status": "ok"},
 		},
 	}
+	r.Stages["code"] = code
 	var buf bytes.Buffer
 	if err := (MarkdownRenderer{}).Render(&buf, r); err != nil {
 		t.Fatalf("render: %v", err)

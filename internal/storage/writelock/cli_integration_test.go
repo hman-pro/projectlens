@@ -4,9 +4,6 @@ package writelock_test
 
 import (
 	"bytes"
-	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/internal/testdb"
 )
 
 // TestCLI_TwoHoldersSerialize launches two single-member
@@ -22,10 +19,7 @@ import (
 // guaranteeing the loser observes ErrBusy. Deterministic — does not
 // depend on whatever index-embed would actually do on the dev DB.
 func TestCLI_TwoHoldersSerialize(t *testing.T) {
-	dsn := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if dsn == "" {
-		dsn = testDB
-	}
+	dsn := testdb.URL(t)
 
 	dir := t.TempDir()
 	binPath := filepath.Join(dir, "lens")
@@ -40,22 +34,11 @@ func TestCLI_TwoHoldersSerialize(t *testing.T) {
 		err  error
 		out  string
 	}
-	// A one-member workspace with a random slug; its schemas are dropped at
-	// the end (deferred after root.Close, so the drop runs first).
-	ctx := context.Background()
-	root, err := storage.Connect(ctx, dsn)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	defer root.Close()
-	b := make([]byte, 4)
-	_, _ = rand.Read(b)
-	slug := "t" + hex.EncodeToString(b)
-	defer func() {
-		for _, s := range []string{"ws_" + slug + "__repo", "ws_" + slug} {
-			_, _ = root.Pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+storage.QuoteSchema(s)+" CASCADE")
-		}
-	}()
+	// A one-member workspace with a unique slug (it_ prefixed, so a leaked
+	// schema is easy to spot); its schemas are dropped when the test ends.
+	root := testdb.Root(t)
+	slug := testdb.SchemaName(t, "wlcli")
+	testdb.DropOnCleanup(t, root, "ws_"+slug+"__repo", "ws_"+slug)
 	repo := filepath.Join(dir, "repo")
 	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
 		t.Fatal(err)

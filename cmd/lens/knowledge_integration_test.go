@@ -4,15 +4,13 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/internal/testdb"
 	"github.com/hman-pro/projectlens/internal/workspace"
 )
 
@@ -20,22 +18,10 @@ import (
 // workspace` reads and deletes the catalog's workspace entries, while the
 // default scope keeps reading the member.
 func TestKnowledgeWorkspaceScope(t *testing.T) {
-	url := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if url == "" {
-		t.Skip("PROJECTLENS_DATABASE_URL not set")
-	}
+	url := testdb.URL(t)
 	ctx := context.Background()
-	root, err := storage.Connect(ctx, url)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	defer root.Close()
-
-	b := make([]byte, 4)
-	_, _ = rand.Read(b)
-	slug := "k" + hex.EncodeToString(b)
-	// Registered after root.Close, so it runs first.
-	defer dropWorkspaceSchemas(root, slug)
+	root := testdb.Root(t)
+	slug := workspaceSlug(t, root)
 
 	dir := t.TempDir()
 	for _, r := range []string{"alpha", "beta"} {

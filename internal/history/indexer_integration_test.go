@@ -1,17 +1,8 @@
 //go:build integration
 
-// Integration tests for IndexHistory against a live database and a real
-// on-disk git repo fixture.
-// Run with: go test ./internal/history/ -tags integration -v
-//
-// Prerequisites:
-//   - Postgres running on localhost:5433 with projectlens database
-//   - Migrations applied
-//   - `git` available on PATH
-//
-// These tests use marker-based isolation so they can run safely against a
-// shared dev database: they only delete rows whose commit_hash matches the
-// test marker, and only files whose path matches the fixture repo prefix.
+// Integration tests for IndexHistory against a scratch schema and a real
+// on-disk git repo fixture. Each test starts from an empty schema, so row
+// counts are exact. Needs PROJECTLENS_DATABASE_URL and `git` on PATH.
 package history
 
 import (
@@ -24,24 +15,8 @@ import (
 	"time"
 
 	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/internal/testdb"
 )
-
-const testDB = "postgres://projectlens:projectlens@localhost:5433/projectlens?sslmode=disable"
-
-func connectForIntegration(t *testing.T) *storage.DB {
-	t.Helper()
-	ctx := context.Background()
-	db, err := storage.Connect(ctx, testDB)
-	if err != nil {
-		t.Skipf("cannot connect to test database: %v", err)
-	}
-	if err := db.Ping(ctx); err != nil {
-		db.Close()
-		t.Skipf("cannot ping test database: %v", err)
-	}
-	t.Cleanup(func() { db.Close() })
-	return db
-}
 
 // runGit executes `git <args>` inside dir with optional env overrides,
 // failing the test on non-zero exit.
@@ -114,17 +89,28 @@ func setupGitRepo(t *testing.T, commits []fixtureCommit) string {
 	return dir
 }
 
-// countFileHistoryForHashes returns how many file_history rows exist whose
-// commit_hash is in the given set. Scoped so we only see this test's rows.
-func countFileHistoryForHashes(t *testing.T, db *storage.DB, hashes []string) int {
+// countFileHistory returns how many file_history rows the schema holds.
+func countFileHistory(t *testing.T, db *storage.DB) int {
 	t.Helper()
-	ctx := context.Background()
 	var n int
-	if err := db.Pool.QueryRow(ctx,
-		`SELECT COUNT(*) FROM file_history WHERE commit_hash = ANY($1)`,
-		hashes,
+	if err := db.Pool.QueryRow(context.Background(),
+		`SELECT COUNT(*) FROM file_history`,
 	).Scan(&n); err != nil {
 		t.Fatalf("count file_history: %v", err)
+	}
+	return n
+}
+
+// countCoChangeEdges returns how many co_changes edges the schema holds.
+func countCoChangeEdges(t *testing.T, db *storage.DB) int {
+	t.Helper()
+	var n int
+	if err := db.Pool.QueryRow(context.Background(), `
+		SELECT COUNT(*) FROM edges
+		WHERE edge_type = 'co_changes'
+		  AND source_type = 'file' AND target_type = 'file'`,
+	).Scan(&n); err != nil {
+		t.Fatalf("count co_changes edges: %v", err)
 	}
 	return n
 }
@@ -168,48 +154,11 @@ func splitLines(s string) []string {
 // scratch — we assert that by seeing the file_history row count grow by
 // exactly the new commit's file-count, never more than once.
 func TestIndexHistory_IncrementalSkipsOldCommits(t *testing.T) {
-	db := connectForIntegration(t)
+	db := testdb.Scratch(t, "history_skip")
 	ctx := context.Background()
 
-	marker := fmt.Sprintf("ih-it-%d", time.Now().UnixNano())
-	// Path prefixes we'll seed into `files` — they match the paths
-	// ParseGitLog will emit (relative to repoPath, which we use as-is).
-	relA := marker + "-a.go"
-	relB := marker + "-b.go"
-	relC := marker + "-c.go"
-
-	// Cleanup: delete our file_history rows (by fixture commit hash, resolved
-	// below) and our files rows (by exact path).
-	var fixtureHashes []string
-	t.Cleanup(func() {
-		if len(fixtureHashes) > 0 {
-			if _, err := db.Pool.Exec(ctx,
-				`DELETE FROM file_history WHERE commit_hash = ANY($1)`, fixtureHashes,
-			); err != nil {
-				t.Logf("cleanup file_history: %v", err)
-			}
-		}
-		// Edges: scoped by file_id. We resolve the ids on demand below; for
-		// cleanup we just purge any co_changes edge that references our file
-		// paths. DeleteEdgesByType is global, so we don't use it here.
-		if _, err := db.Pool.Exec(ctx, `
-			DELETE FROM edges
-			WHERE edge_type = 'co_changes'
-			  AND (
-			    (source_type = 'file' AND source_id IN (SELECT id FROM files WHERE path = ANY($1))) OR
-			    (target_type = 'file' AND target_id IN (SELECT id FROM files WHERE path = ANY($1)))
-			  )`,
-			[]string{relA, relB, relC},
-		); err != nil {
-			t.Logf("cleanup edges: %v", err)
-		}
-		if _, err := db.Pool.Exec(ctx,
-			`DELETE FROM files WHERE path = ANY($1)`,
-			[]string{relA, relB, relC},
-		); err != nil {
-			t.Logf("cleanup files: %v", err)
-		}
-	})
+	// Paths match what ParseGitLog emits (relative to repoPath).
+	relA, relB, relC := "a.go", "b.go", "c.go"
 
 	// --- Fixture: 3 commits, 2 dated "old" (still within the 12mo window),
 	// the 3rd left for after baseline. All three files must be touched at
@@ -235,10 +184,8 @@ func TestIndexHistory_IncrementalSkipsOldCommits(t *testing.T) {
 			msg:  "second",
 		},
 	})
-	// Resolve the baseline commit hashes so we can scope row counts.
-	fixtureHashes = commitHashes(t, repoPath)
-	if len(fixtureHashes) != 2 {
-		t.Fatalf("expected 2 baseline commits, got %d", len(fixtureHashes))
+	if n := len(commitHashes(t, repoPath)); n != 2 {
+		t.Fatalf("expected 2 baseline commits, got %d", n)
 	}
 
 	// --- Seed `files` rows. IndexHistory requires each indexed path to
@@ -249,7 +196,7 @@ func TestIndexHistory_IncrementalSkipsOldCommits(t *testing.T) {
 			PackageName: "testpkg",
 			Checksum:    "chk-" + rel,
 			Language:    "go",
-			CommitSHA:   "seed-" + marker,
+			CommitSHA:   "seed",
 		}); err != nil {
 			t.Fatalf("UpsertFile %s: %v", rel, err)
 		}
@@ -268,7 +215,7 @@ func TestIndexHistory_IncrementalSkipsOldCommits(t *testing.T) {
 		t.Fatalf("IndexHistory baseline: %v", err)
 	}
 
-	baselineRows := countFileHistoryForHashes(t, db, fixtureHashes)
+	baselineRows := countFileHistory(t, db)
 	// 2 commits × 2 files each = 4 file_history rows.
 	if baselineRows != 4 {
 		t.Fatalf("expected 4 baseline file_history rows (2 commits × 2 files), got %d", baselineRows)
@@ -279,7 +226,7 @@ func TestIndexHistory_IncrementalSkipsOldCommits(t *testing.T) {
 	if _, err := IndexHistory(ctx, db, repoPath, cfg); err != nil {
 		t.Fatalf("IndexHistory second run (no new commits): %v", err)
 	}
-	stableRows := countFileHistoryForHashes(t, db, fixtureHashes)
+	stableRows := countFileHistory(t, db)
 	if stableRows != baselineRows {
 		t.Errorf("expected idempotent row count %d after re-running, got %d", baselineRows, stableRows)
 	}
@@ -292,7 +239,7 @@ func TestIndexHistory_IncrementalSkipsOldCommits(t *testing.T) {
 		PackageName: "testpkg",
 		Checksum:    "chk-" + relC,
 		Language:    "go",
-		CommitSHA:   "seed-" + marker,
+		CommitSHA:   "seed",
 	}); err != nil {
 		t.Fatalf("UpsertFile %s: %v", relC, err)
 	}
@@ -307,9 +254,8 @@ func TestIndexHistory_IncrementalSkipsOldCommits(t *testing.T) {
 	runGit(t, repoPath, nil, "add", relA, relC)
 	runGit(t, repoPath, nil, "commit", "-q", "-m", "third")
 
-	fixtureHashes = commitHashes(t, repoPath) // now 3
-	if len(fixtureHashes) != 3 {
-		t.Fatalf("expected 3 commits after adding, got %d", len(fixtureHashes))
+	if n := len(commitHashes(t, repoPath)); n != 3 {
+		t.Fatalf("expected 3 commits after adding, got %d", n)
 	}
 
 	// --- Incremental run.
@@ -317,7 +263,7 @@ func TestIndexHistory_IncrementalSkipsOldCommits(t *testing.T) {
 		t.Fatalf("IndexHistory incremental: %v", err)
 	}
 
-	afterIncr := countFileHistoryForHashes(t, db, fixtureHashes)
+	afterIncr := countFileHistory(t, db)
 	// Expected: baseline 4 + new commit (relA, relC) = 6.
 	if afterIncr != baselineRows+2 {
 		t.Errorf("expected %d rows after incremental (baseline %d + 2 new file touches), got %d",
@@ -328,28 +274,17 @@ func TestIndexHistory_IncrementalSkipsOldCommits(t *testing.T) {
 	if _, err := IndexHistory(ctx, db, repoPath, cfg); err != nil {
 		t.Fatalf("IndexHistory second incremental: %v", err)
 	}
-	finalRows := countFileHistoryForHashes(t, db, fixtureHashes)
+	finalRows := countFileHistory(t, db)
 	if finalRows != afterIncr {
 		t.Errorf("expected idempotent row count %d after re-running incremental, got %d", afterIncr, finalRows)
 	}
 
-	// --- Coupling sanity: (A,B) co-changed twice in the baseline, which
-	// meets CouplingMinCoChanges=2. We should see at least one co_changes
-	// edge referencing our files. We query with both orderings since
-	// ComputeCoupling orders the pair lexicographically.
-	var coEdges int
-	if err := db.Pool.QueryRow(ctx, `
-		SELECT COUNT(*) FROM edges
-		WHERE edge_type = 'co_changes'
-		  AND source_type = 'file' AND target_type = 'file'
-		  AND source_id IN (SELECT id FROM files WHERE path = ANY($1))
-		  AND target_id IN (SELECT id FROM files WHERE path = ANY($1))`,
-		[]string{relA, relB, relC},
-	).Scan(&coEdges); err != nil {
-		t.Fatalf("count co_changes edges: %v", err)
-	}
-	if coEdges < 1 {
-		t.Errorf("expected at least 1 co_changes edge among fixture files, got %d", coEdges)
+	// --- Coupling: (A,B) co-changed twice in the baseline, which meets
+	// CouplingMinCoChanges=2; (A,C) co-changed once, which does not.
+	// ComputeCoupling stores one edge per pair, so exactly one edge exists.
+	coEdges := countCoChangeEdges(t, db)
+	if coEdges != 1 {
+		t.Errorf("expected exactly 1 co_changes edge (A,B), got %d", coEdges)
 	}
 
 	// --- Duplicate-free coupling: running again must not double the count.
@@ -357,77 +292,25 @@ func TestIndexHistory_IncrementalSkipsOldCommits(t *testing.T) {
 	if _, err := IndexHistory(ctx, db, repoPath, cfg); err != nil {
 		t.Fatalf("IndexHistory third incremental: %v", err)
 	}
-	var coEdgesAfter int
-	if err := db.Pool.QueryRow(ctx, `
-		SELECT COUNT(*) FROM edges
-		WHERE edge_type = 'co_changes'
-		  AND source_type = 'file' AND target_type = 'file'
-		  AND source_id IN (SELECT id FROM files WHERE path = ANY($1))
-		  AND target_id IN (SELECT id FROM files WHERE path = ANY($1))`,
-		[]string{relA, relB, relC},
-	).Scan(&coEdgesAfter); err != nil {
-		t.Fatalf("count co_changes edges (after): %v", err)
-	}
+	coEdgesAfter := countCoChangeEdges(t, db)
 	if coEdgesAfter != coEdges {
 		t.Errorf("expected co_changes count stable across re-runs (want %d, got %d) — clear-before-insert is broken",
 			coEdges, coEdgesAfter)
 	}
 }
 
-// TestIndexHistory_IncrementalHonorsSince verifies that an incremental run
-// (FullReindex=false) on a fresh fixture correctly stores file_history rows
-// for commits whose timestamps fall within the since-safety-margin window.
-//
-// Note on DB scoping: the true "no prior history" branch inside IndexHistory
-// (where GetLatestFileHistoryTimestamp returns ok=false) can only fire against
-// a database with zero file_history rows total. Against the shared dev DB —
-// which has tens of thousands of rows from other runs — that branch is
-// effectively untestable: the global MAX timestamp is always recent. So
-// this test exercises the realistic path: incremental mode with a
-// global-MAX-derived since value, on a fixture commit that is newer than
-// that value (because we date it at "now"). A future improvement would be
-// to run integration tests against a scratch schema per test, which would
-// let us assert the ok=false branch directly.
-func TestIndexHistory_IncrementalHonorsSince(t *testing.T) {
-	db := connectForIntegration(t)
+// TestIndexHistory_IncrementalWithoutPriorHistory verifies that an incremental run
+// (FullReindex=false) on a fresh schema stores file_history rows for a
+// recent commit. The schema has no prior history, so IndexHistory takes the
+// "no prior history" branch (GetLatestFileHistoryTimestamp returns ok=false)
+// and falls back to the configured window instead of a since value.
+func TestIndexHistory_IncrementalWithoutPriorHistory(t *testing.T) {
+	db := testdb.Scratch(t, "history_since")
 	ctx := context.Background()
 
-	marker := fmt.Sprintf("ih-it-hs-%d", time.Now().UnixNano())
-	relA := marker + "-a.go"
-	relB := marker + "-b.go"
+	relA, relB := "a.go", "b.go"
 
-	var fixtureHashes []string
-	t.Cleanup(func() {
-		if len(fixtureHashes) > 0 {
-			if _, err := db.Pool.Exec(ctx,
-				`DELETE FROM file_history WHERE commit_hash = ANY($1)`, fixtureHashes,
-			); err != nil {
-				t.Logf("cleanup file_history: %v", err)
-			}
-		}
-		if _, err := db.Pool.Exec(ctx, `
-			DELETE FROM edges
-			WHERE edge_type = 'co_changes'
-			  AND (
-			    (source_type = 'file' AND source_id IN (SELECT id FROM files WHERE path = ANY($1))) OR
-			    (target_type = 'file' AND target_id IN (SELECT id FROM files WHERE path = ANY($1)))
-			  )`,
-			[]string{relA, relB},
-		); err != nil {
-			t.Logf("cleanup edges: %v", err)
-		}
-		if _, err := db.Pool.Exec(ctx,
-			`DELETE FROM files WHERE path = ANY($1)`,
-			[]string{relA, relB},
-		); err != nil {
-			t.Logf("cleanup files: %v", err)
-		}
-	})
-
-	// Single commit dated within the safety-margin window. "30 seconds ago"
-	// is comfortably inside the 5-minute incrementalSafetyMargin, but also
-	// later than almost any realistic global MAX(committed_at) in the shared
-	// dev DB, so the incremental since value should not filter it out.
+	// Single commit dated 30 seconds ago, well inside the window.
 	recentDate := time.Now().Add(-30 * time.Second).UTC().Format(time.RFC3339)
 	repoPath := setupGitRepo(t, []fixtureCommit{
 		{
@@ -439,9 +322,8 @@ func TestIndexHistory_IncrementalHonorsSince(t *testing.T) {
 			msg:  "fresh-incremental",
 		},
 	})
-	fixtureHashes = commitHashes(t, repoPath)
-	if len(fixtureHashes) != 1 {
-		t.Fatalf("expected 1 fixture commit, got %d", len(fixtureHashes))
+	if n := len(commitHashes(t, repoPath)); n != 1 {
+		t.Fatalf("expected 1 fixture commit, got %d", n)
 	}
 
 	// Seed both files so IndexHistory's indexed-file filter accepts them.
@@ -451,7 +333,7 @@ func TestIndexHistory_IncrementalHonorsSince(t *testing.T) {
 			PackageName: "testpkg",
 			Checksum:    "chk-" + rel,
 			Language:    "go",
-			CommitSHA:   "seed-" + marker,
+			CommitSHA:   "seed",
 		}); err != nil {
 			t.Fatalf("UpsertFile %s: %v", rel, err)
 		}
@@ -470,9 +352,9 @@ func TestIndexHistory_IncrementalHonorsSince(t *testing.T) {
 	}
 
 	// 1 commit × 2 files = 2 file_history rows.
-	rows := countFileHistoryForHashes(t, db, fixtureHashes)
+	rows := countFileHistory(t, db)
 	if rows != 2 {
 		t.Errorf("expected 2 file_history rows for fresh incremental fixture (1 commit × 2 files), got %d — "+
-			"the incremental since-filter may be excluding recent commits", rows)
+			"the incremental run may be excluding recent commits", rows)
 	}
 }

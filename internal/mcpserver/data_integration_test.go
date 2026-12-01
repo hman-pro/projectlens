@@ -6,13 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/hman-pro/projectlens/internal/classifier"
 	"github.com/hman-pro/projectlens/internal/config"
@@ -20,7 +18,7 @@ import (
 	"github.com/hman-pro/projectlens/internal/datastore"
 	"github.com/hman-pro/projectlens/internal/indexer"
 	"github.com/hman-pro/projectlens/internal/storage"
-	"github.com/hman-pro/projectlens/migrations"
+	"github.com/hman-pro/projectlens/internal/testdb"
 )
 
 // get_data_context tests (spec 003 T013). The fixture's members are indexed
@@ -29,35 +27,6 @@ import (
 
 const dataFixture = "../../testdata/data-workspace"
 
-// scratchMemberDB migrates a fresh schema and returns a pool scoped to it.
-func scratchMemberDB(t *testing.T, prefix string) *storage.DB {
-	t.Helper()
-	url := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if url == "" {
-		t.Skip("PROJECTLENS_DATABASE_URL not set")
-	}
-	ctx := context.Background()
-	root, err := storage.Connect(ctx, url)
-	if err != nil {
-		t.Fatalf("connect root: %v", err)
-	}
-	schema := fmt.Sprintf("%s_%d", prefix, time.Now().UnixNano())
-	t.Cleanup(func() {
-		_, _ = root.Pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+storage.QuoteSchema(schema)+" CASCADE")
-		root.Close()
-	})
-	if err := root.MigrateInSchema(ctx, migrations.FS, schema); err != nil {
-		t.Fatalf("migrate %s: %v", schema, err)
-	}
-	db, err := storage.ConnectScoped(ctx, url, schema, storage.PoolOptions{MaxConns: 2})
-	if err != nil {
-		t.Fatalf("connect scoped %s: %v", schema, err)
-	}
-	t.Cleanup(db.Close)
-	return db
-}
-
-// indexDataMember indexes one fixture member with the fixture declaration.
 func indexDataMember(t *testing.T, slug string) *storage.DB {
 	t.Helper()
 	db, _ := indexDataMemberWith(t, slug, nil)
@@ -79,7 +48,7 @@ func indexDataMemberWith(t *testing.T, slug string, amend func(*config.DataDecla
 	if err != nil {
 		t.Fatalf("compile declaration: %v", err)
 	}
-	db := scratchMemberDB(t, "dc_"+strings.ReplaceAll(slug, "-", "_"))
+	db := testdb.Scratch(t, "dc_"+strings.ReplaceAll(slug, "-", "_"))
 	repo := copyFixtureRepo(t, filepath.Join(dataFixture, slug))
 	opts := indexer.Options{Data: compiled, AmbiguityCap: cfg.Resolution.AmbiguityCap}
 	if _, err := indexer.New(db, nil, nil, repo, classifier.DefaultConfig(), opts).Run(context.Background(), true); err != nil {
@@ -357,7 +326,7 @@ func TestIntegration_GetDataContext(t *testing.T) {
 // answers with the columns and the readers and writers the SQL scanner
 // recorded, exactly those get_table_context listed.
 func TestIntegration_GetDataContext_SQLTable(t *testing.T) {
-	db := scratchMemberDB(t, "dc_sql")
+	db := testdb.Scratch(t, "dc_sql")
 	ctx := context.Background()
 	repo := copySmokeRepo(t)
 	if _, err := indexer.New(db, nil, nil, repo, classifier.DefaultConfig(), indexer.Options{}).Run(ctx, true); err != nil {
@@ -602,7 +571,7 @@ func TestIntegration_GetSymbolContext_DataAccess(t *testing.T) {
 
 // A Go symbol with SQL scanner edges gets its table reads and writes.
 func TestIntegration_GetSymbolContext_DataAccess_SQLScanner(t *testing.T) {
-	db := scratchMemberDB(t, "sc_sql")
+	db := testdb.Scratch(t, "sc_sql")
 	ctx := context.Background()
 	repo := copySmokeRepo(t)
 	if _, err := indexer.New(db, nil, nil, repo, classifier.DefaultConfig(), indexer.Options{}).Run(ctx, true); err != nil {
@@ -770,7 +739,7 @@ func TestIntegration_ListDataContainers(t *testing.T) {
 // SQL migration tables appear under their kind with an empty database and the
 // counts the scanner edges give; 0 when none.
 func TestIntegration_ListDataContainers_SQLTables(t *testing.T) {
-	db := scratchMemberDB(t, "ld_sql")
+	db := testdb.Scratch(t, "ld_sql")
 	ctx := context.Background()
 	repo := copySmokeRepo(t)
 	if _, err := indexer.New(db, nil, nil, repo, classifier.DefaultConfig(), indexer.Options{}).Run(ctx, true); err != nil {
@@ -809,7 +778,7 @@ func TestIntegration_SQLTablesStayPerMember(t *testing.T) {
 	ctx := context.Background()
 	parts := []MemberParts{}
 	for _, slug := range []string{"alpha", "beta"} {
-		db := scratchMemberDB(t, "sqlpm_"+slug)
+		db := testdb.Scratch(t, "sqlpm_"+slug)
 		repo := copySmokeRepo(t)
 		if _, err := indexer.New(db, nil, nil, repo, classifier.DefaultConfig(), indexer.Options{}).Run(ctx, true); err != nil {
 			t.Fatalf("index %s: %v", slug, err)

@@ -48,7 +48,10 @@ func (m *Model) detailPanel(r store.IndexRun) string {
 	commit := r.CommitSHA
 	commit = commit[:min(len(commit), 7)]
 	fmt.Fprintf(&b, "Commit:    %s   Stage: %s   Status: %s\n", commit, r.Stage, r.Status)
-	fmt.Fprintf(&b, "Files: %d   Symbols: %d   Edges: %d\n", r.FilesProcessed, r.SymbolsExtracted, r.EdgesCreated)
+	fmt.Fprintf(&b, "Files: %s   Symbols: %s   Edges: %s\n",
+		store.CodeCount(r.Stage, r.Metrics, "files"),
+		store.CodeCount(r.Stage, r.Metrics, "symbols"),
+		store.CodeCount(r.Stage, r.Metrics, "edges"))
 
 	// Providers line
 	if r.ProviderEmbed != "" || r.ProviderSummarize != "" {

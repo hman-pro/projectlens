@@ -15,11 +15,11 @@ import (
 // StageDetail construction in isolation.
 func buildStageDetailFromRun(stage string, run storage.IndexRunRecord) StageDetail {
 	freshness := indexstate.StageFreshness{
-		Stage:          stage,
-		Status:         run.Status,
-		CommitSHA:      run.CommitSHA,
-		StartedAt:      run.StartedAt.Format(time.RFC3339),
-		FilesProcessed: run.FilesProcessed,
+		Stage:     stage,
+		Status:    run.Status,
+		CommitSHA: run.CommitSHA,
+		StartedAt: run.StartedAt.Format(time.RFC3339),
+		Metrics:   run.Metrics,
 	}
 	detail := StageDetail{
 		StageFreshness: freshness,
@@ -27,8 +27,7 @@ func buildStageDetailFromRun(stage string, run storage.IndexRunRecord) StageDeta
 			Embed:     run.ProviderEmbed,
 			Summarize: run.ProviderSummarize,
 		},
-		Metrics: run.Metrics,
-		Error:   run.ErrorText,
+		Error: run.ErrorText,
 	}
 	if run.CompletedAt != nil {
 		detail.CompletedAt = run.CompletedAt.Format(time.RFC3339)
@@ -47,9 +46,6 @@ func TestStageDetail_BuildFromIndexRunRecord(t *testing.T) {
 		StartedAt:         started,
 		CompletedAt:       &completed,
 		CommitSHA:         "deadbeef",
-		FilesProcessed:    42,
-		SymbolsExtracted:  100,
-		EdgesCreated:      200,
 		Status:            "completed",
 		Stage:             "embed",
 		ProviderEmbed:     "ollama/nomic-embed-text",
@@ -69,9 +65,6 @@ func TestStageDetail_BuildFromIndexRunRecord(t *testing.T) {
 	}
 	if detail.CommitSHA != "deadbeef" {
 		t.Errorf("CommitSHA: got %q want %q", detail.CommitSHA, "deadbeef")
-	}
-	if detail.FilesProcessed != 42 {
-		t.Errorf("FilesProcessed: got %d want 42", detail.FilesProcessed)
 	}
 
 	// New fields
@@ -122,7 +115,6 @@ func TestStageDetail_JSONRoundTrip(t *testing.T) {
 		StartedAt:         started,
 		CompletedAt:       &completed,
 		CommitSHA:         "abc123",
-		FilesProcessed:    7,
 		Status:            "completed",
 		Stage:             "code",
 		ProviderEmbed:     "ollama/nomic",
@@ -167,7 +159,6 @@ func TestStageDetail_MarkdownContainsProviderAndMetrics(t *testing.T) {
 		StartedAt:         started,
 		CompletedAt:       &completed,
 		CommitSHA:         "cafebabe",
-		FilesProcessed:    10,
 		Status:            "completed",
 		Stage:             "embed",
 		ProviderEmbed:     "ollama/nomic-embed-text",

@@ -4,35 +4,21 @@ package storage_test
 
 import (
 	"context"
-	"os"
+	"reflect"
 	"testing"
-	"time"
 
 	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/internal/testdb"
 )
 
-func openIntegration(t *testing.T) *storage.DB {
-	t.Helper()
-	url := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if url == "" {
-		t.Skip("DATABASE_URL not set")
-	}
-	db, err := storage.Connect(context.Background(), url)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(func() { db.Close() })
-	return db
-}
-
-// seedInspectFixture wipes test tables and inserts a small known graph:
+// seedInspectFixture inserts into an empty scratch schema a small known graph:
 //   - 2 files in package "pkg/a", 1 file in package "pkg/b"
 //   - 3 symbols in pkg/a (across both files), 1 symbol in pkg/b
 //   - 1 datastore_table public.orders (engine postgres)
 //   - 2 reads_table edges from pkg/a symbols, 1 writes_table edge from pkg/b
 //   - file_history rows: two files in pkg/a co-changed 3 times
 //   - 4 knowledge_entries across 2 categories
-func seedInspectFixture(t *testing.T, db *storage.DB) (cleanup func()) {
+func seedInspectFixture(t *testing.T, db *storage.DB) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := db.Pool.Begin(ctx)
@@ -106,152 +92,101 @@ func seedInspectFixture(t *testing.T, db *storage.DB) (cleanup func()) {
 		t.Fatalf("commit: %v", err)
 	}
 	commit = true
-
-	return func() {
-		_, _ = db.Pool.Exec(ctx, `DELETE FROM knowledge_entries WHERE source = 'test'`)
-		_, _ = db.Pool.Exec(ctx, `DELETE FROM edges WHERE target_id = $1 AND target_type = 'datastore_table'`, tID)
-		_, _ = db.Pool.Exec(ctx, `DELETE FROM datastore_tables WHERE id = $1`, tID)
-		_, _ = db.Pool.Exec(ctx, `DELETE FROM file_history WHERE file_id IN ($1,$2,$3)`, fA1, fA2, fB1)
-		_, _ = db.Pool.Exec(ctx, `DELETE FROM symbols WHERE file_id IN ($1,$2,$3)`, fA1, fA2, fB1)
-		_, _ = db.Pool.Exec(ctx, `DELETE FROM files WHERE id IN ($1,$2,$3)`, fA1, fA2, fB1)
-	}
 }
 
 func TestTopPackagesBySymbolCount(t *testing.T) {
-	db := openIntegration(t)
-	cleanup := seedInspectFixture(t, db)
-	t.Cleanup(cleanup)
+	db := testdb.Scratch(t, "inspect")
+	seedInspectFixture(t, db)
 
-	// Use a large limit so the fixture packages (3 and 1 symbols) are visible
-	// even when the DB already contains real packages with many more symbols.
-	got, err := db.TopPackagesBySymbolCount(context.Background(), 100000)
+	got, err := db.TopPackagesBySymbolCount(context.Background(), 10)
 	if err != nil {
 		t.Fatalf("query: %v", err)
 	}
-	want := map[string]storage.PackageStat{
-		"pkg/a": {ImportPath: "pkg/a", SymbolCount: 3, FileCount: 2},
-		"pkg/b": {ImportPath: "pkg/b", SymbolCount: 1, FileCount: 1},
+	want := []storage.PackageStat{
+		{ImportPath: "pkg/a", SymbolCount: 3, FileCount: 2},
+		{ImportPath: "pkg/b", SymbolCount: 1, FileCount: 1},
 	}
-	for _, p := range got {
-		w, ok := want[p.ImportPath]
-		if !ok {
-			continue
-		}
-		if p != w {
-			t.Errorf("pkg %s: got %+v want %+v", p.ImportPath, p, w)
-		}
-		delete(want, p.ImportPath)
-	}
-	if len(want) != 0 {
-		t.Errorf("missing packages: %+v", want)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("packages: got %+v want %+v", got, want)
 	}
 }
 
 func TestTopDatastoreTablesByEdgeCount(t *testing.T) {
-	db := openIntegration(t)
-	cleanup := seedInspectFixture(t, db)
-	t.Cleanup(cleanup)
+	db := testdb.Scratch(t, "inspect")
+	seedInspectFixture(t, db)
 
 	got, err := db.TopDatastoreTablesByEdgeCount(context.Background(), 10)
 	if err != nil {
 		t.Fatalf("query: %v", err)
 	}
-	var found bool
-	for _, ts := range got {
-		if ts.Schema == "public" && ts.Name == "orders" {
-			found = true
-			if ts.Engine != "postgres" {
-				t.Errorf("engine: got %s want postgres", ts.Engine)
-			}
-			if ts.ReadRefs != 2 || ts.WriteRefs != 1 {
-				t.Errorf("refs: got R=%d W=%d want 2/1", ts.ReadRefs, ts.WriteRefs)
-			}
-			if ts.SourceFileCount != 3 {
-				t.Errorf("source files: got %d want 3", ts.SourceFileCount)
-			}
-		}
+	if len(got) != 1 {
+		t.Fatalf("want exactly 1 table, got %+v", got)
 	}
-	if !found {
-		t.Errorf("public.orders not in top-N: %+v", got)
+	ts := got[0]
+	if ts.Schema != "public" || ts.Name != "orders" {
+		t.Errorf("table: got %s.%s want public.orders", ts.Schema, ts.Name)
+	}
+	if ts.Engine != "postgres" {
+		t.Errorf("engine: got %s want postgres", ts.Engine)
+	}
+	if ts.ReadRefs != 2 || ts.WriteRefs != 1 {
+		t.Errorf("refs: got R=%d W=%d want 2/1", ts.ReadRefs, ts.WriteRefs)
+	}
+	if ts.SourceFileCount != 3 {
+		t.Errorf("source files: got %d want 3", ts.SourceFileCount)
 	}
 }
 
 func TestHighCouplingPairs(t *testing.T) {
-	db := openIntegration(t)
-	cleanup := seedInspectFixture(t, db)
-	t.Cleanup(cleanup)
+	db := testdb.Scratch(t, "inspect")
+	seedInspectFixture(t, db)
 
-	// Use a large limit so the fixture pair (co-change=3) appears even when the
-	// DB already contains real pairs with higher co-change counts.
-	got, err := db.HighCouplingPairs(context.Background(), 100000, 3)
+	got, err := db.HighCouplingPairs(context.Background(), 10, 3)
 	if err != nil {
 		t.Fatalf("query: %v", err)
 	}
-	var found bool
-	for _, p := range got {
-		if p.FileA == "pkg/a/x.go" && p.FileB == "pkg/a/y.go" && p.CoChangeCount == 3 {
-			found = true
-		}
+	if len(got) != 1 {
+		t.Fatalf("want exactly 1 pair, got %+v", got)
 	}
-	if !found {
-		t.Errorf("expected co-change pair (x.go, y.go, 3) missing: %+v", got)
+	if p := got[0]; p.FileA != "pkg/a/x.go" || p.FileB != "pkg/a/y.go" || p.CoChangeCount != 3 {
+		t.Errorf("pair: got %+v want (x.go, y.go, 3)", p)
 	}
 }
 
 func TestKnowledgeStatsByCategory(t *testing.T) {
-	db := openIntegration(t)
-	cleanup := seedInspectFixture(t, db)
-	t.Cleanup(cleanup)
+	db := testdb.Scratch(t, "inspect")
+	seedInspectFixture(t, db)
 
 	got, err := db.KnowledgeStatsByCategory(context.Background())
 	if err != nil {
 		t.Fatalf("query: %v", err)
 	}
-	if got["lesson"] < 2 || got["convention"] < 2 {
-		t.Errorf("counts missing: %+v", got)
+	if want := map[string]int{"lesson": 2, "convention": 2}; !reflect.DeepEqual(got, want) {
+		t.Errorf("counts: got %+v want %+v", got, want)
 	}
 }
 
 func TestRecentKnowledgeEntries(t *testing.T) {
-	db := openIntegration(t)
-	cleanup := seedInspectFixture(t, db)
-	t.Cleanup(cleanup)
+	db := testdb.Scratch(t, "inspect")
+	seedInspectFixture(t, db)
 
-	// Use a large limit so all fixture entries are included even when the DB
-	// already has many real entries with newer timestamps.
-	got, err := db.RecentKnowledgeEntries(context.Background(), 100000)
+	got, err := db.RecentKnowledgeEntries(context.Background(), 10)
 	if err != nil {
 		t.Fatalf("query: %v", err)
 	}
 
-	// Verify overall ordering invariant: results must be DESC by created_at.
-	for i := 1; i < len(got); i++ {
-		if got[i].CreatedAt.After(got[i-1].CreatedAt) {
-			t.Errorf("order broken at %d: %v after %v", i, got[i].CreatedAt, got[i-1].CreatedAt)
-		}
-	}
-
-	// Collect only our fixture entries (source='test') and verify their relative order.
 	// Fixture timestamps (all relative to NOW() in the seeding transaction):
-	//   c1: NOW()           — newest
+	//   c1: NOW()           newest
 	//   l1: NOW()-1day
 	//   l2: NOW()-2days
-	//   c2: NOW()-3days     — oldest
-	var fixture []storage.KnowledgeSummary
+	//   c2: NOW()-3days     oldest
 	wantOrder := []string{"c1", "l1", "l2", "c2"}
-	wantSet := map[string]bool{"l1": true, "l2": true, "c1": true, "c2": true}
-	for _, e := range got {
-		if wantSet[e.Title] {
-			fixture = append(fixture, e)
-		}
+	if len(got) != len(wantOrder) {
+		t.Fatalf("want %d entries, got %d: %+v", len(wantOrder), len(got), got)
 	}
-	if len(fixture) != 4 {
-		t.Fatalf("want 4 fixture entries, got %d: %+v", len(fixture), fixture)
-	}
-	for i, e := range fixture {
+	for i, e := range got {
 		if e.Title != wantOrder[i] {
-			t.Errorf("fixture[%d]: got %s want %s", i, e.Title, wantOrder[i])
+			t.Errorf("entry[%d]: got %s want %s", i, e.Title, wantOrder[i])
 		}
 	}
-	_ = time.Second
 }

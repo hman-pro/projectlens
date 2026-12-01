@@ -185,7 +185,7 @@ replaces the registry and runtime half of `internal/projects`.
 - **R13:** staleness keeps today's "any uncommitted change" dirty check.
 - **R14:** read commands default to the member that contains the current directory.
 - **R16:** integration tests keep using `public` through `storage.Connect`/`Migrate` (a
-  follow-up).
+  follow-up). Superseded: integration tests now use per-test scratch schemas via `internal/testdb` (see `docs/history/superpowers/specs/2026-12-01-test-scratch-schemas-design.md`).
 - **R21:** the TUI picks its workspace and member at start-up from env or the current directory.
   An in-TUI picker is a follow-up.
 

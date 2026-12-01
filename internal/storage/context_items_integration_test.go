@@ -10,11 +10,10 @@ import (
 )
 
 func TestContextItemUpsertAndDelete(t *testing.T) {
-	db := connectForIntegration(t)
+	db := scratchDB(t, "ctx")
 	ctx := context.Background()
 
 	marker := fmt.Sprintf("ctx-it-%d", time.Now().UnixNano())
-	t.Cleanup(func() { cleanupContextMarker(t, db, marker) })
 
 	src := &ContextSourceRecord{
 		SourceType:  "github",
@@ -90,11 +89,10 @@ func TestContextItemUpsertAndDelete(t *testing.T) {
 }
 
 func TestContextItemCascadeDeletesVersionsAndChunks(t *testing.T) {
-	db := connectForIntegration(t)
+	db := scratchDB(t, "ctx")
 	ctx := context.Background()
 
 	marker := fmt.Sprintf("ctx-cas-%d", time.Now().UnixNano())
-	t.Cleanup(func() { cleanupContextMarker(t, db, marker) })
 
 	src := &ContextSourceRecord{SourceType: "github", Namespace: "f", DisplayName: "i", ExternalKey: "github:" + marker, Metadata: []byte(`{}`), Enabled: true}
 	if err := db.UpsertContextSource(ctx, src); err != nil {
@@ -139,11 +137,10 @@ func TestContextItemCascadeDeletesVersionsAndChunks(t *testing.T) {
 }
 
 func TestContextParticipantIdentityOnly(t *testing.T) {
-	db := connectForIntegration(t)
+	db := scratchDB(t, "ctx")
 	ctx := context.Background()
 
 	marker := fmt.Sprintf("ctx-io-%d", time.Now().UnixNano())
-	t.Cleanup(func() { cleanupContextMarker(t, db, marker) })
 
 	src := &ContextSourceRecord{SourceType: "slack", Namespace: "x", DisplayName: "x", ExternalKey: "slack:" + marker, Metadata: []byte(`{}`), Enabled: true}
 	if err := db.UpsertContextSource(ctx, src); err != nil {

@@ -136,7 +136,7 @@ func connectRoot(ctx context.Context, reg *workspace.Registry) (*storage.DB, err
 	if err != nil {
 		return nil, err
 	}
-	db, err := storage.Connect(ctx, url)
+	db, err := storage.ConnectRoot(ctx, url)
 	if err != nil {
 		return nil, fmt.Errorf("connecting to database: %w", err)
 	}
@@ -167,9 +167,6 @@ func (c *CmdStorage) StorageSchema() string { return c.m.StorageSchema }
 
 // Workspace returns the workspace slug.
 func (c *CmdStorage) Workspace() string { return c.rt.Workspace.Slug }
-
-// Catalog returns the workspace catalog pool.
-func (c *CmdStorage) Catalog() *storage.DB { return c.rt.Catalog }
 
 // Close restores the logger and closes the pools. It is safe on nil.
 func (c *CmdStorage) Close() {
@@ -209,13 +206,4 @@ func openNamedMember(ctx context.Context, sc *scope, slug string) (*CmdStorage, 
 		return nil, fmt.Errorf("member %s of workspace %s is not usable: %s", slug, sc.Workspace.Slug, m.NotReady)
 	}
 	return &CmdStorage{rt: rt, m: m, restore: logger.Bind(slug, m.StorageSchema)}, nil
-}
-
-// openWorkspace opens the selected workspace with every member's pool.
-func openWorkspace(ctx context.Context, cmd *cobra.Command) (*workspace.Runtime, error) {
-	sc, err := loadScope(cmd)
-	if err != nil {
-		return nil, err
-	}
-	return workspace.Open(ctx, sc.Registry, sc.Workspace)
 }

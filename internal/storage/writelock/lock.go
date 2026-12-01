@@ -1,11 +1,12 @@
 // Package writelock provides cross-process serialization for the
 // projectlens indexer. Mutating CLI commands acquire a Postgres
-// session-scoped advisory lock (LockID) plus a bookkeeping row in
+// session-scoped advisory lock (LockIDFor) plus a bookkeeping row in
 // index_locks; concurrent attempts get ErrBusy with the holder's
 // identity. See docs/history/plans/2026-04-30-indexer-writer-lock-design.md.
 package writelock
 
 import (
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"time"
@@ -13,28 +14,24 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// LockID is the legacy single-tenant advisory lock key, documented to
-// be stable forever. LockIDFor("") and LockIDFor("public") MUST return
-// this exact value so a new binary co-exists with old public writers
-// during rollout and operator/recovery scripts that hard-code the
-// constant continue to see the holder.
-const LockID int64 = 9_876_543_210
+// lockSeed is XORed with a per-schema hash to form the advisory lock key.
+// Its value is fixed so every process derives the same key for a schema.
+const lockSeed int64 = 9_876_543_210
 
 // LockIDFor derives a stable per-schema advisory lock id. Postgres
-// advisory locks are database-global, so multi-project writers MUST key
-// the lock by storage schema; otherwise project A's writer can block
-// project B and B's busy-path read of index_locks in its own schema
-// finds nothing.
+// advisory locks are database-global, so writers MUST key the lock by
+// storage schema; otherwise project A's writer can block project B and
+// B's busy-path read of index_locks in its own schema finds nothing.
 //
-// Non-public schemas hash to LockID ^ fnv64a(schema). The public schema
-// (and the empty default) keep the legacy constant unchanged.
-func LockIDFor(schema string) int64 {
-	if schema == "" || schema == "public" {
-		return LockID
+// Every schema hashes to lockSeed ^ fnv64a(schema). The empty schema is
+// an error: a writer must name the schema it mutates.
+func LockIDFor(schema string) (int64, error) {
+	if schema == "" {
+		return 0, errors.New("writelock: schema must not be empty")
 	}
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(schema))
-	return LockID ^ int64(h.Sum64())
+	return lockSeed ^ int64(h.Sum64()), nil
 }
 
 // Lock is the handle returned by a successful Acquire. It pins the

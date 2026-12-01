@@ -39,11 +39,6 @@ func Warn(msg string, keyvals ...interface{}) {
 	L.Warn(msg, keyvals...)
 }
 
-// Error logs an error message.
-func Error(msg string, keyvals ...interface{}) {
-	L.Error(msg, keyvals...)
-}
-
 // Progress logs a progress update (e.g., "500/2913").
 func Progress(msg string, current, total int, keyvals ...interface{}) {
 	args := append([]interface{}{"progress", progressStr(current, total)}, keyvals...)

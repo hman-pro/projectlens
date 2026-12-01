@@ -4,13 +4,12 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/internal/testdb"
 	"github.com/hman-pro/projectlens/internal/workspace"
 )
 
@@ -18,22 +17,10 @@ import (
 // a decoy migrations/ tree (as a member repo might): the embedded chains run,
 // and the decoy SQL never touches the ProjectLens schemas.
 func TestMigrateIgnoresCwdMigrations(t *testing.T) {
-	url := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if url == "" {
-		t.Skip("PROJECTLENS_DATABASE_URL not set")
-	}
+	url := testdb.URL(t)
 	ctx := context.Background()
-	root, err := storage.Connect(ctx, url)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	defer root.Close()
-
-	b := make([]byte, 4)
-	_, _ = rand.Read(b)
-	slug := "t" + hex.EncodeToString(b)
-	// Registered after root.Close, so it runs first.
-	defer dropWorkspaceSchemas(root, slug)
+	root := testdb.Root(t)
+	slug := workspaceSlug(t, root)
 
 	dir := t.TempDir()
 	gitRepo(t, filepath.Join(dir, "src", "alpha"))

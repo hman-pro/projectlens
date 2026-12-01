@@ -4,11 +4,8 @@ package mcpserver
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"os"
 	"sync"
 	"testing"
 	"time"
@@ -16,7 +13,6 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/hman-pro/projectlens/internal/storage"
-	"github.com/hman-pro/projectlens/migrations"
 )
 
 // TestIntegration_SaveKnowledgeConcurrentSmallPools runs parallel saves,
@@ -26,59 +22,23 @@ import (
 // while holding the first: all finish quickly, and the identical pair dedups
 // to one entry.
 func TestIntegration_SaveKnowledgeConcurrentSmallPools(t *testing.T) {
-	url := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if url == "" {
-		t.Skip("PROJECTLENS_DATABASE_URL not set")
-	}
 	ctx := context.Background()
-	root, err := storage.Connect(ctx, url)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	defer root.Close()
-
-	b := make([]byte, 4)
-	_, _ = rand.Read(b)
-	prefix := "ws_kc" + hex.EncodeToString(b)
-	schemas := []string{prefix}
-	if err := root.MigrateCatalog(ctx, migrations.FS, prefix); err != nil {
-		t.Fatalf("migrate catalog: %v", err)
-	}
-	catalog, err := storage.ConnectScoped(ctx, url, prefix, storage.PoolOptions{MaxConns: 2})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer catalog.Close()
+	sw := newScratchWorkspace(t, "mcp_kc", 2)
+	catalog := sw.catalog
 	dbs := map[string]*storage.DB{}
 	for _, slug := range []string{"alpha", "beta"} {
-		s := prefix + "__" + slug
-		schemas = append(schemas, s)
-		if err := root.MigrateInSchema(ctx, migrations.FS, s); err != nil {
-			t.Fatalf("migrate %s: %v", s, err)
-		}
-		db, err := storage.ConnectScoped(ctx, url, s, storage.PoolOptions{MaxConns: 2})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer db.Close()
-		dbs[slug] = db
+		dbs[slug] = sw.addMember(t, slug, 2)
 	}
-	// Registered after the pool Close defers, so the drops run first.
-	defer func() {
-		for _, s := range schemas {
-			_, _ = root.Pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+storage.QuoteSchema(s)+" CASCADE")
-		}
-	}()
 	seedCharge(t, ctx, dbs["alpha"])
 	seedCharge(t, ctx, dbs["beta"])
 	for _, slug := range []string{"alpha", "beta"} {
-		if _, err := catalog.UpsertRepoSeen(ctx, slug, "/repos/"+slug, prefix+"__"+slug); err != nil {
+		if _, err := catalog.UpsertRepoSeen(ctx, slug, "/repos/"+slug, sw.memberSchema(slug)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	w := NewWorkspaceFromParts("acme", catalog, []MemberParts{
-		{Slug: "alpha", StorageSchema: prefix + "__alpha", DB: dbs["alpha"]},
-		{Slug: "beta", StorageSchema: prefix + "__beta", DB: dbs["beta"]},
+		{Slug: "alpha", StorageSchema: sw.memberSchema("alpha"), DB: dbs["alpha"]},
+		{Slug: "beta", StorageSchema: sw.memberSchema("beta"), DB: dbs["beta"]},
 	}, fixedEmbedder{})
 
 	var save func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error)

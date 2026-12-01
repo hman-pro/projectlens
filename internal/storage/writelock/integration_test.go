@@ -3,13 +3,10 @@
 // Integration tests for the writelock package against a live database.
 // Run with: go test ./internal/storage/writelock/ -tags integration -v
 //
-// Prerequisites:
-//   - Postgres running with projectlens database
-//   - Migration 005_writer_lock applied.
-//
-// Marker-only cleanup: tests delete only rows whose cmd matches a known
-// test prefix to avoid clobbering an in-flight real writer on a shared
-// dev DB.
+// Prerequisites: PROJECTLENS_DATABASE_URL points at a Postgres with
+// pgvector; each test migrates its own scratch schema (testdb.Scratch)
+// and drops it afterwards. The advisory lock key is per schema, so tests
+// on different scratch schemas never contend.
 package writelock_test
 
 import (
@@ -21,40 +18,38 @@ import (
 
 	"github.com/hman-pro/projectlens/internal/storage"
 	"github.com/hman-pro/projectlens/internal/storage/writelock"
+	"github.com/hman-pro/projectlens/internal/testdb"
+	"github.com/hman-pro/projectlens/migrations"
 )
 
-const testDB = "postgres://projectlens:projectlens@localhost:5433/projectlens?sslmode=disable"
-
-func newTestDB(t *testing.T) *storage.DB {
+// newTestDB returns a pool pinned to a fresh scratch schema, plus its name.
+func newTestDB(t *testing.T) (*storage.DB, string) {
 	t.Helper()
-	dsn := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if dsn == "" {
-		dsn = testDB
-	}
-	ctx := context.Background()
-	db, err := storage.Connect(ctx, dsn)
+	return testdb.ScratchFrom(t, "wl", migrations.FS)
+}
+
+// lockIDOf returns the advisory lock id for schema, failing the test on error.
+func lockIDOf(t *testing.T, schema string) int64 {
+	t.Helper()
+	id, err := writelock.LockIDFor(schema)
 	if err != nil {
-		t.Skipf("connect: %v", err)
+		t.Fatalf("LockIDFor(%s): %v", schema, err)
 	}
-	if err := db.Ping(ctx); err != nil {
-		db.Close()
-		t.Skipf("ping: %v", err)
+	return id
+}
+
+func TestAcquireRejectsEmptySchema(t *testing.T) {
+	db, _ := newTestDB(t)
+	if _, err := writelock.Acquire(context.Background(), db, "x", ""); err == nil {
+		t.Fatal("Acquire with empty schema succeeded; want error")
 	}
-	t.Cleanup(func() {
-		_, _ = db.Pool.Exec(ctx,
-			`DELETE FROM index_locks WHERE cmd LIKE 'test-%' OR cmd IN
-			 ('alice','bob','first','second','x','fresh','stuck',
-			  'after-force','concurrent','ghost-cmd')`)
-		db.Close()
-	})
-	return db
 }
 
 func TestAcquire_HappyPath(t *testing.T) {
-	db := newTestDB(t)
+	db, schema := newTestDB(t)
 	ctx := context.Background()
 
-	lock, err := writelock.Acquire(ctx, db, "test-happy", "public")
+	lock, err := writelock.Acquire(ctx, db, "test-happy", schema)
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
 	}
@@ -64,7 +59,7 @@ func TestAcquire_HappyPath(t *testing.T) {
 	var cmd string
 	if err := db.Pool.QueryRow(ctx,
 		`SELECT client_pid, backend_pid, cmd FROM index_locks WHERE lock_id = $1`,
-		writelock.LockID).Scan(&clientPID, &backendPID, &cmd); err != nil {
+		lockIDOf(t, schema)).Scan(&clientPID, &backendPID, &cmd); err != nil {
 		t.Fatalf("read row: %v", err)
 	}
 	if clientPID != os.Getpid() {
@@ -79,16 +74,16 @@ func TestAcquire_HappyPath(t *testing.T) {
 }
 
 func TestAcquire_BusyReturnsHolderIdentity(t *testing.T) {
-	db := newTestDB(t)
+	db, schema := newTestDB(t)
 	ctx := context.Background()
 
-	first, err := writelock.Acquire(ctx, db, "alice", "public")
+	first, err := writelock.Acquire(ctx, db, "alice", schema)
 	if err != nil {
 		t.Fatalf("first Acquire: %v", err)
 	}
 	defer first.Release(ctx)
 
-	_, err = writelock.Acquire(ctx, db, "bob", "public")
+	_, err = writelock.Acquire(ctx, db, "bob", schema)
 	be, ok := err.(writelock.ErrBusy)
 	if !ok {
 		t.Fatalf("second Acquire returned %T (%v), want ErrBusy", err, err)
@@ -108,18 +103,18 @@ func TestAcquire_BusyReturnsHolderIdentity(t *testing.T) {
 }
 
 func TestAcquire_ReapsStaleRow(t *testing.T) {
-	db := newTestDB(t)
+	db, schema := newTestDB(t)
 	ctx := context.Background()
 
 	const fakeBackendPID = 999_999
 	if _, err := db.Pool.Exec(ctx, `
 		INSERT INTO index_locks (lock_id, client_pid, backend_pid, hostname, cmd)
 		VALUES ($1, 12345, $2, 'ghost', 'ghost-cmd')
-	`, writelock.LockID, fakeBackendPID); err != nil {
+	`, lockIDOf(t, schema), fakeBackendPID); err != nil {
 		t.Fatalf("plant ghost: %v", err)
 	}
 
-	lock, err := writelock.Acquire(ctx, db, "fresh", "public")
+	lock, err := writelock.Acquire(ctx, db, "fresh", schema)
 	if err != nil {
 		t.Fatalf("Acquire after stale row: %v", err)
 	}
@@ -128,7 +123,7 @@ func TestAcquire_ReapsStaleRow(t *testing.T) {
 	var clientPID, backendPID int
 	if err := db.Pool.QueryRow(ctx,
 		`SELECT client_pid, backend_pid FROM index_locks WHERE lock_id = $1`,
-		writelock.LockID).Scan(&clientPID, &backendPID); err != nil {
+		lockIDOf(t, schema)).Scan(&clientPID, &backendPID); err != nil {
 		t.Fatalf("read row: %v", err)
 	}
 	if backendPID == fakeBackendPID {
@@ -140,10 +135,10 @@ func TestAcquire_ReapsStaleRow(t *testing.T) {
 }
 
 func TestRelease_RemovesRowAndReleasesLock(t *testing.T) {
-	db := newTestDB(t)
+	db, schema := newTestDB(t)
 	ctx := context.Background()
 
-	lock, err := writelock.Acquire(ctx, db, "first", "public")
+	lock, err := writelock.Acquire(ctx, db, "first", schema)
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
 	}
@@ -154,14 +149,14 @@ func TestRelease_RemovesRowAndReleasesLock(t *testing.T) {
 	var n int
 	if err := db.Pool.QueryRow(ctx,
 		`SELECT COUNT(*) FROM index_locks WHERE lock_id = $1`,
-		writelock.LockID).Scan(&n); err != nil {
+		lockIDOf(t, schema)).Scan(&n); err != nil {
 		t.Fatalf("count: %v", err)
 	}
 	if n != 0 {
 		t.Errorf("rows after Release = %d, want 0", n)
 	}
 
-	lock2, err := writelock.Acquire(ctx, db, "second", "public")
+	lock2, err := writelock.Acquire(ctx, db, "second", schema)
 	if err != nil {
 		t.Fatalf("re-Acquire: %v", err)
 	}
@@ -169,10 +164,10 @@ func TestRelease_RemovesRowAndReleasesLock(t *testing.T) {
 }
 
 func TestRelease_IsIdempotent(t *testing.T) {
-	db := newTestDB(t)
+	db, schema := newTestDB(t)
 	ctx := context.Background()
 
-	lock, err := writelock.Acquire(ctx, db, "x", "public")
+	lock, err := writelock.Acquire(ctx, db, "x", schema)
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
 	}
@@ -185,7 +180,7 @@ func TestRelease_IsIdempotent(t *testing.T) {
 }
 
 func TestAcquire_ContentionSerializes(t *testing.T) {
-	db := newTestDB(t)
+	db, schema := newTestDB(t)
 	ctx := context.Background()
 
 	results := make(chan error, 2)
@@ -197,7 +192,7 @@ func TestAcquire_ContentionSerializes(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-starter
-			lock, err := writelock.Acquire(ctx, db, "concurrent", "public")
+			lock, err := writelock.Acquire(ctx, db, "concurrent", schema)
 			if err != nil {
 				results <- err
 				return
@@ -230,29 +225,29 @@ func TestAcquire_ContentionSerializes(t *testing.T) {
 }
 
 func TestForceUnlock_TerminatesHolderAndReleasesLock(t *testing.T) {
-	db := newTestDB(t)
+	db, schema := newTestDB(t)
 	ctx := context.Background()
 
-	lock, err := writelock.Acquire(ctx, db, "stuck", "public")
+	lock, err := writelock.Acquire(ctx, db, "stuck", schema)
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
 	}
 
-	if err := writelock.ForceUnlock(ctx, db, "public"); err != nil {
+	if err := writelock.ForceUnlock(ctx, db, schema); err != nil {
 		t.Fatalf("ForceUnlock: %v", err)
 	}
 
 	var n int
 	if err := db.Pool.QueryRow(ctx,
 		`SELECT COUNT(*) FROM index_locks WHERE lock_id = $1`,
-		writelock.LockID).Scan(&n); err != nil {
+		lockIDOf(t, schema)).Scan(&n); err != nil {
 		t.Fatalf("count: %v", err)
 	}
 	if n != 0 {
 		t.Errorf("rows after ForceUnlock = %d, want 0", n)
 	}
 
-	lock2, err := writelock.Acquire(ctx, db, "after-force", "public")
+	lock2, err := writelock.Acquire(ctx, db, "after-force", schema)
 	if err != nil {
 		t.Fatalf("Acquire after ForceUnlock: %v", err)
 	}
@@ -263,9 +258,9 @@ func TestForceUnlock_TerminatesHolderAndReleasesLock(t *testing.T) {
 }
 
 func TestForceUnlock_OnIdleDB_Succeeds(t *testing.T) {
-	db := newTestDB(t)
+	db, schema := newTestDB(t)
 	ctx := context.Background()
-	if err := writelock.ForceUnlock(ctx, db, "public"); err != nil {
+	if err := writelock.ForceUnlock(ctx, db, schema); err != nil {
 		t.Fatalf("ForceUnlock on idle DB: %v", err)
 	}
 }

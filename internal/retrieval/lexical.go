@@ -229,36 +229,3 @@ func deduplicateBySymbolID(results []SearchResult) []SearchResult {
 	}
 	return out
 }
-
-// symbolRecordToSearchResult converts a storage.SymbolRecord to a SearchResult.
-// The filePath must be supplied separately since SymbolRecord does not include it.
-func symbolRecordToSearchResult(s storage.SymbolRecord, filePath string, score float64, source, relationship string) SearchResult {
-	var doc string
-	if s.DocComment != nil {
-		doc = *s.DocComment
-	}
-	return SearchResult{
-		SymbolID:     s.ID,
-		SymbolName:   s.Name,
-		Kind:         s.Kind,
-		PackageName:  s.PackageName,
-		Language:     s.Language,
-		FilePath:     filePath,
-		LineStart:    s.LineStart,
-		LineEnd:      s.LineEnd,
-		Signature:    s.Signature,
-		DocComment:   doc,
-		Score:        score,
-		Source:       source,
-		Relationship: relationship,
-		SourceType:   "code",
-		ScipSymbol:   deref(s.ScipSymbol),
-	}
-}
-
-func deref(p *string) string {
-	if p == nil {
-		return ""
-	}
-	return *p
-}

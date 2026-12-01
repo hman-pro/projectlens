@@ -67,18 +67,11 @@ type Builder struct {
 	opts      Options
 }
 
-func NewBuilder(db *storage.DB, insp indexstate.Inspector, repoPath string, opts Options) *Builder {
-	return &Builder{db: db, inspector: insp, repoPath: repoPath, schema: "public", opts: opts}
-}
-
-// WithSchema scopes the writer-active probe to a specific storage
-// schema. Multi-project mode passes the project's storage_schema so
-// the report does not mis-attribute another project's active writer.
-func (b *Builder) WithSchema(schema string) *Builder {
-	if schema != "" {
-		b.schema = schema
-	}
-	return b
+// NewBuilder returns a Builder for one member: db is the member's scoped
+// pool and schema its storage schema, which keys the writer-active probe so
+// the report does not mis-attribute another member's active writer.
+func NewBuilder(db *storage.DB, insp indexstate.Inspector, repoPath, schema string, opts Options) *Builder {
+	return &Builder{db: db, inspector: insp, repoPath: repoPath, schema: schema, opts: opts}
 }
 
 // Build runs queries sequentially and returns the populated Report.
@@ -99,11 +92,11 @@ func (b *Builder) Build(ctx context.Context) (*Report, error) {
 	}
 	for stage, run := range byStage {
 		freshness := indexstate.StageFreshness{
-			Stage:          stage,
-			Status:         run.Status,
-			CommitSHA:      run.CommitSHA,
-			StartedAt:      run.StartedAt.Format(time.RFC3339),
-			FilesProcessed: run.FilesProcessed,
+			Stage:     stage,
+			Status:    run.Status,
+			CommitSHA: run.CommitSHA,
+			StartedAt: run.StartedAt.Format(time.RFC3339),
+			Metrics:   run.Metrics,
 		}
 		detail := StageDetail{
 			StageFreshness: freshness,
@@ -111,8 +104,7 @@ func (b *Builder) Build(ctx context.Context) (*Report, error) {
 				Embed:     run.ProviderEmbed,
 				Summarize: run.ProviderSummarize,
 			},
-			Metrics: run.Metrics,
-			Error:   run.ErrorText,
+			Error: run.ErrorText,
 		}
 		if run.CompletedAt != nil {
 			detail.CompletedAt = run.CompletedAt.Format(time.RFC3339)

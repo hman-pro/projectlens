@@ -4,7 +4,6 @@ package storage_test
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -13,26 +12,17 @@ import (
 	"github.com/pgvector/pgvector-go"
 
 	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/internal/testdb"
 )
 
 // migrateScratchCatalog migrates a fresh catalog schema (repo chain plus
 // migrations/catalog) and returns a scoped DB for it.
 func migrateScratchCatalog(t *testing.T) (*storage.DB, *storage.DB) {
 	t.Helper()
-	url := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if url == "" {
-		t.Skip("PROJECTLENS_DATABASE_URL not set")
-	}
 	ctx := context.Background()
-	root, err := storage.Connect(ctx, url)
-	if err != nil {
-		t.Fatalf("connect root: %v", err)
-	}
-	schema := scratchSchemaName("ws_cat")
-	t.Cleanup(func() {
-		_, _ = root.Pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+storage.QuoteSchema(schema)+" CASCADE")
-		root.Close()
-	})
+	root := testdb.Root(t)
+	schema := testdb.SchemaName(t, "ws_cat")
+	testdb.DropOnCleanup(t, root, schema)
 	dir := findMigrationsDirForTest(t)
 	if err := root.MigrateCatalog(ctx, dir, schema); err != nil {
 		t.Fatalf("MigrateCatalog: %v", err)
@@ -41,7 +31,7 @@ func migrateScratchCatalog(t *testing.T) (*storage.DB, *storage.DB) {
 	if err := root.MigrateCatalog(ctx, dir, schema); err != nil {
 		t.Fatalf("MigrateCatalog (second run): %v", err)
 	}
-	db, err := storage.ConnectScoped(ctx, url, schema, storage.PoolOptions{})
+	db, err := storage.ConnectScoped(ctx, testdb.URL(t), schema, storage.PoolOptions{})
 	if err != nil {
 		t.Fatalf("connect scoped: %v", err)
 	}
@@ -211,7 +201,7 @@ func TestCatalogMemberAnchors(t *testing.T) {
 // workspace knowledge (research R11): it returns the canonical ref per type
 // and writes nothing.
 func TestResolveAnchorRef(t *testing.T) {
-	_, db, _ := migrateScratchSchema(t, "ws_anchor", findMigrationsDirForTest(t))
+	db := testdb.Scratch(t, "ws_anchor")
 	ctx := context.Background()
 
 	fileID, err := db.UpsertFile(ctx, &storage.FileRecord{

@@ -42,7 +42,10 @@ func (m *Model) View() string {
 	fmt.Fprintf(&b, "Stage:      %s\n", s.Stage)
 	fmt.Fprintf(&b, "Status:     %s\n", theme.StatusStyle(s.Status).Render(s.Status))
 	fmt.Fprintf(&b, "Duration:   %s\n", dur)
-	fmt.Fprintf(&b, "Files: %d   Symbols: %d   Edges: %d\n", s.FilesProcessed, s.SymbolsExtracted, s.EdgesCreated)
+	fmt.Fprintf(&b, "Files: %s   Symbols: %s   Edges: %s\n",
+		s.CodeCount("files"),
+		s.CodeCount("symbols"),
+		s.CodeCount("edges"))
 	fmt.Fprintf(&b, "Staleness:  %s %s\n", humanDuration(s.Staleness), headPart)
 	return b.String()
 }

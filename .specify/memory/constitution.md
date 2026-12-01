@@ -46,6 +46,8 @@ similarity search cannot.
 - A bug fix MUST include a test that fails without the fix.
 - Integration tests MUST use `//go:build integration`; live provider tests MUST skip when their
   environment variables are unset.
+- Integration tests get their database from `internal/testdb` (a scratch schema per test, dropped at
+  the end); never the `public` schema or a hardcoded DSN.
 
 Rationale: a test written after the code tends to confirm the code rather than the requirement.
 
@@ -119,4 +121,4 @@ record the justification in Complexity Tracking, or change the design.
 removing or redefining a principle, MINOR for adding a principle or materially expanding one,
 PATCH for wording.
 
-**Version**: 1.1.1 | **Ratified**: 2026-11-28 | **Last Amended**: 2026-12-01
+**Version**: 1.2.0 | **Ratified**: 2026-11-28 | **Last Amended**: 2026-12-01

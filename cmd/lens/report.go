@@ -47,8 +47,7 @@ func newReportCmd() *cobra.Command {
 
 			insp := buildInspector(cfg, db, repoPath)
 
-			r, err := report.NewBuilder(db, insp, repoPath, report.Options{TopN: topN}).
-				WithSchema(cs.StorageSchema()).
+			r, err := report.NewBuilder(db, insp, repoPath, cs.StorageSchema(), report.Options{TopN: topN}).
 				Build(ctx)
 			if err != nil {
 				return err

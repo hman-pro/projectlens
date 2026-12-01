@@ -38,7 +38,7 @@ help: ## Show this help
 # ────────────────────────────────────────────────────────────────────
 # Build (always re-runs go build; Go's own cache makes it cheap)
 # ────────────────────────────────────────────────────────────────────
-.PHONY: build build-lens build-lens-mcp build-lens-tui install clean fmt vet test test-int smoke
+.PHONY: build build-lens build-lens-mcp build-lens-tui install clean fmt vet test test-int test-int-clean smoke
 
 build: build-lens build-lens-mcp build-lens-tui ## Build all binaries into ./bin/
 
@@ -75,7 +75,10 @@ test: ## Run unit tests
 	go test ./...
 
 test-int: ## Run integration tests (requires DB)
-	go test -tags integration ./...
+	go test -tags integration -count=1 ./...
+
+test-int-clean: ## Run integration tests twice on a fresh database and fail on leftovers (requires DB)
+	./scripts/test-int-clean.sh
 
 smoke: build ## End-to-end smoke test: migrate, index fixture, call every MCP tool (requires DB)
 	go test -tags smoke -count=1 -timeout 5m ./internal/smoketest/

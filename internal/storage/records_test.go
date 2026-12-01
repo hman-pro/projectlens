@@ -68,8 +68,7 @@ func TestRecordStructs(t *testing.T) {
 	completed := now
 	_ = IndexRunRecord{
 		ID: 1, StartedAt: now, CompletedAt: &completed, CommitSHA: "sha1",
-		FilesProcessed: 10, SymbolsExtracted: 50, EdgesCreated: 20,
-		Status: "completed",
+		Status: "completed", Metrics: map[string]any{"files": 10},
 	}
 
 	_ = GitRefRecord{
@@ -99,6 +98,49 @@ func TestRecordStructs(t *testing.T) {
 	_ = FileHistoryRecord{
 		ID: 1, FileID: 1, CommitHash: "abc123", Author: "dev",
 		CommittedAt: now, ChangeType: "modified", DiffSnippet: &diff,
+	}
+}
+
+// TestIndexRunItems checks that Items reads the stage's primary metric, from
+// in-process ints and from JSONB-decoded float64s alike.
+func TestIndexRunItems(t *testing.T) {
+	cases := []struct {
+		name string
+		run  IndexRunRecord
+		want int
+	}{
+		{"history from JSON", IndexRunRecord{Stage: "history", Metrics: map[string]any{"commits": float64(7)}}, 7},
+		{"code in process", IndexRunRecord{Stage: "code", Metrics: map[string]any{"files": 3}}, 3},
+		{"embed chunks", IndexRunRecord{Stage: "embed", Metrics: map[string]any{"chunks": float64(12)}}, 12},
+		{"unknown stage", IndexRunRecord{Stage: "parse", Metrics: map[string]any{"files": 3}}, 0},
+		{"missing key", IndexRunRecord{Stage: "datastore", Metrics: map[string]any{"migrations": 2}}, 0},
+		{"nil metrics", IndexRunRecord{Stage: "summarize"}, 0},
+		{"not a number", IndexRunRecord{Stage: "code", Metrics: map[string]any{"files": "3"}}, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.run.Items(); got != tc.want {
+				t.Fatalf("Items() = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMetricInt(t *testing.T) {
+	m := map[string]any{
+		"int": 4, "int64": int64(5), "float": float64(6), "number": json.Number("7"),
+		"bad_number": json.Number("x"), "string": "8", "nested": map[string]any{},
+	}
+	for key, want := range map[string]int{
+		"int": 4, "int64": 5, "float": 6, "number": 7,
+		"bad_number": 0, "string": 0, "nested": 0, "absent": 0,
+	} {
+		if got := MetricInt(m, key); got != want {
+			t.Errorf("MetricInt(%q) = %d, want %d", key, got, want)
+		}
+	}
+	if got := MetricInt(nil, "int"); got != 0 {
+		t.Errorf("MetricInt(nil) = %d, want 0", got)
 	}
 }
 

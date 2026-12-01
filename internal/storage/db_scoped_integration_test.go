@@ -5,34 +5,26 @@ package storage_test
 import (
 	"context"
 	"errors"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/internal/testdb"
 )
 
 func TestConnectScopedSetsSearchPath(t *testing.T) {
-	url := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if url == "" {
-		t.Skip("DATABASE_URL not set")
-	}
+	url := testdb.URL(t)
 	ctx := context.Background()
 
-	// Manually create schema "ri_scopetest" for this test.
-	root, err := storage.Connect(ctx, url)
-	if err != nil {
-		t.Fatalf("connect root: %v", err)
-	}
-	defer root.Close()
-	if _, err := root.Pool.Exec(ctx, `CREATE SCHEMA IF NOT EXISTS ri_scopetest`); err != nil {
+	// Create an empty schema for this test; no tables are needed.
+	root := testdb.Root(t)
+	schema := testdb.SchemaName(t, "scopetest")
+	testdb.DropOnCleanup(t, root, schema)
+	if _, err := root.Pool.Exec(ctx, `CREATE SCHEMA `+storage.QuoteSchema(schema)); err != nil {
 		t.Fatalf("create schema: %v", err)
 	}
-	t.Cleanup(func() {
-		_, _ = root.Pool.Exec(context.Background(), `DROP SCHEMA IF EXISTS ri_scopetest CASCADE`)
-	})
 
-	db, err := storage.ConnectScoped(ctx, url, "ri_scopetest", storage.PoolOptions{})
+	db, err := storage.ConnectScoped(ctx, url, schema, storage.PoolOptions{})
 	if err != nil {
 		t.Fatalf("ConnectScoped: %v", err)
 	}
@@ -46,23 +38,21 @@ func TestConnectScopedSetsSearchPath(t *testing.T) {
 	// that don't need them and may add a space after the comma. Accept all
 	// equivalent forms — what matters is the schema appears first then public.
 	want := map[string]bool{
-		`"ri_scopetest", public`: true,
-		`"ri_scopetest",public`:  true,
-		`ri_scopetest, public`:   true,
-		`ri_scopetest,public`:    true,
+		`"` + schema + `", public`: true,
+		`"` + schema + `",public`:  true,
+		schema + `, public`:        true,
+		schema + `,public`:         true,
 	}
 	if !want[sp] {
-		t.Fatalf("search_path = %q; want ri_scopetest first then public", sp)
+		t.Fatalf("search_path = %q; want %s first then public", sp, schema)
 	}
 }
 
 func TestConnectScopedFailsOnMissingSchema(t *testing.T) {
-	url := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if url == "" {
-		t.Skip("DATABASE_URL not set")
-	}
+	url := testdb.URL(t)
 	ctx := context.Background()
-	_, err := storage.ConnectScoped(ctx, url, "ri_does_not_exist_xyz", storage.PoolOptions{})
+	// A valid name the test never creates.
+	_, err := storage.ConnectScoped(ctx, url, testdb.SchemaName(t, "missing"), storage.PoolOptions{})
 	if err == nil {
 		t.Fatal("ConnectScoped did not error on missing schema")
 	}

@@ -19,18 +19,20 @@ func TestRuns_TableAndDetail(t *testing.T) {
 	f.SetRuns(store.RunsSnapshot{Runs: []store.IndexRun{
 		{
 			ID: 7, StartedAt: completed.Add(-15 * time.Minute), CompletedAt: &completed,
-			CommitSHA: "abcdef0123", Stage: "embed", Status: "ok",
-			FilesProcessed: 4150, SymbolsExtracted: 28432, EdgesCreated: 91000,
+			CommitSHA: "abcdef0123", Stage: "code", Status: "ok",
 			ProviderEmbed:     "ollama",
 			ProviderSummarize: "anthropic",
-			Metrics:           map[string]any{"chunks_indexed": float64(312), "tokens_used": float64(4096)},
-			ErrorText:         "",
+			Metrics: map[string]any{
+				"files": float64(4150), "symbols": float64(28432), "edges": float64(91000),
+				"chunks_indexed": float64(312), "tokens_used": float64(4096),
+			},
+			ErrorText: "",
 		},
 	}})
 	m := runs.New(context.Background(), f)
 	msg := m.Refresh()()
 	next, _ := m.Update(msg)
-	for _, want := range []string{"7", "embed", "ok", "4150"} {
+	for _, want := range []string{"7", "code", "ok", "4150"} {
 		if !strings.Contains(next.View(), want) {
 			t.Fatalf("table view missing %q\n%s", want, next.View())
 		}
@@ -72,5 +74,9 @@ func TestRuns_TableAndDetail(t *testing.T) {
 	errNext, _ = errNext.Update(sections.FocusMsg{SectionID: runs.ID, Focused: true})
 	if !strings.Contains(errNext.View(), "connection refused") {
 		t.Errorf("focused view missing error text\n%s", errNext.View())
+	}
+	// A non-code run has no file/symbol/edge counts: they show "—".
+	if !strings.Contains(errNext.View(), "Files: —   Symbols: —   Edges: —") {
+		t.Errorf("non-code run detail missing dashes\n%s", errNext.View())
 	}
 }
