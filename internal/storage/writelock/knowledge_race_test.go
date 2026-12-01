@@ -16,11 +16,11 @@ import (
 // not race an index-embed-style "chunks WHERE embedding IS NULL" scan.
 // The scan reads only chunks; the delete simply removes a candidate.
 func TestKnowledgeDelete_DoesNotRaceIndexerScan(t *testing.T) {
-	db := newTestDB(t)
+	db, schema := newTestDB(t)
 	ctx := context.Background()
 
 	// Acquire the writer lock to simulate index-embed running.
-	lock, err := writelock.Acquire(ctx, db, "test-knowledge-race", "public")
+	lock, err := writelock.Acquire(ctx, db, "test-knowledge-race", schema)
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
 	}

@@ -29,7 +29,10 @@ func ForceUnlock(ctx context.Context, db *storage.DB, schema string) error {
 	}
 	defer conn.Release()
 
-	lockID := LockIDFor(schema)
+	lockID, err := LockIDFor(schema)
+	if err != nil {
+		return err
+	}
 
 	var clientPID, backendPID int
 	var host, cmd string

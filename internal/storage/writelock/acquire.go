@@ -35,7 +35,10 @@ func Acquire(ctx context.Context, db *storage.DB, cmdName, schema string) (*Lock
 		}
 	}()
 
-	lockID := LockIDFor(schema)
+	lockID, err := LockIDFor(schema)
+	if err != nil {
+		return nil, err
+	}
 
 	// 1. Reap stale rows for this schema's lock_id. Match against
 	// backend_pid (the Postgres backend PID) — pg_stat_activity.pid is

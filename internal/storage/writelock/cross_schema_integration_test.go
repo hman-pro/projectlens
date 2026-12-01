@@ -4,12 +4,10 @@ package writelock_test
 
 import (
 	"context"
-	"io/fs"
-	"os"
 	"testing"
 
-	"github.com/hman-pro/projectlens/internal/storage"
 	"github.com/hman-pro/projectlens/internal/storage/writelock"
+	"github.com/hman-pro/projectlens/internal/testdb"
 	"github.com/hman-pro/projectlens/migrations"
 )
 
@@ -18,42 +16,9 @@ import (
 // contend on the global advisory lock. A writer in schema A holding
 // its lock must NOT block a concurrent acquire in schema B.
 func TestAcquire_CrossSchemaProceedsIndependently(t *testing.T) {
-	url := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if url == "" {
-		url = testDB
-	}
 	ctx := context.Background()
-
-	root, err := storage.ConnectRoot(ctx, url)
-	if err != nil {
-		t.Skipf("connect: %v", err)
-	}
-	defer root.Close()
-
-	const schemaA = "ri_wlx_a"
-	const schemaB = "ri_wlx_b"
-	t.Cleanup(func() {
-		_, _ = root.Pool.Exec(context.Background(), `DROP SCHEMA IF EXISTS `+schemaA+` CASCADE`)
-		_, _ = root.Pool.Exec(context.Background(), `DROP SCHEMA IF EXISTS `+schemaB+` CASCADE`)
-	})
-
-	dir := findMigrationsDirForWritelockTest(t)
-	for _, s := range []string{schemaA, schemaB} {
-		if err := root.MigrateInSchema(ctx, dir, s); err != nil {
-			t.Fatalf("migrate %s: %v", s, err)
-		}
-	}
-
-	dbA, err := storage.ConnectScoped(ctx, url, schemaA, storage.PoolOptions{})
-	if err != nil {
-		t.Fatalf("connect A: %v", err)
-	}
-	defer dbA.Close()
-	dbB, err := storage.ConnectScoped(ctx, url, schemaB, storage.PoolOptions{})
-	if err != nil {
-		t.Fatalf("connect B: %v", err)
-	}
-	defer dbB.Close()
+	dbA, schemaA := testdb.ScratchFrom(t, "wla", migrations.FS)
+	dbB, schemaB := testdb.ScratchFrom(t, "wlb", migrations.FS)
 
 	// A acquires and HOLDS its lock across B's attempt.
 	lockA, err := writelock.Acquire(ctx, dbA, "writer-A", schemaA)
@@ -105,9 +70,4 @@ func TestAcquire_CrossSchemaProceedsIndependently(t *testing.T) {
 	if !activeA {
 		t.Errorf("ForceUnlock(B) collaterally cleared A")
 	}
-}
-
-func findMigrationsDirForWritelockTest(t *testing.T) fs.FS {
-	t.Helper()
-	return migrations.FS
 }

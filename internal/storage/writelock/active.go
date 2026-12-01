@@ -22,8 +22,12 @@ func IsWriterActive(ctx context.Context, db *storage.DB, schema string) (bool, e
 			  )
 		)
 	`
+	lockID, err := LockIDFor(schema)
+	if err != nil {
+		return false, err
+	}
 	var active bool
-	if err := db.Pool.QueryRow(ctx, q, LockIDFor(schema)).Scan(&active); err != nil {
+	if err := db.Pool.QueryRow(ctx, q, lockID).Scan(&active); err != nil {
 		return false, fmt.Errorf("writelock: is active: %w", err)
 	}
 	return active, nil

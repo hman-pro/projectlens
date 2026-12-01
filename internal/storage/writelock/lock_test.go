@@ -8,22 +8,36 @@ import (
 	"github.com/hman-pro/projectlens/internal/storage/writelock"
 )
 
-func TestLockID_IsStableNonZero(t *testing.T) {
-	if writelock.LockID == 0 {
-		t.Fatal("LockID must be non-zero")
+func TestLockIDFor(t *testing.T) {
+	a1, err := writelock.LockIDFor("project_a")
+	if err != nil {
+		t.Fatalf("LockIDFor(project_a): %v", err)
 	}
-	// LockIDFor is deterministic; calling it twice for the same schema
-	// must return identical values so a second process keys onto the
-	// same advisory lock.
-	if writelock.LockIDFor("public") != writelock.LockID {
-		t.Errorf("LockID drifted: LockID=%d LockIDFor(public)=%d",
-			writelock.LockID, writelock.LockIDFor("public"))
+	a2, err := writelock.LockIDFor("project_a")
+	if err != nil {
+		t.Fatalf("LockIDFor(project_a) again: %v", err)
 	}
-	if writelock.LockIDFor("project_a") == writelock.LockIDFor("project_b") {
+	if a1 != a2 {
+		t.Errorf("LockIDFor not deterministic: %d vs %d", a1, a2)
+	}
+	b, err := writelock.LockIDFor("project_b")
+	if err != nil {
+		t.Fatalf("LockIDFor(project_b): %v", err)
+	}
+	if a1 == b {
 		t.Error("LockIDFor produced collision across distinct schemas")
 	}
-	if writelock.LockIDFor("project_a") == writelock.LockIDFor("public") {
-		t.Error("LockIDFor produced collision against public")
+	if _, err := writelock.LockIDFor(""); err == nil {
+		t.Error("LockIDFor(\"\") returned no error")
+	}
+	// "public" is an ordinary schema: it hashes like any other, with no
+	// legacy constant special case.
+	p, err := writelock.LockIDFor("public")
+	if err != nil {
+		t.Fatalf("LockIDFor(public): %v", err)
+	}
+	if p == 9_876_543_210 {
+		t.Error("LockIDFor(public) returned the bare seed; want a hash")
 	}
 }
 
