@@ -8,7 +8,7 @@
 
 **Tech Stack:** Go, pgx/v5, Postgres 16 + pgvector, GitHub Actions.
 
-**Spec:** `docs/superpowers/specs/2026-12-01-test-scratch-schemas-design.md`
+**Spec:** `docs/history/superpowers/specs/2026-12-01-test-scratch-schemas-design.md`
 
 **Branch:** `test-scratch-schemas` from up-to-date `main`.
 

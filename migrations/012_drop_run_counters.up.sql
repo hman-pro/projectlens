@@ -1,5 +1,5 @@
 -- Drop the legacy index_runs counters per
--- docs/superpowers/specs/2026-12-01-test-scratch-schemas-design.md.
+-- docs/history/superpowers/specs/2026-12-01-test-scratch-schemas-design.md.
 -- They predate the metrics JSONB column (008) and held one representative
 -- number per stage; every stage already writes its real counts to metrics.
 

@@ -1,5 +1,5 @@
 -- 009 — Context graph: sources, people, items, versions, chunks, participants.
--- Spec: docs/superpowers/specs/2026-05-25-context-graph-data-model-design.md
+-- Spec: docs/2026-05-25-context-graph-data-model-design.md
 
 CREATE TABLE context_sources (
     id              BIGSERIAL PRIMARY KEY,
