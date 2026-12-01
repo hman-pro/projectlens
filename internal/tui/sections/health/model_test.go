@@ -15,14 +15,12 @@ import (
 func TestHealth_AbsorbsSnapshot(t *testing.T) {
 	f := store.NewFake()
 	f.SetHealth(store.HealthSnapshot{
-		StartedAt:        time.Date(2026, 4, 29, 9, 14, 2, 0, time.UTC),
-		CommitSHA:        "ffdfc82deadbeef",
-		Stage:            "embed",
-		Status:           "ok",
-		FilesProcessed:   4150,
-		SymbolsExtracted: 28432,
-		EdgesCreated:     91000,
-		HeadCommit:       "a1b2c3def",
+		StartedAt:  time.Date(2026, 4, 29, 9, 14, 2, 0, time.UTC),
+		CommitSHA:  "ffdfc82deadbeef",
+		Stage:      "code",
+		Status:     "ok",
+		Metrics:    map[string]any{"files": float64(4150), "symbols": float64(28432), "edges": float64(91000)},
+		HeadCommit: "a1b2c3def",
 	})
 	m := health.New(context.Background(), f)
 	cmd := m.Refresh()
@@ -32,10 +30,26 @@ func TestHealth_AbsorbsSnapshot(t *testing.T) {
 		t.Fatalf("status = %v, want StatusOK", next.Status())
 	}
 	view := next.View()
-	for _, want := range []string{"ffdfc82", "embed", "ok", "4150", "28432", "91000", "a1b2c3d"} {
+	for _, want := range []string{"ffdfc82", "code", "ok", "Files: 4150", "Symbols: 28432", "Edges: 91000", "a1b2c3d"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("view missing %q\nview:\n%s", want, view)
 		}
+	}
+}
+
+// A non-code latest run has no file/symbol/edge counts: they show "—".
+func TestHealth_NonCodeStageShowsDash(t *testing.T) {
+	f := store.NewFake()
+	f.SetHealth(store.HealthSnapshot{
+		StartedAt: time.Now(),
+		Stage:     "embed",
+		Status:    "completed",
+		Metrics:   map[string]any{"chunks": float64(100)},
+	})
+	m := health.New(context.Background(), f)
+	next, _ := m.Update(m.Refresh()())
+	if view := next.View(); !strings.Contains(view, "Files: —   Symbols: —   Edges: —") {
+		t.Errorf("view missing dashes for a non-code stage\nview:\n%s", view)
 	}
 }
 

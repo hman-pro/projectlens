@@ -26,7 +26,7 @@ func statusMemberDB(t *testing.T, metrics map[string]any) *storage.DB {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := db.CompleteRun(ctx, id, 0, 0, 0, metrics); err != nil {
+		if err := db.CompleteRun(ctx, id, metrics); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -92,11 +92,11 @@ func (b *Builder) Build(ctx context.Context) (*Report, error) {
 	}
 	for stage, run := range byStage {
 		freshness := indexstate.StageFreshness{
-			Stage:          stage,
-			Status:         run.Status,
-			CommitSHA:      run.CommitSHA,
-			StartedAt:      run.StartedAt.Format(time.RFC3339),
-			FilesProcessed: run.FilesProcessed,
+			Stage:     stage,
+			Status:    run.Status,
+			CommitSHA: run.CommitSHA,
+			StartedAt: run.StartedAt.Format(time.RFC3339),
+			Metrics:   run.Metrics,
 		}
 		detail := StageDetail{
 			StageFreshness: freshness,
@@ -104,8 +104,7 @@ func (b *Builder) Build(ctx context.Context) (*Report, error) {
 				Embed:     run.ProviderEmbed,
 				Summarize: run.ProviderSummarize,
 			},
-			Metrics: run.Metrics,
-			Error:   run.ErrorText,
+			Error: run.ErrorText,
 		}
 		if run.CompletedAt != nil {
 			detail.CompletedAt = run.CompletedAt.Format(time.RFC3339)

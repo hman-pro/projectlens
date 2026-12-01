@@ -57,6 +57,59 @@ func TestPGStore_AllSnapshots(t *testing.T) {
 	}
 }
 
+// TestPGStore_RunCountsFromMetrics checks that Health, Pipeline and Runs read
+// their counts from index_runs.metrics.
+func TestPGStore_RunCountsFromMetrics(t *testing.T) {
+	db := testdb.Scratch(t, "tuicounts")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	now := time.Now()
+	if err := db.RecordStageRun(ctx, "abc", "history", "completed", now, now,
+		storage.RunProviders{}, map[string]any{"commits": 4}, ""); err != nil {
+		t.Fatalf("record history: %v", err)
+	}
+	id, err := db.StartRun(ctx, "abc", storage.RunProviders{})
+	if err != nil {
+		t.Fatalf("start code run: %v", err)
+	}
+	if err := db.CompleteRun(ctx, id, map[string]any{"files": 3, "symbols": 9, "edges": 2}); err != nil {
+		t.Fatalf("complete code run: %v", err)
+	}
+	s := newStore(t, db)
+
+	h, err := s.Health(ctx)
+	if err != nil {
+		t.Fatalf("health: %v", err)
+	}
+	if h.Stage != "code" || storage.MetricInt(h.Metrics, "symbols") != 9 {
+		t.Fatalf("health = stage %q metrics %v, want code with symbols 9", h.Stage, h.Metrics)
+	}
+
+	p, err := s.Pipeline(ctx)
+	if err != nil {
+		t.Fatalf("pipeline: %v", err)
+	}
+	got := map[string]store.StageStat{}
+	for _, st := range p.Stages {
+		got[st.Name] = st
+	}
+	if c := got["code"]; c.Items != 3 || c.ItemsLabel != "files" {
+		t.Errorf("code stage = %+v, want 3 files", c)
+	}
+	if h := got["history"]; h.Items != 4 || h.ItemsLabel != "commits" {
+		t.Errorf("history stage = %+v, want 4 commits", h)
+	}
+
+	r, err := s.Runs(ctx, 10)
+	if err != nil {
+		t.Fatalf("runs: %v", err)
+	}
+	if len(r.Runs) != 2 || store.CodeCount(r.Runs[0].Stage, r.Runs[0].Metrics, "edges") != "2" ||
+		store.CodeCount(r.Runs[1].Stage, r.Runs[1].Metrics, "files") != "—" {
+		t.Fatalf("runs = %+v, want code (edges 2) then history (no files)", r.Runs)
+	}
+}
+
 // TestPGStore_StorageSizesFromMemberSchema checks that table sizes come from
 // the member schema the pool is pinned to, not from public.
 func TestPGStore_StorageSizesFromMemberSchema(t *testing.T) {

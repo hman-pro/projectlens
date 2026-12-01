@@ -71,7 +71,7 @@ func seedMember(t *testing.T, ctx context.Context, db *storage.DB, slug string, 
 	if err != nil {
 		t.Fatalf("%s: StartRun: %v", slug, err)
 	}
-	if err := db.CompleteRun(ctx, runID, 1, 1, 0, nil); err != nil {
+	if err := db.CompleteRun(ctx, runID, map[string]any{"files": 1, "symbols": 1}); err != nil {
 		t.Fatalf("%s: CompleteRun: %v", slug, err)
 	}
 }

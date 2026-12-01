@@ -2,14 +2,13 @@ package report
 
 import "github.com/hman-pro/projectlens/internal/indexstate"
 
-// StageDetail is the report-only DTO that embeds StageFreshness and adds
-// provider identity, run metrics, error text, and duration. MCP continues
-// to use indexstate.StageFreshness directly; this type is never exposed
-// through the MCP index_status handler.
+// StageDetail is the report-only DTO that embeds StageFreshness (which
+// carries the run metrics) and adds provider identity, error text, and
+// duration. MCP continues to use indexstate.StageFreshness directly; this
+// type is never exposed through the MCP index_status handler.
 type StageDetail struct {
 	indexstate.StageFreshness
 	Providers       StageProviders `json:"providers"`
-	Metrics         map[string]any `json:"metrics,omitempty"`
 	Error           string         `json:"error,omitempty"`
 	DurationSeconds float64        `json:"duration_seconds,omitempty"`
 }

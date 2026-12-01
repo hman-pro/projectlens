@@ -90,7 +90,7 @@ func seedPerfMember(ctx context.Context, db *storage.DB, slug string) error {
 	if err != nil {
 		return fmt.Errorf("%s: StartRun: %w", slug, err)
 	}
-	return db.CompleteRun(ctx, runID, perfFilesPerMember, perfFilesPerMember*perfSymbolsPerFile, 0, nil)
+	return db.CompleteRun(ctx, runID, map[string]any{"files": perfFilesPerMember, "symbols": perfFilesPerMember * perfSymbolsPerFile})
 }
 
 // timeTool calls tool perfRuns+1 times; the first (cold) call is reported

@@ -267,7 +267,7 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 		if dataMetrics != nil {
 			metrics["data"] = dataMetrics
 		}
-		_ = idx.db.RecordStageRun(bg, commitSHA, "code", "completed", now, now, 0,
+		_ = idx.db.RecordStageRun(bg, commitSHA, "code", "completed", now, now,
 			storage.RunProviders{Embed: idx.embedIdentity, Summarize: idx.summarizeIdentity},
 			metrics, "")
 		return stats, nil
@@ -577,7 +577,7 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 		}
 		logger.Info("summarized packages", "count", stats.PackagesSummarized, "elapsed", time.Since(stepStart).Round(time.Millisecond))
 		if err := idx.db.RecordStageRun(ctx, commitSHA, "summarize", "completed",
-			summarizeStart, time.Now(), stats.PackagesSummarized,
+			summarizeStart, time.Now(),
 			storage.RunProviders{Summarize: idx.summarizeIdentity},
 			map[string]any{"packages": total + skipped, "summaries": stats.PackagesSummarized},
 			""); err != nil {
@@ -620,7 +620,7 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 		stats.ChunksEmbedded = len(embResults)
 		logger.Info("embedded chunks", "count", stats.ChunksEmbedded, "elapsed", time.Since(stepStart).Round(time.Millisecond))
 		if err := idx.db.RecordStageRun(ctx, commitSHA, "embed", "completed",
-			embedStart, time.Now(), stats.ChunksEmbedded,
+			embedStart, time.Now(),
 			storage.RunProviders{Embed: idx.embedIdentity},
 			map[string]any{"chunks": stats.ChunksEmbedded},
 			""); err != nil {
@@ -647,8 +647,7 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 	if dataMetrics != nil {
 		runMetrics["data"] = dataMetrics
 	}
-	if err := idx.db.CompleteRun(ctx, runID,
-		stats.FilesProcessed, stats.SymbolsExtracted, stats.EdgesCreated, runMetrics); err != nil {
+	if err := idx.db.CompleteRun(ctx, runID, runMetrics); err != nil {
 		return nil, fmt.Errorf("indexer: complete run: %w", err)
 	}
 	runCompleted = true
@@ -705,7 +704,7 @@ func (idx *Indexer) completeWithoutSources(ctx context.Context, stats *Stats, de
 	stats.Outcome = OutcomeNoSupportedFiles
 	commitSHA, _ := gitOutput(idx.repo, "rev-parse", "HEAD")
 	now := time.Now()
-	if err := idx.db.RecordStageRun(ctx, commitSHA, "code", "completed", now, now, 0,
+	if err := idx.db.RecordStageRun(ctx, commitSHA, "code", "completed", now, now,
 		storage.RunProviders{Embed: idx.embedIdentity, Summarize: idx.summarizeIdentity},
 		map[string]any{
 			"files": 0, "symbols": 0, "edges": 0, "chunks": 0,

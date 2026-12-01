@@ -41,7 +41,7 @@ func TestBuildMemberStatusAgainstSeededSchema(t *testing.T) {
 
 	// alpha: completed at head0, then a failed rerun; HEAD moved on.
 	id, _ = a.DB.StartRun(ctx, "head0", storage.RunProviders{})
-	if err := a.DB.CompleteRun(ctx, id, 1, 1, 0, nil); err != nil {
+	if err := a.DB.CompleteRun(ctx, id, map[string]any{"files": 1, "symbols": 1}); err != nil {
 		t.Fatal(err)
 	}
 	id, _ = a.DB.StartRun(ctx, "head1", storage.RunProviders{})

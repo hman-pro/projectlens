@@ -230,7 +230,7 @@ func DeriveMemberStatus(in StatusInputs) MemberStatus {
 		for stage, run := range in.ByStage {
 			st := indexstate.StageFreshness{
 				Stage: stage, Status: run.Status, CommitSHA: run.CommitSHA,
-				StartedAt: run.StartedAt.Format(time.RFC3339), FilesProcessed: run.FilesProcessed,
+				StartedAt: run.StartedAt.Format(time.RFC3339), Metrics: run.Metrics,
 			}
 			if run.CompletedAt != nil {
 				st.CompletedAt = run.CompletedAt.Format(time.RFC3339)

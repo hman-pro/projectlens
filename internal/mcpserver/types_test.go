@@ -47,19 +47,19 @@ func TestStageFreshnessJSONShape(t *testing.T) {
 
 	t.Run("populated emits all fields", func(t *testing.T) {
 		s := StageFreshness{
-			Stage:          "code",
-			Status:         "completed",
-			CommitSHA:      "abc1234",
-			StartedAt:      "2026-05-18T10:00:00Z",
-			CompletedAt:    "2026-05-18T10:05:00Z",
-			AgeMinutes:     12.5,
-			FilesProcessed: 42,
+			Stage:       "code",
+			Status:      "completed",
+			CommitSHA:   "abc1234",
+			StartedAt:   "2026-05-18T10:00:00Z",
+			CompletedAt: "2026-05-18T10:05:00Z",
+			AgeMinutes:  12.5,
+			Metrics:     map[string]any{"files": 42},
 		}
 		got, err := json.Marshal(s)
 		if err != nil {
 			t.Fatalf("marshal: %v", err)
 		}
-		want := `{"stage":"code","status":"completed","commit_sha":"abc1234","started_at":"2026-05-18T10:00:00Z","completed_at":"2026-05-18T10:05:00Z","age_minutes":12.5,"files_processed":42}`
+		want := `{"stage":"code","status":"completed","commit_sha":"abc1234","started_at":"2026-05-18T10:00:00Z","completed_at":"2026-05-18T10:05:00Z","age_minutes":12.5,"metrics":{"files":42}}`
 		if string(got) != want {
 			t.Fatalf("populated StageFreshness JSON:\n  got:  %s\n  want: %s", got, want)
 		}
