@@ -248,7 +248,7 @@ make status REPO=billing
 make migrate WORKSPACE=shop
 ```
 
-Empty `WORKSPACE` uses `default_workspace` (or the only workspace); empty `REPO` means every member for index commands. The Makefile exports `PROJECTLENS_DATABASE_URL` (default: the compose URL) to every recipe through the environment, never on a command line, so the URL stays out of make's echo and `ps`. Under `make` the registry's `database_url` is therefore ignored. Set `PROJECTLENS_DATABASE_URL` in `.env` (or the environment) to point `make` at another database.
+Empty `WORKSPACE` uses `default_workspace` (or the only workspace); empty `REPO` means every member for index commands. The Makefile exports `PROJECTLENS_DATABASE_URL` (default: the compose URL) to every recipe through the environment, never on a command line, so the URL stays out of make's echo and `ps`. Under `make` the registry's `database_url` is therefore ignored. For `make` targets a value in `.env` overrides the shell environment (the Makefile does `-include .env`), so set the URL in `.env` or pass it as `make PROJECTLENS_DATABASE_URL=...` to point `make` at another database.
 
 ## Everyday Commands
 

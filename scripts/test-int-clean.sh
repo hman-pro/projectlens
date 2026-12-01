@@ -21,17 +21,28 @@ QUERY=""
 FRESH_URL="${BASE%/*}/${DB_NAME}${QUERY}"
 
 cleanup() {
-  psql -X "$ADMIN_URL" -qc "DROP DATABASE IF EXISTS \"$DB_NAME\" WITH (FORCE)" >/dev/null 2>&1 || true
+  if ! psql -X "$ADMIN_URL" -qc "DROP DATABASE IF EXISTS \"$DB_NAME\" WITH (FORCE)" >/dev/null; then
+    echo "warning: could not drop throwaway database $DB_NAME; drop it by hand" >&2
+  fi
 }
 trap cleanup EXIT
 
 psql -X "$ADMIN_URL" -v ON_ERROR_STOP=1 -qc "CREATE DATABASE \"$DB_NAME\""
 
+# Run go test directly, not `make test-int`: the Makefile's `-include .env` beats the
+# environment, so under make a repo-root .env would redirect the suite to the dev database.
+export PROJECTLENS_DATABASE_URL="$FRESH_URL"
 for run in 1 2; do
   echo "== integration run $run/2 on $DB_NAME =="
-  # Environment beats the Makefile's `?=` default, so the suite hits the fresh database.
-  PROJECTLENS_DATABASE_URL="$FRESH_URL" make test-int
+  go test -tags integration -count=1 ./...
 done
+
+# testdb.Root always creates the vector extension, so its absence means the suite never
+# reached the fresh database.
+if [[ "$(psql -X "$FRESH_URL" -v ON_ERROR_STOP=1 -Atc "SELECT 1 FROM pg_extension WHERE extname='vector'")" != "1" ]]; then
+  echo "FAIL: suite did not run against $DB_NAME (vector extension missing)" >&2
+  exit 1
+fi
 
 echo "== leftover check =="
 LEFT="$(psql -X "$FRESH_URL" -v ON_ERROR_STOP=1 -Atc "
