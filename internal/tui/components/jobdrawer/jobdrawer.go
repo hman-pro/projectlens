@@ -35,8 +35,6 @@ func (m *Model) SetState(s State, w, h int) {
 	m.h = h
 }
 
-func (m *Model) Toggle() { m.hidden = !m.hidden }
-
 func (m *Model) View() string {
 	if m.state.Status == "" || m.state.Status == "idle" {
 		return ""

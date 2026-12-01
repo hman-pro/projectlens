@@ -43,15 +43,6 @@ func wsYAML(entries ...[3]string) string {
 	return out
 }
 
-func evalDir(t *testing.T, p string) string {
-	t.Helper()
-	r, err := filepath.EvalSymlinks(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return r
-}
-
 func envFor(cwd, baked string, vars map[string]string) Env {
 	return Env{Cwd: cwd, BakedCheckout: baked, Getenv: func(k string) string { return vars[k] }}
 }
