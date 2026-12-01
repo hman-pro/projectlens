@@ -9,10 +9,11 @@ import (
 	"testing"
 
 	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/internal/testdb"
 )
 
 func TestResolveSymbol(t *testing.T) {
-	db := scratchDB(t, "rt_resolve")
+	db := testdb.Scratch(t, "rt_resolve")
 	ctx := context.Background()
 
 	const (

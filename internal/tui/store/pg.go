@@ -141,7 +141,7 @@ func (s *PG) Storage(ctx context.Context) (StorageSnapshot, error) {
 		SELECT c.relname, pg_total_relation_size(c.oid)
 		FROM pg_class c
 		JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE n.nspname = 'public' AND c.relname = ANY($1)
+		WHERE n.nspname = current_schema() AND c.relname = ANY($1)
 	`
 	sizeRows, err := s.pool.Query(ctx, sizeQ, knownTables)
 	if err != nil {

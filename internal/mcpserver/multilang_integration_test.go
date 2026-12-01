@@ -5,7 +5,6 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -13,15 +12,14 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/hman-pro/projectlens/internal/classifier"
 	"github.com/hman-pro/projectlens/internal/gitenv"
 	"github.com/hman-pro/projectlens/internal/indexer"
 	"github.com/hman-pro/projectlens/internal/retrieval"
-	"github.com/hman-pro/projectlens/internal/storage"
-	"github.com/hman-pro/projectlens/migrations"
-	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/hman-pro/projectlens/internal/testdb"
 )
 
 // Multi-language MCP tests (T021/T030, MCP half of T045). Each run copies
@@ -33,28 +31,8 @@ import (
 // a one-member test server over it.
 func multilangServer(t *testing.T) *testServer {
 	t.Helper()
-	url := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if url == "" {
-		t.Skip("PROJECTLENS_DATABASE_URL not set")
-	}
 	ctx := context.Background()
-	root, err := storage.ConnectRoot(ctx, url)
-	if err != nil {
-		t.Fatalf("connect root: %v", err)
-	}
-	schema := fmt.Sprintf("ml_mcp_%d", time.Now().UnixNano())
-	t.Cleanup(func() {
-		_, _ = root.Pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+storage.QuoteSchema(schema)+" CASCADE")
-		root.Close()
-	})
-	if err := root.MigrateInSchema(ctx, migrations.FS, schema); err != nil {
-		t.Fatalf("migrate %s: %v", schema, err)
-	}
-	db, err := storage.ConnectScoped(ctx, url, schema, storage.PoolOptions{})
-	if err != nil {
-		t.Fatalf("connect scoped %s: %v", schema, err)
-	}
-	t.Cleanup(db.Close)
+	db := testdb.Scratch(t, "ml_mcp")
 
 	repo := copySmokeRepo(t)
 	if _, err := indexer.New(db, nil, nil, repo, classifier.DefaultConfig(), indexer.Options{}).Run(ctx, true); err != nil {

@@ -141,8 +141,13 @@ func TestOpenRejectsInvalidCatalogSchema(t *testing.T) {
 	if _, err := Migrate(ctx, f.root, f.reg, f.ws, f.migDir, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.root.Pool.Exec(ctx, "UPDATE "+storage.QuoteSchema(f.ws.CatalogSchema())+
-		`.repos SET storage_schema = 'Bad"Name' WHERE slug = 'beta'`); err != nil {
+	cat, err := storage.ConnectScoped(ctx, f.url, f.ws.CatalogSchema(), storage.PoolOptions{MaxConns: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = cat.Pool.Exec(ctx, `UPDATE repos SET storage_schema = 'Bad"Name' WHERE slug = 'beta'`)
+	cat.Close()
+	if err != nil {
 		t.Fatal(err)
 	}
 	rt, err := Open(ctx, f.reg, f.ws)

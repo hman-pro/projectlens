@@ -67,18 +67,11 @@ type Builder struct {
 	opts      Options
 }
 
-func NewBuilder(db *storage.DB, insp indexstate.Inspector, repoPath string, opts Options) *Builder {
-	return &Builder{db: db, inspector: insp, repoPath: repoPath, schema: "public", opts: opts}
-}
-
-// WithSchema scopes the writer-active probe to a specific storage
-// schema. Multi-project mode passes the project's storage_schema so
-// the report does not mis-attribute another project's active writer.
-func (b *Builder) WithSchema(schema string) *Builder {
-	if schema != "" {
-		b.schema = schema
-	}
-	return b
+// NewBuilder returns a Builder for one member: db is the member's scoped
+// pool and schema its storage schema, which keys the writer-active probe so
+// the report does not mis-attribute another member's active writer.
+func NewBuilder(db *storage.DB, insp indexstate.Inspector, repoPath, schema string, opts Options) *Builder {
+	return &Builder{db: db, inspector: insp, repoPath: repoPath, schema: schema, opts: opts}
 }
 
 // Build runs queries sequentially and returns the populated Report.

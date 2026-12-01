@@ -4,10 +4,8 @@ package mcpserver
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"fmt"
 	"math"
 	mrand "math/rand/v2"
@@ -18,7 +16,6 @@ import (
 	"time"
 
 	"github.com/hman-pro/projectlens/internal/storage"
-	"github.com/hman-pro/projectlens/migrations"
 )
 
 // Perf workspace shape (SC-008, research R19): 20 members of 500 files with
@@ -124,61 +121,18 @@ func TestWorkspacePerf(t *testing.T) {
 	if os.Getenv("PROJECTLENS_PERF") != "1" {
 		t.Skip("set PROJECTLENS_PERF=1 to run the SC-008 performance check")
 	}
-	url := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if url == "" {
-		t.Skip("PROJECTLENS_DATABASE_URL not set")
-	}
 	ctx := context.Background()
-	root, err := storage.ConnectRoot(ctx, url)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	defer root.Close()
-
-	b := make([]byte, 4)
-	_, _ = rand.Read(b)
-	prefix := "ws_p" + hex.EncodeToString(b)
-	// Registered before any schema exists, so a Fatal during migrate or seed
-	// still drops every schema created so far. The drops run first, then
-	// the catalog and member pools close (root closes last).
-	schemas := []string{prefix}
-	var pools []*storage.DB
-	defer func() {
-		for _, s := range schemas {
-			_, _ = root.Pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+storage.QuoteSchema(s)+" CASCADE")
-		}
-		for _, p := range pools {
-			p.Close()
-		}
-	}()
-	if err := root.MigrateCatalog(ctx, migrations.FS, prefix); err != nil {
-		t.Fatalf("migrate catalog: %v", err)
-	}
-	catalog, err := storage.ConnectScoped(ctx, url, prefix, storage.PoolOptions{MaxConns: 2})
-	if err != nil {
-		t.Fatal(err)
-	}
-	pools = append(pools, catalog)
-
+	sw := newScratchWorkspace(t, "mcp_perf", 2)
 	parts := make([]MemberParts, 0, perfMembers)
 	dbs := make([]*storage.DB, 0, perfMembers)
 	for i := 0; i < perfMembers; i++ {
 		slug := fmt.Sprintf("m%02d", i)
-		schema := prefix + "__" + slug
-		schemas = append(schemas, schema)
-		if err := root.MigrateInSchema(ctx, migrations.FS, schema); err != nil {
-			t.Fatalf("migrate %s: %v", schema, err)
-		}
-		db, err := storage.ConnectScoped(ctx, url, schema, storage.PoolOptions{MaxConns: 2})
-		if err != nil {
-			t.Fatal(err)
-		}
-		pools = append(pools, db)
+		db := sw.addMember(t, slug, 2)
 		dbs = append(dbs, db)
-		if _, err := catalog.UpsertRepoSeen(ctx, slug, "/perf/"+slug, schema); err != nil {
+		if _, err := sw.catalog.UpsertRepoSeen(ctx, slug, "/perf/"+slug, sw.memberSchema(slug)); err != nil {
 			t.Fatal(err)
 		}
-		parts = append(parts, MemberParts{Slug: slug, StorageSchema: schema, DB: db})
+		parts = append(parts, MemberParts{Slug: slug, StorageSchema: sw.memberSchema(slug), DB: db})
 	}
 	seedStart := time.Now()
 	errs := make(chan error, perfMembers)
@@ -203,7 +157,7 @@ func TestWorkspacePerf(t *testing.T) {
 	t.Logf("seeded %d members × %d files × %d symbols (chunks and embeddings each) in %s",
 		perfMembers, perfFilesPerMember, perfSymbolsPerFile, time.Since(seedStart).Round(time.Millisecond))
 
-	w := NewWorkspaceFromParts("perf", catalog, parts, randomEmbedder{})
+	w := NewWorkspaceFromParts("perf", sw.catalog, parts, randomEmbedder{})
 
 	fs, _ := wsCall[FindSymbolPayload](t, w, "m00", "find_symbol", map[string]any{"name": "Greeter", "repo": "*"})
 	if fs.Scope == nil || len(fs.Scope.Members) != perfMembers || len(fs.Scope.Skipped) != 0 || len(fs.Hits) == 0 {

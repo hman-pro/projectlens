@@ -14,7 +14,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/internal/testdb"
 	"github.com/hman-pro/projectlens/internal/workspace"
 )
 
@@ -54,32 +57,56 @@ func lensRun(t *testing.T, args ...string) (string, error) {
 
 type runStats struct{ count, maxID int64 }
 
-func memberRuns(t *testing.T, root *storage.DB, schema string) runStats {
+// memberRuns reads a member's index_runs through a pool pinned to its schema.
+func memberRuns(t *testing.T, url, schema string) runStats {
 	t.Helper()
+	ctx := context.Background()
+	db, err := storage.ConnectScoped(ctx, url, schema, storage.PoolOptions{MaxConns: 1})
+	if err != nil {
+		t.Fatalf("connect %s: %v", schema, err)
+	}
+	defer db.Close()
 	var s runStats
-	if err := root.Pool.QueryRow(context.Background(),
-		"SELECT count(*), coalesce(max(id), 0) FROM "+storage.QuoteSchema(schema)+".index_runs").Scan(&s.count, &s.maxID); err != nil {
+	if err := db.Pool.QueryRow(ctx, "SELECT count(*), coalesce(max(id), 0) FROM index_runs").Scan(&s.count, &s.maxID); err != nil {
 		t.Fatalf("index_runs in %s: %v", schema, err)
 	}
 	return s
 }
 
-func dropWorkspaceSchemas(root *storage.DB, slug string) {
-	bg := context.Background()
-	rows, err := root.Pool.Query(bg, `SELECT schema_name FROM information_schema.schemata WHERE schema_name LIKE $1`,
-		strings.ReplaceAll("ws_"+slug, "_", `\_`)+"%")
+// workspaceSlug returns a fresh workspace slug, "it<8 hex>", and drops every
+// ws_<slug>* schema in Cleanup. root must come from testdb.Root in this test,
+// so its Close is registered earlier and runs after the drop.
+func workspaceSlug(t *testing.T, root *storage.DB) string {
+	t.Helper()
+	b := make([]byte, 4)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatalf("random slug: %v", err)
+	}
+	slug := "it" + hex.EncodeToString(b)
+	t.Cleanup(func() { dropWorkspaceSchemas(t, root, slug) })
+	return slug
+}
+
+// dropWorkspaceSchemas drops every schema named ws_<slug>*. A failed lookup
+// or drop fails the test, so a leaked schema never goes unnoticed.
+func dropWorkspaceSchemas(t *testing.T, root *storage.DB, slug string) {
+	t.Helper()
+	ctx := context.Background()
+	rows, err := root.Pool.Query(ctx, `SELECT schema_name FROM information_schema.schemata WHERE schema_name LIKE $1`,
+		strings.ReplaceAll(workspace.CatalogSchemaName(slug), "_", `\_`)+"%")
 	if err != nil {
+		t.Errorf("list workspace schemas: %v", err)
 		return
 	}
-	var names []string
-	for rows.Next() {
-		var n string
-		_ = rows.Scan(&n)
-		names = append(names, n)
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Errorf("list workspace schemas: %v", err)
+		return
 	}
-	rows.Close()
 	for _, n := range names {
-		_, _ = root.Pool.Exec(bg, "DROP SCHEMA IF EXISTS "+storage.QuoteSchema(n)+" CASCADE")
+		if _, err := root.Pool.Exec(ctx, "DROP SCHEMA IF EXISTS "+storage.QuoteSchema(n)+" CASCADE"); err != nil {
+			t.Errorf("drop schema %s: %v", n, err)
+		}
 	}
 }
 
@@ -88,22 +115,10 @@ func dropWorkspaceSchemas(root *storage.DB, slug string) {
 // member without touching the others (FR-010, SC-002); a broken member fails
 // alone (FR-011).
 func TestWorkspaceIndexEndToEnd(t *testing.T) {
-	url := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if url == "" {
-		t.Skip("PROJECTLENS_DATABASE_URL not set")
-	}
+	url := testdb.URL(t)
 	ctx := context.Background()
-	root, err := storage.ConnectRoot(ctx, url)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	defer root.Close()
-
-	b := make([]byte, 4)
-	_, _ = rand.Read(b)
-	slug := "t" + hex.EncodeToString(b)
-	// Registered after root.Close, so it runs first.
-	defer dropWorkspaceSchemas(root, slug)
+	root := testdb.Root(t)
+	slug := workspaceSlug(t, root)
 
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src")
@@ -139,7 +154,7 @@ func TestWorkspaceIndexEndToEnd(t *testing.T) {
 		if !strings.Contains(out, r+": succeeded\n") {
 			t.Fatalf("summary lacks %s succeeded:\n%s", r, out)
 		}
-		if s := memberRuns(t, root, schemas[r]); s.count != 1 {
+		if s := memberRuns(t, url, schemas[r]); s.count != 1 {
 			t.Fatalf("%s index_runs = %d, want 1", r, s.count)
 		}
 	}
@@ -161,15 +176,15 @@ func TestWorkspaceIndexEndToEnd(t *testing.T) {
 
 	// Re-index one member: the others are untouched and no workspace run is
 	// recorded.
-	alphaBefore := memberRuns(t, root, schemas["alpha"])
-	gammaBefore := memberRuns(t, root, schemas["gamma"])
+	alphaBefore := memberRuns(t, url, schemas["alpha"])
+	gammaBefore := memberRuns(t, url, schemas["gamma"])
 	if _, err := lensRun(t, append(base, "--repo", "beta", "index-datastore")...); err != nil {
 		t.Fatalf("index-datastore --repo beta: %v", err)
 	}
-	if s := memberRuns(t, root, schemas["beta"]); s.count != 2 {
+	if s := memberRuns(t, url, schemas["beta"]); s.count != 2 {
 		t.Fatalf("beta index_runs = %d, want 2", s.count)
 	}
-	if memberRuns(t, root, schemas["alpha"]) != alphaBefore || memberRuns(t, root, schemas["gamma"]) != gammaBefore {
+	if memberRuns(t, url, schemas["alpha"]) != alphaBefore || memberRuns(t, url, schemas["gamma"]) != gammaBefore {
 		t.Fatal("single-member run touched other members' index_runs")
 	}
 	if wr2, _ := cat.LatestWorkspaceRun(ctx); wr2 == nil || wr2.ID != wr.ID {
@@ -207,20 +222,8 @@ func TestWorkspaceIndexEndToEnd(t *testing.T) {
 // TestWorkspacePruneCLI covers US5: prune refuses an active member and an
 // unknown repo (error, so exit 1), and removes a missing one.
 func TestWorkspacePruneCLI(t *testing.T) {
-	url := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if url == "" {
-		t.Skip("PROJECTLENS_DATABASE_URL not set")
-	}
-	ctx := context.Background()
-	root, err := storage.ConnectRoot(ctx, url)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	defer root.Close()
-	b := make([]byte, 4)
-	_, _ = rand.Read(b)
-	slug := "t" + hex.EncodeToString(b)
-	defer dropWorkspaceSchemas(root, slug)
+	url := testdb.URL(t)
+	slug := workspaceSlug(t, testdb.Root(t))
 
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src")

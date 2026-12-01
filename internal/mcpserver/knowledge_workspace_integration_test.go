@@ -4,14 +4,10 @@ package mcpserver
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/hman-pro/projectlens/internal/storage"
-	"github.com/hman-pro/projectlens/migrations"
 )
 
 // chargeSCIP is the canonical id of the Charge symbol seeded in beta.
@@ -62,53 +58,13 @@ func hasTitle(p SearchKnowledgePayload, title string) bool {
 // repo- and workspace-scoped saves, scoped search, and workspace anchors in
 // knowledge_member_anchors.
 func TestIntegration_WorkspaceKnowledge(t *testing.T) {
-	url := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if url == "" {
-		t.Skip("PROJECTLENS_DATABASE_URL not set")
-	}
 	ctx := context.Background()
-	root, err := storage.ConnectRoot(ctx, url)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	defer root.Close()
-
-	b := make([]byte, 4)
-	_, _ = rand.Read(b)
-	prefix := "ws_k" + hex.EncodeToString(b)
-	catalogSchema := prefix
-	schemas := []string{catalogSchema}
-	memberSchema := func(slug string) string { return prefix + "__" + slug }
-
-	if err := root.MigrateCatalog(ctx, migrations.FS, catalogSchema); err != nil {
-		t.Fatalf("migrate catalog: %v", err)
-	}
-	catalog, err := storage.ConnectScoped(ctx, url, catalogSchema, storage.PoolOptions{MaxConns: 4})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer catalog.Close()
-
+	sw := newScratchWorkspace(t, "mcp_kw", 4)
+	url, catalog, catalogSchema, memberSchema := sw.url, sw.catalog, sw.catalogSchema, sw.memberSchema
 	dbs := map[string]*storage.DB{}
 	for _, slug := range []string{"alpha", "beta", "gamma"} {
-		s := memberSchema(slug)
-		schemas = append(schemas, s)
-		if err := root.MigrateInSchema(ctx, migrations.FS, s); err != nil {
-			t.Fatalf("migrate %s: %v", s, err)
-		}
-		db, err := storage.ConnectScoped(ctx, url, s, storage.PoolOptions{MaxConns: 2})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer db.Close()
-		dbs[slug] = db
+		dbs[slug] = sw.addMember(t, slug, 2)
 	}
-	// Registered after the pool Close defers, so the drops run first.
-	defer func() {
-		for _, s := range schemas {
-			_, _ = root.Pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+storage.QuoteSchema(s)+" CASCADE")
-		}
-	}()
 
 	// alpha and beta are indexed; gamma has no code run (knowledge does not
 	// need one); omega is missing.

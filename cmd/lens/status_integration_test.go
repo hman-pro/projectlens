@@ -5,45 +5,22 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"os"
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/hman-pro/projectlens/internal/config"
 	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/internal/testdb"
 	"github.com/hman-pro/projectlens/internal/workspace"
-	"github.com/hman-pro/projectlens/migrations"
 )
 
-// statusMemberDB migrates a fresh member schema and records one completed
-// code run with metrics (nil: no run).
+// statusMemberDB returns a scratch member schema with one completed code run
+// recording metrics (nil: no run).
 func statusMemberDB(t *testing.T, metrics map[string]any) *storage.DB {
 	t.Helper()
-	url := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if url == "" {
-		t.Skip("PROJECTLENS_DATABASE_URL not set")
-	}
 	ctx := context.Background()
-	root, err := storage.ConnectRoot(ctx, url)
-	if err != nil {
-		t.Fatalf("connect root: %v", err)
-	}
-	schema := fmt.Sprintf("st_%d", time.Now().UnixNano())
-	t.Cleanup(func() {
-		_, _ = root.Pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+storage.QuoteSchema(schema)+" CASCADE")
-		root.Close()
-	})
-	if err := root.MigrateInSchema(ctx, migrations.FS, schema); err != nil {
-		t.Fatalf("migrate %s: %v", schema, err)
-	}
-	db, err := storage.ConnectScoped(ctx, url, schema, storage.PoolOptions{MaxConns: 2})
-	if err != nil {
-		t.Fatalf("connect scoped: %v", err)
-	}
-	t.Cleanup(db.Close)
+	db := testdb.Scratch(t, "status")
 	if metrics != nil {
 		id, err := db.StartRun(ctx, "abc", storage.RunProviders{})
 		if err != nil {

@@ -5,9 +5,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -18,6 +15,7 @@ import (
 	"time"
 
 	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/internal/testdb"
 	"github.com/hman-pro/projectlens/internal/workspace"
 )
 
@@ -26,22 +24,10 @@ import (
 // recorded failed, and the member after the interrupted one is skipped
 // (interrupted).
 func TestInterruptRecordsWorkspaceRun(t *testing.T) {
-	url := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if url == "" {
-		t.Skip("PROJECTLENS_DATABASE_URL not set")
-	}
+	url := testdb.URL(t)
 	ctx := context.Background()
-	root, err := storage.ConnectRoot(ctx, url)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	defer root.Close()
-
-	b := make([]byte, 4)
-	_, _ = rand.Read(b)
-	slug := "t" + hex.EncodeToString(b)
-	// Registered after root.Close, so it runs first.
-	defer dropWorkspaceSchemas(root, slug)
+	root := testdb.Root(t)
+	slug := workspaceSlug(t, root)
 
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "lens")
@@ -111,17 +97,16 @@ waitAcquired:
 		t.Fatalf("output = %s", text)
 	}
 
-	var status string
-	var members []byte
-	if err := root.Pool.QueryRow(ctx, "SELECT status, members FROM "+storage.QuoteSchema(workspace.CatalogSchemaName(slug))+
-		".workspace_runs ORDER BY id DESC LIMIT 1").Scan(&status, &members); err != nil {
+	cat, err := storage.ConnectScoped(ctx, url, workspace.CatalogSchemaName(slug), storage.PoolOptions{MaxConns: 1})
+	if err != nil {
 		t.Fatal(err)
 	}
-	var got map[string]storage.MemberOutcome
-	if err := json.Unmarshal(members, &got); err != nil {
-		t.Fatal(err)
+	defer cat.Close()
+	wr, err := cat.LatestWorkspaceRun(ctx)
+	if err != nil || wr == nil {
+		t.Fatalf("latest workspace run: %+v, %v", wr, err)
 	}
-	if status != "failed" || got["beta"].Outcome != "skipped" || got["beta"].Reason != "interrupted" {
-		t.Fatalf("recorded run = %s %s", status, members)
+	if wr.Status != "failed" || wr.Members["beta"].Outcome != "skipped" || wr.Members["beta"].Reason != "interrupted" {
+		t.Fatalf("recorded run = %+v", wr)
 	}
 }

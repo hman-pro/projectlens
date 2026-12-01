@@ -4,12 +4,13 @@ package report_test
 
 import (
 	"context"
-	"os"
 	"testing"
 
 	"github.com/hman-pro/projectlens/internal/indexstate"
 	"github.com/hman-pro/projectlens/internal/report"
-	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/internal/storage/writelock"
+	"github.com/hman-pro/projectlens/internal/testdb"
+	"github.com/hman-pro/projectlens/migrations"
 )
 
 type stubInspector struct {
@@ -22,28 +23,14 @@ func (s stubInspector) ProbeProviders(_ context.Context) []indexstate.ProviderHe
 }
 func (s stubInspector) GitHeadAndDirty(_ context.Context) indexstate.GitState { return s.git }
 
-func openIntegration(t *testing.T) *storage.DB {
-	t.Helper()
-	url := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if url == "" {
-		t.Skip("DATABASE_URL not set")
-	}
-	db, err := storage.ConnectRoot(context.Background(), url)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(func() { db.Close() })
-	return db
-}
-
 func TestBuilder_DegradedFromProviderError(t *testing.T) {
-	db := openIntegration(t)
+	db, schema := testdb.ScratchFrom(t, "report", migrations.FS)
 	insp := stubInspector{
 		providers: []indexstate.ProviderHealth{
 			{Role: "embedder", Provider: "ollama", State: "error", Error: "conn refused"},
 		},
 	}
-	b := report.NewBuilder(db, insp, "", report.Options{TopN: 5})
+	b := report.NewBuilder(db, insp, "", schema, report.Options{TopN: 5})
 	r, err := b.Build(context.Background())
 	if err != nil {
 		t.Fatalf("build: %v", err)
@@ -59,20 +46,36 @@ func TestBuilder_DegradedFromProviderError(t *testing.T) {
 	}
 }
 
+// TestBuilder_WriterActiveFlipsWithLiveHolder checks that WriterActive
+// follows a live writer holding the member schema's lock.
 func TestBuilder_WriterActiveFlipsWithLiveHolder(t *testing.T) {
-	db := openIntegration(t)
+	db, schema := testdb.ScratchFrom(t, "reportlock", migrations.FS)
 	ctx := context.Background()
-	insp := stubInspector{}
+	b := report.NewBuilder(db, stubInspector{}, "", schema, report.Options{})
 
-	_, _ = db.Pool.Exec(ctx, `DELETE FROM index_locks WHERE lock_id = 9876543210`)
+	writerActive := func(step string) bool {
+		t.Helper()
+		r, err := b.Build(ctx)
+		if err != nil {
+			t.Fatalf("build %s: %v", step, err)
+		}
+		return r.WriterActive
+	}
 
-	r1, err := report.NewBuilder(db, insp, "", report.Options{}).Build(ctx)
+	if writerActive("baseline") {
+		t.Fatalf("baseline: WriterActive = true, want false")
+	}
+	lock, err := writelock.Acquire(ctx, db, "test", schema)
 	if err != nil {
-		t.Fatalf("build1: %v", err)
+		t.Fatalf("acquire: %v", err)
 	}
-	if r1.WriterActive {
-		t.Errorf("want WriterActive=false baseline, got true")
+	if !writerActive("held") {
+		t.Errorf("held: WriterActive = false, want true")
 	}
-
-	t.Log("baseline WriterActive=false confirmed; live-holder branch covered by writelock integration tests")
+	if err := lock.Release(ctx); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if writerActive("released") {
+		t.Errorf("released: WriterActive = true, want false")
+	}
 }

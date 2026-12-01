@@ -4,12 +4,9 @@ package mcpserver
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"reflect"
 	"sort"
 	"strings"
@@ -20,6 +17,7 @@ import (
 	"github.com/pgvector/pgvector-go"
 
 	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/internal/testdb"
 	"github.com/hman-pro/projectlens/migrations"
 )
 
@@ -157,54 +155,64 @@ func hitRepos(hits []SymbolHit) string {
 	return strings.Join(out, ",")
 }
 
-func TestIntegration_Workspace(t *testing.T) {
-	url := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if url == "" {
-		t.Skip("PROJECTLENS_DATABASE_URL not set")
-	}
+// scratchWorkspace is a scratch workspace catalog schema plus member schemas
+// named <catalog>__<slug>. Every schema is dropped in Cleanup, after its pool
+// closes and before the root pool does.
+type scratchWorkspace struct {
+	url           string
+	root          *storage.DB
+	catalogSchema string
+	catalog       *storage.DB
+}
+
+// newScratchWorkspace migrates a fresh catalog schema, "it_<prefix>_...", and
+// returns it with a pool of catalogConns connections pinned to it.
+func newScratchWorkspace(t *testing.T, prefix string, catalogConns int32) *scratchWorkspace {
+	t.Helper()
 	ctx := context.Background()
-	root, err := storage.ConnectRoot(ctx, url)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	defer root.Close()
-
-	b := make([]byte, 4)
-	_, _ = rand.Read(b)
-	prefix := "ws_t" + hex.EncodeToString(b)
-	catalogSchema := prefix
-	schemas := []string{catalogSchema}
-	memberSchema := func(slug string) string { return prefix + "__" + slug }
-
-	if err := root.MigrateCatalog(ctx, migrations.FS, catalogSchema); err != nil {
+	w := &scratchWorkspace{url: testdb.URL(t), root: testdb.Root(t), catalogSchema: testdb.SchemaName(t, prefix)}
+	testdb.DropOnCleanup(t, w.root, w.catalogSchema)
+	if err := w.root.MigrateCatalog(ctx, migrations.FS, w.catalogSchema); err != nil {
 		t.Fatalf("migrate catalog: %v", err)
 	}
-	catalog, err := storage.ConnectScoped(ctx, url, catalogSchema, storage.PoolOptions{MaxConns: 4})
+	catalog, err := storage.ConnectScoped(ctx, w.url, w.catalogSchema, storage.PoolOptions{MaxConns: catalogConns})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("connect catalog: %v", err)
 	}
-	defer catalog.Close()
+	t.Cleanup(catalog.Close)
+	w.catalog = catalog
+	return w
+}
 
+func (w *scratchWorkspace) memberSchema(slug string) string { return w.catalogSchema + "__" + slug }
+
+// addMember migrates the member schema for slug and returns a pool of
+// maxConns connections pinned to it. t may be a subtest of the test that
+// made w; the schema is dropped when t ends.
+func (w *scratchWorkspace) addMember(t *testing.T, slug string, maxConns int32) *storage.DB {
+	t.Helper()
+	ctx := context.Background()
+	schema := w.memberSchema(slug)
+	testdb.DropOnCleanup(t, w.root, schema)
+	if err := w.root.MigrateInSchema(ctx, migrations.FS, schema); err != nil {
+		t.Fatalf("migrate %s: %v", schema, err)
+	}
+	db, err := storage.ConnectScoped(ctx, w.url, schema, storage.PoolOptions{MaxConns: maxConns})
+	if err != nil {
+		t.Fatalf("connect %s: %v", schema, err)
+	}
+	t.Cleanup(db.Close)
+	return db
+}
+
+func TestIntegration_Workspace(t *testing.T) {
+	ctx := context.Background()
+	sw := newScratchWorkspace(t, "mcp_ws", 4)
+	catalog, memberSchema := sw.catalog, sw.memberSchema
 	dbs := map[string]*storage.DB{}
 	for _, slug := range []string{"alpha", "beta", "gamma"} {
-		s := memberSchema(slug)
-		schemas = append(schemas, s)
-		if err := root.MigrateInSchema(ctx, migrations.FS, s); err != nil {
-			t.Fatalf("migrate %s: %v", s, err)
-		}
-		db, err := storage.ConnectScoped(ctx, url, s, storage.PoolOptions{MaxConns: 2})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer db.Close()
-		dbs[slug] = db
+		dbs[slug] = sw.addMember(t, slug, 2)
 	}
-	// Registered after the pool Close defers, so the drops run first.
-	defer func() {
-		for _, s := range schemas {
-			_, _ = root.Pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+storage.QuoteSchema(s)+" CASCADE")
-		}
-	}()
 
 	seedMember(t, ctx, dbs["alpha"], "alpha", 0)
 	seedMember(t, ctx, dbs["beta"], "beta", 1)
@@ -419,15 +427,7 @@ func TestIntegration_Workspace(t *testing.T) {
 
 		// A member with no code run is listed as not_indexed.
 		empty := memberSchema("empty")
-		schemas = append(schemas, empty)
-		if err := root.MigrateInSchema(ctx, migrations.FS, empty); err != nil {
-			t.Fatal(err)
-		}
-		edb, err := storage.ConnectScoped(ctx, url, empty, storage.PoolOptions{MaxConns: 2})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer edb.Close()
+		edb := sw.addMember(t, "empty", 2)
 		w2 := NewWorkspaceFromParts("acme", catalog, []MemberParts{
 			{Slug: "alpha", StorageSchema: memberSchema("alpha"), DB: dbs["alpha"]},
 			{Slug: "beta", StorageSchema: memberSchema("beta"), DB: dbs["beta"]},

@@ -7,12 +7,14 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/internal/testdb"
 	"github.com/hman-pro/projectlens/migrations"
 )
 
@@ -25,47 +27,50 @@ type wsFixture struct {
 	migDir fs.FS
 }
 
-// newWSFixture builds a registry with a random workspace slug whose root is a
-// temp dir holding one empty git repo per name. It drops every ws_<slug>*
-// schema in cleanup.
+// newWSFixture builds a registry with a random workspace slug, "it<8 hex>",
+// whose root is a temp dir holding one empty git repo per name. Every
+// ws_<slug>* schema (catalog, members, and decoys a test makes under that
+// prefix) is dropped in cleanup, before the root pool closes.
 func newWSFixture(t *testing.T, repos ...string) *wsFixture {
 	t.Helper()
-	url := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if url == "" {
-		t.Skip("PROJECTLENS_DATABASE_URL not set")
-	}
-	ctx := context.Background()
-	root, err := storage.ConnectRoot(ctx, url)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
+	url := testdb.URL(t)
+	root := testdb.Root(t)
 	b := make([]byte, 4)
-	_, _ = rand.Read(b)
-	slug := "t" + hex.EncodeToString(b)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatalf("random slug: %v", err)
+	}
+	slug := "it" + hex.EncodeToString(b)
 	dir := resolved(t, t.TempDir())
 	for _, r := range repos {
 		mkRepo(t, filepath.Join(dir, r))
 	}
-	t.Cleanup(func() {
-		bg := context.Background()
-		rows, err := root.Pool.Query(bg, `SELECT schema_name FROM information_schema.schemata WHERE schema_name LIKE $1`,
-			strings.ReplaceAll("ws_"+slug, "_", `\_`)+"%")
-		if err == nil {
-			var names []string
-			for rows.Next() {
-				var n string
-				_ = rows.Scan(&n)
-				names = append(names, n)
-			}
-			rows.Close()
-			for _, n := range names {
-				_, _ = root.Pool.Exec(bg, "DROP SCHEMA IF EXISTS "+storage.QuoteSchema(n)+" CASCADE")
-			}
-		}
-		root.Close()
-	})
+	// Registered after testdb.Root, so it runs before the pool closes.
+	t.Cleanup(func() { dropWorkspaceSchemas(t, root, slug) })
 	reg := &Registry{DatabaseURL: url, Workspaces: []Workspace{{Slug: slug, Root: dir}}}
 	return &wsFixture{url: url, root: root, reg: reg, ws: &reg.Workspaces[0], dir: dir, migDir: migrations.FS}
+}
+
+// dropWorkspaceSchemas drops every schema named ws_<slug>*. A failed lookup
+// or drop fails the test, so a leaked schema never goes unnoticed.
+func dropWorkspaceSchemas(t *testing.T, root *storage.DB, slug string) {
+	t.Helper()
+	ctx := context.Background()
+	rows, err := root.Pool.Query(ctx, `SELECT schema_name FROM information_schema.schemata WHERE schema_name LIKE $1`,
+		strings.ReplaceAll(CatalogSchemaName(slug), "_", `\_`)+"%")
+	if err != nil {
+		t.Errorf("list workspace schemas: %v", err)
+		return
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Errorf("list workspace schemas: %v", err)
+		return
+	}
+	for _, n := range names {
+		if _, err := root.Pool.Exec(ctx, "DROP SCHEMA IF EXISTS "+storage.QuoteSchema(n)+" CASCADE"); err != nil {
+			t.Errorf("drop schema %s: %v", n, err)
+		}
+	}
 }
 
 func schemaExists(t *testing.T, root *storage.DB, schema string) bool {
