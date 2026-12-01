@@ -11,11 +11,12 @@ import (
 	"testing"
 
 	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/internal/testdb"
 )
 
 func dataAccessFixture(t *testing.T) (*storage.DB, int64, int64) {
 	t.Helper()
-	_, db, _ := migrateScratchSchema(t, "da008", findMigrationsDirForTest(t))
+	db := testdb.Scratch(t, "da008")
 	ctx := context.Background()
 	fileID, err := db.UpsertFile(ctx, &storage.FileRecord{
 		Path: "svc/repo.py", PackageName: "svc.repo", Checksum: "c", Language: "python", CommitSHA: "s",

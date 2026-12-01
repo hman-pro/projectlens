@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/hman-pro/projectlens/internal/testdb"
 )
 
 // TestMigration011DataAccess checks migration 011 (specs/003 data-model.md §
@@ -17,7 +19,8 @@ func TestMigration011DataAccess(t *testing.T) {
 	ctx := context.Background()
 	dir := findMigrationsDirForTest(t)
 
-	root, db, schema := migrateScratchSchema(t, "da011", migrationsBefore(t, dir, "011_"))
+	db, schema := testdb.ScratchFrom(t, "da011", migrationsBefore(t, dir, "011_"))
+	root := testdb.Root(t)
 	if _, err := db.Pool.Exec(ctx,
 		`INSERT INTO datastore_tables(name, engine) VALUES ('invoices', 'postgres')`); err != nil {
 		t.Fatalf("seed migration table: %v", err)

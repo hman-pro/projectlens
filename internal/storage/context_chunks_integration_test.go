@@ -10,11 +10,10 @@ import (
 )
 
 func TestContextChunkUpsert(t *testing.T) {
-	db := connectForIntegration(t)
+	db := scratchDB(t, "ctx")
 	ctx := context.Background()
 
 	marker := fmt.Sprintf("ctx-ch-%d", time.Now().UnixNano())
-	t.Cleanup(func() { cleanupContextMarker(t, db, marker) })
 
 	src := &ContextSourceRecord{SourceType: "github", Namespace: "f", DisplayName: "i", ExternalKey: "github:" + marker, Metadata: []byte(`{}`), Enabled: true}
 	if err := db.UpsertContextSource(ctx, src); err != nil {

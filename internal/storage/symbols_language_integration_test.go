@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/internal/testdb"
 )
 
 // seedLanguageSymbols creates one file per language in a scratch schema and
@@ -62,7 +63,7 @@ func equalStrings(a, b []string) bool {
 }
 
 func TestInsertSymbolsPersistsLanguageExportedRoles(t *testing.T) {
-	_, db, _ := migrateScratchSchema(t, "ml_sym", findMigrationsDirForTest(t))
+	db := testdb.Scratch(t, "ml_sym")
 	ctx := context.Background()
 	seedLanguageSymbols(t, db, []storage.SymbolRecord{
 		{Name: "Run", PackageName: "app", Language: "go", Exported: true, Roles: 1},
@@ -120,7 +121,7 @@ func recsFileID(t *testing.T, db *storage.DB, lang string) int64 {
 }
 
 func TestGetSymbolByNameScopesLanguageAndRoles(t *testing.T) {
-	_, db, _ := migrateScratchSchema(t, "ml_byname", findMigrationsDirForTest(t))
+	db := testdb.Scratch(t, "ml_byname")
 	ctx := context.Background()
 	seedLanguageSymbols(t, db, []storage.SymbolRecord{
 		{Name: "Save", PackageName: "store", Language: "go", Exported: true, Roles: 1},
@@ -159,7 +160,7 @@ func TestGetSymbolByNameScopesLanguageAndRoles(t *testing.T) {
 // physical and index order differ (giving C the lowest id writes its tuple
 // last, so a plain scan would return A, B, C).
 func TestGetSymbolByNameReturnsLowestIDFirst(t *testing.T) {
-	_, db, _ := migrateScratchSchema(t, "ml_byname_order", findMigrationsDirForTest(t))
+	db := testdb.Scratch(t, "ml_byname_order")
 	ctx := context.Background()
 	recv := func(s string) *string { return &s }
 	seedLanguageSymbols(t, db, []storage.SymbolRecord{
@@ -188,7 +189,7 @@ func TestGetSymbolByNameReturnsLowestIDFirst(t *testing.T) {
 }
 
 func TestPackageListingsUseExportedAndSkipRoleZero(t *testing.T) {
-	_, db, _ := migrateScratchSchema(t, "ml_pkg", findMigrationsDirForTest(t))
+	db := testdb.Scratch(t, "ml_pkg")
 	ctx := context.Background()
 	seedLanguageSymbols(t, db, []storage.SymbolRecord{
 		// Lowercase but exported (Python rule), and capitalised but not exported.
@@ -228,7 +229,7 @@ func TestPackageListingsUseExportedAndSkipRoleZero(t *testing.T) {
 // name ("util"), and a language-scoped listing returns only its rows. ""
 // means any language.
 func TestPackageListingsScopeLanguage(t *testing.T) {
-	_, db, _ := migrateScratchSchema(t, "ml_pkglang", findMigrationsDirForTest(t))
+	db := testdb.Scratch(t, "ml_pkglang")
 	ctx := context.Background()
 	seedLanguageSymbols(t, db, []storage.SymbolRecord{
 		{Name: "Join", PackageName: "util", Language: "go", Exported: true, Roles: 1},
@@ -290,7 +291,7 @@ func TestPackageListingsScopeLanguage(t *testing.T) {
 // with the same short name are separate summary units. roles = 0 rows do
 // not create a package.
 func TestDistinctPackageKeys(t *testing.T) {
-	_, db, _ := migrateScratchSchema(t, "ml_pkgkeys", findMigrationsDirForTest(t))
+	db := testdb.Scratch(t, "ml_pkgkeys")
 	ctx := context.Background()
 	seedLanguageSymbols(t, db, []storage.SymbolRecord{
 		{Name: "Join", PackageName: "util", Language: "go", Exported: true, Roles: 1},
@@ -326,7 +327,7 @@ func TestDistinctPackageKeys(t *testing.T) {
 }
 
 func TestResolvePackageNameLanguageAndLastSegment(t *testing.T) {
-	_, db, _ := migrateScratchSchema(t, "ml_resolve", findMigrationsDirForTest(t))
+	db := testdb.Scratch(t, "ml_resolve")
 	ctx := context.Background()
 	seedLanguageSymbols(t, db, []storage.SymbolRecord{
 		{Name: "Charge", PackageName: "billing", Language: "go", Exported: true, Roles: 1},
@@ -371,7 +372,7 @@ func TestResolvePackageNameLanguageAndLastSegment(t *testing.T) {
 }
 
 func TestUpsertSummaryKeysOnLanguageAndPackage(t *testing.T) {
-	_, db, _ := migrateScratchSchema(t, "ml_sum", findMigrationsDirForTest(t))
+	db := testdb.Scratch(t, "ml_sum")
 	ctx := context.Background()
 
 	for _, s := range []storage.SummaryRecord{
@@ -408,7 +409,7 @@ func TestUpsertSummaryKeysOnLanguageAndPackage(t *testing.T) {
 // pass no language get the Go summary, as before this feature (FR-026). The
 // Python row is inserted first so heap order alone would return it.
 func TestGetSummaryByPackagePrefersGo(t *testing.T) {
-	_, db, _ := migrateScratchSchema(t, "ml_sumget", findMigrationsDirForTest(t))
+	db := testdb.Scratch(t, "ml_sumget")
 	ctx := context.Background()
 
 	for _, s := range []storage.SummaryRecord{
@@ -461,7 +462,7 @@ func TestGetSummaryByPackagePrefersGo(t *testing.T) {
 // left out. The indexer compares this with a fresh parse to catch identifier
 // changes caused by project markers (FR-027).
 func TestGetScipsByFilePaths(t *testing.T) {
-	_, db, _ := migrateScratchSchema(t, "ml_scips", findMigrationsDirForTest(t))
+	db := testdb.Scratch(t, "ml_scips")
 	ctx := context.Background()
 	scip := func(s string) *string { return &s }
 	seedLanguageSymbols(t, db, []storage.SymbolRecord{

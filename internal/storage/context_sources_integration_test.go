@@ -10,11 +10,10 @@ import (
 )
 
 func TestContextSourceUpsertAndState(t *testing.T) {
-	db := connectForIntegration(t)
+	db := scratchDB(t, "ctx")
 	ctx := context.Background()
 
 	marker := fmt.Sprintf("ctx-src-%d", time.Now().UnixNano())
-	t.Cleanup(func() { cleanupContextMarker(t, db, marker) })
 
 	src := &ContextSourceRecord{
 		SourceType:  "github",

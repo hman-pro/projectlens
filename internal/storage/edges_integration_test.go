@@ -3,12 +3,9 @@
 // Integration tests for edges storage methods against a live database.
 // Run with: go test ./internal/storage/ -tags integration -v
 //
-// Prerequisites:
-//   - Postgres running on localhost:5433 with projectlens database
-//   - Migrations applied.
+// Prerequisites: PROJECTLENS_DATABASE_URL points at a Postgres with pgvector.
 //
-// These tests use marker-based isolation so they can run safely against a
-// shared dev database (the live DB has 217K+ edges). They do not truncate.
+// Each test runs in its own scratch schema, dropped when the test ends.
 package storage
 
 import (
@@ -21,22 +18,18 @@ import (
 )
 
 func TestDeleteEdgesByType(t *testing.T) {
-	db := connectForIntegration(t)
+	db := scratchDB(t, "edges")
 	ctx := context.Background()
 
-	// Unique marker so we can isolate this test's rows on a shared dev DB.
-	// IMPORTANT: the method under test performs a global DELETE keyed only on
-	// (source_type, target_type, edge_type). The live DB already contains real
-	// co_changes (file→file) edges (~741 rows), so if we invoked the method
-	// with the literal production triple we would destroy them. Instead, we
-	// use marker-scoped edge_type values. This still exercises the method's
-	// behavior (scoped delete by the triple) without touching production rows.
+	// The method under test deletes by (source_type, target_type, edge_type),
+	// so the test uses distinct edge types to check that each part of the
+	// triple discriminates.
 	marker := fmt.Sprintf("test-de-bt-%d", time.Now().UnixNano())
 	pathA := "/tmp/" + marker + "-a.go"
 	pathB := "/tmp/" + marker + "-b.go"
 	pathC := "/tmp/" + marker + "-c.go"
 
-	// Marker-scoped edge types — not used anywhere in production.
+	// Distinct edge types, named after the marker.
 	testCoChangesType := "test_co_changes_" + marker
 	testCallsType := "test_calls_" + marker
 
@@ -73,32 +66,6 @@ func TestDeleteEdgesByType(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpsertFile c: %v", err)
 	}
-
-	// Cleanup: delete any edges this test owns, then the files.
-	// We must remove edges before the files because, while the edges table
-	// itself has no FK to files, we still want a scoped cleanup tied to the
-	// marker-owned IDs.
-	t.Cleanup(func() {
-		// Clean up by marker-scoped edge_type first (primary), then by our
-		// file IDs (backstop for anything inserted with another type).
-		if _, err := db.Pool.Exec(ctx,
-			`DELETE FROM edges WHERE edge_type LIKE $1`, "test_%_"+marker,
-		); err != nil {
-			t.Logf("cleanup edges by marker: %v", err)
-		}
-		if _, err := db.Pool.Exec(ctx,
-			`DELETE FROM edges WHERE source_type = 'file' AND source_id = ANY($1)`,
-			[]int64{fileAID, fileBID, fileCID},
-		); err != nil {
-			t.Logf("cleanup edges: %v", err)
-		}
-		if _, err := db.Pool.Exec(ctx,
-			`DELETE FROM files WHERE path = ANY($1)`,
-			[]string{pathA, pathB, pathC},
-		); err != nil {
-			t.Logf("cleanup files: %v", err)
-		}
-	})
 
 	// Insert three edges:
 	//  - A -> B (file→file) of the coupling-like test type (the type we'll delete)
@@ -228,7 +195,7 @@ func TestDeleteEdgesByType(t *testing.T) {
 }
 
 func TestInsertEdgesProvenance(t *testing.T) {
-	db := connectForIntegration(t)
+	db := scratchDB(t, "edges")
 	ctx := context.Background()
 
 	marker := fmt.Sprintf("test-prov-%d", time.Now().UnixNano())
@@ -247,20 +214,6 @@ func TestInsertEdgesProvenance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpsertFile B: %v", err)
 	}
-	t.Cleanup(func() {
-		if _, err := db.Pool.Exec(ctx,
-			`DELETE FROM edges WHERE source_type='file' AND source_id = ANY($1)`,
-			[]int64{fileAID, fileBID},
-		); err != nil {
-			t.Logf("cleanup edges: %v", err)
-		}
-		if _, err := db.Pool.Exec(ctx,
-			`DELETE FROM files WHERE path = ANY($1)`,
-			[]string{pathA, pathB},
-		); err != nil {
-			t.Logf("cleanup files: %v", err)
-		}
-	})
 
 	edgeType := "test_prov_calls_" + marker
 	conf := float32(0.75)
@@ -339,7 +292,7 @@ func TestInsertEdgesProvenance(t *testing.T) {
 }
 
 func TestBackfillProvenance_PartialRepair(t *testing.T) {
-	db := connectForIntegration(t)
+	db := scratchDB(t, "edges")
 	ctx := context.Background()
 
 	marker := fmt.Sprintf("test-backfill-%d", time.Now().UnixNano())
@@ -358,20 +311,7 @@ func TestBackfillProvenance_PartialRepair(t *testing.T) {
 		t.Fatalf("UpsertFile B: %v", err)
 	}
 
-	// Use a marker-scoped edge_type to avoid touching production rows.
 	edgeType := "test_backfill_" + marker
-	t.Cleanup(func() {
-		if _, err := db.Pool.Exec(ctx,
-			`DELETE FROM edges WHERE edge_type = $1`, edgeType,
-		); err != nil {
-			t.Logf("cleanup edges: %v", err)
-		}
-		if _, err := db.Pool.Exec(ctx,
-			`DELETE FROM files WHERE path = ANY($1)`, []string{pathA, pathB},
-		); err != nil {
-			t.Logf("cleanup files: %v", err)
-		}
-	})
 
 	// Three rows: NULL/NULL, prov-only, class-only — partial rows must be
 	// repaired by the backfill without overwriting set values.

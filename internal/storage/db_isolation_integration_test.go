@@ -4,44 +4,34 @@ package storage_test
 
 import (
 	"context"
-	"os"
 	"testing"
 
 	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/internal/testdb"
 )
 
 func TestScopedPoolsDoNotSeeAcrossSchemas(t *testing.T) {
-	url := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if url == "" {
-		t.Skip("DATABASE_URL not set")
-	}
+	url := testdb.URL(t)
 	ctx := context.Background()
 
-	root, err := storage.ConnectRoot(ctx, url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer root.Close()
-	drop := func() {
-		_, _ = root.Pool.Exec(context.Background(), `DROP SCHEMA IF EXISTS ri_iso_a CASCADE`)
-		_, _ = root.Pool.Exec(context.Background(), `DROP SCHEMA IF EXISTS ri_iso_b CASCADE`)
-	}
-	drop()
-	defer drop() // runs before the deferred root.Close
+	root := testdb.Root(t)
+	schemaA := testdb.SchemaName(t, "iso_a")
+	schemaB := testdb.SchemaName(t, "iso_b")
+	testdb.DropOnCleanup(t, root, schemaA, schemaB)
 
 	dir := findMigrationsDirForTest(t)
-	for _, s := range []string{"ri_iso_a", "ri_iso_b"} {
+	for _, s := range []string{schemaA, schemaB} {
 		if err := root.MigrateInSchema(ctx, dir, s); err != nil {
 			t.Fatalf("migrate %s: %v", s, err)
 		}
 	}
 
-	dbA, err := storage.ConnectScoped(ctx, url, "ri_iso_a", storage.PoolOptions{})
+	dbA, err := storage.ConnectScoped(ctx, url, schemaA, storage.PoolOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer dbA.Close()
-	dbB, err := storage.ConnectScoped(ctx, url, "ri_iso_b", storage.PoolOptions{})
+	dbB, err := storage.ConnectScoped(ctx, url, schemaB, storage.PoolOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,29 +51,8 @@ func TestScopedPoolsDoNotSeeAcrossSchemas(t *testing.T) {
 }
 
 func TestConnectionReuseKeepsScope(t *testing.T) {
-	url := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if url == "" {
-		t.Skip("DATABASE_URL not set")
-	}
+	db, schema := testdb.ScratchFrom(t, "reuse", findMigrationsDirForTest(t))
 	ctx := context.Background()
-	root, err := storage.ConnectRoot(ctx, url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer root.Close()
-	drop := func() {
-		_, _ = root.Pool.Exec(context.Background(), `DROP SCHEMA IF EXISTS ri_reuse CASCADE`)
-	}
-	drop()
-	defer drop() // runs before the deferred root.Close
-	if err := root.MigrateInSchema(ctx, findMigrationsDirForTest(t), "ri_reuse"); err != nil {
-		t.Fatal(err)
-	}
-	db, err := storage.ConnectScoped(ctx, url, "ri_reuse", storage.PoolOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
 
 	for i := 0; i < 5; i++ {
 		c, err := db.Pool.Acquire(ctx)
@@ -99,10 +68,10 @@ func TestConnectionReuseKeepsScope(t *testing.T) {
 		// Postgres normalizes SHOW search_path output (may drop quotes, may add space).
 		// Accept the equivalence class; what matters is the schema appears first then public.
 		ok := map[string]bool{
-			`"ri_reuse", public`: true,
-			`"ri_reuse",public`:  true,
-			`ri_reuse, public`:   true,
-			`ri_reuse,public`:    true,
+			`"` + schema + `", public`: true,
+			`"` + schema + `",public`:  true,
+			schema + `, public`:        true,
+			schema + `,public`:         true,
 		}
 		if !ok[sp] {
 			t.Fatalf("iter %d: search_path=%q lost scope", i, sp)
@@ -111,36 +80,24 @@ func TestConnectionReuseKeepsScope(t *testing.T) {
 }
 
 func TestSymbolsIndexRunsKnowledgeDoNotCrossSchemas(t *testing.T) {
-	url := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if url == "" {
-		t.Skip("DATABASE_URL not set")
-	}
+	url := testdb.URL(t)
 	ctx := context.Background()
-	root, err := storage.ConnectRoot(ctx, url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Drop in a deferred call registered after Close, so it runs before the
-	// pool closes (t.Cleanup would run after the deferred Close and fail).
-	defer root.Close()
-	drop := func() {
-		_, _ = root.Pool.Exec(context.Background(), `DROP SCHEMA IF EXISTS ri_iso2_a CASCADE`)
-		_, _ = root.Pool.Exec(context.Background(), `DROP SCHEMA IF EXISTS ri_iso2_b CASCADE`)
-	}
-	drop()
-	defer drop()
+	root := testdb.Root(t)
+	schemaA := testdb.SchemaName(t, "iso2_a")
+	schemaB := testdb.SchemaName(t, "iso2_b")
+	testdb.DropOnCleanup(t, root, schemaA, schemaB)
 	dir := findMigrationsDirForTest(t)
-	for _, s := range []string{"ri_iso2_a", "ri_iso2_b"} {
+	for _, s := range []string{schemaA, schemaB} {
 		if err := root.MigrateInSchema(ctx, dir, s); err != nil {
 			t.Fatal(err)
 		}
 	}
-	dbA, err := storage.ConnectScoped(ctx, url, "ri_iso2_a", storage.PoolOptions{})
+	dbA, err := storage.ConnectScoped(ctx, url, schemaA, storage.PoolOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer dbA.Close()
-	dbB, err := storage.ConnectScoped(ctx, url, "ri_iso2_b", storage.PoolOptions{})
+	dbB, err := storage.ConnectScoped(ctx, url, schemaB, storage.PoolOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

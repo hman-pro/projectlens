@@ -1,6 +1,6 @@
 //go:build integration
 
-// Prerequisites: Postgres on localhost:5433, projectlens database, migrations applied.
+// Prerequisites: PROJECTLENS_DATABASE_URL points at a Postgres with pgvector.
 // Run: go test ./internal/storage/ -tags integration -run TestKnowledgeRoundtrip -v
 
 package storage
@@ -8,7 +8,6 @@ package storage
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -16,21 +15,9 @@ import (
 	"github.com/pgvector/pgvector-go"
 )
 
-func dbURL(t *testing.T) string {
-	u := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if u == "" {
-		u = "postgres://projectlens:projectlens@localhost:5433/projectlens?sslmode=disable"
-	}
-	return u
-}
-
 func TestKnowledgeRoundtrip(t *testing.T) {
 	ctx := context.Background()
-	db, err := ConnectRoot(ctx, dbURL(t))
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	defer db.Close()
+	db := scratchDB(t, "knowledge")
 
 	marker := fmt.Sprintf("knowledge-test-%d", time.Now().UnixNano())
 
@@ -57,12 +44,6 @@ func TestKnowledgeRoundtrip(t *testing.T) {
 		`SELECT id FROM symbols WHERE scip_symbol = $1`, scip).Scan(&symID); err != nil {
 		t.Fatalf("lookup symbol: %v", err)
 	}
-
-	t.Cleanup(func() {
-		_, _ = db.Pool.Exec(ctx, `DELETE FROM symbols WHERE file_id = $1`, fileID)
-		_, _ = db.Pool.Exec(ctx, `DELETE FROM files   WHERE id = $1`, fileID)
-		_, _ = db.Pool.Exec(ctx, `DELETE FROM knowledge_entries WHERE title LIKE $1`, marker+"%")
-	})
 
 	// 2. insert knowledge entry + chunk
 	entry := &KnowledgeEntry{
@@ -104,15 +85,16 @@ func TestKnowledgeRoundtrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("vector search: %v", err)
 	}
-	foundVec := false
-	for _, h := range hits {
-		if h.Entry.ID == entryID {
-			foundVec = true
-			break
-		}
+	if len(hits) != 1 || hits[0].Entry.ID != entryID {
+		t.Fatalf("vector search: want exactly entry %d as the top hit, got %+v", entryID, hits)
 	}
-	if !foundVec {
-		t.Fatalf("vector search did not return entry %d", entryID)
+
+	var entries int
+	if err := db.Pool.QueryRow(ctx, `SELECT count(*) FROM knowledge_entries`).Scan(&entries); err != nil {
+		t.Fatalf("count entries: %v", err)
+	}
+	if entries != 1 {
+		t.Fatalf("expected exactly the seeded entry in an empty schema, got %d rows", entries)
 	}
 
 	// 6. anchor traversal hits it
@@ -149,11 +131,7 @@ func TestKnowledgeRoundtrip(t *testing.T) {
 // surfaced entries are ordered newest-first.
 func TestKnowledgeSymbolWithPackageAndNotFound(t *testing.T) {
 	ctx := context.Background()
-	db, err := ConnectRoot(ctx, dbURL(t))
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	defer db.Close()
+	db := scratchDB(t, "knowledge")
 
 	marker := fmt.Sprintf("knowledge-symxpkg-%d", time.Now().UnixNano())
 	pkg := marker + "_pkg"
@@ -179,12 +157,6 @@ func TestKnowledgeSymbolWithPackageAndNotFound(t *testing.T) {
 		`SELECT id FROM symbols WHERE scip_symbol = $1`, scip).Scan(&symID); err != nil {
 		t.Fatalf("lookup symbol: %v", err)
 	}
-
-	t.Cleanup(func() {
-		_, _ = db.Pool.Exec(ctx, `DELETE FROM symbols WHERE file_id = $1`, fileID)
-		_, _ = db.Pool.Exec(ctx, `DELETE FROM files   WHERE id = $1`, fileID)
-		_, _ = db.Pool.Exec(ctx, `DELETE FROM knowledge_entries WHERE title LIKE $1`, marker+"%")
-	})
 
 	// Older entry, anchored to the package.
 	older := &KnowledgeEntry{
@@ -257,11 +229,7 @@ func TestKnowledgeSymbolWithPackageAndNotFound(t *testing.T) {
 // import-path fallback, and the "not found" reason.
 func TestKnowledgeAnchorResolution(t *testing.T) {
 	ctx := context.Background()
-	db, err := ConnectRoot(ctx, dbURL(t))
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	defer db.Close()
+	db := scratchDB(t, "knowledge")
 
 	marker := fmt.Sprintf("anchor-resolve-%d", time.Now().UnixNano())
 	uniquePkg := marker + "_unique"
@@ -313,13 +281,6 @@ func TestKnowledgeAnchorResolution(t *testing.T) {
 	}}); err != nil {
 		t.Fatalf("insert symbols: %v", err)
 	}
-
-	t.Cleanup(func() {
-		_, _ = db.Pool.Exec(ctx, `DELETE FROM symbols WHERE file_id IN ($1,$2,$3)`,
-			uniqueFileID, dupFileA, dupFileB)
-		_, _ = db.Pool.Exec(ctx, `DELETE FROM files WHERE id IN ($1,$2,$3)`,
-			uniqueFileID, dupFileA, dupFileB)
-	})
 
 	// 1. Unique short-name resolves via name fallback when SCIP miss.
 	id, ok, reason, err := db.resolveAnchor(ctx, AnchorRequest{Type: "symbol", Ref: uniqueName})
@@ -379,11 +340,7 @@ func TestKnowledgeAnchorResolution(t *testing.T) {
 // disables dedup.
 func TestFindRecentDuplicateKnowledge(t *testing.T) {
 	ctx := context.Background()
-	db, err := ConnectRoot(ctx, dbURL(t))
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	defer db.Close()
+	db := scratchDB(t, "knowledge")
 
 	marker := fmt.Sprintf("dedup-%d", time.Now().UnixNano())
 	entry := &KnowledgeEntry{
@@ -396,10 +353,6 @@ func TestFindRecentDuplicateKnowledge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("insert: %v", err)
 	}
-	t.Cleanup(func() {
-		_, _ = db.Pool.Exec(ctx, `DELETE FROM knowledge_entries WHERE id = $1`, entryID)
-	})
-
 	// 1. Exact match within window returns the id.
 	hit, err := db.FindRecentDuplicateKnowledge(ctx,
 		"test-dedup", entry.Title, entry.Body, entry.Category, 60*time.Second)
@@ -455,11 +408,7 @@ func TestFindRecentDuplicateKnowledge(t *testing.T) {
 // exists for the paired chunk, true after one is written.
 func TestIsKnowledgeEntryEmbedded(t *testing.T) {
 	ctx := context.Background()
-	db, err := ConnectRoot(ctx, dbURL(t))
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	defer db.Close()
+	db := scratchDB(t, "knowledge")
 
 	marker := fmt.Sprintf("embedded-check-%d", time.Now().UnixNano())
 	entryID, chunkID, err := db.InsertKnowledgeEntry(ctx, &KnowledgeEntry{
@@ -471,10 +420,6 @@ func TestIsKnowledgeEntryEmbedded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("insert: %v", err)
 	}
-	t.Cleanup(func() {
-		_, _ = db.Pool.Exec(ctx, `DELETE FROM knowledge_entries WHERE id = $1`, entryID)
-	})
-
 	// Before any embedding row exists.
 	embedded, err := db.IsKnowledgeEntryEmbedded(ctx, entryID)
 	if err != nil {
