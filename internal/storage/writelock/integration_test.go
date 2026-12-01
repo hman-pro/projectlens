@@ -1,3 +1,5 @@
+//go:build integration
+
 // Integration tests for the writelock package against a live database.
 // Run with: go test ./internal/storage/writelock/ -tags integration -v
 //
