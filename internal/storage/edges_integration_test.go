@@ -14,13 +14,10 @@ package storage
 import (
 	"context"
 	"fmt"
-	"os"
 	"reflect"
 	"sort"
 	"testing"
 	"time"
-
-	"github.com/hman-pro/projectlens/migrations"
 )
 
 func TestDeleteEdgesByType(t *testing.T) {
@@ -457,36 +454,6 @@ func TestBackfillProvenance_PartialRepair(t *testing.T) {
 	if n2 != 0 {
 		t.Errorf("expected 0 rows on idempotent rerun, got %d", n2)
 	}
-}
-
-// scratchDB migrates a fresh throwaway schema and returns a pool pinned to
-// it; the schema is dropped in Cleanup. Tests that run global deletes or
-// need exact row sets use it instead of the shared dev schema.
-func scratchDB(t *testing.T, prefix string) *DB {
-	t.Helper()
-	url := os.Getenv("PROJECTLENS_DATABASE_URL")
-	if url == "" {
-		t.Skip("PROJECTLENS_DATABASE_URL not set")
-	}
-	ctx := context.Background()
-	root, err := Connect(ctx, url)
-	if err != nil {
-		t.Fatalf("connect root: %v", err)
-	}
-	schema := fmt.Sprintf("%s_%d", prefix, time.Now().UnixNano())
-	t.Cleanup(func() {
-		_, _ = root.Pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+QuoteSchema(schema)+" CASCADE")
-		root.Close()
-	})
-	if err := root.MigrateInSchema(ctx, migrations.FS, schema); err != nil {
-		t.Fatalf("migrate %s: %v", schema, err)
-	}
-	db, err := ConnectScoped(ctx, url, schema, PoolOptions{})
-	if err != nil {
-		t.Fatalf("connect scoped %s: %v", schema, err)
-	}
-	t.Cleanup(db.Close)
-	return db
 }
 
 // seedGraphSymbols stores one file per (path) and the given symbols, keyed

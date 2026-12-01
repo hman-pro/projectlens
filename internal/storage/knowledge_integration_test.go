@@ -26,7 +26,7 @@ func dbURL(t *testing.T) string {
 
 func TestKnowledgeRoundtrip(t *testing.T) {
 	ctx := context.Background()
-	db, err := Connect(ctx, dbURL(t))
+	db, err := ConnectRoot(ctx, dbURL(t))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -149,7 +149,7 @@ func TestKnowledgeRoundtrip(t *testing.T) {
 // surfaced entries are ordered newest-first.
 func TestKnowledgeSymbolWithPackageAndNotFound(t *testing.T) {
 	ctx := context.Background()
-	db, err := Connect(ctx, dbURL(t))
+	db, err := ConnectRoot(ctx, dbURL(t))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -257,7 +257,7 @@ func TestKnowledgeSymbolWithPackageAndNotFound(t *testing.T) {
 // import-path fallback, and the "not found" reason.
 func TestKnowledgeAnchorResolution(t *testing.T) {
 	ctx := context.Background()
-	db, err := Connect(ctx, dbURL(t))
+	db, err := ConnectRoot(ctx, dbURL(t))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -379,7 +379,7 @@ func TestKnowledgeAnchorResolution(t *testing.T) {
 // disables dedup.
 func TestFindRecentDuplicateKnowledge(t *testing.T) {
 	ctx := context.Background()
-	db, err := Connect(ctx, dbURL(t))
+	db, err := ConnectRoot(ctx, dbURL(t))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -455,7 +455,7 @@ func TestFindRecentDuplicateKnowledge(t *testing.T) {
 // exists for the paired chunk, true after one is written.
 func TestIsKnowledgeEntryEmbedded(t *testing.T) {
 	ctx := context.Background()
-	db, err := Connect(ctx, dbURL(t))
+	db, err := ConnectRoot(ctx, dbURL(t))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

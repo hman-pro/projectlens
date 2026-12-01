@@ -24,7 +24,7 @@ func TestAcquire_CrossSchemaProceedsIndependently(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	root, err := storage.Connect(ctx, url)
+	root, err := storage.ConnectRoot(ctx, url)
 	if err != nil {
 		t.Skipf("connect: %v", err)
 	}

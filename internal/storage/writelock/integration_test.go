@@ -32,7 +32,7 @@ func newTestDB(t *testing.T) *storage.DB {
 		dsn = testDB
 	}
 	ctx := context.Background()
-	db, err := storage.Connect(ctx, dsn)
+	db, err := storage.ConnectRoot(ctx, dsn)
 	if err != nil {
 		t.Skipf("connect: %v", err)
 	}

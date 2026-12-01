@@ -26,7 +26,7 @@ const testDB = "postgres://projectlens:projectlens@localhost:5433/projectlens?ss
 func connectForIntegration(t *testing.T) *DB {
 	t.Helper()
 	ctx := context.Background()
-	db, err := Connect(ctx, testDB)
+	db, err := ConnectRoot(ctx, testDB)
 	if err != nil {
 		t.Skipf("cannot connect to test database: %v", err)
 	}

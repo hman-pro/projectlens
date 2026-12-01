@@ -22,7 +22,7 @@ func openIntegration(t *testing.T) *storage.DB {
 	if url == "" {
 		t.Skip("DATABASE_URL not set")
 	}
-	db, err := storage.Connect(context.Background(), url)
+	db, err := storage.ConnectRoot(context.Background(), url)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

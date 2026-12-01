@@ -31,7 +31,7 @@ func TestInterruptRecordsWorkspaceRun(t *testing.T) {
 		t.Skip("PROJECTLENS_DATABASE_URL not set")
 	}
 	ctx := context.Background()
-	root, err := storage.Connect(ctx, url)
+	root, err := storage.ConnectRoot(ctx, url)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

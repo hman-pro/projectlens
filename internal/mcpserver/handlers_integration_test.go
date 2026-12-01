@@ -35,7 +35,7 @@ func setupIntegrationServer(t *testing.T) *testServer {
 	t.Helper()
 	ctx := context.Background()
 
-	db, err := storage.Connect(ctx, testDB)
+	db, err := storage.ConnectRoot(ctx, testDB)
 	if err != nil {
 		t.Skipf("cannot connect to test database: %v", err)
 	}
@@ -623,7 +623,7 @@ func (stubEmbedder) EmbedBatch(_ context.Context, texts []string) ([][]float32, 
 func setupKnowledgeServer(t *testing.T) *testServer {
 	t.Helper()
 	ctx := context.Background()
-	db, err := storage.Connect(ctx, testDB)
+	db, err := storage.ConnectRoot(ctx, testDB)
 	if err != nil {
 		t.Skipf("cannot connect to test database: %v", err)
 	}
@@ -705,7 +705,7 @@ func TestIntegration_SaveKnowledge_EmbedsSynchronously(t *testing.T) {
 // Embedded:false rather than failing.
 func TestIntegration_SaveKnowledge_NoEmbedderReturnsFalse(t *testing.T) {
 	ctx := context.Background()
-	db, err := storage.Connect(ctx, testDB)
+	db, err := storage.ConnectRoot(ctx, testDB)
 	if err != nil {
 		t.Skipf("cannot connect to test database: %v", err)
 	}
@@ -917,7 +917,7 @@ func TestIntegration_SaveKnowledge_DedupReportsOriginalEmbedded(t *testing.T) {
 	// No embedder wired: first save records embedded:false. Retry must
 	// preserve that.
 	ctx := context.Background()
-	db, err := storage.Connect(ctx, testDB)
+	db, err := storage.ConnectRoot(ctx, testDB)
 	if err != nil {
 		t.Skipf("cannot connect to test database: %v", err)
 	}

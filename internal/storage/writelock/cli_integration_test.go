@@ -43,7 +43,7 @@ func TestCLI_TwoHoldersSerialize(t *testing.T) {
 	// A one-member workspace with a random slug; its schemas are dropped at
 	// the end (deferred after root.Close, so the drop runs first).
 	ctx := context.Background()
-	root, err := storage.Connect(ctx, dsn)
+	root, err := storage.ConnectRoot(ctx, dsn)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

@@ -17,7 +17,7 @@ func TestScopedPoolsDoNotSeeAcrossSchemas(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	root, err := storage.Connect(ctx, url)
+	root, err := storage.ConnectRoot(ctx, url)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestConnectionReuseKeepsScope(t *testing.T) {
 		t.Skip("DATABASE_URL not set")
 	}
 	ctx := context.Background()
-	root, err := storage.Connect(ctx, url)
+	root, err := storage.ConnectRoot(ctx, url)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestSymbolsIndexRunsKnowledgeDoNotCrossSchemas(t *testing.T) {
 		t.Skip("DATABASE_URL not set")
 	}
 	ctx := context.Background()
-	root, err := storage.Connect(ctx, url)
+	root, err := storage.ConnectRoot(ctx, url)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -43,7 +43,7 @@ func scratchIndexDB(t *testing.T, prefix string) *storage.DB {
 		t.Skip("PROJECTLENS_DATABASE_URL not set")
 	}
 	ctx := context.Background()
-	root, err := storage.Connect(ctx, url)
+	root, err := storage.ConnectRoot(ctx, url)
 	if err != nil {
 		t.Fatalf("connect root: %v", err)
 	}

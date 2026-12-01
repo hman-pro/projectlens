@@ -25,7 +25,7 @@ func TestMigrateInSchemaIsolatesTwoProjects(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	root, err := storage.Connect(ctx, url)
+	root, err := storage.ConnectRoot(ctx, url)
 	if err != nil {
 		t.Fatalf("connect root: %v", err)
 	}
@@ -88,7 +88,7 @@ func migrateScratchSchema(t *testing.T, prefix string, migrationsDir fs.FS) (*st
 		t.Skip("PROJECTLENS_DATABASE_URL not set")
 	}
 	ctx := context.Background()
-	root, err := storage.Connect(ctx, url)
+	root, err := storage.ConnectRoot(ctx, url)
 	if err != nil {
 		t.Fatalf("connect root: %v", err)
 	}

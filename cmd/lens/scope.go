@@ -136,7 +136,7 @@ func connectRoot(ctx context.Context, reg *workspace.Registry) (*storage.DB, err
 	if err != nil {
 		return nil, err
 	}
-	db, err := storage.Connect(ctx, url)
+	db, err := storage.ConnectRoot(ctx, url)
 	if err != nil {
 		return nil, fmt.Errorf("connecting to database: %w", err)
 	}

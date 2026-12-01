@@ -38,7 +38,7 @@ func multilangServer(t *testing.T) *testServer {
 		t.Skip("PROJECTLENS_DATABASE_URL not set")
 	}
 	ctx := context.Background()
-	root, err := storage.Connect(ctx, url)
+	root, err := storage.ConnectRoot(ctx, url)
 	if err != nil {
 		t.Fatalf("connect root: %v", err)
 	}

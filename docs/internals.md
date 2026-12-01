@@ -324,7 +324,7 @@ pgxpool caches the connection, so every checkout inherits the search path and st
 
 The writer lock is per member: its advisory lock id derives from the storage schema, so two members index concurrently while two writers on one member do not.
 
-`storage.Connect` opens the unscoped root connection that migrations and sync use. No binary reads or writes the `public` schema's tables.
+`storage.ConnectRoot` opens the unscoped root connection that migrations, sync and DDL use; it never reads project tables. No binary reads or writes the `public` schema's tables.
 
 ### Workspace Knowledge
 
