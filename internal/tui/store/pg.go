@@ -35,7 +35,7 @@ func NewPG(pool *pgxpool.Pool, cfg *config.Config, repoPath, workspace, repo str
 }
 
 // knownTables is the static list of tables that appear in the Storage view.
-// Kept in sync with CLAUDE.md.
+// Kept in sync with docs/internals.md (Table Overview).
 var knownTables = []string{
 	"files", "symbols", "chunks", "embeddings", "summaries", "edges",
 	"index_runs", "git_refs", "datastore_tables", "documents",

@@ -15,7 +15,7 @@ import (
 // by a run. Either or both fields may be empty when a stage does not
 // touch that provider role. Strings come from a client's role-specific
 // Identity method, not from config — config is the intent, the client
-// is the truth (see docs/2026-05-23-run-observability-design.md).
+// is the truth (see docs/history/2026-05-23-run-observability-design.md).
 type RunProviders struct {
 	Embed     string
 	Summarize string

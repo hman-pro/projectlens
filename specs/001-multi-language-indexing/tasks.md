@@ -277,7 +277,7 @@ Smoke tests use `//go:build smoke`.
   - run `go test ./internal/agentsetup/...` and `./cmd/lens/...` to confirm the canonical-asset tests still pass
 - [X] T050 [P] Update the maintainer docs:
   - `CLAUDE.md` Design Decisions: C#/Python syntax best-effort via tree-sitter; Go stays on go/packages + CHA; chunks follow symbols in all languages; the cgo boundary
-  - `docs/2026-05-21-graphify-comparison.md`: dated reversal note
+  - `docs/history/2026-05-21-graphify-comparison.md`: dated reversal note
   - `docs/tasks.md`: rows for Active 001 → `specs/001-multi-language-indexing/`; Planned cross-service dependency edges (spec 2); P0 Go `matchSymbol` first-candidate fallback; P2 Go import edges dropped; P3 index test code
 - [X] T051 SC-005 Go regression check:
   - index ProjectLens with `main` and with this branch into two scratch schemas

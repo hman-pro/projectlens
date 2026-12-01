@@ -245,7 +245,7 @@ Migration 010 (`migrations/010_multi_language.up.sql`) adds no tables:
 
 Migration 009 adds the Phase 1 context graph layer. The schema and design
 rules live in
-[`docs/superpowers/specs/2026-05-25-context-graph-data-model-design.md`](superpowers/specs/2026-05-25-context-graph-data-model-design.md).
+[`docs/2026-05-25-context-graph-data-model-design.md`](2026-05-25-context-graph-data-model-design.md).
 Tables: `context_sources`, `context_source_state`, `people`,
 `person_identities`, `context_items`, `context_item_versions`,
 `context_chunks`, `context_participants`. Phase 1 ships schema + storage

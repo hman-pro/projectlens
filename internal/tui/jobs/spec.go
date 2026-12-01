@@ -3,7 +3,7 @@
 // Runner executes one Spec at a time and emits Bubbletea messages
 // (JobStartedMsg, JobLineMsg, JobTickMsg, JobCompletedMsg, JobBusyMsg)
 // for the app to render. See
-// docs/plans/2026-04-30-tui-phase2-design.md.
+// docs/history/plans/2026-04-30-tui-phase2-design.md.
 package jobs
 
 import (

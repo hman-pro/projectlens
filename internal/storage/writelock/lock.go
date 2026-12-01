@@ -2,7 +2,7 @@
 // projectlens indexer. Mutating CLI commands acquire a Postgres
 // session-scoped advisory lock (LockID) plus a bookkeeping row in
 // index_locks; concurrent attempts get ErrBusy with the holder's
-// identity. See docs/plans/2026-04-30-indexer-writer-lock-design.md.
+// identity. See docs/history/plans/2026-04-30-indexer-writer-lock-design.md.
 package writelock
 
 import (

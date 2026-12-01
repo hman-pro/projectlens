@@ -1,8 +1,5 @@
 # Binaries
 bin/
-/projectlens
-/projectlens-mcp
-/projectlens-tui
 *.exe
 *.exe~
 *.dll
@@ -46,7 +43,6 @@ Thumbs.db
 # ProjectLens generated artifacts
 artifacts/
 *.graphml
-projectlens-graph*.json
 projectlens-graph*.json
 .understand-anything/
 
