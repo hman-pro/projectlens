@@ -1,7 +1,7 @@
 # ProjectLens Constitution
 
 These are the gates a Spec Kit plan must pass. The detail and history behind each rule live in
-[`CLAUDE.md`](../../CLAUDE.md); when the two disagree, this file is fixed to match `CLAUDE.md`.
+[`AGENTS.md`](../../AGENTS.md); when the two disagree, this file is fixed to match `AGENTS.md`.
 
 ## Core Principles
 
@@ -63,7 +63,7 @@ injection surface.
 ### VI. One Canonical Home Per Topic
 
 - Each user-visible change MUST update its owning doc (the Documentation Layout table in
-  `CLAUDE.md`) in the same PR.
+  `AGENTS.md`) in the same PR.
 - Other docs SHOULD link to the owning doc rather than copy its content.
 
 Rationale: duplicated docs drift apart, and readers cannot tell which copy is right.
@@ -115,8 +115,8 @@ expensive to undo.
 design; `/speckit-analyze` reports conflicts with this file. A plan that violates a principle MUST
 record the justification in Complexity Tracking, or change the design.
 
-**Amendments.** Amend by PR, together with the matching `CLAUDE.md` change. Versioning: MAJOR for
+**Amendments.** Amend by PR, together with the matching `AGENTS.md` change. Versioning: MAJOR for
 removing or redefining a principle, MINOR for adding a principle or materially expanding one,
 PATCH for wording.
 
-**Version**: 1.1.0 | **Ratified**: 2026-11-28 | **Last Amended**: 2026-11-28
+**Version**: 1.1.1 | **Ratified**: 2026-11-28 | **Last Amended**: 2026-12-01

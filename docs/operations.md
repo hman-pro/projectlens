@@ -720,7 +720,7 @@ Shared data container changes (breaking; contract: [`contracts/mcp-tools.md`](..
 | `index_status` | Additive: `members[].data` and `data_declarations_unmatched` when the workspace declares `datastore.data`. |
 | Edges | New `provenance: data_access` on `reads_table`, `writes_table`, and the new `references_table`. |
 
-Exact symbol resolution changes (breaking; design: [`2026-11-30-exact-symbol-resolution-design.md`](superpowers/specs/2026-11-30-exact-symbol-resolution-design.md)):
+Exact symbol resolution changes (breaking; design: [`2026-11-30-exact-symbol-resolution-design.md`](2026-11-30-exact-symbol-resolution-design.md)):
 
 | Tool or field | Change |
 |---|---|
@@ -841,4 +841,4 @@ After changing any of these, update the owning doc in the same PR:
 | Runtime component or data layer | `docs/architecture.md` |
 | Index pipeline, schema, storage relationship, or query internals | `docs/internals.md` |
 | Agent installation instructions | `docs/AGENT_SETUP.md` |
-| Maintainer convention | `CLAUDE.md` |
+| Maintainer convention | `AGENTS.md` |

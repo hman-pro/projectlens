@@ -7,7 +7,7 @@ gets its own endpoint, `/<workspace>/<repo>/mcp` — see
 [Connect Your Agent](#connect-your-agent).
 
 If you're here to **contribute** to ProjectLens itself, see
-[`CLAUDE.md`](../CLAUDE.md) instead. If you need the system map before
+[`AGENTS.md`](../AGENTS.md) instead. If you need the system map before
 wiring an agent, see [`architecture.md`](architecture.md). For daily
 server, CLI, TUI, Docker, and troubleshooting commands, see
 [`operations.md`](operations.md).

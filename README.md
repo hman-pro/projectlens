@@ -62,7 +62,7 @@ This downloads ~19 GB and requires a strong machine.
 | Wire an agent into a target repo | [`docs/AGENT_SETUP.md`](docs/AGENT_SETUP.md) |
 | Understand the architecture | [`docs/architecture.md`](docs/architecture.md) |
 | Declare workspaces; run CLI, TUI, Docker, reports, or troubleshooting | [`docs/operations.md`](docs/operations.md) |
-| Work on ProjectLens internals | [`CLAUDE.md`](CLAUDE.md), then [`docs/internals.md`](docs/internals.md) |
+| Work on ProjectLens internals | [`AGENTS.md`](AGENTS.md), then [`docs/internals.md`](docs/internals.md) |
 
 ## Why it exists
 

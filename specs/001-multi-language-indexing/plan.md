@@ -177,7 +177,7 @@ packages.
 - `docs/AGENT_SETUP.md`: hook text change.
 - `CLAUDE.md`: Design Decisions (C#/Python syntax best-effort; chunks follow symbols in all
   languages).
-- `docs/2026-05-21-graphify-comparison.md`: reversal note.
+- `docs/history/2026-05-21-graphify-comparison.md`: reversal note.
 - `docs/tasks.md`: Active 001; Planned spec 2 (cross-service); P0 Go `matchSymbol` fallback;
   P2 Go import edges; P3 index test code.
 
