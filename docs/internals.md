@@ -202,7 +202,7 @@ Go `imports` edges are not stored: their endpoint is a package, not a symbol (se
 | `embeddings` | Halfvec embeddings keyed by chunk and model version. |
 | `summaries` | Package summaries keyed by `(language, package_name)`. |
 | `edges` | Polymorphic graph relationships. |
-| `index_runs` | Per-stage run status, commit, processed counts, timings. Migration 008 added `error_text`, `provider_embed`, `provider_summarize`, and a `metrics JSONB` column for per-stage detail. `files_processed` continues to carry a representative count per stage as a TUI compatibility shim; rich detail lives in `metrics`. Provider strings come from each client's role-specific `Identity()` method (see `internal/providers/identity`) — config is intent, the client is truth. `error_text` is sanitized (Bearer tokens, `sk-*`, `Authorization:`, Postgres URL passwords) and truncated to 4 KB. |
+| `index_runs` | Per-stage run status, commit, processed counts, timings. Migration 008 added `error_text`, `provider_embed`, `provider_summarize`, and a `metrics JSONB` column for per-stage detail. Migration 012 dropped the legacy `files_processed`, `symbols_extracted` and `edges_created` counters; every stage count lives in `metrics`. Provider strings come from each client's role-specific `Identity()` method (see `internal/providers/identity`) — config is intent, the client is truth. `error_text` is sanitized (Bearer tokens, `sk-*`, `Authorization:`, Postgres URL passwords) and truncated to 4 KB. |
 | `git_refs` | Branch to commit mapping. |
 | `datastore_tables` | Data nodes: SQL tables from migrations (`origin = 'migration'`, with schema, columns, and source migration file) and data containers recognised in code (`origin = 'code'`). See [Data nodes](#data-nodes-added-in-migration-011). |
 | `data_catalog_values` | The values of the declared catalogs this member defines (`catalog`, `member`, `value`, `file_path`, `line`), replaced each code run. |
@@ -317,7 +317,7 @@ pgxpool caches the connection, so every checkout inherits the search path and st
 
 `MigrateInSchema(ctx, migrations, storageSchema)` reads the chain from an `fs.FS`. The binaries pass `migrations.FS` (`migrations/embed.go`), which embeds `*.up.sql` and `catalog/*.up.sql` at build time, so no command reads SQL from the working directory or a member repo:
 
-1. `CREATE EXTENSION IF NOT EXISTS vector` at the database scope (idempotent).
+1. `CREATE EXTENSION IF NOT EXISTS vector` at the database scope, run by `(*DB).EnsureVectorExtension` under a transaction-scoped advisory lock so concurrent migrators on a fresh database do not race.
 2. `CREATE SCHEMA IF NOT EXISTS "<schema>"`.
 3. Acquires a connection, pins its `search_path`, and creates `schema_migrations` **inside that schema**, so tracking is per schema.
 4. Runs each pending `*.up.sql` on the pinned connection, so tables and indexes land in that schema.

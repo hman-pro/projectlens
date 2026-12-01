@@ -285,6 +285,7 @@ make build-lens-mcp
 make build-lens-tui
 make test
 make test-int
+make test-int-clean
 make smoke
 make fmt
 make vet
@@ -292,6 +293,8 @@ make clean
 ```
 
 `make install` runs `go install ./cmd/...` into `$GOBIN`.
+
+`make test-int` runs the `//go:build integration` tests with `-count=1`. Each test creates its own scratch schema through `internal/testdb` and drops it at the end, so a run leaves nothing behind. Leftovers come only from a killed run: `it_*` schemas, or `ws_it*` workspace schemas from the workspace tests; `DROP SCHEMA it_… CASCADE` removes them. `make test-int-clean` runs the suite twice on a fresh database and fails if any non-system schema is left over. CI runs it as the `integration` job.
 
 **C compiler prerequisite.** `lens` links the tree-sitter C# and Python grammars through cgo, so building it (`make build`, `make build-lens`, `make install`, or `go install ./cmd/lens`) needs a C compiler: Xcode Command Line Tools on macOS (`xcode-select --install`), `build-essential` or `gcc` on Debian/Ubuntu, `gcc musl-dev` on Alpine. `make build-lens` checks for one first and prints this hint if it is missing. `lens-mcp` and `lens-tui` stay pure Go (`CGO_ENABLED=0`) and need no compiler; the reason is in [`architecture.md`](architecture.md#parser-seam-and-cgo-boundary). Indexing a C#/Python repository needs no .NET or Python toolchain, and the target is never built or restored.
 
@@ -594,8 +597,8 @@ Views:
 
 | View | Purpose |
 |---|---|
-| Health | Database and overall state. |
-| Pipeline | Stage freshness and action shortcuts. |
+| Health | Database and overall state; code-stage Files, Symbols and Edges come from the run's `metrics`, and show `—` when the latest run is a non-code stage. |
+| Pipeline | Stage freshness and action shortcuts; each card shows the stage's primary count with its label (files, tables, commits, chunks, packages). |
 | Storage | Table sizes and indexed-state shape. |
 | Runs | Recent `index_runs`. |
 | Config | Repository, database, MCP URL, provider config/probes. |
@@ -690,7 +693,7 @@ MCP tools, from `internal/mcpserver/tools.go` and `internal/mcpserver/knowledge_
 | `get_package_summary` | Purpose, exports, and dependencies of a Go package, C# namespace, or Python module. |
 | `get_data_context` | Who reads and writes one data container or SQL table, across every member by default. Args: `name` (container or table name; `edges` or `public.edges`), optional `database`, `kind`, `repo`. Lines are grouped by `repos[]` (`readers`, `writers`, `references` are full counts; `lines[]` and `reference_lines[]` capped at 200 in all, `truncated` then true); each line has `direction` (`read`, `write`, `both`, `reference`), `symbol` (empty for module-level code), `scip_symbol`, `file_path`, `line`, `confidence_class`, `provenance` (`data_access` or `sql_scanner`), plus `via`/`hops` when inferred and `candidate_databases` when ambiguous. SQL tables also return `columns`. A name in several databases returns `ambiguous: true` with `candidates[]` (`kind`, `database`, and `repo` for a SQL table) and no lines: call again with `database`, or with `repo` when the same SQL table name exists in several members. For SQL names, an exact table name in any member wins over `.<name>` suffix matches. `unresolved[]` (capped at 20, `unresolved_count` the total) lists catalog-named accesses whose catalog member no indexed member defines: they might be the container. It is also returned with `not_found` and `ambiguous` answers (of `kind` when given, else any kind). SQL readers and writers come from the SQL scanner (`datastore.sql_scan_paths`); C#/Python SQL or ORM access is not detected. Contract: [`contracts/mcp-tools.md`](../specs/003-shared-data-containers/contracts/mcp-tools.md). |
 | `list_data_containers` | Every data container and SQL table the workspace knows, as `databases[]` (`kind`, `database`, `containers[]` with `name`, `readers`, `writers`, `references`, `repos`), sorted by kind, database, name; `database: ""` holds SQL migration tables and containers whose database is unknown. Each member's migration tables are listed on their own, with `repo` naming the member; code containers merge across members and carry no `repo`. Optional `kind`, `database`, `repo`. `unresolved_count` counts catalog members no member gives a value. |
-| `index_status` | Index freshness per member, the latest workspace run, and provider health. The home member by default; `repo: "*"` (or no home) lists every member. Fields: the workspace changes table below, or [`contracts/mcp-tools.md`](../specs/002-workspaces/contracts/mcp-tools.md). When the workspace config declares `datastore.data`, each member also reports a `data` block (access counts by class, `references`, `unresolved`), and `data_declarations_unmatched` lists declarations no member matched, judged over every member whatever the scope (`[]` when all match; absent unless every member has a code run that recorded its matches). `lens status` shows the same block and list. Declaration and validation: [Data Containers](#data-containers). |
+| `index_status` | Index freshness per member, the latest workspace run, and provider health. The home member by default; `repo: "*"` (or no home) lists every member. Each member's `stages.<stage>` is `{status, age_minutes, completed_at, metrics}`; stage counts live in `metrics`. Fields: the workspace changes table below, or [`contracts/mcp-tools.md`](../specs/002-workspaces/contracts/mcp-tools.md). When the workspace config declares `datastore.data`, each member also reports a `data` block (access counts by class, `references`, `unresolved`), and `data_declarations_unmatched` lists declarations no member matched, judged over every member whatever the scope (`[]` when all match; absent unless every member has a code run that recorded its matches). `lens status` shows the same block and list. Declaration and validation: [Data Containers](#data-containers). |
 | `get_change_history` | Recent commits for a file or symbol. Takes `name` (a file path is tried first) or `scip_symbol` (below). |
 | `get_coupling` | Files that frequently change with a target file. |
 | `save_knowledge` | Persist durable lessons, conventions, decisions, and similar entries, for one member (`scope: "repo"`, default) or the whole workspace (`scope: "workspace"`). |

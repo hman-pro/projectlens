@@ -343,7 +343,7 @@ deleted file:
        {"repo":"billing","state":"ready","indexed_commit":"<sha>","head":"<sha>",
         "dirty":false,"stale":false,
         "last_run":{"stage":"embed","status":"completed"},
-        "stages":{"code":{"stage":"code","status":"completed","age_minutes":12.3, ...}},
+        "stages":{"code":{"status":"completed","age_minutes":12.3,"completed_at":"<ts>","metrics":{...}}},
         "languages":{"go":{"files":120,"symbols":900,"edges":2100,"status":"ok"}}}
      ],
      "workspace_run": {"id":7,"command":"index-all","status":"completed", ...},
