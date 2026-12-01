@@ -77,19 +77,25 @@ func copyFixtureRepo(t *testing.T, dir string) string {
 	if err != nil {
 		t.Fatalf("copy fixture: %v", err)
 	}
-	env := append(gitenv.ScrubStrict(os.Environ()),
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"add", "-A"}, {"commit", "-q", "-m", "fixture"}} {
+		fixtureGit(t, dst, args...)
+	}
+	return dst
+}
+
+// fixtureGit runs git in the fixture repo dir with a scrubbed environment
+// and a fixed test identity, so the caller's git config never leaks in.
+func fixtureGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(gitenv.ScrubStrict(os.Environ()),
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com",
 		"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com",
 	)
-	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"add", "-A"}, {"commit", "-q", "-m", "fixture"}} {
-		cmd := exec.Command("git", append([]string{"-C", dst}, args...)...)
-		cmd.Env = env
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
-		}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
 	}
-	return dst
 }
 
 // call invokes a handler and decodes its structured payload into T.

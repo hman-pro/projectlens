@@ -1,16 +1,10 @@
 //go:build integration
 
-// Integration tests for MCP handlers against a live database.
-// Run with: go test ./internal/mcpserver/ -tags integration -v
-//
-// Prerequisites:
-//   - Postgres running on localhost:5433 with projectlens database
-//   - Ingest monorepo indexed (files, symbols, embeddings populated)
-//   - Ollama running locally for semantic search query embedding
-//     (otherwise the semantic-path tests are skipped)
-//
-// These tests verify that the MCP tools return meaningful results
-// when called against real indexed data.
+// Integration tests for the MCP handlers. Each test indexes the
+// testdata/smoke-repo fixture into its own scratch schema (dropped when the
+// test ends) and calls the handlers directly, so it asserts concrete values
+// from a known corpus. Embeddings come from stubEmbedder; no embedding
+// service is contacted.
 package mcpserver
 
 import (
@@ -18,44 +12,110 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/hman-pro/projectlens/internal/providers/ollama"
-	"github.com/hman-pro/projectlens/internal/storage"
 	"github.com/mark3labs/mcp-go/mcp"
+
+	"github.com/hman-pro/projectlens/internal/classifier"
+	"github.com/hman-pro/projectlens/internal/history"
+	"github.com/hman-pro/projectlens/internal/indexer"
+	"github.com/hman-pro/projectlens/internal/providers/identity"
+	"github.com/hman-pro/projectlens/internal/retrieval"
+	"github.com/hman-pro/projectlens/internal/testdb"
 )
 
-const testDB = "postgres://projectlens:projectlens@localhost:5433/projectlens?sslmode=disable"
+// fixtureCommits is how many commits handlersServer adds on top of the
+// fixture commit; each touches widget/widget.go and main.go.
+const fixtureCommits = 3
 
-// setupIntegrationServer creates a one-member test server connected to the
-// live database.
-func setupIntegrationServer(t *testing.T) *testServer {
+// fixtureOpts picks what handlersServer wires in. embedder puts stubEmbedder
+// in both the indexer and the server; repoPath gives the server the fixture
+// repo path (symbol-level git history needs it).
+type fixtureOpts struct {
+	embedder bool
+	repoPath bool
+}
+
+// handlersServer copies the smoke fixture into a temp git repo, adds
+// fixtureCommits commits that change widget/widget.go and main.go together,
+// indexes code and history into a scratch schema, and returns a one-member
+// test server over it.
+func handlersServer(t *testing.T, opts fixtureOpts) *testServer {
 	t.Helper()
 	ctx := context.Background()
+	db := testdb.Scratch(t, "mcp_handlers")
 
-	db, err := storage.ConnectRoot(ctx, testDB)
+	repo := copySmokeRepo(t)
+	for i := 1; i <= fixtureCommits; i++ {
+		appendLine(t, filepath.Join(repo, "widget", "widget.go"), fmt.Sprintf("// Widget revision %d.", i))
+		appendLine(t, filepath.Join(repo, "main.go"), fmt.Sprintf("// main revision %d.", i))
+		fixtureGit(t, repo, "commit", "-q", "-am", fmt.Sprintf("revision %d", i))
+	}
+
+	var queryEmbedder retrieval.QueryEmbedder
+	var idx *indexer.Indexer
+	if opts.embedder {
+		queryEmbedder = stubEmbedder{}
+		idx = indexer.New(db, stubEmbedder{}, nil, repo, classifier.DefaultConfig(), indexer.Options{})
+	} else {
+		idx = indexer.New(db, nil, nil, repo, classifier.DefaultConfig(), indexer.Options{})
+	}
+	if _, err := idx.Run(ctx, true); err != nil {
+		t.Fatalf("index fixture: %v", err)
+	}
+	if _, err := history.IndexHistory(ctx, db, repo, history.Config{
+		WindowMonths:         12,
+		MinCommitsPerFile:    1,
+		CouplingMinCoChanges: 2,
+		CouplingMaxFiles:     20,
+		FullReindex:          true,
+	}); err != nil {
+		t.Fatalf("index fixture history: %v", err)
+	}
+
+	repoPath := ""
+	if opts.repoPath {
+		repoPath = repo
+	}
+	return newTestServer(db, queryEmbedder, repoPath)
+}
+
+// appendLine appends line to the file at path.
+func appendLine(t *testing.T, path, line string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
-		t.Skipf("cannot connect to test database: %v", err)
+		t.Fatalf("open %s: %v", path, err)
 	}
-	t.Cleanup(func() { db.Close() })
-
-	// Check if data exists.
-	files, err := db.ListFiles(ctx)
-	if err != nil || len(files) == 0 {
-		t.Skip("no indexed data in database — run index first")
+	if _, err := f.WriteString(line + "\n"); err != nil {
+		f.Close()
+		t.Fatalf("append to %s: %v", path, err)
 	}
-
-	// Use Ollama for semantic embeddings. Tests that require semantic search
-	// skip themselves when Ollama is not reachable.
-	endpoint := os.Getenv("PROJECTLENS_OLLAMA_ENDPOINT")
-	if endpoint == "" {
-		endpoint = "http://localhost:11434"
+	if err := f.Close(); err != nil {
+		t.Fatalf("close %s: %v", path, err)
 	}
-	embedder := ollama.NewClient(endpoint, "qwen3-embedding:0.6b", 1024)
+}
 
-	return newTestServer(db, embedder, "")
+// stubEmbedder returns a deterministic 1024-dim vector for any input, so no
+// embedding service is needed. The first slot is 1.0, the rest 0; every
+// query therefore matches every stored embedding exactly under cosine
+// similarity.
+type stubEmbedder struct{}
+
+func (stubEmbedder) EmbedBatch(_ context.Context, texts []string) ([][]float32, error) {
+	out := make([][]float32, len(texts))
+	for i := range texts {
+		v := make([]float32, 1024)
+		v[0] = 1.0
+		out[i] = v
+	}
+	return out, nil
+}
+
+func (stubEmbedder) EmbedIdentity() identity.ProviderIdentity {
+	return identity.ProviderIdentity{Vendor: "stub", Model: "stub", Dimensions: 1024}
 }
 
 func makeRequest(args map[string]interface{}) mcp.CallToolRequest {
@@ -69,26 +129,19 @@ func makeRequest(args map[string]interface{}) mcp.CallToolRequest {
 // --- find_symbol ---
 
 func TestIntegration_FindSymbol_ExactMatch(t *testing.T) {
-	srv := setupIntegrationServer(t)
-	ctx := context.Background()
+	srv := handlersServer(t, fixtureOpts{})
 
-	result, err := srv.handleFindSymbol(ctx, makeRequest(map[string]interface{}{
-		"name": "SupplierFunding",
-	}))
-	if err != nil {
-		t.Fatalf("handleFindSymbol error: %v", err)
+	p, res := call[FindSymbolPayload](t, srv.handleFindSymbol, map[string]any{"name": "Widget"})
+	if !containsHit(p.Hits, "go", "Widget") {
+		t.Errorf("hits %v lack go Widget", hitNames(p.Hits))
 	}
-
-	text := extractText(t, result)
-	if !strings.Contains(text, "symbol") && !strings.Contains(text, "Symbol") &&
-		!strings.Contains(text, "SupplierFunding") && !strings.Contains(text, "No symbols") {
-		t.Errorf("unexpected result: %s", text)
+	if text := extractText(t, res); !strings.Contains(text, "Widget") {
+		t.Errorf("text lacks Widget: %s", text)
 	}
-	t.Logf("find_symbol result:\n%s", truncateForLog(text))
 }
 
 func TestIntegration_FindSymbol_NotFound(t *testing.T) {
-	srv := setupIntegrationServer(t)
+	srv := handlersServer(t, fixtureOpts{})
 	ctx := context.Background()
 
 	result, err := srv.handleFindSymbol(ctx, makeRequest(map[string]interface{}{
@@ -105,7 +158,7 @@ func TestIntegration_FindSymbol_NotFound(t *testing.T) {
 }
 
 func TestIntegration_FindSymbol_MissingArg(t *testing.T) {
-	srv := setupIntegrationServer(t)
+	srv := handlersServer(t, fixtureOpts{})
 	ctx := context.Background()
 
 	result, err := srv.handleFindSymbol(ctx, makeRequest(map[string]interface{}{}))
@@ -120,96 +173,57 @@ func TestIntegration_FindSymbol_MissingArg(t *testing.T) {
 }
 
 func TestIntegration_FindSymbol_StructuredShape(t *testing.T) {
-	srv := setupIntegrationServer(t)
-	ctx := context.Background()
+	srv := handlersServer(t, fixtureOpts{})
 
-	result, err := srv.handleFindSymbol(ctx, makeRequest(map[string]interface{}{
-		"name": "SupplierFunding",
-	}))
-	if err != nil {
-		t.Fatalf("handleFindSymbol error: %v", err)
+	p, _ := call[FindSymbolPayload](t, srv.handleFindSymbol, map[string]any{"name": "Widget"})
+	if p.Query != "Widget" {
+		t.Errorf("Query=%q, want %q", p.Query, "Widget")
 	}
-	if result.StructuredContent == nil {
-		t.Fatal("expected StructuredContent on find_symbol")
+	if len(p.Hits) == 0 {
+		t.Fatal("no hits for Widget")
 	}
-	var payload FindSymbolPayload
-	raw, _ := json.Marshal(result.StructuredContent)
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		t.Fatalf("decode payload: %v", err)
-	}
-	if payload.Query != "SupplierFunding" {
-		t.Errorf("Query=%q, want %q", payload.Query, "SupplierFunding")
-	}
-	if payload.Hits == nil {
-		t.Fatal("expected non-nil Hits slice")
-	}
-	if len(payload.Hits) == 0 {
-		t.Skip("no SupplierFunding symbol in test corpus; nothing to assert")
-	}
-	h := payload.Hits[0]
-	if h.Evidence.FilePath == "" || h.Evidence.LineStart == 0 {
-		t.Errorf("Evidence missing: %+v", h.Evidence)
+	h := p.Hits[0]
+	if h.Name != "Widget" || h.Evidence.FilePath != "widget/widget.go" || h.Evidence.LineStart == 0 {
+		t.Errorf("top hit = %+v, want Widget in widget/widget.go with a line span", h)
 	}
 }
 
 // --- search_code ---
 
 func TestIntegration_SearchGoContext_Lexical(t *testing.T) {
-	srv := setupIntegrationServer(t)
-	ctx := context.Background()
+	srv := handlersServer(t, fixtureOpts{embedder: true})
 
-	result, err := srv.handleSearchCode(ctx, makeRequest(map[string]interface{}{
-		"query": "SupplierFunding",
-	}))
-	if err != nil {
-		t.Fatalf("handleSearchCode error: %v", err)
+	p, _ := call[SearchCodePayload](t, srv.handleSearchCode, map[string]any{"query": "Widget"})
+	found := false
+	for _, h := range p.Hits {
+		if h.Evidence.FilePath == "widget/widget.go" {
+			found = true
+			break
+		}
 	}
-
-	text := extractText(t, result)
-	if strings.Contains(text, "No results") {
-		t.Error("expected results for SupplierFunding query")
+	if !found {
+		t.Errorf("no hit in widget/widget.go: %v", hitNames(p.Hits))
 	}
-	t.Logf("search result:\n%s", truncateForLog(text))
 }
 
 func TestIntegration_SearchGoContext_Semantic(t *testing.T) {
-	srv := setupIntegrationServer(t)
-	ctx := context.Background()
+	srv := handlersServer(t, fixtureOpts{embedder: true})
 
-	result, err := srv.handleSearchCode(ctx, makeRequest(map[string]interface{}{
-		"query": "how does approval workflow work",
-	}))
-	if err != nil {
-		t.Fatalf("handleSearchCode error: %v", err)
+	// stubEmbedder gives every text the same vector, so any query matches
+	// every embedded chunk; this checks the semantic path runs undegraded.
+	p, _ := call[SearchCodePayload](t, srv.handleSearchCode, map[string]any{"query": "how are widgets stored"})
+	if p.Degradation.Degraded {
+		t.Errorf("Degradation = %+v, want undegraded with an embedder", p.Degradation)
 	}
-
-	text := extractText(t, result)
-	if strings.Contains(text, "No results") {
-		t.Error("expected semantic results for approval workflow query")
+	if len(p.Hits) == 0 {
+		t.Error("expected semantic hits")
 	}
-	t.Logf("semantic search result:\n%s", truncateForLog(text))
 }
 
 func TestIntegration_SearchGoContext_StructuredDegraded(t *testing.T) {
-	srv := setupIntegrationServer(t)
-	// Force semantic to be skipped by clearing the embedder.
-	srv = newTestServer(srv.db, nil, "")
-	ctx := context.Background()
+	srv := handlersServer(t, fixtureOpts{})
 
-	result, err := srv.handleSearchCode(ctx, makeRequest(map[string]interface{}{
-		"query": "how does inventory reservation work",
-	}))
-	if err != nil {
-		t.Fatalf("handleSearchCode error: %v", err)
-	}
-	if result.StructuredContent == nil {
-		t.Fatal("expected StructuredContent")
-	}
-	var payload SearchCodePayload
-	raw, _ := json.Marshal(result.StructuredContent)
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
+	payload, _ := call[SearchCodePayload](t, srv.handleSearchCode, map[string]any{"query": "how are widgets stored"})
 	if !payload.Degradation.Degraded {
 		t.Errorf("expected Degradation.Degraded=true when embedder missing, got %+v", payload.Degradation)
 	}
@@ -224,83 +238,39 @@ func TestIntegration_SearchGoContext_StructuredDegraded(t *testing.T) {
 // --- get_symbol_context ---
 
 func TestIntegration_GetSymbolContext(t *testing.T) {
-	srv := setupIntegrationServer(t)
-	ctx := context.Background()
+	srv := handlersServer(t, fixtureOpts{})
 
-	// First find a known symbol
-	result, err := srv.handleGetSymbolContext(ctx, makeRequest(map[string]interface{}{
-		"name": "Store",
-	}))
-	if err != nil {
-		t.Fatalf("handleGetSymbolContext error: %v", err)
+	p, res := call[SymbolContextPayload](t, srv.handleGetSymbolContext, map[string]any{"name": "Store"})
+	if p.Target.Name != "Store" || p.Target.Evidence.FilePath != "widget/widget.go" {
+		t.Errorf("Target = %+v, want Store in widget/widget.go", p.Target)
 	}
-
-	text := extractText(t, result)
-	if !strings.Contains(text, "Symbol:") && !strings.Contains(text, "No symbol") {
+	if !containsHit(p.Implementors, "go", "SQLStore") {
+		t.Errorf("implementors %v lack SQLStore", hitNames(p.Implementors))
+	}
+	if text := extractText(t, res); !strings.Contains(text, "Symbol:") {
 		t.Errorf("unexpected result format: %s", truncateForLog(text))
 	}
-	t.Logf("symbol context:\n%s", truncateForLog(text))
 }
 
 func TestIntegration_GetSymbolContext_StructuredShape(t *testing.T) {
-	srv := setupIntegrationServer(t)
-	ctx := context.Background()
+	srv := handlersServer(t, fixtureOpts{})
 
-	result, err := srv.handleGetSymbolContext(ctx, makeRequest(map[string]interface{}{
-		"name": "SupplierFunding",
-	}))
-	if err != nil {
-		t.Fatalf("handleGetSymbolContext error: %v", err)
-	}
-	if result.StructuredContent == nil {
-		t.Fatal("expected StructuredContent on get_symbol_context (NotFound payload should still ship)")
-	}
-	var payload SymbolContextPayload
-	raw, _ := json.Marshal(result.StructuredContent)
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if payload.Target.Evidence.FilePath == "" {
-		t.Errorf("Target.Evidence missing: %+v", payload.Target)
+	p, _ := call[SymbolContextPayload](t, srv.handleGetSymbolContext, map[string]any{"name": "Widget"})
+	if p.Target.Evidence.FilePath != "widget/widget.go" {
+		t.Errorf("Target.Evidence.FilePath = %q, want widget/widget.go (target %+v)", p.Target.Evidence.FilePath, p.Target)
 	}
 }
 
 func TestIntegration_GetSymbolContext_ProvenanceAndTrust(t *testing.T) {
-	srv := setupIntegrationServer(t)
-	ctx := context.Background()
+	srv := handlersServer(t, fixtureOpts{})
 
-	// Try a few well-connected symbols; pick the first whose payload includes
-	// any caller/callee/implementor so the assertions are meaningful. If no
-	// such symbol exists in the indexed corpus, the test logs and exits — the
-	// payload-shape coverage is still done by the unit tests on worstClass.
-	candidates := []string{"Indexer", "Run", "Build", "IndexCode", "InsertEdges"}
-	var payload SymbolContextPayload
-	for _, name := range candidates {
-		result, err := srv.handleGetSymbolContext(ctx, makeRequest(map[string]interface{}{"name": name}))
-		if err != nil {
-			t.Fatalf("handleGetSymbolContext %q: %v", name, err)
-		}
-		if result.StructuredContent == nil {
-			continue
-		}
-		raw, _ := json.Marshal(result.StructuredContent)
-		var p SymbolContextPayload
-		if err := json.Unmarshal(raw, &p); err != nil {
-			t.Fatalf("decode %q: %v", name, err)
-		}
-		if graphHits(p) > 0 {
-			payload = p
-			t.Logf("using symbol %q with %d callers, %d callees, %d implementors, %d bases, %d derived",
-				name, len(p.Callers), len(p.Callees), len(p.Implementors), len(p.Bases), len(p.Derived))
-			break
-		}
-	}
-	if graphHits(payload) == 0 {
-		t.Skip("no candidate symbol has graph edges in the current index — skipping")
+	// main calls NewWidget, so NewWidget has at least one caller edge.
+	payload, _ := call[SymbolContextPayload](t, srv.handleGetSymbolContext, map[string]any{"name": "NewWidget"})
+	if !containsHit(payload.Callers, "go", "main") {
+		t.Fatalf("callers %v lack main", hitNames(payload.Callers))
 	}
 
-	// Every graph-derived hit should carry provenance + confidence_class
-	// after the backfill + writer changes.
+	// Every graph-derived hit carries provenance and confidence_class.
 	for _, group := range [][]SymbolHit{payload.Callers, payload.Callees, payload.Implementors, payload.Bases, payload.Derived} {
 		for _, h := range group {
 			if h.Provenance == "" || h.ConfidenceClass == "" {
@@ -317,33 +287,27 @@ func TestIntegration_GetSymbolContext_ProvenanceAndTrust(t *testing.T) {
 	}
 }
 
-// graphHits counts every relationship hit in a symbol context payload.
-func graphHits(p SymbolContextPayload) int {
-	return len(p.Callers) + len(p.Callees) + len(p.Implementors) + len(p.Bases) + len(p.Derived)
-}
-
 // --- get_package_summary ---
 
 func TestIntegration_GetPackageSummary(t *testing.T) {
-	srv := setupIntegrationServer(t)
+	srv := handlersServer(t, fixtureOpts{})
 	ctx := context.Background()
 
 	result, err := srv.handleGetPackageSummary(ctx, makeRequest(map[string]interface{}{
-		"package_name": "supplierfunding",
+		"package_name": "widget",
 	}))
 	if err != nil {
 		t.Fatalf("handleGetPackageSummary error: %v", err)
 	}
 
 	text := extractText(t, result)
-	if !strings.Contains(text, "Package:") {
-		t.Errorf("expected 'Package:' in result, got: %s", truncateForLog(text))
+	if !strings.Contains(text, "Package:") || !strings.Contains(text, "widget") {
+		t.Errorf("expected 'Package:' and widget in result, got: %s", truncateForLog(text))
 	}
-	t.Logf("package summary:\n%s", truncateForLog(text))
 }
 
 func TestIntegration_GetPackageSummary_NotFound(t *testing.T) {
-	srv := setupIntegrationServer(t)
+	srv := handlersServer(t, fixtureOpts{})
 	ctx := context.Background()
 
 	result, err := srv.handleGetPackageSummary(ctx, makeRequest(map[string]interface{}{
@@ -355,14 +319,26 @@ func TestIntegration_GetPackageSummary_NotFound(t *testing.T) {
 
 	text := extractText(t, result)
 	if !strings.Contains(text, "No") {
-		t.Logf("result for nonexistent package: %s", truncateForLog(text))
+		t.Errorf("expected a not-found message, got: %s", truncateForLog(text))
+	}
+}
+
+func TestIntegration_GetPackageSummary_StructuredShape(t *testing.T) {
+	srv := handlersServer(t, fixtureOpts{})
+
+	payload, _ := call[PackageSummaryListPayload](t, srv.handleGetPackageSummary, map[string]any{"package_name": "widget"})
+	if payload.PackageName != "widget" {
+		t.Errorf("PackageName = %q, want widget", payload.PackageName)
+	}
+	if pkg := onlyPackage(t, payload); pkg.PackageName != "widget" {
+		t.Errorf("package = %+v, want widget", pkg)
 	}
 }
 
 // --- index_status ---
 
 func TestIntegration_IndexStatus(t *testing.T) {
-	srv := setupIntegrationServer(t)
+	srv := handlersServer(t, fixtureOpts{})
 	ctx := context.Background()
 
 	result, err := srv.handleIndexStatus(ctx, makeRequest(map[string]interface{}{}))
@@ -374,31 +350,15 @@ func TestIntegration_IndexStatus(t *testing.T) {
 	if !strings.Contains(text, "Status") {
 		t.Errorf("expected status info, got: %s", truncateForLog(text))
 	}
-	if !strings.Contains(text, " ready ") && !strings.Contains(text, " not_indexed ") {
-		t.Errorf("expected a member line, got: %s", truncateForLog(text))
+	if !strings.Contains(text, " ready ") {
+		t.Errorf("expected the member to be ready, got: %s", truncateForLog(text))
 	}
-	t.Logf("index status:\n%s", truncateForLog(text))
 }
 
 func TestIntegration_IndexStatus_StructuredProviders(t *testing.T) {
-	srv := setupIntegrationServer(t)
-	ctx := context.Background()
+	srv := handlersServer(t, fixtureOpts{embedder: true})
 
-	result, err := srv.handleIndexStatus(ctx, makeRequest(map[string]interface{}{}))
-	if err != nil {
-		t.Fatalf("handleIndexStatus error: %v", err)
-	}
-	if result.StructuredContent == nil {
-		t.Fatal("expected StructuredContent on index_status, got nil")
-	}
-	var payload IndexStatusPayload
-	raw, err := json.Marshal(result.StructuredContent)
-	if err != nil {
-		t.Fatalf("marshal structured: %v", err)
-	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		t.Fatalf("unmarshal into payload: %v", err)
-	}
+	payload, _ := call[IndexStatusPayload](t, srv.handleIndexStatus, map[string]any{})
 	if len(payload.Providers) == 0 {
 		t.Fatal("expected at least one ProviderHealth entry")
 	}
@@ -411,145 +371,173 @@ func TestIntegration_IndexStatus_StructuredProviders(t *testing.T) {
 	}
 }
 
-func TestIntegration_GetPackageSummary_StructuredShape(t *testing.T) {
-	srv := setupIntegrationServer(t)
-	ctx := context.Background()
-
-	result, err := srv.handleGetPackageSummary(ctx, makeRequest(map[string]interface{}{
-		"package_name": "supplierfunding",
-	}))
-	if err != nil {
-		t.Fatalf("handleGetPackageSummary error: %v", err)
-	}
-	if result.StructuredContent == nil {
-		t.Fatal("expected StructuredContent")
-	}
-	var payload PackageSummaryListPayload
-	raw, _ := json.Marshal(result.StructuredContent)
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if payload.PackageName == "" {
-		t.Error("PackageName empty")
-	}
-}
-
 // --- get_change_history ---
 
 func TestIntegration_GetChangeHistory_ByFile(t *testing.T) {
-	srv := setupIntegrationServer(t)
-	ctx := context.Background()
+	srv := handlersServer(t, fixtureOpts{})
 
-	result, err := srv.handleGetChangeHistory(ctx, makeRequest(map[string]interface{}{
-		"name":  "pkg/datamodel/tables/supplier_funding.go",
-		"limit": 5,
-	}))
-	if err != nil {
-		t.Fatalf("handleGetChangeHistory error: %v", err)
+	p, _ := call[ChangeHistoryPayload](t, srv.handleGetChangeHistory, map[string]any{"name": "widget/widget.go", "limit": 5})
+	if p.TargetKind != "file" {
+		t.Errorf("TargetKind = %q, want file", p.TargetKind)
 	}
-
-	text := extractText(t, result)
-	t.Logf("change history:\n%s", truncateForLog(text))
+	if len(p.Records) < 1+fixtureCommits {
+		t.Errorf("records = %d, want at least %d: %+v", len(p.Records), 1+fixtureCommits, p.Records)
+	}
 }
 
 func TestIntegration_GetChangeHistory_BySymbol(t *testing.T) {
-	srv := setupIntegrationServer(t)
-	ctx := context.Background()
+	srv := handlersServer(t, fixtureOpts{repoPath: true})
 
-	result, err := srv.handleGetChangeHistory(ctx, makeRequest(map[string]interface{}{
-		"name":  "SupplierFunding",
-		"limit": 3,
-	}))
-	if err != nil {
-		t.Fatalf("handleGetChangeHistory error: %v", err)
+	// Each fixture commit's widget.go hunk mentions Widget, so all of them
+	// count toward the symbol's git history.
+	p, _ := call[ChangeHistoryPayload](t, srv.handleGetChangeHistory, map[string]any{"name": "Widget", "limit": 5})
+	if p.TargetKind != "symbol" || p.Target != "Widget" {
+		t.Errorf("target = %q (%s), want symbol Widget", p.Target, p.TargetKind)
 	}
-
-	text := extractText(t, result)
-	t.Logf("symbol change history:\n%s", truncateForLog(text))
+	if len(p.Records) < 1+fixtureCommits {
+		t.Errorf("records = %d, want at least %d: %+v", len(p.Records), 1+fixtureCommits, p.Records)
+	}
 }
 
 // TestIntegration_GetChangeHistory_BySymbol_NoRepoPath verifies the fallback
-// message when the server is configured without a repoPath and the
-// symbol_history table has no rows for the target symbol. The message should
-// direct the user to configure repoPath (since symbol-level git history needs
-// the on-disk repo) and must NOT suggest running 'lens index-history'
-// (which only populates file_history, not symbol_history).
+// message when the server has no repoPath and symbol_history has no rows for
+// the target symbol. The message should direct the user to configure
+// repoPath (symbol-level git history needs the on-disk repo) and must NOT
+// suggest running 'lens index-history' (which only populates file_history,
+// not symbol_history).
 func TestIntegration_GetChangeHistory_BySymbol_NoRepoPath(t *testing.T) {
-	// setupIntegrationServer already constructs a Server with repoPath="".
 	// symbol_history is never populated by any indexer stage, so this
 	// exercises the fallback branch of handleGetChangeHistory.
-	srv := setupIntegrationServer(t)
-	ctx := context.Background()
+	srv := handlersServer(t, fixtureOpts{})
 
-	result, err := srv.handleGetChangeHistory(ctx, makeRequest(map[string]interface{}{
-		"name":  "SupplierFunding",
-		"limit": 3,
-	}))
-	if err != nil {
-		t.Fatalf("handleGetChangeHistory error: %v", err)
+	p, res := call[ChangeHistoryPayload](t, srv.handleGetChangeHistory, map[string]any{"name": "Widget", "limit": 5})
+	if p.TargetKind != "symbol" || p.Evidence == nil || p.Evidence.FilePath != "widget/widget.go" {
+		t.Errorf("payload = %+v, want symbol Widget in widget/widget.go", p)
 	}
-
-	text := extractText(t, result)
-	if strings.Contains(text, "No file or symbol found") {
-		t.Fatalf("symbol lookup drift: seeded symbol not found by LexicalSearch, so the fallback branch was never exercised; got: %s", text)
+	if len(p.Records) != 0 {
+		t.Errorf("records = %+v, want none without a repo path", p.Records)
 	}
-	if !strings.Contains(text, "repoPath") {
-		t.Errorf("expected fallback message to mention 'repoPath', got: %s", text)
+	text := extractText(t, res)
+	if !strings.Contains(text, "repository path") {
+		t.Errorf("expected fallback message to mention the repository path, got: %s", text)
 	}
 	if strings.Contains(text, "index-history") {
 		t.Errorf("fallback message should not mention 'index-history' (misleading for symbol history), got: %s", text)
 	}
-	t.Logf("no-repoPath symbol fallback:\n%s", truncateForLog(text))
+}
+
+func TestIntegration_GetChangeHistory_Structured(t *testing.T) {
+	srv := handlersServer(t, fixtureOpts{})
+
+	p, _ := call[ChangeHistoryPayload](t, srv.handleGetChangeHistory, map[string]any{"name": "widget/widget.go", "limit": 5})
+	if p.Target != "widget/widget.go" || p.TargetKind != "file" {
+		t.Errorf("target = %q (%s), want file widget/widget.go", p.Target, p.TargetKind)
+	}
+	if len(p.Records) < 1+fixtureCommits {
+		t.Errorf("records = %d, want at least %d", len(p.Records), 1+fixtureCommits)
+	}
+	for _, r := range p.Records {
+		if r.Hash == "" || r.Author != "test" {
+			t.Errorf("record %+v, want a hash and author test", r)
+		}
+	}
 }
 
 // --- get_coupling ---
 
-func TestIntegration_GetCoupling(t *testing.T) {
-	srv := setupIntegrationServer(t)
-	ctx := context.Background()
-
-	result, err := srv.handleGetCoupling(ctx, makeRequest(map[string]interface{}{
-		"name":         "pkg/datamodel/tables/supplier_funding.go",
-		"min_strength": 0.2,
-	}))
-	if err != nil {
-		t.Fatalf("handleGetCoupling error: %v", err)
+// coupledTo returns the coupling entry for path, or nil.
+func coupledTo(p CouplingPayload, path string) *CouplingEntry {
+	for i := range p.Coupled {
+		if p.Coupled[i].FilePath == path {
+			return &p.Coupled[i]
+		}
 	}
+	return nil
+}
 
-	text := extractText(t, result)
-	t.Logf("coupling:\n%s", truncateForLog(text))
+func TestIntegration_GetCoupling(t *testing.T) {
+	srv := handlersServer(t, fixtureOpts{})
+
+	p, res := call[CouplingPayload](t, srv.handleGetCoupling, map[string]any{"name": "widget/widget.go", "min_strength": 0.2})
+	if coupledTo(p, "main.go") == nil {
+		t.Errorf("coupled %+v lacks main.go", p.Coupled)
+	}
+	if text := extractText(t, res); !strings.Contains(text, "main.go") {
+		t.Errorf("text lacks main.go: %s", text)
+	}
+}
+
+func TestIntegration_GetCoupling_Structured(t *testing.T) {
+	srv := handlersServer(t, fixtureOpts{})
+
+	p, _ := call[CouplingPayload](t, srv.handleGetCoupling, map[string]any{"name": "widget/widget.go"})
+	if p.Target != "widget/widget.go" || p.NotFound {
+		t.Errorf("target = %q (not found %v), want widget/widget.go", p.Target, p.NotFound)
+	}
+	c := coupledTo(p, "main.go")
+	if c == nil {
+		t.Fatalf("coupled %+v lacks main.go", p.Coupled)
+	}
+	if c.Strength != 1 {
+		t.Errorf("main.go strength = %v, want 1 (every change to one changed the other)", c.Strength)
+	}
+}
+
+func TestIntegration_GetCoupling_TrustAndProvenance(t *testing.T) {
+	srv := handlersServer(t, fixtureOpts{})
+
+	payload, _ := call[CouplingPayload](t, srv.handleGetCoupling, map[string]any{"name": "widget/widget.go", "min_strength": 0.0})
+	if coupledTo(payload, "main.go") == nil {
+		t.Fatalf("coupled %+v lacks main.go", payload.Coupled)
+	}
+	for _, c := range payload.Coupled {
+		if c.Provenance != "history" {
+			t.Errorf("expected provenance=history on co_changes entry, got %+v", c)
+		}
+		if c.ConfidenceClass == "" {
+			t.Errorf("coupling entry missing confidence class: %+v", c)
+		}
+	}
+	if payload.Trust == nil {
+		t.Fatal("expected Trust to be set when coupling entries are present")
+	}
+	if payload.Trust.WorstClass != "inferred" {
+		t.Errorf("Trust.WorstClass = %q, want inferred (the co_changes writer's class)", payload.Trust.WorstClass)
+	}
 }
 
 // --- save_knowledge (source field roundtrip) ---
+
+// saveKnowledge calls save_knowledge and decodes its JSON text payload.
+func saveKnowledge(t *testing.T, srv *testServer, args map[string]interface{}) SaveKnowledgePayload {
+	t.Helper()
+	res, err := srv.handleSaveKnowledge(context.Background(), makeRequest(args))
+	if err != nil {
+		t.Fatalf("handleSaveKnowledge: %v", err)
+	}
+	text := extractText(t, res)
+	if res.IsError {
+		t.Fatalf("save_knowledge error: %s", text)
+	}
+	var p SaveKnowledgePayload
+	if err := json.Unmarshal([]byte(text), &p); err != nil {
+		t.Fatalf("unmarshal save response %q: %v", text, err)
+	}
+	return p
+}
 
 // TestIntegration_SaveKnowledge_SourceExplicit asserts that an explicit
 // `source: "codex"` argument is persisted verbatim — verifies the MCP tool
 // is vendor-neutral after the agent-portability refactor.
 func TestIntegration_SaveKnowledge_SourceExplicit(t *testing.T) {
-	srv := setupIntegrationServer(t)
+	srv := handlersServer(t, fixtureOpts{embedder: true})
 	ctx := context.Background()
 
-	title := fmt.Sprintf("save-knowledge-source-codex-%d", time.Now().UnixNano())
-	result, err := srv.handleSaveKnowledge(ctx, makeRequest(map[string]interface{}{
+	resp := saveKnowledge(t, srv, map[string]interface{}{
 		"category": "lesson",
-		"title":    title,
+		"title":    "save-knowledge-source-codex",
 		"body":     "Vendor-neutral source param test.",
 		"source":   "codex",
-	}))
-	if err != nil {
-		t.Fatalf("handleSaveKnowledge error: %v", err)
-	}
-	text := extractText(t, result)
-
-	var resp SaveKnowledgePayload
-	if err := json.Unmarshal([]byte(text), &resp); err != nil {
-		t.Fatalf("unmarshal response %q: %v", text, err)
-	}
-	t.Cleanup(func() {
-		_, _ = srv.db.Pool.Exec(ctx, `DELETE FROM knowledge_entries WHERE id = $1`, resp.ID)
-		_, _ = srv.db.Pool.Exec(ctx,
-			`DELETE FROM chunks WHERE source_uri = $1`,
-			fmt.Sprintf("knowledge:%d", resp.ID))
 	})
 
 	var got string
@@ -565,29 +553,13 @@ func TestIntegration_SaveKnowledge_SourceExplicit(t *testing.T) {
 // TestIntegration_SaveKnowledge_SourceDefault asserts that omitting `source`
 // stores the vendor-neutral default "agent" (not the historical "claude").
 func TestIntegration_SaveKnowledge_SourceDefault(t *testing.T) {
-	srv := setupIntegrationServer(t)
+	srv := handlersServer(t, fixtureOpts{embedder: true})
 	ctx := context.Background()
 
-	title := fmt.Sprintf("save-knowledge-source-default-%d", time.Now().UnixNano())
-	result, err := srv.handleSaveKnowledge(ctx, makeRequest(map[string]interface{}{
+	resp := saveKnowledge(t, srv, map[string]interface{}{
 		"category": "lesson",
-		"title":    title,
+		"title":    "save-knowledge-source-default",
 		"body":     "Default source test.",
-	}))
-	if err != nil {
-		t.Fatalf("handleSaveKnowledge error: %v", err)
-	}
-	text := extractText(t, result)
-
-	var resp SaveKnowledgePayload
-	if err := json.Unmarshal([]byte(text), &resp); err != nil {
-		t.Fatalf("unmarshal response %q: %v", text, err)
-	}
-	t.Cleanup(func() {
-		_, _ = srv.db.Pool.Exec(ctx, `DELETE FROM knowledge_entries WHERE id = $1`, resp.ID)
-		_, _ = srv.db.Pool.Exec(ctx,
-			`DELETE FROM chunks WHERE source_uri = $1`,
-			fmt.Sprintf("knowledge:%d", resp.ID))
 	})
 
 	var got string
@@ -602,72 +574,27 @@ func TestIntegration_SaveKnowledge_SourceDefault(t *testing.T) {
 
 // --- save_knowledge synchronous-embed ---
 
-// stubEmbedder returns a deterministic 1024-dim vector for any input, so the
-// test does not require a running Ollama. The first slot is 1.0, the
-// rest 0; the query embedding for the same body therefore matches exactly
-// under cosine similarity.
-type stubEmbedder struct{}
-
-func (stubEmbedder) EmbedBatch(_ context.Context, texts []string) ([][]float32, error) {
-	out := make([][]float32, len(texts))
-	for i := range texts {
-		v := make([]float32, 1024)
-		v[0] = 1.0
-		out[i] = v
-	}
-	return out, nil
-}
-
-// setupKnowledgeServer wires an mcpserver.Server with a stub embedder so
-// handleSaveKnowledge can embed synchronously without external services.
-func setupKnowledgeServer(t *testing.T) *testServer {
-	t.Helper()
-	ctx := context.Background()
-	db, err := storage.ConnectRoot(ctx, testDB)
-	if err != nil {
-		t.Skipf("cannot connect to test database: %v", err)
-	}
-	t.Cleanup(func() { db.Close() })
-
-	return newTestServer(db, stubEmbedder{}, "")
-}
-
 // TestIntegration_SaveKnowledge_EmbedsSynchronously asserts that
 // handleSaveKnowledge writes an embeddings row when an embedder is configured
 // (Embedded:true), and that handleSearchKnowledge then finds the entry via
 // the vector path on the same body.
 func TestIntegration_SaveKnowledge_EmbedsSynchronously(t *testing.T) {
-	srv := setupKnowledgeServer(t)
+	srv := handlersServer(t, fixtureOpts{embedder: true})
 	ctx := context.Background()
 
-	marker := fmt.Sprintf("save-knowledge-test-%d", time.Now().UnixNano())
-	body := "Synchronous embed verification body for " + marker
-
-	t.Cleanup(func() {
-		_, _ = srv.db.Pool.Exec(ctx,
-			`DELETE FROM knowledge_entries WHERE title LIKE $1`, marker+"%")
-	})
+	body := "Synchronous embed verification body."
 
 	// 1. save_knowledge with the stub embedder configured.
-	saveRes, err := srv.handleSaveKnowledge(ctx, makeRequest(map[string]interface{}{
+	resp := saveKnowledge(t, srv, map[string]interface{}{
 		"category": "lesson",
-		"title":    marker + " title",
+		"title":    "save-knowledge-embed title",
 		"body":     body,
-	}))
-	if err != nil {
-		t.Fatalf("handleSaveKnowledge: %v", err)
-	}
-	text := extractText(t, saveRes)
-
-	var resp SaveKnowledgePayload
-	if err := json.Unmarshal([]byte(text), &resp); err != nil {
-		t.Fatalf("unmarshal save response %q: %v", text, err)
-	}
+	})
 	if !resp.Embedded {
-		t.Fatalf("expected Embedded:true, got response: %s", text)
+		t.Fatalf("expected Embedded:true, got %+v", resp)
 	}
 	if resp.ID == 0 {
-		t.Fatalf("expected non-zero entry id, got response: %s", text)
+		t.Fatalf("expected non-zero entry id, got %+v", resp)
 	}
 
 	// 2. embeddings row exists for the entry's paired chunk.
@@ -704,148 +631,18 @@ func TestIntegration_SaveKnowledge_EmbedsSynchronously(t *testing.T) {
 // embedder configured, save_knowledge still persists the entry but reports
 // Embedded:false rather than failing.
 func TestIntegration_SaveKnowledge_NoEmbedderReturnsFalse(t *testing.T) {
-	ctx := context.Background()
-	db, err := storage.ConnectRoot(ctx, testDB)
-	if err != nil {
-		t.Skipf("cannot connect to test database: %v", err)
-	}
-	t.Cleanup(func() { db.Close() })
+	srv := handlersServer(t, fixtureOpts{})
 
-	// Router with nil embedder — EmbedQuery returns an error.
-	srv := newTestServer(db, nil, "")
-
-	marker := fmt.Sprintf("save-knowledge-noembed-%d", time.Now().UnixNano())
-	t.Cleanup(func() {
-		_, _ = db.Pool.Exec(ctx,
-			`DELETE FROM knowledge_entries WHERE title LIKE $1`, marker+"%")
-	})
-
-	saveRes, err := srv.handleSaveKnowledge(ctx, makeRequest(map[string]interface{}{
+	resp := saveKnowledge(t, srv, map[string]interface{}{
 		"category": "lesson",
-		"title":    marker + " title",
+		"title":    "save-knowledge-noembed title",
 		"body":     "Body for no-embedder path",
-	}))
-	if err != nil {
-		t.Fatalf("handleSaveKnowledge: %v", err)
-	}
-	var resp SaveKnowledgePayload
-	if err := json.Unmarshal([]byte(extractText(t, saveRes)), &resp); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
+	})
 	if resp.ID == 0 {
 		t.Fatalf("expected entry to be persisted (id != 0), got: %+v", resp)
 	}
 	if resp.Embedded {
 		t.Fatalf("expected Embedded:false when no embedder configured, got: %+v", resp)
-	}
-}
-
-// --- structured shape: get_change_history + get_coupling ---
-
-func TestIntegration_GetChangeHistory_Structured(t *testing.T) {
-	srv := setupIntegrationServer(t)
-	ctx := context.Background()
-
-	result, err := srv.handleGetChangeHistory(ctx, makeRequest(map[string]interface{}{
-		"name":  "pkg/datamodel/tables/supplier_funding.go",
-		"limit": 5,
-	}))
-	if err != nil {
-		t.Fatalf("handleGetChangeHistory error: %v", err)
-	}
-	if result.StructuredContent == nil {
-		t.Fatal("expected StructuredContent on get_change_history (NotFound payload should still ship)")
-	}
-	var payload ChangeHistoryPayload
-	raw, _ := json.Marshal(result.StructuredContent)
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if payload.Target == "" {
-		t.Error("Target empty")
-	}
-	if payload.TargetKind != "file" && payload.TargetKind != "symbol" {
-		t.Errorf("unexpected TargetKind=%q", payload.TargetKind)
-	}
-}
-
-func TestIntegration_GetCoupling_Structured(t *testing.T) {
-	srv := setupIntegrationServer(t)
-	ctx := context.Background()
-
-	result, err := srv.handleGetCoupling(ctx, makeRequest(map[string]interface{}{
-		"name": "pkg/datamodel/tables/supplier_funding.go",
-	}))
-	if err != nil {
-		t.Fatalf("handleGetCoupling error: %v", err)
-	}
-	if result.StructuredContent == nil {
-		t.Fatal("expected StructuredContent on get_coupling (NotFound payload should still ship)")
-	}
-	var payload CouplingPayload
-	raw, _ := json.Marshal(result.StructuredContent)
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if payload.Target == "" {
-		t.Error("Target empty")
-	}
-}
-
-func TestIntegration_GetCoupling_TrustAndProvenance(t *testing.T) {
-	srv := setupIntegrationServer(t)
-	ctx := context.Background()
-
-	// Try a few well-coupled files; pick the first that returns any
-	// coupling entries so the assertions are meaningful.
-	candidates := []string{
-		"pkg/datamodel/tables/supplier_funding.go",
-		"service/graphql/cmd/dev/main.go",
-		"service/graphql/cmd/server/main.go",
-		"service/graphql/resolvers/query.go",
-	}
-	var payload CouplingPayload
-	for _, name := range candidates {
-		result, err := srv.handleGetCoupling(ctx, makeRequest(map[string]interface{}{
-			"name":         name,
-			"min_strength": 0.0,
-		}))
-		if err != nil {
-			t.Fatalf("handleGetCoupling %q: %v", name, err)
-		}
-		if result.StructuredContent == nil {
-			continue
-		}
-		raw, _ := json.Marshal(result.StructuredContent)
-		var p CouplingPayload
-		if err := json.Unmarshal(raw, &p); err != nil {
-			t.Fatalf("decode %q: %v", name, err)
-		}
-		if len(p.Coupled) > 0 {
-			payload = p
-			t.Logf("using file %q with %d coupled entries", name, len(p.Coupled))
-			break
-		}
-	}
-	if len(payload.Coupled) == 0 {
-		t.Skip("no candidate file has co_changes edges in the current index — skipping")
-	}
-
-	for _, c := range payload.Coupled {
-		if c.Provenance == "" || c.ConfidenceClass == "" {
-			t.Errorf("coupling entry missing provenance/class: %+v", c)
-		}
-		if c.Provenance != "history" {
-			t.Errorf("expected provenance=history on co_changes entry, got %q", c.Provenance)
-		}
-	}
-	if payload.Trust == nil {
-		t.Fatal("expected Trust to be set when coupling entries are present")
-	}
-	if payload.Trust.WorstClass != "inferred" && payload.Trust.WorstClass != "extracted" {
-		// All co_changes are 'inferred' by the writer; allow 'extracted' for
-		// future schema flexibility but flag anything else.
-		t.Errorf("unexpected Trust.WorstClass for coupling: %q", payload.Trust.WorstClass)
 	}
 }
 
@@ -856,47 +653,27 @@ func TestIntegration_GetCoupling_TrustAndProvenance(t *testing.T) {
 // window returns the existing entry id with Deduped:true and writes no new
 // row.
 func TestIntegration_SaveKnowledge_DedupShortCircuits(t *testing.T) {
-	srv := setupKnowledgeServer(t)
+	srv := handlersServer(t, fixtureOpts{embedder: true})
 	ctx := context.Background()
 
-	marker := fmt.Sprintf("dedup-handler-%d", time.Now().UnixNano())
 	args := map[string]interface{}{
 		"category": "lesson",
-		"title":    marker + " title",
+		"title":    "dedup-handler title",
 		"body":     "Identical body for dedup verification.",
 		"source":   "test-dedup-handler",
 	}
 
-	t.Cleanup(func() {
-		_, _ = srv.db.Pool.Exec(ctx,
-			`DELETE FROM knowledge_entries WHERE title = $1`, args["title"])
-	})
-
-	first, err := srv.handleSaveKnowledge(ctx, makeRequest(args))
-	if err != nil {
-		t.Fatalf("first save: %v", err)
-	}
-	var firstPayload SaveKnowledgePayload
-	if err := json.Unmarshal([]byte(extractText(t, first)), &firstPayload); err != nil {
-		t.Fatalf("decode first: %v", err)
-	}
-	if firstPayload.ID == 0 || firstPayload.Deduped {
-		t.Fatalf("first call should insert fresh, got %+v", firstPayload)
+	first := saveKnowledge(t, srv, args)
+	if first.ID == 0 || first.Deduped {
+		t.Fatalf("first call should insert fresh, got %+v", first)
 	}
 
-	second, err := srv.handleSaveKnowledge(ctx, makeRequest(args))
-	if err != nil {
-		t.Fatalf("second save: %v", err)
+	second := saveKnowledge(t, srv, args)
+	if !second.Deduped {
+		t.Fatalf("expected Deduped:true on retry, got %+v", second)
 	}
-	var secondPayload SaveKnowledgePayload
-	if err := json.Unmarshal([]byte(extractText(t, second)), &secondPayload); err != nil {
-		t.Fatalf("decode second: %v", err)
-	}
-	if !secondPayload.Deduped {
-		t.Fatalf("expected Deduped:true on retry, got %+v", secondPayload)
-	}
-	if secondPayload.ID != firstPayload.ID {
-		t.Fatalf("expected dedup to reuse id %d, got %d", firstPayload.ID, secondPayload.ID)
+	if second.ID != first.ID {
+		t.Fatalf("expected dedup to reuse id %d, got %d", first.ID, second.ID)
 	}
 
 	var rowCount int
@@ -916,51 +693,26 @@ func TestIntegration_SaveKnowledge_DedupShortCircuits(t *testing.T) {
 func TestIntegration_SaveKnowledge_DedupReportsOriginalEmbedded(t *testing.T) {
 	// No embedder wired: first save records embedded:false. Retry must
 	// preserve that.
-	ctx := context.Background()
-	db, err := storage.ConnectRoot(ctx, testDB)
-	if err != nil {
-		t.Skipf("cannot connect to test database: %v", err)
-	}
-	t.Cleanup(func() { db.Close() })
-	srv := newTestServer(db, nil, "")
+	srv := handlersServer(t, fixtureOpts{})
 
-	marker := fmt.Sprintf("dedup-embed-state-%d", time.Now().UnixNano())
 	args := map[string]interface{}{
 		"category": "lesson",
-		"title":    marker + " title",
+		"title":    "dedup-embed-state title",
 		"body":     "Original was not embedded.",
 		"source":   "test-dedup-embed",
 	}
-	t.Cleanup(func() {
-		_, _ = srv.db.Pool.Exec(ctx,
-			`DELETE FROM knowledge_entries WHERE title = $1`, args["title"])
-	})
 
-	first, err := srv.handleSaveKnowledge(ctx, makeRequest(args))
-	if err != nil {
-		t.Fatalf("first: %v", err)
-	}
-	var firstPayload SaveKnowledgePayload
-	if err := json.Unmarshal([]byte(extractText(t, first)), &firstPayload); err != nil {
-		t.Fatalf("decode first: %v", err)
-	}
-	if firstPayload.Embedded {
-		t.Fatalf("precondition: expected Embedded:false without embedder, got %+v", firstPayload)
+	first := saveKnowledge(t, srv, args)
+	if first.Embedded {
+		t.Fatalf("precondition: expected Embedded:false without embedder, got %+v", first)
 	}
 
-	second, err := srv.handleSaveKnowledge(ctx, makeRequest(args))
-	if err != nil {
-		t.Fatalf("second: %v", err)
+	second := saveKnowledge(t, srv, args)
+	if !second.Deduped {
+		t.Fatalf("expected Deduped:true on retry, got %+v", second)
 	}
-	var secondPayload SaveKnowledgePayload
-	if err := json.Unmarshal([]byte(extractText(t, second)), &secondPayload); err != nil {
-		t.Fatalf("decode second: %v", err)
-	}
-	if !secondPayload.Deduped {
-		t.Fatalf("expected Deduped:true on retry, got %+v", secondPayload)
-	}
-	if secondPayload.Embedded {
-		t.Fatalf("dedup must not claim Embedded:true when original was not embedded, got %+v", secondPayload)
+	if second.Embedded {
+		t.Fatalf("dedup must not claim Embedded:true when original was not embedded, got %+v", second)
 	}
 }
 
@@ -968,53 +720,28 @@ func TestIntegration_SaveKnowledge_DedupReportsOriginalEmbedded(t *testing.T) {
 // a retry with the same source+title+body but a different category creates
 // a new entry — re-classification is a real edit, not a retry.
 func TestIntegration_SaveKnowledge_DifferentCategoryBypassesDedup(t *testing.T) {
-	srv := setupKnowledgeServer(t)
-	ctx := context.Background()
-
-	marker := fmt.Sprintf("dedup-cat-%d", time.Now().UnixNano())
-	base := map[string]interface{}{
-		"title":  marker + " title",
-		"body":   "Same prose, different category on retry.",
-		"source": "test-dedup-cat",
-	}
-	t.Cleanup(func() {
-		_, _ = srv.db.Pool.Exec(ctx,
-			`DELETE FROM knowledge_entries WHERE title = $1`, base["title"])
-	})
+	srv := handlersServer(t, fixtureOpts{embedder: true})
 
 	mkArgs := func(cat string) map[string]interface{} {
-		out := map[string]interface{}{"category": cat}
-		for k, v := range base {
-			out[k] = v
+		return map[string]interface{}{
+			"category": cat,
+			"title":    "dedup-cat title",
+			"body":     "Same prose, different category on retry.",
+			"source":   "test-dedup-cat",
 		}
-		return out
 	}
 
-	first, err := srv.handleSaveKnowledge(ctx, makeRequest(mkArgs("lesson")))
-	if err != nil {
-		t.Fatalf("first: %v", err)
-	}
-	var firstPayload SaveKnowledgePayload
-	if err := json.Unmarshal([]byte(extractText(t, first)), &firstPayload); err != nil {
-		t.Fatalf("decode first: %v", err)
-	}
-	if firstPayload.Deduped {
-		t.Fatalf("first call must not dedup, got %+v", firstPayload)
+	first := saveKnowledge(t, srv, mkArgs("lesson"))
+	if first.Deduped {
+		t.Fatalf("first call must not dedup, got %+v", first)
 	}
 
-	second, err := srv.handleSaveKnowledge(ctx, makeRequest(mkArgs("convention")))
-	if err != nil {
-		t.Fatalf("second: %v", err)
+	second := saveKnowledge(t, srv, mkArgs("convention"))
+	if second.Deduped {
+		t.Fatalf("different category must bypass dedup, got %+v", second)
 	}
-	var secondPayload SaveKnowledgePayload
-	if err := json.Unmarshal([]byte(extractText(t, second)), &secondPayload); err != nil {
-		t.Fatalf("decode second: %v", err)
-	}
-	if secondPayload.Deduped {
-		t.Fatalf("different category must bypass dedup, got %+v", secondPayload)
-	}
-	if secondPayload.ID == firstPayload.ID {
-		t.Fatalf("expected separate ids, got %d twice", firstPayload.ID)
+	if second.ID == first.ID {
+		t.Fatalf("expected separate ids, got %d twice", first.ID)
 	}
 }
 
@@ -1023,29 +750,21 @@ func TestIntegration_SaveKnowledge_DifferentCategoryBypassesDedup(t *testing.T) 
 // KnowledgeEntry.Validate instead of being absorbed by the dedup
 // short-circuit on an otherwise matching (source, title, body).
 func TestIntegration_SaveKnowledge_BadCategoryValidates(t *testing.T) {
-	srv := setupKnowledgeServer(t)
+	srv := handlersServer(t, fixtureOpts{embedder: true})
 	ctx := context.Background()
-
-	marker := fmt.Sprintf("dedup-bad-cat-%d", time.Now().UnixNano())
-	t.Cleanup(func() {
-		_, _ = srv.db.Pool.Exec(ctx,
-			`DELETE FROM knowledge_entries WHERE title LIKE $1`, marker+"%")
-	})
 
 	// Seed an entry with a valid category so the (source,title,body) tuple
 	// would dedup if validation ran after dedup.
-	if _, err := srv.handleSaveKnowledge(ctx, makeRequest(map[string]interface{}{
+	saveKnowledge(t, srv, map[string]interface{}{
 		"category": "lesson",
-		"title":    marker + " title",
+		"title":    "dedup-bad-cat title",
 		"body":     "shared body",
 		"source":   "test-dedup-bad-cat",
-	})); err != nil {
-		t.Fatalf("seed: %v", err)
-	}
+	})
 
 	res, err := srv.handleSaveKnowledge(ctx, makeRequest(map[string]interface{}{
 		"category": "not-a-real-category",
-		"title":    marker + " title",
+		"title":    "dedup-bad-cat title",
 		"body":     "shared body",
 		"source":   "test-dedup-bad-cat",
 	}))
@@ -1065,20 +784,15 @@ func TestIntegration_SaveKnowledge_BadCategoryValidates(t *testing.T) {
 // save_knowledge calls serialize: exactly one row is written and the loser
 // reports Deduped:true.
 func TestIntegration_SaveKnowledge_ConcurrentDedup(t *testing.T) {
-	srv := setupKnowledgeServer(t)
+	srv := handlersServer(t, fixtureOpts{embedder: true})
 	ctx := context.Background()
 
-	marker := fmt.Sprintf("dedup-concurrent-%d", time.Now().UnixNano())
 	args := map[string]interface{}{
 		"category": "lesson",
-		"title":    marker + " title",
+		"title":    "dedup-concurrent title",
 		"body":     "Parallel identical save serialization test.",
 		"source":   "test-dedup-concurrent",
 	}
-	t.Cleanup(func() {
-		_, _ = srv.db.Pool.Exec(ctx,
-			`DELETE FROM knowledge_entries WHERE title = $1`, args["title"])
-	})
 
 	type outcome struct {
 		payload SaveKnowledgePayload
@@ -1146,34 +860,18 @@ func TestIntegration_SaveKnowledge_ConcurrentDedup(t *testing.T) {
 // AnchorsUnresolved so the agent sees why it failed instead of retrying
 // blindly.
 func TestIntegration_SaveKnowledge_AnchorReasonsSurfaced(t *testing.T) {
-	srv := setupKnowledgeServer(t)
-	ctx := context.Background()
+	srv := handlersServer(t, fixtureOpts{embedder: true})
 
-	marker := fmt.Sprintf("anchor-reason-%d", time.Now().UnixNano())
-	missingRef := marker + "NoSuchSymbol"
-	args := map[string]interface{}{
+	missingRef := "ZzzNoSuchSymbol"
+	payload := saveKnowledge(t, srv, map[string]interface{}{
 		"category": "lesson",
-		"title":    marker + " title",
+		"title":    "anchor-reason title",
 		"body":     "Anchor reason surfacing test.",
 		"source":   "test-anchor-reason",
 		"anchors": []interface{}{
 			map[string]interface{}{"type": "symbol", "ref": missingRef},
 		},
-	}
-
-	t.Cleanup(func() {
-		_, _ = srv.db.Pool.Exec(ctx,
-			`DELETE FROM knowledge_entries WHERE title = $1`, args["title"])
 	})
-
-	res, err := srv.handleSaveKnowledge(ctx, makeRequest(args))
-	if err != nil {
-		t.Fatalf("save: %v", err)
-	}
-	var payload SaveKnowledgePayload
-	if err := json.Unmarshal([]byte(extractText(t, res)), &payload); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
 	if len(payload.AnchorsUnresolved) != 1 {
 		t.Fatalf("expected exactly 1 unresolved anchor, got %+v", payload.AnchorsUnresolved)
 	}
