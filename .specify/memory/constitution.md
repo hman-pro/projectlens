@@ -121,4 +121,4 @@ record the justification in Complexity Tracking, or change the design.
 removing or redefining a principle, MINOR for adding a principle or materially expanding one,
 PATCH for wording.
 
-**Version**: 1.1.2 | **Ratified**: 2026-11-28 | **Last Amended**: 2026-12-01
+**Version**: 1.2.0 | **Ratified**: 2026-11-28 | **Last Amended**: 2026-12-01
