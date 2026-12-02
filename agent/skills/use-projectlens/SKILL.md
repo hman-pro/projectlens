@@ -247,7 +247,7 @@ These are the recurring shapes. Follow them — don't reinvent.
 
 For an overview ("what containers exist, and who touches them?") call
 `list_data_containers`, optionally with `kind` or `database`; its
-`unresolved_call_count` is the number of unresolved calls across the
+`unresolved_call_count` is the number of unresolved calls (not `unresolved`, accesses with an undetermined database) across the
 workspace. Containers are
 recognised only when the workspace declares its data (`datastore.data`);
 with no declaration only SQL tables from migrations appear, and
