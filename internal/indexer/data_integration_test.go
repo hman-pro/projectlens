@@ -3,9 +3,12 @@
 package indexer
 
 import (
+	"context"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/hman-pro/projectlens/internal/classifier"
 	"github.com/hman-pro/projectlens/internal/storage"
 	"github.com/hman-pro/projectlens/internal/testdb"
 )
@@ -93,6 +96,19 @@ func TestIndexer_OutboundCalls(t *testing.T) {
 	}
 	if got := int(m["reexports"].(float64)); got != count(t, db, `SELECT count(*) FROM python_reexports`) {
 		t.Errorf("metrics.data.reexports = %d", got)
+	}
+
+	// The no-op path (no file changed) writes the outbound calls too: after
+	// an upgrade that adds the empty tables, it stores the first rows.
+	if _, err := db.Pool.Exec(context.Background(), `DELETE FROM outbound_calls`); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := New(db, nil, nil, repo, classifier.DefaultConfig(), Options{Data: dataDeclaration(t)}).Run(context.Background(), false)
+	if err != nil || stats.FilesProcessed != 0 {
+		t.Fatalf("setup: second run = %+v, %v; want the no-op path", stats, err)
+	}
+	if again := outboundRows(t, db); !reflect.DeepEqual(again, rows) {
+		t.Errorf("no-op run stored %d outbound rows, want the %d of the full run", len(again), len(rows))
 	}
 
 	// No declaration: everything is cleared, the excluded flags too.
