@@ -1,0 +1,109 @@
+# Data Model: Cross-Repository Data Consumers
+
+Storage changes, in-memory facts and the join's output. Decisions are in [research.md](research.md).
+
+## Migration 013_data_links (every member schema)
+
+```text
+outbound_calls                                     -- new, replaced each code run (R2, R9)
+  id                BIGSERIAL PRIMARY KEY
+  source_type       TEXT NOT NULL CHECK (source_type IN ('symbol','file'))
+  source_id         BIGINT NOT NULL                -- symbols.id or files.id
+  language          TEXT NOT NULL                  -- 'csharp' | 'python'
+  name              TEXT NOT NULL                  -- called simple name
+  line              INT  NOT NULL
+  mode              TEXT NOT NULL CHECK (mode IN ('qualified','member'))
+  targets           TEXT[] NOT NULL                -- 'module:Receiver.Path' | 'module:' | 'module:*'
+  local_candidates  INT  NOT NULL DEFAULT 0
+  INDEX (language, name)
+  INDEX (source_type, source_id)
+
+python_reexports                                   -- new, replaced each code run (R3)
+  module         TEXT NOT NULL                     -- the package, e.g. shop_lib
+  name           TEXT NOT NULL                     -- exported name or '*'
+  target_module  TEXT NOT NULL                     -- e.g. shop_lib.db
+  target_name    TEXT NOT NULL                     -- e.g. MainDb, or '*'
+  file_path      TEXT NOT NULL
+  line           INT  NOT NULL
+  UNIQUE (module, name, target_module, target_name)
+
+symbols
+  + data_excluded BOOLEAN NOT NULL DEFAULT false   -- set by the data step (R4)
+```
+
+- The down migration drops both tables and the column.
+- Targets are `<module or namespace>:<receiver chain>`; an empty receiver means a module-level
+  function (`m:`), `*` any type's member in that module (member mode). Python member mode also
+  lists `m.x:*` for `from m import x`.
+- `outbound_calls` is written only by the data step (a declared workspace); without a
+  declaration the step clears both tables and resets `data_excluded`.
+- Batch inserts use `COPY` (Postgres parameter limits).
+
+## In-memory facts
+
+```go
+// internal/syntax/resolve
+type Outbound struct {
+    Language        string
+    SourceScip      string   // "" for module-level code: File is the source
+    File            string
+    Name            string
+    Line            int
+    Mode            string   // "qualified" | "member"
+    Targets         []string // as stored
+    LocalCandidates int
+}
+type Reexport struct{ Module, Name, TargetModule, TargetName, File string; Line int }
+
+// Resolve keeps its signature; ResolveLinks returns edges, outbound calls and
+// re-exports in one pass (the edges are identical to Resolve's).
+func ResolveLinks(files []syntax.FileResult, cap int) ([]Edge, []Outbound, []Reexport)
+```
+
+The indexer maps `SourceScip` to a symbol row exactly as `dataEdges` maps access sources
+(skipping shared SCIP ids), and a module-level call to its file row.
+
+## The join (internal/datalink, pure Go)
+
+Inputs per member (fetched by `lens-mcp` fan-outs): helper lines (`storage.DataAccessLine` +
+package and language of the source symbol), outbound calls by name, re-exports, definitions by
+name (package, receiver, name, symbol id, scip, `data_excluded`), defined packages.
+
+```go
+type Helper struct {        // one stored read/write line of a symbol source
+    Repo, Language, Package, Receiver, Name, Scip string
+    SymbolID int64
+    Node     storage.DataNode
+    Direction string         // read | write
+    Class     string         // extracted | inferred
+    Hops      int
+    Via, ViaScip string      // the method that touches the container
+}
+type Linked struct {         // one consumer line
+    Repo string; SourceType string; SourceID int64; Line int
+    Node storage.DataNode; Direction string
+    Hops int; Via, ViaScip, Calls, ViaRepo string
+}
+type UnresolvedCall struct {
+    Repo, Symbol, FilePath, Name string; Line, Candidates int
+    Nodes []storage.DataNode // containers some candidate reaches
+}
+```
+
+Rules (FR references):
+
+| Rule | Where |
+|---|---|
+| exactly one definition group across members + `local_candidates` = 0 → link | FR-002, R5.5 |
+| overload group links only with identical (node, direction) sets | FR-005, R4 |
+| re-export expansion, visited set, depth ≤ 8 | FR-004, R3 |
+| helper class extracted/inferred only, never references or ambiguous | FR-007, FR-008 |
+| total hops = helper hops + 1 + consumer level ≤ 3 | FR-010, R6 |
+| consumer callers along inferred `calls` edges, excluded callers skipped | FR-009, R5.6 |
+| stored line beats linked line per (repo, source, direction) by `Preferred` | FR-011, R5.7 |
+
+## Output: payload additions
+
+See [contracts/mcp-tools.md](contracts/mcp-tools.md). Linked lines are `DataLine`s with
+`confidence_class = inferred`, `provenance = data_access`, and the new `via_scip`, `calls`,
+`via_repo` fields.
