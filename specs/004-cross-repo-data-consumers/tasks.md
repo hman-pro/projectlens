@@ -208,12 +208,12 @@ expected total.
   (`//go:build integration && perf`) generating 5 × 500 functions, asserting ≤10% index-time
   growth (outbound step on vs off, the proxy for "before this feature") and `get_data_context` < 1 s (SC-004, SC-005);
   also time `list_data_containers` on the same set and assert < 1 s (it reads every qualified call).
-- [ ] T022 [P] Docs: `docs/operations.md` (§ data containers: linked consumers, new payload
+- [x] T022 [P] Docs: `docs/operations.md` (§ data containers: linked consumers, new payload
   fields, `unresolved_calls`, metrics), `docs/internals.md` (tables `outbound_calls`,
   `python_reexports`, `symbols.data_excluded`; the link step; `calls` edge `line`),
   `docs/architecture.md` only if the component list changes (`internal/datalink`),
   `agent/skills/use-projectlens/SKILL.md` (how to read `via_repo`/`calls`/`unresolved_calls`).
-- [ ] T023 [P] `docs/tasks.md`: move spec 004 to Recently Done with evidence; keep the 005/006
+- [x] T023 [P] `docs/tasks.md`: move spec 004 to Recently Done with evidence; keep the 005/006
   and second-library rows.
 - [ ] T024 Run `make fmt vet test test-int smoke`, `CGO_ENABLED=0 go build ./cmd/lens-mcp
   ./cmd/lens-tui`, and the quickstart scenarios; fix anything red.
