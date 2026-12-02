@@ -25,7 +25,7 @@ class, container or database name.
 
 ## Phase 1: Setup
 
-- [ ] T001 Create `migrations/013_data_links.up.sql` and `.down.sql` per data-model.md
+- [X] T001 Create `migrations/013_data_links.up.sql` and `.down.sql` per data-model.md
   § Migration 013 (`outbound_calls` with its CHECKs and indexes, `python_reexports` with its
   unique key, `symbols.data_excluded`); add an up/down round-trip case to
   `internal/storage/db_migrate_integration_test.go` (test first).
