@@ -65,7 +65,8 @@ An answer with unresolved calls ends with:
 
 ```text
 Unresolved calls (2 of 2): several helpers match; none is attributed
-  orders-svc  search_users  src/orders_svc/users_api.py:20  db.query → 2 candidates
+  billing-svc  StoreConsumer.LookupRecord  Users/StoreConsumer.cs:60  store.FindRecord → 2 candidates
+  orders-svc  invoices_from  src/orders_svc/consumers.py:117  source.list_invoices → 2 candidates
 ```
 
 ## Index metrics

@@ -134,3 +134,19 @@ def flush_users():
 # json is no project of the workspace: not linked, not counted.
 def encode_user(user):
     return json.dumps(user)  # expect: none
+
+
+# Story 2: one function, two helpers, two containers (a read and a write).
+# (Not list_invoices: orders_svc.cache's own method would make that call unresolved.)
+def archive_and_store(profile):
+    shop = MainDb(None)
+    groups = shop.list_archived_groups()  # expect: read inferred archive groups repo=shop-lib via=MainDb.list_archived_groups hops=1
+    shop.save_user(profile)  # expect: write inferred main users repo=shop-lib via=MainDb.save_user hops=1
+    return groups
+
+
+# Story 3: orders-svc names nothing in groups/main; it is a reader there only
+# through this link.
+def main_groups():
+    shop = MainDb(None)
+    return shop.list_groups()  # expect: read inferred main groups repo=shop-lib via=MainDb.list_groups hops=1

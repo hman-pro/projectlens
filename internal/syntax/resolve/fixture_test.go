@@ -160,6 +160,9 @@ func TestFixturePythonWaysIn(t *testing.T) {
 		{"return db.query(Containers.users, user_id)", "query", q, "shop_lib.db:MainDb", 0},
 		{"return db.flush()", "flush", q, "shop_lib.db:MainDb", 0},
 		{"return json.dumps(user)", "dumps", q, "json:", 0},
+		{"groups = shop.list_archived_groups()", "list_archived_groups", q, "shop_lib.db:MainDb", 0}, // story 2: a read ...
+		{"shop.save_user(profile)", "save_user", q, "shop_lib.db:MainDb", 0},                         // ... and a write
+		{"return shop.list_groups()", "list_groups", q, "shop_lib.db:MainDb", 0},                     // story 3: link-only container
 	})
 }
 
