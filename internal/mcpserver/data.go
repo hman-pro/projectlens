@@ -143,6 +143,10 @@ func (m *member) dataAccess(ctx context.Context, q dataQuery, values catalogValu
 type dataLinks struct {
 	lines      []datalink.Linked
 	unresolved []datalink.UnresolvedCall
+	// groups are the containers a repo-limited call reaches only through
+	// linked lines (its own repo names none of the matched ones), sorted;
+	// nil otherwise (FR-014, T026).
+	groups []DataCandidate
 }
 
 // answerGroups returns the groups (see groupOf) the members' matches could
@@ -159,7 +163,9 @@ func answerGroups(q dataQuery, members []memberDataAccess) []DataCandidate {
 // linked lines (spec 004) join the answer's lines per repo after the group
 // is chosen, one line per (repo, source, direction) as datalink.Merge
 // ranks them (FR-011), so counts, the cap and truncation cover them
-// (FR-016); unresolved calls are listed on every answer. It sets no scope;
+// (FR-016); unresolved calls are listed on every answer. A repo-limited
+// answer whose own matches have no group answers for the groups its linked
+// lines reach (links.groups, FR-014). It sets no scope;
 // counts holds each answering repo's number of lines before the cap, for
 // the scope.
 func buildDataContext(q dataQuery, members []memberDataAccess, links dataLinks) (DataContextPayload, map[string]int) {
@@ -171,6 +177,9 @@ func buildDataContext(q dataQuery, members []memberDataAccess, links dataLinks) 
 	}
 	members = preferExactTables(members)
 	groups := candidateGroups(q, members)
+	if len(groups) == 0 {
+		groups = links.groups
+	}
 	switch len(groups) {
 	case 0:
 		p.NotFound = true
@@ -322,6 +331,12 @@ func candidateGroups(q dataQuery, members []memberDataAccess) []DataCandidate {
 	for g := range pick {
 		out = append(out, g)
 	}
+	sortCandidates(out)
+	return out
+}
+
+// sortCandidates orders groups by kind, database and repo.
+func sortCandidates(out []DataCandidate) {
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Kind != out[j].Kind {
 			return out[i].Kind < out[j].Kind
@@ -331,7 +346,6 @@ func candidateGroups(q dataQuery, members []memberDataAccess) []DataCandidate {
 		}
 		return out[i].Repo < out[j].Repo
 	})
-	return out
 }
 
 // inGroup keeps each member's nodes of group g and the lines into them.

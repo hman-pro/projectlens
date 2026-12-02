@@ -3,6 +3,7 @@ package datalink
 import (
 	"encoding/json"
 	"sort"
+	"strings"
 
 	"github.com/hman-pro/projectlens/internal/dataaccess"
 	"github.com/hman-pro/projectlens/internal/storage"
@@ -146,4 +147,31 @@ func ExpandNames(names map[string][]string, reexports []storage.PythonReexport) 
 		out[lang] = list
 	}
 	return out
+}
+
+// CallNames returns, per language, the names to fetch definitions for when
+// counting the calls that match no definition (research R7): each call's
+// name, and for a qualified call the type its targets name (the last
+// segment of the receiver chain), so the count can tell a type the
+// workspace defines from one that only shares its namespace. Closed over
+// the re-exports like ExpandNames.
+func CallNames(calls []storage.OutboundCallRow, reexports []storage.PythonReexport) map[string][]string {
+	names := map[string][]string{}
+	for _, c := range calls {
+		names[c.Language] = append(names[c.Language], c.Name)
+		if c.Mode != modeQualified {
+			continue
+		}
+		for _, t := range c.Targets {
+			_, recv, ok := strings.Cut(t, ":")
+			if !ok || recv == "" || recv == "*" {
+				continue
+			}
+			if i := strings.LastIndex(recv, "."); i >= 0 {
+				recv = recv[i+1:]
+			}
+			names[c.Language] = append(names[c.Language], recv)
+		}
+	}
+	return ExpandNames(names, reexports)
 }

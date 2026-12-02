@@ -17,18 +17,24 @@
 #   via, calls and repo of the call it reaches.
 #   expect: unresolved <n> [containers=<database>/<container>,...]
 #     a call into a module or namespace the workspace defines that no single
-#     definition matches: n candidates (a library definition group plus a
-#     same-named method of the consumer's own project counts 2; overloads of one
-#     type whose (container, direction) sets differ count one each). containers
-#     lists every container one of its candidates reaches: those answers list the
-#     call among their unresolved calls.
+#     definition matches: n candidates (a library definition group plus, for a
+#     receiver without a type, a same-named method of the consumer's own project
+#     counts 2; overloads of one type whose (container, direction) sets differ
+#     count one each). containers lists every container one of its candidates
+#     reaches: those answers list the call among their unresolved calls.
 #   Counting (research R7): a call with several candidates, at least one of which
 #   reaches a container, is listed in that container's answer and counted; a
-#   qualified call into a module the workspace defines that matches nothing is
-#   `unresolved 0`, counted in the overview only; a member-mode call that matches
-#   nothing is never counted. list_data_containers' unresolved_call_count is the
-#   number of `expect: unresolved` entries; a call with no spec 004 entry is
-#   neither linked nor counted.
+#   qualified call that matches nothing is `unresolved 0`, counted in the
+#   unfiltered overview only, and only when the workspace defines the type (or,
+#   for a module-level function, the module) it names, not merely its
+#   namespace; a member-mode call that matches nothing is never counted.
+#   list_data_containers' unresolved_call_count is the number of
+#   `expect: unresolved` entries: 4 (3 in orders-svc, 1 in billing-svc); a call
+#   with no spec 004 entry is neither linked nor counted.
+#   Way 5 (a receiver without a type) takes a field or `self.x` / `this.x`
+#   attribute, a module-level name, or a name imported from a module (T026);
+#   a parameter or a function-local name without a constructor waits for
+#   spec 005: neither linked nor counted.
 #   expect: none on a consumer call: no line from spec 003 or spec 004, and the
 #     call is not counted as unresolved.
 # Spec 003 recognition records nothing on a line whose entries are all spec 004

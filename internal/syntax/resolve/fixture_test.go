@@ -147,7 +147,7 @@ func TestFixturePythonWaysIn(t *testing.T) {
 		{"db.save_user(user)", "save_user", q, "shop_lib.db:MainDb", 0},
 		{"return db.merge_user(user)", "merge_user", q, "shop_lib:MainDb", 0}, // through the package re-export
 		{"return lookup_by_email(email)", "find_user_by_email", q, "shop_lib:", 0},
-		{"repo.save_user(user)", "save_user", m, "shop_lib.db:*", 0},
+		{"repo.save_user(user)", "", "", "", 0}, // a parameter: spec 005 (T026 c)
 		{"return db.load_profile(user_id)", "load_profile", q, "shop_lib.db:MainDb", 0},
 		{"return profile_for(user_id)", "", "", "", 0},
 		{"return db.load_account(user_id)", "load_account", q, "shop_lib.db:MainDb", 0},
@@ -155,14 +155,22 @@ func TestFixturePythonWaysIn(t *testing.T) {
 		{"return db.find_user(user_id)", "find_user", q, "shop_lib.db:MainDb", 0},
 		{"return read_user_raw(client, user_id)", "read_user_raw", q, "shop_lib.admin:", 0},
 		{"return db.describe(name)", "describe", q, "shop_lib.db:MainDb", 0},
-		{"return store.group_count()", "group_count", m, "shop_lib.groups:*", 0},
-		{"return source.list_invoices()", "list_invoices", m, "shop_lib.db:*", 1}, // orders_svc.cache's own
+		{"return store.group_count()", "", "", "", 0},    // a parameter
+		{"return source.list_invoices()", "", "", "", 0}, // a parameter
 		{"return db.query(Containers.users, user_id)", "query", q, "shop_lib.db:MainDb", 0},
 		{"return db.flush()", "flush", q, "shop_lib.db:MainDb", 0},
 		{"return json.dumps(user)", "dumps", q, "json:", 0},
 		{"groups = shop.list_archived_groups()", "list_archived_groups", q, "shop_lib.db:MainDb", 0}, // story 2: a read ...
 		{"shop.save_user(profile)", "save_user", q, "shop_lib.db:MainDb", 0},                         // ... and a write
 		{"return shop.list_groups()", "list_groups", q, "shop_lib.db:MainDb", 0},                     // story 3: link-only container
+		{"self.store.save_user(user)", "save_user", m, "shop_lib.db:*", 0},                           // way 5: self.x
+		{"shared_store.save_user(user)", "save_user", m, "shop_lib.db:*", 0},                         // way 5: a module-level name
+		{"built.save_user(user)", "", "", "", 0},                                                     // a function-local name: spec 005
+		{"return self.store.group_count()", "group_count", m, "shop_lib.groups:*", 0},
+		{"return main_db.find_user(user_id)", "find_user", m, "shop_lib.db:*", 0},  // T026 a: a name of the project's own module
+		{"return main_db.list_invoices()", "list_invoices", m, "shop_lib.db:*", 1}, // ... counting orders_svc.cache's own (FR-003)
+		{"return db.list_invoices()", "list_invoices", q, "shop_lib.db:MainDb", 0}, // T026 b: qualified, no local candidate
+		{"return shop_db.Missing.run()", "run", q, "shop_lib.db:Missing", 0},       // T026 e: recorded, not counted
 	})
 }
 
@@ -187,7 +195,10 @@ func TestFixtureCSharpWaysIn(t *testing.T) {
 		{"return store.FindUser(email);", "FindUser", q, "Records.Users:UserStore", 0}, // target-typed new()
 		{"return store.FindRecord(id);", "FindRecord", q, "Records.Users:UserStore", 0},
 		{"users.SaveUser(user);", "SaveUser", m, "Records.Users:*", 0},
-		{"store.SaveCopy(user);", "SaveCopy", m, "Records.Users:*", 0}, // extension method on a parameter
+		{"store.SaveCopy(user);", "", "", "", 0},                       // a parameter: spec 005 (T026 c)
+		{"users.SaveCopy(user);", "SaveCopy", m, "Records.Users:*", 0}, // extension method on a field
+		{"found.SaveUser(user);", "", "", "", 0},                       // a local without a constructor
+		{"Console.WriteLine(email);", "WriteLine", q, "Records.Users:Console", 0},
 	})
 }
 

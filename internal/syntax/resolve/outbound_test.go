@@ -265,11 +265,15 @@ func TestOutboundCSharpMemberMode(t *testing.T) {
 	data := cs("Data/Cache.cs", "Billing.Data", "billing")
 	data.def("class", "", "Cache")
 	f.imp("", "Billing.Data", "")           // a namespace of the project: never a member target
-	f.callAt(run, 20, "users", "SaveUser"). // a field
+	f.callAt(run, 20, "users", "SaveUser"). // a field (this.users)
 						callAt(run, 21, "Store", "SaveUser"). // a capitalised property is still a variable
 						callAt(run, 22, "", "SaveUser").
 						callFact(run, 22, chainE("this.users"), "SaveUser").
-						callAt(run, 23, "store", "SaveCopy") // a parameter (lower case, unknown)
+						callAt(run, 23, "store", "SaveCopy").          // a parameter: spec 005 types it
+						assign(run, 24, "found", callE("", "Lookup")). // a local without a constructor ...
+						callAt(run, 25, "found", "SaveUser").          // ... is spec 005's too
+						callAt(run, 26, "users.Inner", "SaveUser").    // an attribute of a field
+						callAt(run, 27, "this.users.Inner", "SaveUser")
 
 	_, out, _ := links(t, g, f, data)
 	targets := []string{"Records.Invoices:*", "Records.Users:*", "System:*"}
@@ -277,7 +281,6 @@ func TestOutboundCSharpMemberMode(t *testing.T) {
 		ob(f, run, "SaveUser", 20, M, 0, targets...),
 		ob(f, run, "SaveUser", 21, M, 0, targets...),
 		ob(f, run, "SaveUser", 22, M, 0, targets...),
-		ob(f, run, "SaveCopy", 23, M, 0, targets...),
 	)
 }
 
@@ -323,19 +326,21 @@ func TestOutboundPythonConstructorLocals(t *testing.T) {
 	fn := f.def("func", "", "store_user")
 	f.assign(fn, 30, "db", callE("", "MainDb")).callAt(fn, 31, "db", "save_user").
 		assign(fn, 32, "q", callE("shop_db", "MainDb")).callAt(fn, 33, "q", "find_user").
-		assign(fn, 34, "r", callE("", "make_db")).callAt(fn, 35, "r", "find_user").     // a factory: no type
-		assign(fn, 36, "l", callE("", "Local")).callAt(fn, 37, "l", "flush").           // an in-project class
-		callAt(fn, 38, "DB", "find_user").                                              // file scope
-		callAt(fn, 39, "late", "find_user").assign(fn, 40, "late", callE("", "MainDb")) // assigned after the call
+		assign(fn, 34, "r", callE("", "make_db")).callAt(fn, 35, "r", "find_user").      // a factory: a local without a type (spec 005)
+		assign(fn, 36, "l", callE("", "Local")).callAt(fn, 37, "l", "flush").            // an in-project class
+		callAt(fn, 38, "DB", "find_user").                                               // file scope
+		callAt(fn, 39, "late", "find_user").assign(fn, 40, "late", callE("", "MainDb")). // assigned after the call: a local
+		callAt(fn, 41, "SHARED", "find_user").                                           // a module-level name: way 5
+		callAt(fn, 42, "OTHER", "find_user").assign(fn, 43, "OTHER", callE("", "x"))     // a local shadows the module-level name
+	f.assign(-1, 3, "SHARED", callE("", "connect")).assign(-1, 4, "OTHER", callE("", "connect"))
 
 	_, out, _ := links(t, f)
 	member := []string{"shop_lib.db.MainDb:*", "shop_lib.db:*"}
 	wantOutbound(t, out,
 		ob(f, fn, "save_user", 31, Q, 0, "shop_lib.db:MainDb"),
 		ob(f, fn, "find_user", 33, Q, 0, "shop_lib.db:MainDb"),
-		ob(f, fn, "find_user", 35, M, 0, member...),
 		ob(f, fn, "find_user", 38, Q, 0, "shop_lib.db:MainDb"),
-		ob(f, fn, "find_user", 39, M, 0, member...),
+		ob(f, fn, "find_user", 41, M, 0, member...),
 	)
 }
 
@@ -348,7 +353,7 @@ func TestOutboundCSharpConstructorLocals(t *testing.T) {
 	f.assign(m, 20, "store", newE("", "UserStore")).callAt(m, 21, "store", "SaveUser").
 		typedAssign(m, 22, "s2", "UserStore", newE("", "")).callAt(m, 23, "s2", "FindUser"). // UserStore s2 = new();
 		assign(m, 24, "s3", newE("Records.Users", "UserStore")).callAt(m, 25, "s3", "FindUser").
-		assign(m, 26, "s4", callE("", "GetStore")).callAt(m, 27, "s4", "SaveUser"). // not a constructor
+		assign(m, 26, "s4", callE("", "GetStore")).callAt(m, 27, "s4", "SaveUser"). // not a constructor: spec 005
 		assign(m, 28, "l", newE("", "Local")).callAt(m, 29, "l", "Run")             // in-project type
 
 	_, out, _ := links(t, f)
@@ -356,7 +361,6 @@ func TestOutboundCSharpConstructorLocals(t *testing.T) {
 		ob(f, m, "SaveUser", 21, Q, 0, "Records.Users:UserStore"),
 		ob(f, m, "FindUser", 23, Q, 0, "Records.Users:UserStore"),
 		ob(f, m, "FindUser", 25, Q, 0, "Records.Users:UserStore", "Records:Users.UserStore"),
-		ob(f, m, "SaveUser", 27, M, 0, "Records.Users:*"),
 	)
 }
 
@@ -371,10 +375,15 @@ func TestOutboundPythonMemberMode(t *testing.T) {
 	f.imp("MainDb", "shop_lib.db", "MainDb")
 	f.imp("json", "json", "")
 	f.imp("*", "shop_lib.api", "")
+	f.assign(-1, 2, "source", callE("", "open_source")) // a module-level name
 	fn := f.def("func", "", "store_user_with")
-	f.callAt(fn, 60, "repo", "save_user").
-		callAt(fn, 61, "source", "list_invoices"). // also the project's own method: local candidate
-		callAt(fn, 62, "self.repo", "save_user")
+	f.callAt(fn, 60, "repo", "save_user"). // a parameter: spec 005 types it
+						callAt(fn, 61, "source", "list_invoices"). // also the project's own method: local candidate
+						callAt(fn, 62, "self.repo", "save_user").
+						callAt(fn, 63, "self.repo.inner", "save_user"). // an attribute of an attribute
+						callAt(fn, 64, "repo.inner", "save_user").      // an attribute of a parameter
+						assign(fn, 65, "form", callE("", "make_form")).
+						callAt(fn, 66, "form", "save_user") // a function-local name without a type
 
 	// The import step finds the project's method: never outbound.
 	g := py("orders_svc/report.py", "orders_svc.report", "orders")
@@ -395,9 +404,75 @@ func TestOutboundPythonMemberMode(t *testing.T) {
 	wantInferred(t, edges, g.scip(gf), "calls", cache.scip(listInv), "import")
 	targets := []string{"json:*", "shop_lib.api:*", "shop_lib.db.MainDb:*", "shop_lib.db:*"}
 	wantOutbound(t, out,
-		ob(f, fn, "save_user", 60, M, 0, targets...),
 		ob(f, fn, "list_invoices", 61, M, 1, targets...),
 		ob(f, fn, "save_user", 62, M, 0, targets...),
+	)
+}
+
+// (T026 a) A name imported from one of the project's own modules that is
+// no module of the project (`from orders_svc.deps import db`) is a
+// module-level name without a type: member mode, counting the project's
+// same-named methods (FR-003), never a call into a submodule `deps.db`.
+func TestOutboundPythonOwnModuleName(t *testing.T) {
+	deps := py("orders_svc/deps.py", "orders_svc.deps", "orders")
+	deps.imp("MainDb", "shop_lib.db", "MainDb")
+	deps.def("func", "", "connect")
+	deps.assign(-1, 3, "db", callE("", "connect"))
+
+	cache := py("orders_svc/cache.py", "orders_svc.cache", "orders")
+	cache.def("class", "", "InvoiceCache")
+	cache.def("method", "InvoiceCache", "list_invoices")
+
+	f := py("orders_svc/consumers.py", "orders_svc.consumers", "orders")
+	f.imp("db", "orders_svc.deps", "db") // from orders_svc.deps import db
+	f.imp("deps", "orders_svc", "deps")  // from orders_svc import deps (a module)
+	f.imp("d", "orders_svc.deps", "")    // import orders_svc.deps as d
+	f.imp("InvoiceCache", "orders_svc.cache", "InvoiceCache")
+	f.imp("MainDb", "shop_lib.db", "MainDb")
+	fn := f.def("func", "", "a")
+	f.callAt(fn, 10, "db", "find_user").
+		callAt(fn, 11, "db", "list_invoices"). // also InvoiceCache's: a local candidate
+		callAt(fn, 12, "deps.db", "find_user").
+		callAt(fn, 13, "d.db", "find_user").
+		callAt(fn, 14, "db.inner", "find_user").   // an attribute of a module-level name
+		callAt(fn, 15, "InvoiceCache", "missing"). // a class of the project: not outbound
+		callAt(fn, 16, "deps", "connect_all")      // a missing function of a project module
+
+	_, out, _ := links(t, deps, cache, f)
+	member := []string{"shop_lib.db.MainDb:*", "shop_lib.db:*"}
+	wantOutbound(t, out,
+		ob(f, fn, "find_user", 10, M, 0, member...),
+		ob(f, fn, "list_invoices", 11, M, 1, member...),
+		ob(f, fn, "find_user", 12, M, 0, member...),
+		ob(f, fn, "find_user", 13, M, 0, member...),
+	)
+}
+
+// (T026 b) A qualified call names its module or type: the project's own
+// same-named methods, which only the project-wide step finds, are no
+// candidates of it (local_candidates is member mode's alone).
+func TestOutboundQualifiedNeverCountsLocalCandidates(t *testing.T) {
+	cache := py("orders_svc/cache.py", "orders_svc.cache", "orders")
+	cache.def("class", "", "InvoiceCache")
+	cache.def("method", "InvoiceCache", "list_invoices")
+	f := py("orders_svc/consumers.py", "orders_svc.consumers", "orders")
+	f.imp("MainDb", "shop_lib.db", "MainDb")
+	fn := f.def("func", "", "a")
+	f.assign(fn, 30, "db", callE("", "MainDb")).callAt(fn, 31, "db", "list_invoices")
+
+	api := cs("Api/Uptime.cs", "Billing.Api", "billing")
+	api.def("class", "", "Uptime")
+	api.def("method", "Uptime", "FindByEmail")
+	c := cs("Users/Svc.cs", "Billing.Users", "billing")
+	c.imp("", "Records.Users", "")
+	c.def("class", "", "Svc")
+	run := c.def("method", "Svc", "Run")
+	c.callAt(run, 5, "UserStore", "FindByEmail")
+
+	_, out, _ := links(t, cache, f, api, c)
+	wantOutbound(t, out,
+		ob(c, run, "FindByEmail", 5, Q, 0, "Records.Users:UserStore"),
+		ob(f, fn, "list_invoices", 31, Q, 0, "shop_lib.db:MainDb"),
 	)
 }
 

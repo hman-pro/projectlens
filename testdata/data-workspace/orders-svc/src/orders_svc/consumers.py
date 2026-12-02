@@ -46,10 +46,10 @@ def email_lookup_reexported(email):
     return lookup_by_email(email)  # expect: read inferred main users repo=shop-lib via=find_user_by_email hops=1
 
 
-# Way 5: a receiver with no type; save_user is the one method of that name
-# among the imported modules.
+# A parameter has no type until spec 005 (T026 c): not linked, although
+# save_user is the one method of that name among the imported modules.
 def store_user_with(repo, user):
-    repo.save_user(user)  # expect: write inferred main users repo=shop-lib via=MainDb.save_user hops=1
+    repo.save_user(user)  # expect: none
 
 
 # A library function one hop from the helper that reads (scenario 1.4), and
@@ -101,9 +101,9 @@ def describe_invoices(name):
     return db.describe(name)  # expect: none
 
 
-# Two imported classes define group_count, over two databases: unresolved.
+# Two imported classes define group_count, but a parameter (T026 c) is not counted.
 def total_groups(store):
-    return store.group_count()  # expect: unresolved 2 containers=main/groups,archive/groups
+    return store.group_count()  # expect: none
 
 
 # Its caller gets nothing either.
@@ -112,9 +112,9 @@ def group_totals():
 
 
 # list_invoices is shop-lib's MainDb method and also orders_svc.cache's
-# InvoiceCache method, which only the project-wide fallback finds (FR-003).
+# InvoiceCache method; a parameter (T026 c) is neither linked nor counted.
 def invoices_from(source):
-    return source.list_invoices()  # expect: unresolved 2 containers=main/invoices
+    return source.list_invoices()  # expect: none
 
 
 # A consumer that names the container itself keeps its direct line only
@@ -125,7 +125,7 @@ def user_with_direct_read(user_id):
     return db.query(Containers.users, user_id)  # expect: read extracted main users
 
 
-# shop_lib.db defines MainDb but no flush: counted in the overview only.
+# shop_lib.db defines MainDb, the type named, but no flush: counted in the overview only.
 def flush_users():
     db = MainDb(None)
     return db.flush()  # expect: unresolved 0
@@ -137,7 +137,7 @@ def encode_user(user):
 
 
 # Story 2: one function, two helpers, two containers (a read and a write).
-# (Not list_invoices: orders_svc.cache's own method would make that call unresolved.)
+# (Both are methods of shop-lib's MainDb, called on one constructed local.)
 def archive_and_store(profile):
     shop = MainDb(None)
     groups = shop.list_archived_groups()  # expect: read inferred archive groups repo=shop-lib via=MainDb.list_archived_groups hops=1
@@ -150,3 +150,66 @@ def archive_and_store(profile):
 def main_groups():
     shop = MainDb(None)
     return shop.list_groups()  # expect: read inferred main groups repo=shop-lib via=MainDb.list_groups hops=1
+
+
+# Way 5 (T026 c): a `self.x` attribute; save_user is the one method of that
+# name among the imported modules.
+class UserService:
+    def __init__(self, store):
+        self.store = store
+
+    def save(self, user):
+        self.store.save_user(user)  # expect: write inferred main users repo=shop-lib via=MainDb.save_user hops=1
+
+
+# Way 5 (T026 c): a module-level name whose value no constructor gives.
+shared_store = open_store()
+
+
+def store_shared(user):
+    shared_store.save_user(user)  # expect: write inferred main users repo=shop-lib via=MainDb.save_user hops=1
+
+
+# A function-local name without a constructor has no type until spec 005
+# (T026 c): not linked, although save_user is the one method of that name.
+def store_built(user):
+    built = build_store()
+    built.save_user(user)  # expect: none
+
+
+# Two imported classes define group_count, over two databases: unresolved
+# (a `self.x` receiver, T026 c).
+class GroupTotals:
+    def __init__(self, store):
+        self.store = store
+
+    def group_total(self):
+        return self.store.group_count()  # expect: unresolved 2 containers=main/groups,archive/groups
+
+
+# A name imported from one of the service's own modules (T026 a) is a
+# module-level name without a type, not a submodule orders_svc.deps.main_db.
+from .deps import main_db  # noqa: E402
+
+
+def user_from_shared(user_id):
+    return main_db.find_user(user_id)  # expect: read inferred main users repo=shop-lib via=MainDb.find_user hops=1
+
+
+# The same name calling list_invoices, which orders_svc.cache's InvoiceCache
+# also defines (FR-003): unresolved.
+def invoices_from_shared():
+    return main_db.list_invoices()  # expect: unresolved 2 containers=main/invoices
+
+
+# A call pinned to shop-lib's MainDb by its constructor (T026 b):
+# orders_svc.cache's own list_invoices is no candidate of it.
+def invoices_of():
+    db = MainDb(None)
+    return db.list_invoices()  # expect: read inferred main invoices repo=shop-lib via=MainDb.list_invoices hops=1
+
+
+# shop_lib.db is the workspace's, but it defines no Missing type (T026 e):
+# neither linked nor counted.
+def missing_type():
+    return shop_db.Missing.run()  # expect: none

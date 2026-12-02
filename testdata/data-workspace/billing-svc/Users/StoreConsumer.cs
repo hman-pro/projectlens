@@ -64,7 +64,25 @@ public class StoreConsumer
     public void SaveForAccount(object user) =>
         users.SaveUser(user); // expect: write inferred main users repo=records-lib via=UserStore.SaveUser hops=1
 
-    // Way 5: an extension method on a parameter, one hop from the helper that writes.
+    // A parameter has no type until spec 005 (T026 c): not linked, although SaveCopy is the one method of that name.
     public void SaveCopyOf(UserStore store, object user) =>
-        store.SaveCopy(user); // expect: write inferred main users repo=records-lib via=UserStore.SaveUser calls=UserStoreExtensions.SaveCopy hops=2
+        store.SaveCopy(user); // expect: none
+
+    // Way 5: an extension method on a field, one hop from the helper that writes.
+    public void SaveCopyForAccount(object user) =>
+        users.SaveCopy(user); // expect: write inferred main users repo=records-lib via=UserStore.SaveUser calls=UserStoreExtensions.SaveCopy hops=2
+
+    // A local without a constructor has no type until spec 005 (T026 c): not linked.
+    public void SaveFound(object user)
+    {
+        var found = Lookup(user);
+        found.SaveUser(user); // expect: none
+    }
+
+    private static object Lookup(object user) => user;
+
+    // Console is no type of the workspace, though the file uses its namespaces
+    // Records.Users and Records.Invoices (T026 e): neither linked nor counted.
+    public void LogEmail(string email) =>
+        Console.WriteLine(email); // expect: none
 }

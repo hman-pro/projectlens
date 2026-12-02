@@ -228,3 +228,36 @@ func TestBuildDataList_LinkedLines(t *testing.T) {
 		t.Errorf("text names unresolved calls when there are none:\n%s", renderDataList(p))
 	}
 }
+
+// TestBuildDataContext_FoundThroughLinksOnly (T026 d, FR-014): a
+// repo-limited answer whose own repo names nothing in the container is
+// found through its linked lines (the join reports their groups); without
+// linked lines it stays spec 003's not found.
+func TestBuildDataContext_FoundThroughLinksOnly(t *testing.T) {
+	gamma := memberDataAccess{repo: "gamma"}
+	q := dataQuery{name: "users", database: "main"}
+	group := DataCandidate{Kind: "cosmos", Database: "main"}
+	links := dataLinks{lines: []datalink.Linked{linkedLine("gamma", 7, "read", "g.py", 4, 1)}, groups: []DataCandidate{group}}
+
+	p, counts := buildDataContext(q, []memberDataAccess{gamma}, links)
+	if p.NotFound || p.Ambiguous || p.Kind != "cosmos" || p.Database != "main" || len(p.Repos) != 1 {
+		t.Fatalf("payload = %+v, want found cosmos/main with gamma's line", p)
+	}
+	if r := p.Repos[0]; r.Repo != "gamma" || r.Readers != 1 || len(r.Lines) != 1 || r.Lines[0].ViaRepo != "shop-lib" {
+		t.Errorf("gamma = %+v", r)
+	}
+	if counts["gamma"] != 1 {
+		t.Errorf("scope counts = %v", counts)
+	}
+
+	two := links
+	two.groups = []DataCandidate{{Kind: "cosmos", Database: "archive"}, group}
+	if p, _ := buildDataContext(dataQuery{name: "users"}, []memberDataAccess{gamma}, two); !p.Ambiguous || !reflect.DeepEqual(p.Candidates, two.groups) {
+		t.Errorf("two linked groups: ambiguous %v candidates %+v", p.Ambiguous, p.Candidates)
+	}
+
+	none := dataLinks{unresolved: []datalink.UnresolvedCall{unresolvedCall("gamma", 9, 2)}}
+	if p, _ := buildDataContext(q, []memberDataAccess{gamma}, none); !p.NotFound || p.UnresolvedCallCount != 1 {
+		t.Errorf("no linked lines: not found %v, unresolved calls %d; want not found listing 1", p.NotFound, p.UnresolvedCallCount)
+	}
+}

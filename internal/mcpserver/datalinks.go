@@ -244,11 +244,11 @@ func (j *joiner) link(helpers []datalink.Helper, rx []storage.PythonReexport, co
 	return dataLinks{lines: linked, unresolved: res.Unresolved}, nil
 }
 
-// unmatched counts the consumers' qualified calls into a module or
-// namespace some member defines that match no definition (research R7):
+// unmatched counts the consumers' qualified calls that match no definition
+// although some member defines the module or type they name (research R7):
 // every qualified call, whatever its name, linked against the definitions
-// of those names in every ready member. Member-mode calls are never
-// counted (datalink.Link).
+// of its name and its targets' type names in every ready member.
+// Member-mode calls are never counted (datalink.Link).
 func (j *joiner) unmatched(rx []storage.PythonReexport, consumers map[string]bool) int {
 	if len(consumers) == 0 {
 		return 0
@@ -264,19 +264,17 @@ func (j *joiner) unmatched(rx []storage.PythonReexport, consumers map[string]boo
 		}
 		return nil
 	})
-	names := map[string][]string{}
+	var all []storage.OutboundCallRow
 	for i, m := range j.ready {
 		if consumers[m.slug] && j.ok(m) {
-			for _, c := range calls[i] {
-				names[c.Language] = append(names[c.Language], c.Name)
-			}
+			all = append(all, calls[i]...)
 		}
 	}
-	if len(names) == 0 {
+	if len(all) == 0 {
 		return 0
 	}
 	in := datalink.Input{Reexports: rx}
-	j.facts(&in, datalink.ExpandNames(names, rx), nil)
+	j.facts(&in, datalink.CallNames(all, rx), nil)
 	for i, m := range j.ready {
 		if consumers[m.slug] && j.ok(m) {
 			f := in.Members[m.slug]
@@ -376,10 +374,13 @@ func (m *member) linkFacts(ctx context.Context, names map[string][]string, consu
 // and R7): the helpers are every member's lines into the containers in
 // scope (a member outside the call's scope included, so a repo-limited
 // overview still counts the repo's consumers of a library outside it), the
-// consumers the members that answered. Lines into a catalog member with no value pass
-// nothing on: they are listed nowhere. The unresolved calls are those
-// several helpers match, each call once however many containers its
-// candidates reach, plus the qualified calls that match no definition.
+// consumers the members that answered. Lines into a catalog member with no
+// value pass nothing on: they are listed nowhere. The unresolved calls are
+// those several helpers match, each call once however many containers its
+// candidates reach, plus, when no kind or database filter is set, the
+// qualified calls that match no definition: such a call reaches no
+// container, so a filtered overview, which counts only calls reaching a
+// container it lists, never counts it.
 func (w *Workspace) listDataLinks(ctx context.Context, res resolution, kind, database string, values catalogValues, answers []memberContainers) (listLinks, []SkippedMember, error) {
 	if len(answers) == 0 {
 		return listLinks{}, nil, nil
@@ -425,6 +426,9 @@ func (w *Workspace) listDataLinks(ctx context.Context, res resolution, kind, dat
 		}
 	}
 	out.lines = links.lines
-	out.unresolvedCalls = len(links.unresolved) + j.unmatched(rx, consumers)
+	out.unresolvedCalls = len(links.unresolved)
+	if kind == "" && database == "" {
+		out.unresolvedCalls += j.unmatched(rx, consumers)
+	}
 	return out, append(skipped, j.skip.list...), nil
 }

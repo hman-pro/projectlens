@@ -77,8 +77,10 @@ type Result struct {
 	// Unresolved are the calls with more than one candidate of which at
 	// least one reaches a container in scope (research R7), sorted.
 	Unresolved []UnresolvedCall
-	// Unmatched counts qualified calls into a module some member defines
-	// that match no definition (the workspace overview only).
+	// Unmatched counts qualified calls that match no definition although
+	// the module (a module-level function's) or the type (a method's) they
+	// name is defined by some member (the workspace overview only). A type
+	// the workspace does not define, in a namespace it does, is not counted.
 	Unmatched int
 }
 
@@ -111,6 +113,7 @@ type index struct {
 	exact    map[groupKey][]definition  // repo and file empty: every member's
 	byPkg    map[[3]string][]definition // (lang, package, name), receivers non-empty
 	packages map[string]map[string]bool // lang -> defined packages
+	types    map[string]map[string]bool // lang -> "<package>:<type chain>" of the fetched type definitions
 	helpers  map[defKey][]Helper
 	reach    map[defKey]map[nodeDir]bool
 	rx       reexports
@@ -126,6 +129,7 @@ func newIndex(in Input) *index {
 		exact:    map[groupKey][]definition{},
 		byPkg:    map[[3]string][]definition{},
 		packages: map[string]map[string]bool{},
+		types:    map[string]map[string]bool{},
 		helpers:  map[defKey][]Helper{},
 		reach:    map[defKey]map[nodeDir]bool{},
 		rx:       indexReexports(in.Reexports),
@@ -137,6 +141,12 @@ func newIndex(in Input) *index {
 			for _, d := range m.Definitions[lang] {
 				if d.Excluded || seen[d.ID] {
 					continue // FR-006: an excluded definition is never a target
+				}
+				if typeKinds[d.Kind] {
+					if ix.types[lang] == nil {
+						ix.types[lang] = map[string]bool{}
+					}
+					ix.types[lang][d.Package+":"+joinDot(d.Receiver, d.Name)] = true
 				}
 				seen[d.ID] = true
 				def := definition{repo: repo, row: d}
@@ -173,10 +183,13 @@ func newIndex(in Input) *index {
 	return ix
 }
 
+// typeKinds are the symbol kinds that define a type (a call's receiver).
+var typeKinds = map[string]bool{"class": true, "struct": true, "record": true, "interface": true, "enum": true}
+
 // match is what one outbound call matched.
 type match struct {
-	groups  map[groupKey][]definition
-	modules []string // every module the call's refs name
+	groups map[groupKey][]definition
+	refs   []ref // every place the call's targets name, re-exports followed
 }
 
 // matchCall collects the definition groups one outbound call may land on
@@ -194,8 +207,8 @@ func (ix *index) matchCall(c storage.OutboundCallRow) match {
 		refs = ix.rx.expand(start)
 	}
 	m := match{groups: map[groupKey][]definition{}}
+	m.refs = refs
 	for _, r := range refs {
-		m.modules = append(m.modules, r.module)
 		for _, d := range ix.lookup(c.Language, r) {
 			k := groupKey{repo: d.repo, lang: c.Language, pkg: d.row.Package, recv: d.row.Receiver, name: d.row.Name, file: d.row.FilePath}
 			if !containsDef(m.groups[k], d) {
@@ -263,17 +276,21 @@ func (ix *index) consistent(defs []definition) bool {
 
 // Link links every member's outbound calls (research R5 step 5): a call
 // whose candidates (definition groups across members, an inconsistent
-// overload group counting once per overload, plus local_candidates) number
-// exactly one is linked to that group's helpers; more, with one reaching a
-// container in scope, is unresolved; none counts as unmatched for a
-// qualified call into a module the workspace defines.
+// overload group counting once per overload, plus a member-mode call's
+// local_candidates) number exactly one is linked to that group's helpers;
+// more, with one reaching a container in scope, is unresolved; none counts
+// as unmatched for a qualified call whose module or type the workspace
+// defines (research R7).
 func Link(in Input) Result {
 	ix := newIndex(in)
 	var res Result
 	for _, repo := range sortedRepos(in.Members) {
 		for _, c := range in.Members[repo].Outbound {
 			m := ix.matchCall(c)
-			candidates := c.LocalCandidates
+			candidates := 0
+			if c.Mode == modeMember {
+				candidates = c.LocalCandidates // FR-003: a qualified call names its module or type
+			}
 			for _, defs := range m.groups {
 				if len(defs) > 1 && !ix.consistent(defs) {
 					candidates += len(defs)
@@ -283,7 +300,7 @@ func Link(in Input) Result {
 			}
 			switch {
 			case candidates == 0:
-				if c.Mode == modeQualified && ix.anyDefined(c.Language, m.modules) {
+				if c.Mode == modeQualified && ix.targetDefined(c.Language, m.refs) {
 					res.Unmatched++
 				}
 			case candidates == 1 && len(m.groups) == 1:
@@ -302,9 +319,17 @@ func Link(in Input) Result {
 	return res
 }
 
-func (ix *index) anyDefined(lang string, modules []string) bool {
-	for _, mod := range modules {
-		if ix.packages[lang][mod] {
+// targetDefined reports whether a member defines what one of the refs
+// names: the module of a module-level function, the type of a method.
+func (ix *index) targetDefined(lang string, refs []ref) bool {
+	for _, r := range refs {
+		switch {
+		case r.any:
+		case r.recv == "":
+			if ix.packages[lang][r.module] {
+				return true
+			}
+		case ix.types[lang][r.module+":"+r.recv]:
 			return true
 		}
 	}

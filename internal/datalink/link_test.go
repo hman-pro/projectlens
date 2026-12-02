@@ -46,7 +46,14 @@ func def(id int64, pkg, recv, name string) storage.DefinitionRow {
 }
 
 func excluded(d storage.DefinitionRow) storage.DefinitionRow { d.Excluded = true; return d }
-func hidden(d storage.DefinitionRow) storage.DefinitionRow   { d.Exported = false; return d }
+
+// typeDef is a type definition (a class) named name in pkg.
+func typeDef(id int64, pkg, name string) storage.DefinitionRow {
+	d := def(id, pkg, "", name)
+	d.Kind = "class"
+	return d
+}
+func hidden(d storage.DefinitionRow) storage.DefinitionRow { d.Exported = false; return d }
 
 // call is an outbound call of the consumer symbol src ("Recv.name" display
 // split on the dot) at line.
@@ -216,6 +223,17 @@ func TestLink(t *testing.T) {
 			want: []string{"unresolved orders-svc load@12 find_user candidates=2 nodes=users"},
 		},
 		{
+			name: "a qualified call never counts local candidates (T026 b)",
+			in: Input{
+				Helpers: shopHelpers(),
+				Members: map[string]Member{
+					"shop-lib":   shopLib(),
+					"orders-svc": orders(call(51, "Api.store", 20, "python", "save", "qualified", 1, "shop_lib.db:MainDb")),
+				},
+			},
+			want: []string{"orders-svc Api.store@20 write users hops=1 via=MainDb.save repo=shop-lib"},
+		},
+		{
 			name: "member mode matches any type of the module",
 			in: Input{
 				Helpers: shopHelpers(),
@@ -267,6 +285,53 @@ func TestLink(t *testing.T) {
 				},
 			},
 			want: []string{"unmatched=1"},
+		},
+		{
+			name: "qualified zero match on a type the workspace defines counts (T026 e)",
+			in: Input{
+				Helpers: shopHelpers(),
+				Members: map[string]Member{
+					"shop-lib":   shopLib(typeDef(20, "shop_lib.db", "MainDb")),
+					"orders-svc": orders(call(50, "flush", 12, "python", "flush", "qualified", 0, "shop_lib.db:MainDb")),
+				},
+			},
+			want: []string{"unmatched=1"},
+		},
+		{
+			name: "qualified zero match on a re-exported type the workspace defines counts (T026 e)",
+			in: Input{
+				Helpers:   shopHelpers(),
+				Reexports: []storage.PythonReexport{re("shop_lib", "MainDb", "shop_lib.db", "MainDb")},
+				Members: map[string]Member{
+					"shop-lib":   shopLib(typeDef(20, "shop_lib.db", "MainDb")),
+					"orders-svc": orders(call(50, "flush", 12, "python", "flush", "qualified", 0, "shop_lib:MainDb")),
+				},
+			},
+			want: []string{"unmatched=1"},
+		},
+		{
+			name: "qualified zero match on a type of a defined module the workspace does not define is not counted (T026 e)",
+			in: Input{
+				Helpers: shopHelpers(),
+				Members: map[string]Member{
+					"shop-lib":   shopLib(),
+					"orders-svc": orders(call(50, "flush", 12, "python", "flush", "qualified", 0, "shop_lib.db:Console")),
+				},
+			},
+		},
+		{
+			name: "C# static call on an outside type in a file using a workspace namespace is not counted (T026 e)",
+			in: Input{
+				Helpers: recordsHelpers(),
+				Members: map[string]Member{
+					"records-lib": func() Member {
+						m := recordsLib()
+						m.Definitions["csharp"] = append(m.Definitions["csharp"], typeDef(30, "Records.Users", "UserStore"))
+						return m
+					}(),
+					"billing-svc": billing(call(70, "Consumer.Run", 30, "csharp", "WriteLine", "qualified", 0, "Records.Users:Console", "System:Console")),
+				},
+			},
 		},
 		{
 			name: "qualified call into a module nobody defines is not counted",
@@ -549,7 +614,7 @@ func TestLinkReexports(t *testing.T) {
 					"orders-svc": orders(call(50, "load", 12, "python", "find_user", "qualified", 0, "shop_lib:MainDb")),
 				},
 			},
-			want: []string{"unmatched=1"},
+			// No member defines shop_lib.MainDb or shop_lib.api.MainDb: not even counted (T026 e).
 		},
 		{
 			name: "a chain of 8 re-exports resolves",
@@ -573,7 +638,8 @@ func TestLinkReexports(t *testing.T) {
 					"orders-svc": orders(call(50, "load", 12, "python", "find_user", "qualified", 0, "p0:MainDb")),
 				},
 			},
-			want: []string{"unmatched=1"},
+			// shop_lib.db.MainDb is past the cap and p0..p8 define no MainDb:
+			// neither linked nor counted (T026 e).
 		},
 		{
 			name: "re-exports never apply to C#",
@@ -686,6 +752,25 @@ func TestNames(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Names = %v, want %v", got, want)
+	}
+}
+
+// TestCallNames: the unmatched count fetches definitions for the calls'
+// names and for their targets' type names (T026 e), closed over the
+// re-exports.
+func TestCallNames(t *testing.T) {
+	got := CallNames([]storage.OutboundCallRow{
+		call(50, "a", 1, "python", "flush", "qualified", 0, "shop_lib:Db", "shop_lib.Db:"),
+		call(51, "b", 2, "python", "dumps", "qualified", 0, "json:"),
+		call(52, "c", 3, "python", "save", "member", 0, "shop_lib:*"),
+		call(70, "C.Run", 4, "csharp", "WriteLine", "qualified", 0, "Records.Users:Console", "Records:Users.Outer.Inner"),
+	}, []storage.PythonReexport{re("shop_lib", "Db", "shop_lib.db", "MainDb")})
+	want := map[string][]string{
+		"csharp": {"Console", "Inner", "WriteLine"},
+		"python": {"Db", "MainDb", "dumps", "flush", "save"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("CallNames = %v, want %v", got, want)
 	}
 }
 

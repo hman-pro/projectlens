@@ -167,7 +167,7 @@ func TestIntegration_GetDataContext(t *testing.T) {
 				"read extracted UserReader.Fresh Users/UserReader.cs:25",
 				"read ambiguous UserReader.Raw Users/UserReader.cs:29 candidates=archive,main",
 			}},
-			{repo: "orders-svc", readers: 14, writers: 4, lines: []string{ // 9 readers and 4 writers through shop-lib
+			{repo: "orders-svc", readers: 15, writers: 5, lines: []string{ // 10 readers and 5 writers through shop-lib
 				"read extracted user_with_direct_read src/orders_svc/consumers.py:125",
 				"read extracted get_user src/orders_svc/users_api.py:9",
 				"read extracted read_user src/orders_svc/users_api.py:15",
@@ -230,7 +230,7 @@ func TestIntegration_GetDataContext(t *testing.T) {
 			{repo: "billing-svc", writers: 1, refs: 1,
 				lines:    []string{"write extracted SharedRecords.DeleteInvoiceAsync Data/SharedRecords.cs:24"},
 				refLines: []string{"reference ambiguous UserReader.Trace Users/UserReader.cs:32 candidates=archive,main"}},
-			{repo: "orders-svc", refs: 1,
+			{repo: "orders-svc", readers: 1, refs: 1, // the reader is invoices_of, through shop-lib
 				refLines: []string{"reference ambiguous log_invoice_container src/orders_svc/users_api.py:24 candidates=archive,main"}},
 			{repo: "shop-lib", readers: 1, refs: 1,
 				lines:    []string{"read extracted MainDb.list_invoices src/shop_lib/db.py:70"},
@@ -280,7 +280,7 @@ func TestIntegration_GetDataContext(t *testing.T) {
 		if p.Scope == nil || p.Scope.Requested != "orders-svc" {
 			t.Fatalf("scope = %+v", p.Scope)
 		}
-		checkRepos(t, p.Repos, []repoWant{{repo: "orders-svc", readers: 14, writers: 4, lines: []string{
+		checkRepos(t, p.Repos, []repoWant{{repo: "orders-svc", readers: 15, writers: 5, lines: []string{
 			"read extracted user_with_direct_read src/orders_svc/consumers.py:125",
 			"read extracted get_user src/orders_svc/users_api.py:9",
 			"read extracted read_user src/orders_svc/users_api.py:15",
@@ -710,7 +710,7 @@ func TestIntegration_ListDataContainers(t *testing.T) {
 		}
 		// 15 readers and 4 writers of spec 003, plus orders-svc's consumers of
 		// shop-lib's helpers (spec 004).
-		if u := byKey["cosmos/main/users"]; u.readers != 24 || u.writers != 8 || u.repos != "billing-svc,orders-svc,shop-lib" {
+		if u := byKey["cosmos/main/users"]; u.readers != 25 || u.writers != 9 || u.repos != "billing-svc,orders-svc,shop-lib" {
 			t.Errorf("users/main = %+v", u)
 		}
 	})
@@ -758,7 +758,7 @@ func TestIntegration_ListDataContainers(t *testing.T) {
 	})
 
 	t.Run("text", func(t *testing.T) {
-		for _, want := range []string{"cosmos / main\n", "  users  readers 24  writers 8  references 0  [billing-svc, orders-svc, shop-lib]"} {
+		for _, want := range []string{"cosmos / main\n", "  users  readers 25  writers 9  references 0  [billing-svc, orders-svc, shop-lib]"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("text lacks %q:\n%s", want, text)
 			}
@@ -886,6 +886,21 @@ type linkWants struct {
 	// calls counts each repo's `unresolved` entries, `unresolved 0` included:
 	// list_data_containers' unresolved_call_count is their total.
 	calls map[string]int
+	// unresolvedEntries are the `unresolved` entries themselves.
+	unresolvedEntries []dataexpect.Unresolved
+}
+
+// filteredCalls counts the `unresolved` entries one of whose candidates
+// reaches a container of database: a filtered overview's
+// unresolved_call_count (a call that matches nothing reaches none).
+func (w linkWants) filteredCalls(database string) int {
+	n := 0
+	for _, u := range w.unresolvedEntries {
+		if slices.ContainsFunc(u.Containers, func(k dataexpect.Container) bool { return database == "" || k.Database == database }) {
+			n++
+		}
+	}
+	return n
 }
 
 // parsedLink is one `repo=` entry with where it sits.
@@ -934,6 +949,7 @@ func fixtureLinkWants(t *testing.T, root string) linkWants {
 					t.Fatalf("%s/%s:%d: %v", c.Repo, c.File, c.Line, err)
 				}
 				w.calls[c.Repo]++
+				w.unresolvedEntries = append(w.unresolvedEntries, u)
 				for _, k := range u.Containers {
 					w.unresolved[k] = append(w.unresolved[k], unresolvedRow(c.Repo, c.File, c.Line, u.Candidates))
 				}
@@ -1110,6 +1126,33 @@ func TestIntegration_GetDataContext_Links(t *testing.T) {
 		}
 	})
 
+	t.Run("a repo-limited answer finds a container its repo reaches only through links (T026 d)", func(t *testing.T) {
+		// orders-svc names nothing in main/groups: its lines there are its
+		// links through shop-lib, outside the scope.
+		k := dataexpect.Container{Database: "main", Name: "groups"}
+		p, _ := containerAnswer(t, all, k, map[string]any{"repo": "orders-svc"})
+		var rows []string
+		for _, r := range want.links[k] {
+			if strings.HasPrefix(r, "orders-svc ") {
+				rows = append(rows, r)
+			}
+		}
+		linked, own, _ := answerRows(p)
+		if len(rows) == 0 || !reflect.DeepEqual(linked, rows) || len(own) != 0 {
+			t.Errorf("main/groups for orders-svc: linked %v own %v, want linked %v", linked, own, rows)
+		}
+		if p.Scope == nil || p.Scope.Requested != "orders-svc" || len(p.Repos) != 1 || p.Repos[0].Repo != "orders-svc" {
+			t.Errorf("scope %+v repos %+v, want orders-svc only", p.Scope, p.Repos)
+		}
+	})
+
+	t.Run("a repo with neither stored nor linked lines stays not found (spec 003)", func(t *testing.T) {
+		p, _ := wsCall[DataContextPayload](t, all, "", "get_data_context", map[string]any{"name": "groups", "database": "main", "repo": "billing-svc"})
+		if !p.NotFound || len(p.Repos) != 0 {
+			t.Errorf("main/groups for billing-svc = %+v, want not found", p)
+		}
+	})
+
 	t.Run("without the library, its consumers are not linked", func(t *testing.T) {
 		w := dataWorkspace(dbs, "billing-svc", "orders-svc", "shop-lib")
 		p, _ := containerAnswer(t, w, dataexpect.Container{Database: "main", Name: "users"}, nil)
@@ -1151,7 +1194,8 @@ func TestIntegration_ListDataContainers_Links(t *testing.T) {
 	list, text := wsCall[DataListPayload](t, all, "", "list_data_containers", map[string]any{})
 
 	// checkCounts compares every listed container with its full
-	// get_data_context answer (only repo's part of it when set).
+	// get_data_context answer (only repo's part of it when set) and, when
+	// repo is set, with the repo-limited answer (FR-014, T026 d).
 	checkCounts := func(t *testing.T, list DataListPayload, repo ...string) {
 		t.Helper()
 		rows := listRows(list)
@@ -1169,6 +1213,20 @@ func TestIntegration_ListDataContainers_Links(t *testing.T) {
 			got.kind, got.database, got.name = row.kind, row.database, row.name
 			if row != got {
 				t.Errorf("%s/%s/%s: list %+v, get_data_context %+v", row.kind, row.database, row.name, row, got)
+			}
+			if len(repo) == 0 {
+				continue
+			}
+			args["repo"] = repo[0]
+			p, _ = wsCall[DataContextPayload](t, all, "", "get_data_context", args)
+			if p.NotFound || p.Ambiguous {
+				t.Errorf("get_data_context %v: not found %v ambiguous %v", args, p.NotFound, p.Ambiguous)
+				continue
+			}
+			got = contextRow(p)
+			got.kind, got.database, got.name = row.kind, row.database, row.name
+			if row != got {
+				t.Errorf("%s/%s/%s repo %s: list %+v, repo-limited get_data_context %+v", row.kind, row.database, row.name, repo[0], row, got)
 			}
 		}
 	}
@@ -1230,6 +1288,28 @@ func TestIntegration_ListDataContainers_Links(t *testing.T) {
 		checkCounts(t, p, "orders-svc")
 		if p.UnresolvedCallCount != want.calls["orders-svc"] {
 			t.Errorf("orders-svc unresolved_call_count = %d, want %d", p.UnresolvedCallCount, want.calls["orders-svc"])
+		}
+	})
+
+	t.Run("a filter limits the unresolved calls and keeps linked consumers (T026 e)", func(t *testing.T) {
+		rows := map[listRow]bool{}
+		for _, r := range listRows(list) {
+			rows[r] = true
+		}
+		for _, args := range []map[string]any{{"database": "main"}, {"database": "archive"}, {"kind": "cosmos"}} {
+			p, _ := wsCall[DataListPayload](t, all, "", "list_data_containers", args)
+			db, _ := args["database"].(string)
+			if len(listRows(p)) == 0 {
+				t.Errorf("%v lists nothing", args)
+			}
+			for _, r := range listRows(p) {
+				if !rows[r] {
+					t.Errorf("%v: %+v differs from the unfiltered overview", args, r)
+				}
+			}
+			if n := want.filteredCalls(db); n == 0 || p.UnresolvedCallCount != n {
+				t.Errorf("%v: unresolved_call_count = %d, want %d (no call that matches nothing)", args, p.UnresolvedCallCount, n)
+			}
 		}
 	})
 
@@ -1405,7 +1485,7 @@ func TestIntegration_GetSymbolContext_Links(t *testing.T) {
 		check(t, all, "orders-svc", "user_with_direct_read", "read main/users:125 extracted")
 	})
 	t.Run("an unresolved call attributes nothing", func(t *testing.T) {
-		check(t, all, "orders-svc", "total_groups")
+		check(t, all, "orders-svc", "group_total")
 	})
 	t.Run("a helper's own answer is unchanged (no via_repo)", func(t *testing.T) {
 		hits, _ := symbolData(t, all, "shop-lib", "save_user")
