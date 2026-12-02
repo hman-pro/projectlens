@@ -1511,3 +1511,78 @@ func TestIntegration_GetSymbolContext_Links(t *testing.T) {
 		check(t, dataWorkspace(dbs, "billing-svc", "orders-svc", "records-lib"), "orders-svc", "archive_and_store")
 	})
 }
+
+// I-2 (spec edge case "two projects in one repository", FR-012 to FR-014):
+// a library project and a service project in one member are linked the
+// same way as two members, in all three tools, including a one-member
+// workspace.
+func TestIntegration_SameRepoProjects_Links(t *testing.T) {
+	src := t.TempDir()
+	for _, p := range []string{"shop-lib", "orders-svc"} {
+		dst := filepath.Join(src, p)
+		if err := os.CopyFS(dst, os.DirFS(filepath.Join(dataFixture, p))); err != nil {
+			t.Fatalf("copy %s: %v", p, err)
+		}
+	}
+	opts, _ := dataIndexOptions(t, nil)
+	db := testdb.Scratch(t, "dc_mono")
+	indexDataRepo(t, db, copyFixtureRepo(t, src), opts)
+	mono := dataWorkspace(map[string]*storage.DB{"mono": db}, "mono")
+
+	hits, _ := symbolData(t, mono, "mono", "archive_and_store")
+	want := []string{
+		"read archive/groups:143 inferred repo=mono via=MainDb.list_archived_groups calls= hops=1 scip=true",
+		"write main/users:144 inferred repo=mono via=MainDb.save_user calls= hops=1 scip=true",
+	}
+	if got := linkedHitRows(hits); !reflect.DeepEqual(got, want) {
+		t.Errorf("get_symbol_context archive_and_store data_access:\n  got:  %v\n  want: %v", got, want)
+	}
+
+	p, _ := wsCall[DataContextPayload](t, mono, "", "get_data_context", map[string]any{"name": "users", "database": "main"})
+	found := false
+	for _, r := range p.Repos {
+		for _, l := range r.Lines {
+			if l.Symbol == "archive_and_store" && l.Line == 144 && l.ViaRepo == "mono" && l.Via == "MainDb.save_user" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Errorf("get_data_context users/main lacks the linked archive_and_store line: %+v", p.Repos)
+	}
+
+	list, _ := wsCall[DataListPayload](t, mono, "", "list_data_containers", map[string]any{})
+	for _, row := range listRows(list) {
+		if row.kind != "cosmos" || row.name != "users" || row.database != "main" {
+			continue
+		}
+		if want := contextRow(p); row != want {
+			t.Errorf("list_data_containers users/main = %+v, get_data_context %+v", row, want)
+		}
+	}
+
+	// Review M-7: the other members are checked only once the symbol has
+	// outbound calls. A symbol that has none (shop-lib's own helper) never
+	// asks them; one that has (archive_and_store) does.
+	asked := 0
+	mono.members["probe"] = &member{slug: "probe", indexed: func(context.Context) (bool, error) { asked++; return false, nil }}
+	mono.order = append(mono.order, "probe")
+	for _, c := range []struct {
+		name  string
+		asked int
+	}{{"find_user_by_email", 0}, {"archive_and_store", 1}} {
+		var id int64
+		var line int
+		if err := db.Pool.QueryRow(context.Background(),
+			`SELECT id, line_start FROM symbols WHERE name = $1 AND NOT data_excluded`, c.name).Scan(&id, &line); err != nil {
+			t.Fatalf("symbol %s: %v", c.name, err)
+		}
+		asked = 0
+		if _, _, err := mono.symbolLinks(context.Background(), mono.members["mono"], id, line); err != nil {
+			t.Fatalf("symbolLinks %s: %v", c.name, err)
+		}
+		if asked != c.asked {
+			t.Errorf("symbolLinks %s asked the other members %d times, want %d", c.name, asked, c.asked)
+		}
+	}
+}

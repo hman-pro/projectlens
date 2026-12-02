@@ -330,16 +330,13 @@ func (j *joiner) unmatched(rx []storage.PythonReexport, consumers map[string]boo
 
 // symbolLinks is get_symbol_context's forward join (research R8): the
 // symbol's callees (inferred calls inside its member, up to 2 levels), their
-// outbound calls, linked to the helpers in every ready member, lifted to the
-// symbol with the hops added. Only a Python or C# consumer with other
-// members to link to is walked; anything that cannot be asked is skipped
-// and reported, never guessed.
+// outbound calls, linked to the helpers in every ready member (the symbol's
+// own included: two projects of one repository link as two members do,
+// FR-013), lifted to the symbol with the hops added. The other members are
+// checked only once the symbol has outbound calls; anything that cannot be
+// asked is skipped and reported, never guessed.
 func (w *Workspace) symbolLinks(ctx context.Context, m *member, symbolID int64, startLine int) ([]datalink.Linked, []SkippedMember, error) {
-	if len(w.members) < 2 {
-		return nil, nil, nil
-	}
-	ready, skipped := w.linkMembers(ctx, resolution{targets: []*member{m}, single: true})
-	if !slices.Contains(ready, m) {
+	if m.eligibility(ctx, false) != "" {
 		return nil, nil, nil
 	}
 	reached, err := datalink.Forward(m.slug, symbolID, startLine, func(ids map[string][]int64) (map[string][]storage.CallEdgeRow, error) {
@@ -359,6 +356,10 @@ func (w *Workspace) symbolLinks(ctx context.Context, m *member, symbolID int64, 
 	}
 	if len(outbound) == 0 {
 		return nil, nil, nil // nothing to link: no members to report either
+	}
+	ready, skipped := w.linkMembers(ctx, resolution{targets: []*member{m}, single: true})
+	if !slices.Contains(ready, m) {
+		return nil, nil, nil
 	}
 	byLang := map[string][]string{}
 	for _, o := range outbound {
