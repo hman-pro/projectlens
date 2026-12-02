@@ -49,6 +49,10 @@ type DefinitionRow struct {
 	Kind     string
 	FilePath string
 	Excluded bool // symbols.data_excluded
+	// Exported is the language's export rule (symbols.exported): for Python,
+	// a literal __all__ decides it, which limits wildcard re-exports.
+	Exported  bool
+	LineStart int
 }
 
 // CallEdgeRow is one inferred syntax call edge between symbols. Other is the
@@ -221,10 +225,10 @@ func (db *DB) PythonReexports(ctx context.Context) ([]PythonReexport, error) {
 }
 
 const definitionColumns = `s.id, COALESCE(s.scip_symbol, ''), s.name, COALESCE(s.receiver, ''),
-	       s.package_name, s.kind, f.path, s.data_excluded`
+	       s.package_name, s.kind, f.path, s.data_excluded, s.exported, s.line_start`
 
 func scanDefinition(row pgx.Rows, d *DefinitionRow, extra ...any) error {
-	dest := []any{&d.ID, &d.Scip, &d.Name, &d.Receiver, &d.Package, &d.Kind, &d.FilePath, &d.Excluded}
+	dest := []any{&d.ID, &d.Scip, &d.Name, &d.Receiver, &d.Package, &d.Kind, &d.FilePath, &d.Excluded, &d.Exported, &d.LineStart}
 	return row.Scan(append(extra, dest...)...)
 }
 

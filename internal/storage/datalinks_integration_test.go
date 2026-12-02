@@ -38,7 +38,7 @@ func newLinksFixture(t *testing.T) *linksFixture {
 	if err := db.InsertSymbols(ctx, []storage.SymbolRecord{
 		{FileID: f.fileA, Name: "load", Kind: "func", PackageName: "svc.repo", Signature: "def load()", LineStart: 1, LineEnd: 2, Checksum: "1", Roles: 1, Language: "python", ScipSymbol: ptr("scip load")},
 		{FileID: f.fileA, Name: "save", Kind: "method", PackageName: "svc.repo", Receiver: ptr("Repo"), Signature: "def save()", LineStart: 4, LineEnd: 5, Checksum: "2", Roles: 1, Language: "python", ScipSymbol: ptr("scip save")},
-		{FileID: f.fileB, Name: "helper", Kind: "func", PackageName: "lib.util", Signature: "def helper()", LineStart: 1, LineEnd: 2, Checksum: "3", Roles: 1, Language: "python", ScipSymbol: ptr("scip helper")},
+		{FileID: f.fileB, Name: "helper", Kind: "func", PackageName: "lib.util", Signature: "def helper()", LineStart: 1, LineEnd: 2, Checksum: "3", Roles: 1, Language: "python", ScipSymbol: ptr("scip helper"), Exported: true},
 		{FileID: f.fileB, Name: "helper", Kind: "func", PackageName: "", Signature: "func helper()", LineStart: 9, LineEnd: 10, Checksum: "4", Roles: 1, Language: "go"},
 	}); err != nil {
 		t.Fatal(err)
@@ -185,10 +185,10 @@ func TestDefinitionsByNamesAndPackages(t *testing.T) {
 			s = d
 		}
 	}
-	if h.ID != f.helper || h.Scip != "scip helper" || h.Package != "lib.util" || h.Kind != "func" || h.FilePath != "lib/util.py" || !h.Excluded || h.Receiver != "" {
+	if h.ID != f.helper || h.Scip != "scip helper" || h.Package != "lib.util" || h.Kind != "func" || h.FilePath != "lib/util.py" || !h.Excluded || h.Receiver != "" || !h.Exported || h.LineStart != 1 {
 		t.Fatalf("helper = %+v", h)
 	}
-	if s.ID != f.save || s.Receiver != "Repo" || s.Excluded {
+	if s.ID != f.save || s.Receiver != "Repo" || s.Excluded || s.Exported || s.LineStart != 4 {
 		t.Fatalf("save = %+v", s)
 	}
 	if defs, err := f.db.DefinitionsByNames(f.ctx, "python", nil); err != nil || len(defs) != 0 {
@@ -243,7 +243,7 @@ func TestCallersAndCalleesOf(t *testing.T) {
 	if c.TargetID != f.helper || c.Line != 3 || c.Other.Name != "load" || !c.Other.Excluded || c.Other.FilePath != "svc/repo.py" {
 		t.Fatalf("load caller = %+v", c)
 	}
-	if c = byID[f.save]; c.Line != 0 || c.Other.Receiver != "Repo" || c.Other.Excluded {
+	if c = byID[f.save]; c.Line != 0 || c.Other.Receiver != "Repo" || c.Other.Excluded || c.Other.LineStart != 4 {
 		t.Fatalf("save caller = %+v", c)
 	}
 
