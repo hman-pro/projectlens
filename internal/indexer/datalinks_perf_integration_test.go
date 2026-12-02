@@ -47,11 +47,11 @@ import (
 const (
 	perfLibModules = 10 // library modules: 25 functions + a class of 25 methods each
 	// perfWildcards is how many helpers modules the package re-exports
-	// with "from .helpers_KK import *"; the others by name. At T021,
-	// recognition's re-export expansion (dataaccess pyReexports.expand)
-	// grew about tenfold per wildcard: 10 did not finish (30 GB), so 4
-	// keeps a failing run short.
-	perfWildcards       = 4
+	// with "from .helpers_KK import *"; the others by name. All of them:
+	// before T028, recognition's re-export expansion (dataaccess
+	// pyReexports.expand) grew about tenfold per wildcard, and 10 did not
+	// finish (30 GB). perfDriverTimeout stops a recurrence early.
+	perfWildcards       = perfLibModules
 	perfConsumers       = 4
 	perfConsumerModules = 10 // consumer modules: 40 functions + a class of 10 methods each
 	perfRounds          = 5
@@ -59,6 +59,9 @@ const (
 	perfFloor           = 50 * time.Millisecond // a growth this small always passes (base ~0.9 s)
 	perfAnswerBudget    = time.Second
 	perfAnswerRuns      = 5 // warm calls after the first
+	// perfDriverTimeout bounds one member's index run (about 0.2 s), so a
+	// blow-up fails the test instead of hanging and exhausting memory.
+	perfDriverTimeout = 2 * time.Minute
 	// perfBaseRef is the last main commit before spec 004 (the branch's
 	// merge base). PROJECTLENS_PERF_BASE overrides it.
 	perfBaseRef = "af37249263c780dcd24d99cb6a48f7bd1a0c7f8b"
@@ -421,7 +424,8 @@ func baseTree(t *testing.T, repoRoot string) string {
 	dir := t.TempDir()
 	tarball := filepath.Join(t.TempDir(), "base.tar")
 	if b, err := exec.Command("git", "-C", repoRoot, "archive", "-o", tarball, ref).CombinedOutput(); err != nil {
-		t.Skipf("base %s not available (shallow clone?): %v\n%s", ref, err, b)
+		t.Skipf("skipping the index-time checks (SC-004, spec 003 SC-005): base commit %s is not in this clone "+
+			"(shallow clone? run git fetch --unshallow, or set PROJECTLENS_PERF_BASE): %v\n%s", ref, err, b)
 	}
 	if b, err := exec.Command("tar", "-xf", tarball, "-C", dir).CombinedOutput(); err != nil {
 		t.Fatalf("extract base: %v\n%s", err, b)
@@ -510,10 +514,15 @@ func runDriver(t *testing.T, root *storage.DB, driver, repo, cfgPath string) tim
 	if cfgPath != "" {
 		args = append(args, cfgPath)
 	}
-	cmd := exec.Command(driver, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), perfDriverTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, driver, args...)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		t.Fatalf("%s %s: no answer within %s (killed): %v\n%s", driver, repo, perfDriverTimeout, err, stderr.String())
+	}
 	if err != nil {
 		t.Fatalf("%s %s: %v\n%s", driver, repo, err, stderr.String())
 	}
