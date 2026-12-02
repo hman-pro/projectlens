@@ -180,3 +180,24 @@ func TestManyWildcardReexportsResolveAccessClass(t *testing.T) {
 		"pkg/reports.py:21 from=direct write extracted "+groups,
 	)
 }
+
+// A wildcard import of a module outside the project's files (another
+// member's catalog module) carries any public name: the project cannot see
+// what that module binds (T028). A module of the project carries only the
+// names it binds.
+func TestWildcardOfAModuleOutsideTheProject(t *testing.T) {
+	data := pyFile(t, "svc/data.py", "svc.data").imp("*", "pkg.catalog", "") // pkg.catalog: no file of this project
+	inner := pyFile(t, "svc/inner.py", "svc.inner")                          // binds nothing
+	local := pyFile(t, "svc/local.py", "svc.local").imp("*", "svc.inner", "")
+	rep := pyFile(t, "svc/reports.py", "svc.reports").
+		imp("C", "svc.data", "C").
+		imp("L", "svc.local", "C")
+	f := rep.fn("report")
+	rep.call(f, 10, `log(C.users)`)
+	g := rep.fn("local")
+	rep.call(g, 11, `log(L.users)`)
+	wantRows(t, recognise(t, 5, data, inner, local, rep),
+		"svc/reports.py:10 from=report reference ambiguous cosmos/archive/pkg.catalog.C#users cands=archive,main",
+		"svc/reports.py:10 from=report reference ambiguous "+users+" cands=archive,main",
+	)
+}
