@@ -2,6 +2,7 @@ package dataaccess
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -103,4 +104,79 @@ func TestWildcardReexportCarriesOnlyExportedNames(t *testing.T) {
 	g := rep.fn("private")
 	rep.call(g, 11, `log(P.users)`)
 	wantRows(t, recognise(t, 5, cat, star, under, rep))
+}
+
+// wildcardLib is a package `pkg` whose __init__ republishes ten modules
+// pkg.h00..pkg.h09 with wildcards; each defines StoreKK and imports MainDb
+// from pkg.db. pkg.api republishes pkg with a wildcard and pkg.v2 republishes
+// pkg.api the same way (chained wildcards).
+func wildcardLib(t *testing.T) []*fileBuilder {
+	cat := pyFile(t, "pkg/catalog.py", "pkg.catalog")
+	cat.fr.Symbols[cat.class("C", "")].Exported = true
+	db := pyFile(t, "pkg/db.py", "pkg.db").imp("C", "pkg.catalog", "C")
+	db.fr.Symbols[db.class("MainDb", "")].Exported = true
+	pk := pyFile(t, "pkg/__init__.py", "pkg")
+	bs := []*fileBuilder{cat, db, pk}
+	for k := range 10 {
+		mod := fmt.Sprintf("pkg.h%02d", k)
+		pk.imp("*", mod, "")
+		h := pyFile(t, fmt.Sprintf("pkg/h%02d.py", k), mod).imp("MainDb", "pkg.db", "MainDb")
+		h.fr.Symbols[h.class(fmt.Sprintf("Store%02d", k), "")].Exported = true
+		bs = append(bs, h)
+	}
+	api := pyFile(t, "pkg/api.py", "pkg.api").imp("*", "pkg", "")
+	v2 := pyFile(t, "pkg/v2.py", "pkg.v2").imp("*", "pkg.api", "")
+	return append(bs, api, v2)
+}
+
+// A wildcard rewrites only a name its target module binds, and never a
+// submodule of the importing package, so ten wildcards and chained ones stay
+// linear instead of growing names one segment per re-export.
+func TestManyWildcardReexportsStayLinear(t *testing.T) {
+	rx := newPyReexports(files(wildcardLib(t)...))
+	var hs []string
+	for k := range 10 {
+		hs = append(hs, fmt.Sprintf("pkg.h%02d.MainDb", k))
+	}
+	cases := []struct {
+		q    string
+		want []string
+	}{
+		// A submodule of pkg is not something pkg.hKK binds.
+		{"pkg.h03.Store03.m", []string{"pkg.h03.Store03.m"}},
+		{"pkg.h03.MainDb", []string{"pkg.h03.MainDb", "pkg.db.MainDb"}},
+		{"pkg.v2.h03.Store03", []string{"pkg.v2.h03.Store03"}},
+		// Only the module that defines StoreKK takes it.
+		{"pkg.Store03", []string{"pkg.Store03", "pkg.h03.Store03"}},
+		{"pkg.v2.Store07", []string{"pkg.v2.Store07", "pkg.api.Store07", "pkg.Store07", "pkg.h07.Store07"}},
+		// Every pkg.hKK re-exports MainDb in turn.
+		{"pkg.v2.MainDb", append(append([]string{"pkg.v2.MainDb", "pkg.api.MainDb", "pkg.MainDb"}, hs...), "pkg.db.MainDb")},
+		{"pkg.v2.Missing", []string{"pkg.v2.Missing"}},
+	}
+	for _, c := range cases {
+		if got := rx.expand("", c.q); strings.Join(got, " ") != strings.Join(c.want, " ") {
+			t.Errorf("expand(%s):\n got  %v\n want %v", c.q, got, c.want)
+		}
+	}
+	// One rewrite per name expanded: the work is the answers' size.
+	if rx.steps > 25 {
+		t.Errorf("rewrites = %d, want at most 25", rx.steps)
+	}
+}
+
+func TestManyWildcardReexportsResolveAccessClass(t *testing.T) {
+	rep := pyFile(t, "pkg/reports.py", "pkg.reports").
+		imp("MainDb", "pkg.v2", "MainDb"). // from pkg.v2 import MainDb: three wildcards deep
+		imp("C", "pkg.catalog", "C").
+		imp("pkg", "pkg", "") // import pkg
+	f := rep.fn("report")
+	rep.assign(f, 10, "db", `MainDb(?)`)
+	rep.call(f, 11, `db.query(C.users, q)`)
+	g := rep.fn("direct")
+	rep.assign(g, 20, "d", `pkg.h03.MainDb(?)`)
+	rep.call(g, 21, `d.upsert(item, C.groups)`)
+	wantRows(t, recognise(t, 5, append(wildcardLib(t), rep)...),
+		"pkg/reports.py:11 from=report read extracted "+users,
+		"pkg/reports.py:21 from=direct write extracted "+groups,
+	)
 }

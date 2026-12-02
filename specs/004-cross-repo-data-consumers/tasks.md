@@ -191,7 +191,7 @@ expected total.
   call is unresolved with candidates = the group count, never linked to one (FR-002). Fixture
   cases in `testdata/data-workspace/` with expect lines; update the report totals.
 
-- [ ] T028 [US1] Test-first then fix `internal/dataaccess/names.go` (`pyReexports.rewrite`/`expand`):
+- [X] T028 [US1] Test-first then fix `internal/dataaccess/names.go` (`pyReexports.rewrite`/`expand`):
   wildcard re-exports must not grow names exponentially (a wildcard rewrites only a name the
   target module binds, matching `internal/datalink/reexport.go`'s (module, rest) semantics); a
   unit test with ≥ 10 wildcard re-exports finishes in milliseconds, and the T021 perf test passes
