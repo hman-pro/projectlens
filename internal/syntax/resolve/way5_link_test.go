@@ -184,3 +184,47 @@ public class Handler
 			strings.Join(got, "\n      "), strings.Join(want, "\n      "))
 	}
 }
+
+// (M-1) A namespace the consumer project shares with a library stays a
+// member-mode target: the library's same-named method there is a second
+// candidate, so the call is unresolved instead of linked to the other one.
+func TestWay5KeepsSharedNamespaceCandidates(t *testing.T) {
+	files := extractAll(t, []srcFile{
+		{"Billing/Local.cs", "", "billing", `namespace Shared.Common;
+
+public class LocalNote { }
+`},
+		{"Billing/Handler.cs", "", "billing", `using Records.Users;
+using Shared.Common;
+
+namespace Billing;
+
+public class Handler
+{
+    private readonly object store;
+
+    public Handler(object store) { this.store = store; }
+
+    public void Handle(object user) => store.SaveUser(user);
+}
+`},
+	})
+	_, out, _ := resolve.ResolveLinks(files, resolve.DefaultCap)
+	save := libDef(1, "csharp", "Records.Users", "UserStore", "SaveUser", "method")
+	shared := libDef(2, "csharp", "Shared.Common", "Recorder", "SaveUser", "method")
+	in := datalink.Input{
+		Helpers: []datalink.Helper{
+			libHelper("records-lib", "csharp", save, "users", "write"),
+			libHelper("records-lib", "csharp", shared, "users", "write"),
+		},
+		Members: map[string]datalink.Member{
+			"records-lib": {Definitions: map[string][]storage.DefinitionRow{"csharp": {save, shared}},
+				Packages: map[string][]string{"csharp": {"Records.Users", "Shared.Common"}}},
+			"svc": {Outbound: consumerRows(out)},
+		},
+	}
+	res := datalink.Link(in)
+	if len(res.Lines) != 0 || len(res.Unresolved) != 1 || res.Unresolved[0].Candidates != 2 {
+		t.Errorf("got lines %+v, unresolved %+v; want no line and one call unresolved over 2 candidates", res.Lines, res.Unresolved)
+	}
+}

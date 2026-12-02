@@ -589,8 +589,13 @@ func (l *linker) typeTargets(c refCtx, t string) []string {
 }
 
 // memberTargets are the member-mode targets of a file: "m:*" for each
-// imported module or namespace the project does not define, Python also
-// "m.x:*" for `from m import x` (as imported() does in member mode).
+// imported module or namespace, Python also "m.x:*" for `from m import x`
+// (as imported() does in member mode). A namespace the project shares with
+// other projects stays (M-1): a C# namespace is open, and a Python package
+// the project has no file for may hold another member's modules, so a
+// library type there is a candidate (the project's own same-named methods
+// are counted too, which errs toward unresolved). A module file of the
+// project is its own business.
 func (l *linker) memberTargets(c refCtx) []string {
 	if ts, ok := l.members[c.file]; ok {
 		return ts
@@ -602,16 +607,15 @@ func (l *linker) memberTargets(c refCtx) []string {
 			continue
 		}
 		if c.lang == "python" {
-			if l.pyDefined(c, mod) {
-				continue
+			if !l.pyFiles[c.project][mod] {
+				out = append(out, mod+":*")
 			}
-			out = append(out, mod+":*")
-			if imp.Member != "" {
-				out = append(out, join(mod, imp.Member)+":*")
+			if m := join(mod, imp.Member); imp.Member != "" && !l.pyFiles[c.project][mod] && !l.pyFiles[c.project][m] {
+				out = append(out, m+":*")
 			}
 			continue
 		}
-		if imp.Name == "" && !imp.Static && !l.csSpaces[c.project][mod] {
+		if imp.Name == "" && !imp.Static {
 			out = append(out, mod+":*")
 		}
 	}

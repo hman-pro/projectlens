@@ -377,7 +377,7 @@ func TestOutboundCSharpMemberMode(t *testing.T) {
 	g, f, run := billingConsumer()
 	data := cs("Data/Cache.cs", "Billing.Data", "billing")
 	data.def("class", "", "Cache")
-	f.imp("", "Billing.Data", "")           // a namespace of the project: never a member target
+	f.imp("", "Billing.Data", "")           // a namespace of the project: open, so a member target too (M-1)
 	f.callAt(run, 20, "users", "SaveUser"). // a field (this.users)
 						callAt(run, 21, "Store", "SaveUser"). // a capitalised property is still a variable
 						callAt(run, 22, "", "SaveUser").
@@ -389,7 +389,7 @@ func TestOutboundCSharpMemberMode(t *testing.T) {
 						callAt(run, 27, "this.users.Inner", "SaveUser")
 
 	_, out, _ := links(t, g, f, data)
-	targets := []string{"Records.Invoices:*", "Records.Users:*", "System:*"}
+	targets := []string{"Billing.Data:*", "Records.Invoices:*", "Records.Users:*", "System:*"}
 	wantOutbound(t, out,
 		ob(f, run, "SaveUser", 20, M, 0, targets...),
 		ob(f, run, "SaveUser", 21, M, 0, targets...),
@@ -720,6 +720,8 @@ func TestOutboundPythonOwnModuleName(t *testing.T) {
 	cache.def("class", "", "InvoiceCache")
 	cache.def("method", "InvoiceCache", "list_invoices")
 
+	pkg := py("orders_svc/__init__.py", "orders_svc", "orders") // a module file of the project: no member target (M-1)
+
 	f := py("orders_svc/consumers.py", "orders_svc.consumers", "orders")
 	f.imp("db", "orders_svc.deps", "db") // from orders_svc.deps import db
 	f.imp("deps", "orders_svc", "deps")  // from orders_svc import deps (a module)
@@ -735,7 +737,7 @@ func TestOutboundPythonOwnModuleName(t *testing.T) {
 		callAt(fn, 15, "InvoiceCache", "missing"). // a class of the project: not outbound
 		callAt(fn, 16, "deps", "connect_all")      // a missing function of a project module
 
-	_, out, _ := links(t, deps, cache, f)
+	_, out, _ := links(t, pkg, deps, cache, f)
 	member := []string{"shop_lib.db.MainDb:*", "shop_lib.db:*"}
 	wantOutbound(t, out,
 		ob(f, fn, "find_user", 10, M, 0, member...),
@@ -1204,5 +1206,38 @@ func TestOutboundLiteralBoundReceiverIsNoWayIn(t *testing.T) {
 		ob(c, save, "Remove", 7, Q, 0, "Records.Users:Dictionary", "System.Collections.Generic:Dictionary"),
 		ob(c, save, "Add", 8, Q, 0, "Records.Users:List", "System.Collections.Generic:List"),
 		bounded(ob(f, run, "save_user", 14, Q, 0, "shop_lib.db:MainDb"), 2),
+	)
+}
+
+// (M-1) Member mode keeps a namespace the project shares with other
+// projects: a C# namespace is open, so a library type there is a candidate
+// beside the project's own (which the call then also counts), and a Python
+// namespace package the project has no file for may hold another member's
+// modules. A module file of the project is the project's own.
+func TestOutboundMemberTargetsKeepSharedNamespaces(t *testing.T) {
+	c := cs("Svc.cs", "Shared.Common", "billing")
+	c.imp("", "Shared.Common", "").imp("", "Records.Users", "")
+	c.def("class", "", "Svc")
+	c.def("field", "Svc", "users")
+	initS := c.def("constructor", "Svc", ".ctor")
+	c.local(initS, 3, "users").assign(initS, 4, "users", *chainE("users")) // this.users = users
+	save := c.def("method", "Svc", "Save")
+	c.callAt(save, 6, "users", "SaveUser")
+
+	own := py("acme/orders.py", "acme.orders", "orders")
+	own.def("class", "", "Thing")
+	f := py("acme/svc.py", "acme.svc", "orders")
+	f.imp("shop", "acme", "shop"). // from acme import shop: acme is a namespace the project shares
+					imp("Thing", "acme.orders", "Thing") // the project's own module file
+	f.def("class", "", "Holder")
+	initH := f.def("method", "Holder", "__init__")
+	f.local(initH, 3, "store").field(initH, 4, "store", chainE("store"))
+	use := f.def("method", "Holder", "use")
+	f.callAt(use, 6, "self.store", "save_user")
+
+	_, out, _ := links(t, c, own, f)
+	wantOutbound(t, out,
+		ob(c, save, "SaveUser", 6, M, 0, "Records.Users:*", "Shared.Common:*"),
+		ob(f, use, "save_user", 6, M, 0, "acme.shop:*", "acme:*"),
 	)
 }
