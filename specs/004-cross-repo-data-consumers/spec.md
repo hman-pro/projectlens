@@ -178,7 +178,10 @@ services' repositories.
   or the same qualified name is defined in more than one repository, the call MUST NOT be linked,
   and MUST be counted as unresolved.
 - **FR-003**: The consumer's own definitions MUST keep their current resolution order (same file,
-  same module, imports). Definitions in other projects MUST join at the import step only.
+  same module, imports). Definitions in other projects MUST join at the import step only. A call
+  on a receiver without a type that matches a library method and also a same-named method of
+  the consumer's own project (found only by the project-wide fallback) MUST be counted as
+  unresolved, not linked.
 - **FR-004**: A Python name imported through a package re-export MUST resolve to the original
   definition, following re-exports through several packages. A re-export cycle MUST NOT loop.
 - **FR-005**: Same-named C# overloads of one type MUST count as one helper when they all reach the
@@ -238,7 +241,7 @@ services' repositories.
 - **Outbound call**: a call in a consumer project whose target the consumer's own project does
   not define, recorded by the qualified name it names (or, for a receiver without a type, by the
   method name and the modules or namespaces the file imports). Carries the calling symbol, the
-  line, and the consumer's own callers within the hop budget.
+  line; the consumer's own callers come from its call graph when the question is answered.
 - **Re-export**: a Python package's binding of a name to a definition in one of its submodules.
 - **Linked access**: an outbound call matched to exactly one helper, giving the consumer an
   inferred access to each container the helper reaches.

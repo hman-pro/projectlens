@@ -34,14 +34,15 @@ class, container or database name.
   as access methods (`MainDb.find_user` chain exists; add a module-level `find_user_by_email`
   helper), `shop_lib/__init__.py` re-exporting `MainDb` and a nested package re-export
   (`shop_lib/api/__init__.py` with `from ..db import *`); a new C# member `records-lib/`
-  (`Records.csproj`, namespace `Records.Users`, class `UserStore` over
-  `Billing.Data.SharedRecords`-style declared access class moved/duplicated as needed, overloads
+  (`Records.csproj`; its own declared access class `Records.Data.RecordsDb`, database `main`,
+  with a read and a write method; namespace `Records.Users`, class `UserStore` with helpers over
+  `RecordsDb`, overloads
   `FindUser(string)`/`FindUser(int)` reaching the same container, and an overload pair reaching
   different containers); consumers in `orders-svc/src/orders_svc/` (`consumers.py`: one call per
   way in 1–5, the two-hop and route-handler chains, a two-candidate untyped call, a call into
   the vendored copy, a call into `json`) and `billing-svc/Users/` (`StoreConsumer.cs`: ways 1, 2,
   3, 5, `using static`, `global using` in `GlobalUsings.cs`, overload cases). Update
-  `testdata/data-workspace/index.yaml` (declared access class for `records-lib` if needed) and
+  `testdata/data-workspace/index.yaml` (declare `Records.Data.RecordsDb`) and
   the workspace registry the tests build (members list) to include `records-lib`.
 
 ---
@@ -167,7 +168,7 @@ expected total.
   `make smoke`.
 - [ ] T021 [P] Speed check per research R10: `internal/indexer/datalinks_perf_integration_test.go`
   (`//go:build integration && perf`) generating 5 × 500 functions, asserting ≤10% index-time
-  growth (outbound step on vs off) and `get_data_context` < 1 s (SC-004, SC-005).
+  growth (outbound step on vs off, the proxy for "before this feature") and `get_data_context` < 1 s (SC-004, SC-005).
 - [ ] T022 [P] Docs: `docs/operations.md` (§ data containers: linked consumers, new payload
   fields, `unresolved_calls`, metrics), `docs/internals.md` (tables `outbound_calls`,
   `python_reexports`, `symbols.data_excluded`; the link step; `calls` edge `line`),
