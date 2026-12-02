@@ -1051,3 +1051,31 @@ func TestOutboundFieldBindingsRound2(t *testing.T) {
 		bounded(ob(f, useH, "group_count", 21, M, 0, member...), 2),
 	)
 }
+
+// (I-4, FR-003) A parameter named like an imported function, or like a
+// method a C# `using static` brings in, shadows it on a bare call too: the
+// callee is the parameter, so the call is no way in.
+func TestOutboundBareCallShadowedByParameter(t *testing.T) {
+	f := py("orders_svc/consumers.py", "orders_svc.consumers", "orders")
+	f.imp("find_user", "shop_lib.db", "find_user") // from shop_lib.db import find_user
+	run := f.def("func", "", "run")
+	f.local(run, 4, "find_user"). // def run(find_user): ...
+					callAt(run, 5, "", "find_user")
+	other := f.def("func", "", "other")
+	f.callAt(other, 8, "", "find_user") // the import
+
+	c := cs("Svc.cs", "Billing", "billing")
+	c.staticImp("Records.Users.UserStore") // using static Records.Users.UserStore;
+	c.def("class", "", "Svc")
+	m := c.def("method", "Svc", "Lookup")
+	c.local(m, 5, "FindByEmail"). // Lookup(Func<string, object> FindByEmail)
+					callAt(m, 6, "", "FindByEmail")
+	n := c.def("method", "Svc", "Plain")
+	c.callAt(n, 9, "", "FindByEmail") // the static import
+
+	_, out, _ := links(t, f, c)
+	wantOutbound(t, out,
+		ob(c, n, "FindByEmail", 9, Q, 0, "Records.Users:UserStore", "Records:Users.UserStore"),
+		ob(f, other, "find_user", 8, Q, 0, "shop_lib.db:"),
+	)
+}

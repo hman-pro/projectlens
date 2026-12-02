@@ -230,6 +230,12 @@ func (l *linker) classify(c refCtx, ref syntax.Reference) []row {
 	member := func() []row { return []row{{name: ref.Name, mode: ModeMember, targets: l.memberTargets(c)}} }
 
 	if q == "" {
+		if l.b.isLocal(c.file, ref.FromSymbol, ref.Name) {
+			// A parameter, loop, with or catch target or a local named
+			// like an imported function (or a `using static` method)
+			// shadows it (FR-003): the callee is the function's own name.
+			return nil
+		}
 		if py {
 			return l.pyBound(c, ref.Name) // a bare name bound by `from m import x`
 		}
