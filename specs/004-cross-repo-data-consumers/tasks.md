@@ -60,7 +60,7 @@ class, container or database name.
   `internal/syntax/resolve/outbound.go` per data-model.md § In-memory facts (`Outbound.Targets`,
   `Outbound.Mode`, `Outbound.LocalCandidates`, `Reexport`); add the first call line to each
   `calls` edge (`Edge.Line`). Edges must stay identical to `Resolve`'s apart from `Line`.
-- [ ] T005 [P] Test-first then implement `Excluded(files, decl)` in
+- [X] T005 [P] Test-first then implement `Excluded(files, decl)` in
   `internal/dataaccess/excluded.go` (+ `excluded_test.go`): the SCIP ids of definitions spec 003's
   exclude (paths, modules, classes) or a catalog file removes, reusing `recogniser.skip` logic.
 - [ ] T006 Test-first (`internal/storage/datalinks_integration_test.go`) then implement
