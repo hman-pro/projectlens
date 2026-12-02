@@ -60,6 +60,14 @@ public class StoreConsumer
         return store.FindRecord(id); // expect: unresolved 2 containers=main/users,main/invoices
     }
 
+    // FindAccount's overloads both read users, but one also writes invoices:
+    // unresolved in the users answer too, not linked (FR-005).
+    public object LookupAccount(string email)
+    {
+        var store = new UserStore();
+        return store.FindAccount(email); // expect: unresolved 2 containers=main/users,main/invoices
+    }
+
     // Way 5: a field (its declared type is spec 005's): SaveUser is the one method of that name.
     public void SaveForAccount(object user) =>
         users.SaveUser(user); // expect: write inferred main users repo=records-lib via=UserStore.SaveUser hops=1

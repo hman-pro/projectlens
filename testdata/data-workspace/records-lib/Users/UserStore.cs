@@ -37,6 +37,22 @@ public class UserStore : IRecordCounter
         return records.Fetch("invoices", id.ToString()); // expect: read extracted main invoices
     }
 
+    // Overloads that both read users, one also writing invoices: they differ
+    // outside a users answer, so a call to them cannot be attributed in any
+    // answer (FR-005: the comparison sees every line of both overloads).
+    public object FindAccount(string email)
+    {
+        var records = new RecordsDb(null);
+        return records.Fetch("users", email); // expect: read extracted main users
+    }
+
+    public object FindAccount(int id)
+    {
+        var records = new RecordsDb(null);
+        records.Put("invoices", id); // expect: write extracted main invoices
+        return records.Fetch("users", id.ToString()); // expect: read extracted main users
+    }
+
     public void SaveUser(object user)
     {
         var records = new RecordsDb(null);

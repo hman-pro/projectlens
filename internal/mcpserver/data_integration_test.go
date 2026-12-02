@@ -1085,9 +1085,9 @@ func TestIntegration_GetDataContext_Links(t *testing.T) {
 		_, text := containerAnswer(t, all, dataexpect.Container{Database: "main", Name: "users"}, nil)
 		for _, w := range []string{
 			"  read  inferred  profile_for  src/orders_svc/consumers.py:59  via MainDb.find_user (shop-lib), calls MainDb.load_profile, 2 hops\n",
-			"Unresolved calls (17 of 17): several helpers match; none is attributed\n",
+			"Unresolved calls (18 of 18): several helpers match; none is attributed\n",
 			"  billing-svc  StoreConsumer.LookupRecord  Users/StoreConsumer.cs:60  FindRecord → 2 candidates\n",
-			"  billing-svc  StoreConsumer.CountEither  Users/StoreConsumer.cs:100  CountAll → 2 candidates\n", // T027
+			"  billing-svc  StoreConsumer.CountEither  Users/StoreConsumer.cs:108  CountAll → 2 candidates\n", // T027
 		} {
 			if !strings.Contains(text, w) {
 				t.Errorf("users/main text lacks %q:\n%s", w, text)
