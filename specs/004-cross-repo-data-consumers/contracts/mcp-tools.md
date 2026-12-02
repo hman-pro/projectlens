@@ -40,11 +40,16 @@ Ordered by repo, file, line. Present on found, not-found and ambiguous answers a
 Readers and writers counts per repo include linked lines; the 200-line cap and `truncated`
 apply to them (FR-016).
 
+A repo-limited call (`repo` set) whose repo names none of the matched containers answers for the
+containers its linked lines reach (found for one, ambiguous for several), so it agrees with a
+repo-limited `list_data_containers` (FR-014). With neither stored nor linked lines in the repo it
+stays spec 003's `not_found`.
+
 ## `list_data_containers` payload
 
 | Field | Type | Meaning |
 |---|---|---|
-| `unresolved_call_count` | int | Unresolved calls across the workspace (research R7). |
+| `unresolved_call_count` | int | Unresolved calls across the workspace (research R7). A call that matches no definition counts only when a member defines the type (or module) it names, and only without a `kind` or `database` filter. |
 
 Container `readers` / `writers` and `repos` include linked consumers (FR-014). A container a
 consumer reaches only through a library is listed for that consumer, also on a repo-limited call.

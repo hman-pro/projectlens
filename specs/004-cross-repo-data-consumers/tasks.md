@@ -167,7 +167,7 @@ expected total.
 
 ### Acceptance fixes (found by a real-workspace run)
 
-- [ ] T026 [US1] Test-first then fix in `internal/syntax/resolve/outbound.go` and
+- [X] T026 [US1] Test-first then fix in `internal/syntax/resolve/outbound.go` and
   `internal/datalink/link.go`, with fixture cases in `testdata/data-workspace/`:
   (a) `from <own package> import v; v.m()` where `<own package>.v` is not a module records a
   member-mode call over the bound module (counting the project's same-named methods per FR-003),

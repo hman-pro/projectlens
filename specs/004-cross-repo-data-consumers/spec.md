@@ -37,9 +37,11 @@ feature recognises (both languages unless noted):
 4. **Re-exported name** (Python): a package `__init__.py` that re-exports a name from a
    submodule (`from .store import UserStore`, `from .store import *`, `__all__`), possibly
    through several packages, resolves to the original definition.
-5. **Receiver without a type from the source** (a parameter, a field, `self.x`): when exactly one
-   method of that name exists among the modules or namespaces the file imports, the consumer's
-   own and the library's together, the call reaches it. C# extension methods are found this way.
+5. **Receiver without a type from the source** (a name imported from another module, a
+   module-level name, a field, `self.x` / `this.x`): when exactly one method of that name exists
+   among the modules or namespaces the file imports, the consumer's own and the library's
+   together, the call reaches it. C# extension methods are found this way. Parameters and
+   function-local names without a constructor are not a way in until spec 005 types them.
 
 ## Clarifications
 
@@ -48,6 +50,7 @@ feature recognises (both languages unless noted):
 - Q: Which container answer shows an unresolved call, given the call's target is unknown? → A: A call with several candidate helpers appears in the answer of every container that one of its candidates reaches, in the existing unresolved group (listed with its candidate count, capped like spec 003's unresolved accesses), never as a reader or writer. A call that matches no definition appears only in the workspace overview's unresolved count.
 - Q: Where are the speed targets measured, given the fixture is too small for a 10% change to mean anything? → A: On a generated workspace of 5 repositories with 500 functions each (one library, four consumers), built by the benchmark rather than committed. The fixture proves correctness; the generated workspace proves speed.
 - Q: Does the answer for a library helper itself list the consumers in other repositories that call it? → A: No. The container answer lists them, and the helper's symbol answer keeps its spec 003 content. Cross-repository callers of any symbol belong to the cross-service dependency work.
+- Q: Which receivers does way 5 accept? → A: Only a name imported from another project or module, a module-level name, and a field or `self.x` / `this.x` attribute. Parameters and function-local names without a constructor are neither linked nor counted as unresolved; spec 005 types them. This limit was added after a run on a real workspace found wrong links from untyped locals: a third-party method that is not indexed made a same-named library method look unique.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -87,9 +90,10 @@ that nothing else appears.
 5. **Given** a service function that calls a library helper, and a route handler in the same
    service that calls that function, **When** the agent asks about the container, **Then** both
    are listed: the function at 1 hop and the handler at 2.
-6. **Given** a service that calls a method by name on a parameter with no declared type, where
-   two imported library classes both define a method of that name, **When** the agent asks about
-   either container, **Then** the service is not listed, and the call is counted as unresolved.
+6. **Given** a service that calls a method by name on a `self.x` attribute with no declared type,
+   where two imported library classes both define a method of that name, **When** the agent asks
+   about either container, **Then** the service is not listed, and the call is counted as
+   unresolved.
 
 ---
 
@@ -181,7 +185,11 @@ services' repositories.
   same module, imports). Definitions in other projects MUST join at the import step only. A call
   on a receiver without a type that matches a library method and also a same-named method of
   the consumer's own project (found only by the project-wide fallback) MUST be counted as
-  unresolved, not linked.
+  unresolved, not linked. A call whose module or type is pinned (ways 1–4) never counts the
+  consumer's own same-named methods. Way 5 MUST accept only receivers that are a name imported
+  from another project or module, a module-level name, or a field or `self.x` / `this.x`
+  attribute; a call on a parameter or a function-local name without a constructor MUST be
+  neither linked nor counted as unresolved (spec 005 types them).
 - **FR-004**: A Python name imported through a package re-export MUST resolve to the original
   definition, following re-exports through several packages. A re-export cycle MUST NOT loop.
 - **FR-005**: Same-named C# overloads of one type MUST count as one helper when they all reach the
@@ -219,7 +227,9 @@ services' repositories.
   A container answer MUST list, in its unresolved group and never as readers or writers, each
   unresolved call one of whose candidate helpers reaches that container, with its candidate
   count, under the existing unresolved cap. The workspace overview MUST report the total number
-  of unresolved calls, including those that match no definition.
+  of unresolved calls, including those that match no definition when a project of the workspace
+  defines the type (or, for a module-level function, the module) they name; a kind or database
+  filter counts only the calls one of whose candidates reaches a container it lists.
 - **FR-016**: The existing ordering, line cap (200) and truncation report of a container answer
   MUST apply to the new lines.
 

@@ -14,7 +14,7 @@ outbound_calls                                     -- new, replaced each code ru
   line              INT  NOT NULL
   mode              TEXT NOT NULL CHECK (mode IN ('qualified','member'))
   targets           TEXT[] NOT NULL                -- 'module:Receiver.Path' | 'module:' | 'module:*'
-  local_candidates  INT  NOT NULL DEFAULT 0
+  local_candidates  INT  NOT NULL DEFAULT 0        -- member mode only (FR-003)
   INDEX (language, name)
   INDEX (source_type, source_id)
 
@@ -94,7 +94,7 @@ Rules (FR references):
 
 | Rule | Where |
 |---|---|
-| exactly one definition group across members + `local_candidates` = 0 → link | FR-002, R5.5 |
+| exactly one definition group across members + `local_candidates` = 0 (member mode only) → link | FR-002, FR-003, R5.5 |
 | overload group links only with identical (node, direction) sets | FR-005, R4 |
 | re-export expansion, visited set, depth ≤ 8 | FR-004, R3 |
 | helper class extracted/inferred only, never references or ambiguous | FR-007, FR-008 |

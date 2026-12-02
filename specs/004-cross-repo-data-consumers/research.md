@@ -37,11 +37,23 @@ hops).
        `Assign` in the same function or file is a constructor call (`T(...)`, `new T(...)`,
        target-typed `T x = new(...)`), and `T` resolves through the file's imports outside the
        project: target `m:T`.
-  2. **member** — an untyped receiver (`x.m()` with `x` a parameter, field, `self.x` or unknown
-     name) whose in-project file, module and import steps found nothing, in a file that imports
-     at least one module/namespace the project does not define: targets are those external
-     imported modules (`m:*`; Python also `m.x:*` for `from m import x`, as `imported()` does in
-     member mode). `local_candidates` records the project-step candidate count.
+  2. **member** (way 5) — an untyped receiver whose in-project file, module and import steps
+     found nothing, in a file that imports at least one module/namespace the project does not
+     define: targets are those external imported modules (`m:*`; Python also `m.x:*` for
+     `from m import x`, as `imported()` does in member mode). `local_candidates` records the
+     project's same-named methods (the project-step candidate count), for member mode only.
+     The receiver must get its value outside the function, so that the file's imports bound
+     what it can be: a field or a `self.x` / `this.x` attribute (one attribute, not
+     `self.x.y`), a module-level name of the file (not shadowed by a local of the function), or
+     a name imported from one of the project's own modules that is no module itself
+     (`from .deps import db; db.m()`: a module-level name of `deps`, not a call into a
+     submodule `deps.db`; its `local_candidates` counts the project's same-named methods). A
+     name imported from another project is pinned by its import (qualified above).
+     Parameters and function-local names without a constructor are neither linked nor counted
+     as unresolved: spec 005 types them. A run on a real workspace found that an untyped local
+     (`form = make_form(); form.add_error(...)`) in a file importing any library name made an
+     unindexed third-party method look like the library's only method of that name, a link on a
+     guess.
 - In-project edges are unchanged: the resolver still emits exactly the edges it emits today
   (FR-019). Constructor-local typing is used for outbound calls only; typing in-project receivers
   is spec 005.
@@ -138,9 +150,14 @@ hops).
   and `unresolved_call_count`: outbound calls with more than one candidate group (counting
   `local_candidates`) where at least one group reaches the answer's container. Each lists repo,
   calling symbol, file, line, the called name and `candidates`. `list_data_containers` gains
-  `unresolved_call_count`: those calls across every container, plus qualified calls into a module
-  some member defines that match no definition. Member-mode calls with no match are never
-  counted (they are calls on objects that are not the workspace's own).
+  `unresolved_call_count`: those calls across every container, plus qualified calls that match
+  no definition although some member defines what they name: the type of a method target
+  (`m:T`), or the module of a module-level function target (`m:`). A type the workspace does
+  not define in a namespace it does (`Console.WriteLine` in a file with `using Records.Users;`)
+  is not counted. A call that matches nothing reaches no container, so a kind or database filter
+  leaves it out, as it leaves out the several-helpers calls whose candidates reach no listed
+  container. Member-mode calls with no match are never counted (they are calls on objects that
+  are not the workspace's own).
 - Kept apart from the existing `unresolved` (catalog members without a value): a different
   question with different fields.
 
