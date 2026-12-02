@@ -63,7 +63,7 @@ class, container or database name.
 - [X] T005 [P] Test-first then implement `Excluded(files, decl)` in
   `internal/dataaccess/excluded.go` (+ `excluded_test.go`): the SCIP ids of definitions spec 003's
   exclude (paths, modules, classes) or a catalog file removes, reusing `recogniser.skip` logic.
-- [ ] T006 Test-first (`internal/storage/datalinks_integration_test.go`) then implement
+- [X] T006 Test-first (`internal/storage/datalinks_integration_test.go`) then implement
   `internal/storage/datalinks.go`: `ReplaceDataLinks(ctx, outbound, reexports, excludedSymbolIDs)`
   (one transaction, `COPY`, clears and resets `data_excluded`), `ClearDataLinks`,
   `OutboundCallsByNames(ctx, lang, names)`, `PythonReexports(ctx)`,
