@@ -113,7 +113,7 @@ exactly once in the container answers, every `expect: unresolved` line under
 - [X] T011 [US1] Test-first: `internal/datalink/merge_test.go` — merging linked lines with stored
   lines per (repo, source, direction) by spec 003's `dataaccess.Preferred` (FR-011); then
   implement `merge.go`.
-- [ ] T012 [US1] Add the contract fields to `internal/mcpserver/types.go`
+- [X] T012 [US1] Add the contract fields to `internal/mcpserver/types.go`
   (`DataLine.ViaScip`, `.Calls`, `.ViaRepo`; `DataContextPayload.UnresolvedCalls`,
   `.UnresolvedCallCount`; `UnresolvedCall`) per contracts/mcp-tools.md, with a JSON shape test in
   `types_test.go`; fill `via_scip` on spec 003 inferred lines in `dataLine`.

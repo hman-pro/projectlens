@@ -99,7 +99,7 @@ func TestBuildDataContext_Merge(t *testing.T) {
 		Repo: "alpha", Readers: 3, Writers: 2, References: 0,
 		Lines: []DataLine{
 			{Direction: "both", Symbol: "f1", Kind: "function", ScipSymbol: "python . m . f1().", FilePath: "a.py", Line: 10, ConfidenceClass: "extracted", Provenance: "data_access"},
-			{Direction: "read", Symbol: "Db.f2", Kind: "function", ScipSymbol: "python . m . f2().", FilePath: "a.py", Line: 20, ConfidenceClass: "inferred", Provenance: "data_access", Via: "Db.find", Hops: 2},
+			{Direction: "read", Symbol: "Db.f2", Kind: "function", ScipSymbol: "python . m . f2().", FilePath: "a.py", Line: 20, ConfidenceClass: "inferred", Provenance: "data_access", Via: "Db.find", ViaScip: "x", Hops: 2},
 			{Direction: "read", Symbol: "f3", Kind: "function", ScipSymbol: "python . m . f3().", FilePath: "b.py", Line: 5, ConfidenceClass: "ambiguous", Provenance: "data_access", CandidateDatabases: []string{"archive", "main"}},
 			{Direction: "write", Symbol: "", Kind: "", ScipSymbol: "", FilePath: "c.py", Line: 3, ConfidenceClass: "extracted", Provenance: "data_access"},
 		},

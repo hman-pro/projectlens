@@ -411,9 +411,10 @@ func dataLine(dir string, l storage.DataAccessLine) DataLine {
 			d.Symbol = l.Receiver + "." + l.SymbolName
 		}
 	}
-	if via, ok := l.Properties["via"].(string); ok {
-		d.Via = via
-	}
+	d.Via, _ = l.Properties["via"].(string)
+	d.ViaScip, _ = l.Properties["via_scip"].(string)
+	d.Calls, _ = l.Properties["calls"].(string)
+	d.ViaRepo, _ = l.Properties["via_repo"].(string)
 	if hops, ok := l.Properties["hops"].(float64); ok {
 		d.Hops = int(hops)
 	}
