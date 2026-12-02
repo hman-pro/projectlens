@@ -259,10 +259,11 @@ def group_total_annotated():
     return annotated.group_count()  # expect: unresolved 2 containers=main/groups,archive/groups
 
 
-# Of the two types only MainDb defines find_user: one candidate, linked.
+# Every bound type is a candidate (T027 fix round 1): ArchiveDb does not
+# define find_user itself, so the call cannot be MainDb's alone.
 def user_from_either(archived, user_id):
     either_db = ArchiveDb(None) if archived else MainDb(None)
-    return either_db.find_user(user_id)  # expect: read inferred main users repo=shop-lib via=MainDb.find_user hops=1
+    return either_db.find_user(user_id)  # expect: unresolved 2 containers=main/users
 
 
 # None binds no type: the local holds a MainDb or nothing.
@@ -279,3 +280,62 @@ def store_user_or_default(user, given_db=None):
     if given_db is None:
         given_db = MainDb(None)
     given_db.save_user(user)  # expect: none
+
+
+# The service's own subclass inherits find_user from MainDb: its own type
+# is a candidate too, so the call is unresolved, not MainDb's.
+class LocalDb(MainDb):
+    pass
+
+
+def user_from_own_or_library(local, user_id):
+    own_or_lib = LocalDb(None) if local else MainDb(None)
+    return own_or_lib.find_user(user_id)  # expect: unresolved 2 containers=main/users
+
+
+# A module-level name bound in branches (T027 fix round 1): two types.
+ARCHIVED = False
+if ARCHIVED:
+    module_db = ArchiveDb(None)
+else:
+    module_db = MainDb(None)
+
+
+def user_from_module_db(user_id):
+    return module_db.find_user(user_id)  # expect: unresolved 2 containers=main/users
+
+
+# One branch builds a MainDb, the other an unknown value: way 5, yet a
+# known type beside an unknown one is two candidates.
+if ARCHIVED:
+    mixed_db = MainDb(None)
+else:
+    mixed_db = open_store()
+
+
+def user_from_mixed_db(user_id):
+    return mixed_db.find_user(user_id)  # expect: unresolved 2 containers=main/users
+
+
+# A `self.x` field whose annotation is a union (T027 fix round 1): way 5,
+# two candidates although only MainDb defines find_user.
+class EitherUsers:
+    db: ArchiveDb | MainDb
+
+    def __init__(self, db):
+        self.db = db
+
+    def user(self, user_id):
+        return self.db.find_user(user_id)  # expect: unresolved 2 containers=main/users
+
+
+# A field assigned different types across the class's methods.
+class SwitchingUsers:
+    def __init__(self):
+        self.store = MainDb(None)
+
+    def archive(self):
+        self.store = ArchiveDb(None)
+
+    def user(self, user_id):
+        return self.store.find_user(user_id)  # expect: unresolved 2 containers=main/users

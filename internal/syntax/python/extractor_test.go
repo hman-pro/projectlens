@@ -1110,3 +1110,47 @@ y: A = A()
 		"7 f v declared=true []",
 	})
 }
+
+// Fields a class binds (T027 fix round 1): `self.x = v` and `self.x: T`
+// in a method, `x = v` and `x: T` in a class body; a local attribute
+// (`other.x = v`) is no field of the class. Aliased and Optional unions
+// parse too.
+func TestFactsFields(t *testing.T) {
+	src := `import typing as t
+class Svc:
+    db: A | B
+    plain = A()
+    def __init__(self, store, c):
+        self.store = store
+        self.db = A() if c else B()
+        self.other: t.Union[A, mod.B] = A()
+        self.opt: Optional[A] = None
+        self.either: t.Optional[A | B]
+        other.x = A()
+    def reset(self):
+        self.store = None
+`
+	res := extractFacts(t, "svc/pkg/m.py", "pkg.m", src)
+	var got []string
+	for _, f := range res.Fields {
+		v := "-"
+		if f.Value != nil {
+			v = f.Value.String()
+		}
+		got = append(got, fmt.Sprintf("%d %s %s = %s %v", f.Line, fromName(t, res, f.FromSymbol), f.Name, v, f.Union))
+	}
+	sort.Strings(got)
+	compareFacts(t, "fields", got, []string{
+		"10 __init__ either = - [A B]",
+		"13 reset store = null []",
+		"3 Svc db = - [A B]",
+		"4 Svc plain = A() []",
+		"6 __init__ store = store []",
+		"7 __init__ db = <A() | B()> []",
+		"8 __init__ other = A() [A mod.B]",
+		"9 __init__ opt = null []",
+	})
+	if plain := extract(t, "svc/pkg/m.py", "pkg.m", src); plain.Fields != nil {
+		t.Errorf("Facts false: got %d fields, want none", len(plain.Fields))
+	}
+}

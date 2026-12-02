@@ -41,6 +41,12 @@ type Outbound struct {
 	// found (an in-project edge may exist for them). A qualified call names
 	// its module or type, so the project's methods are never its candidates.
 	LocalCandidates int
+	// BoundTypes is the number of types the receiver's bindings give it,
+	// when two or more (T027): a constructor per binding, a branch of a
+	// conditional, a member of a union annotation, one more for a value of
+	// unknown type beside known ones. Every bound type is a candidate, so
+	// such a call links to no single definition. 0 otherwise.
+	BoundTypes int
 }
 
 // Reexport is one module-level Python `from … import …` of a module: Module
@@ -61,24 +67,24 @@ type callKey struct {
 // It reads the resolver's indexes and never changes a candidate set.
 type linker struct {
 	r           *resolver
+	b           *binder
 	order       []int
-	fileProject []string                            // by file index
-	pyModules   map[string]map[string]bool          // project -> its modules and their package prefixes
-	pyFiles     map[string]map[string]bool          // project -> its modules that are files (a module or __init__.py)
-	csSpaces    map[string]map[string]bool          // project -> namespaces that declare symbols
-	csSuffixes  map[string]map[string]bool          // project -> every dotted suffix of those namespaces
-	globals     map[string][]syntax.Reference       // C# project -> its `global using` directives
-	calls       []map[callKey][]*syntax.Expr        // by file: receivers of the Call facts
-	assigns     []map[int][]syntax.Assign           // by file, then FromSymbol
-	locals      []map[int]map[string][]syntax.Local // by file, FromSymbol, then name: parameters, loop, with and catch targets, declarations
-	members     map[int][]string                    // by file: member-mode targets
-	fileImps    map[int][]syntax.Reference          // by file: imports plus the project's global usings
+	fileProject []string                      // by file index
+	pyModules   map[string]map[string]bool    // project -> its modules and their package prefixes
+	pyFiles     map[string]map[string]bool    // project -> its modules that are files (a module or __init__.py)
+	csSpaces    map[string]map[string]bool    // project -> namespaces that declare symbols
+	csSuffixes  map[string]map[string]bool    // project -> every dotted suffix of those namespaces
+	globals     map[string][]syntax.Reference // C# project -> its `global using` directives
+	calls       []map[callKey][]*syntax.Expr  // by file: receivers of the Call facts
+	members     map[int][]string              // by file: member-mode targets
+	fileImps    map[int][]syntax.Reference    // by file: imports plus the project's global usings
 	out         []Outbound
 }
 
-func newLinker(r *resolver, order []int) *linker {
+func newLinker(r *resolver, b *binder, order []int) *linker {
 	l := &linker{
 		r:           r,
+		b:           b,
 		order:       order,
 		fileProject: make([]string, len(r.files)),
 		pyModules:   map[string]map[string]bool{},
@@ -87,8 +93,6 @@ func newLinker(r *resolver, order []int) *linker {
 		csSuffixes:  map[string]map[string]bool{},
 		globals:     map[string][]syntax.Reference{},
 		calls:       make([]map[callKey][]*syntax.Expr, len(r.files)),
-		assigns:     make([]map[int][]syntax.Assign, len(r.files)),
-		locals:      make([]map[int]map[string][]syntax.Local, len(r.files)),
 		members:     map[int][]string{},
 		fileImps:    map[int][]syntax.Reference{},
 	}
@@ -144,17 +148,6 @@ func newLinker(r *resolver, order []int) *linker {
 			k := callKey{c.FromSymbol, c.Line, c.Expr.Text}
 			l.calls[fi][k] = append(l.calls[fi][k], c.Expr.Recv)
 		}
-		l.assigns[fi] = map[int][]syntax.Assign{}
-		for _, a := range f.Assigns {
-			l.assigns[fi][a.FromSymbol] = append(l.assigns[fi][a.FromSymbol], a)
-		}
-		l.locals[fi] = map[int]map[string][]syntax.Local{}
-		for _, v := range f.Locals {
-			if l.locals[fi][v.FromSymbol] == nil {
-				l.locals[fi][v.FromSymbol] = map[string][]syntax.Local{}
-			}
-			l.locals[fi][v.FromSymbol][v.Name] = append(l.locals[fi][v.FromSymbol][v.Name], v)
-		}
 	}
 	return l
 }
@@ -209,6 +202,7 @@ func (l *linker) call(c refCtx, ref syntax.Reference, cands []*entry, step strin
 			Mode:            row.mode,
 			Targets:         sortedUnique(row.targets),
 			LocalCandidates: local,
+			BoundTypes:      row.bound,
 		})
 	}
 }
@@ -217,6 +211,7 @@ type row struct {
 	name, mode string
 	targets    []string
 	local      int // member mode: the project's same-named methods, when the resolver's steps did not count them
+	bound      int // Outbound.BoundTypes
 }
 
 // classify applies research R2 to a call the project leaves unresolved (or
@@ -256,27 +251,31 @@ func (l *linker) classify(c refCtx, ref syntax.Reference) []row {
 		if strings.Contains(rest, ".") {
 			return nil // self.x.y.m(): an attribute of an untyped attribute
 		}
-		return member() // self.x.m(), this.users.M()
+		if first == "self" || first == "this" {
+			return l.fieldMember(c, ref.Name, rest) // self.x.m(), this.users.M()
+		}
+		return member()
 	}
-	if l.isLocal(c.file, ref.FromSymbol, first) {
+	if l.b.isLocal(c.file, ref.FromSymbol, first) {
 		// A parameter, loop, with or catch target or an assigned local
 		// shadows an import, a module-level name and a field.
 		if dotted {
 			return nil // an attribute of a local
 		}
-		if types, ok := l.bindingTypes(c, ref.FromSymbol, q); ok {
-			return qualified(l.typesTargets(c, types)) // way 3: a constructor local
-		}
-		return nil // a local without a type (spec 005)
+		return l.typed(c, ref.Name, l.b.local(c.file, ref.FromSymbol, q)) // way 3; else spec 005
 	}
 	if py {
-		if attrs, own := l.ownModuleName(c, q); own {
+		if attrs, mod, name, own := l.ownModuleName(c, q); own {
 			if attrs != 1 {
 				return nil // an attribute of a module-level name, or the project's own class
 			}
 			// from <project module> import v; v.m(): a module-level name of
 			// the project without a type (no module <module>.v exists).
-			return []row{{name: ref.Name, mode: ModeMember, targets: l.memberTargets(c), local: l.ownMethods(c, ref.Name)}}
+			r := row{name: ref.Name, mode: ModeMember, targets: l.memberTargets(c), local: l.ownMethods(c, ref.Name)}
+			if s, ok := l.b.moduleName(c.project, mod, name); ok {
+				r.bound = l.boundCount(c, s)
+			}
+			return []row{r}
 		}
 	}
 	if ts, bound := l.boundTargets(c, q, !py); bound {
@@ -298,23 +297,26 @@ func (l *linker) classify(c refCtx, ref syntax.Reference) []row {
 		return nil // an in-project type or namespace
 	}
 	if !dotted {
-		if ref.FromSymbol >= 0 && l.assigned(c.file, ref.FromSymbol, q) {
+		if ref.FromSymbol >= 0 && l.b.assigned(c.file, ref.FromSymbol, q) {
 			// A C# field or property the function sets (a Python name
 			// the function assigns is its local): it also holds the
-			// values set elsewhere, so it has no type (T027).
+			// values set elsewhere, so it has no type of its own (T027).
 			if l.memberVariable(c, q) {
-				return member() // way 5: a field
+				return l.fieldMember(c, ref.Name, q) // way 5: a field
 			}
 			return nil
 		}
-		if l.assigned(c.file, -1, q) {
-			if types, ok := l.bindingTypes(c, -1, q); ok {
-				return qualified(l.typesTargets(c, types)) // way 3: a module-level name built by constructors
+		if l.b.assigned(c.file, -1, q) {
+			s := l.b.local(c.file, -1, q)
+			if s.typed() {
+				return l.typed(c, ref.Name, s) // way 3: a module-level name built by constructors
 			}
-			return member() // way 5: a module-level name
+			rows := member() // way 5: a module-level name
+			rows[0].bound = l.boundCount(c, s)
+			return rows
 		}
 		if l.memberVariable(c, q) {
-			return member() // way 5: a C# field or property (this.x)
+			return l.fieldMember(c, ref.Name, q) // way 5: a C# field or property (this.x)
 		}
 		if py || !upper(q) {
 			return nil // an unassigned name (spec 005)
@@ -411,7 +413,7 @@ func (l *linker) pyBound(c refCtx, name string) []row {
 // module (1: a module-level name); a class the project defines there is
 // the project's own business (attrs 0). Every binding of q's first segment
 // must agree, else q is left to boundTargets.
-func (l *linker) ownModuleName(c refCtx, q string) (attrs int, own bool) {
+func (l *linker) ownModuleName(c refCtx, q string) (attrs int, mod, name string, own bool) {
 	first, rest, _ := strings.Cut(q, ".")
 	n := 0
 	for _, imp := range l.imports(c) {
@@ -420,26 +422,27 @@ func (l *linker) ownModuleName(c refCtx, q string) (attrs int, own bool) {
 		}
 		p, _ := l.boundPath(c, imp, rest)
 		if l.pyDefined(c, p) {
-			return 0, false // a module of the project
+			return 0, "", "", false // a module of the project
 		}
-		mod := p
-		for mod != "" && !l.pyFiles[c.project][mod] {
-			mod, _ = splitLastPrefix(mod)
+		m := p
+		for m != "" && !l.pyFiles[c.project][m] {
+			m, _ = splitLastPrefix(m)
 		}
-		if mod == "" {
-			return 0, false // not inside a module file of the project
+		if m == "" {
+			return 0, "", "", false // not inside a module file of the project
 		}
-		after := strings.TrimPrefix(p, mod+".")
+		after := strings.TrimPrefix(p, m+".")
 		k := segments(after)
-		if head, _, _ := strings.Cut(after, "."); l.r.classes[classKey{c.lang, c.project, mod, head}] {
+		if head, _, _ := strings.Cut(after, "."); l.r.classes[classKey{c.lang, c.project, m, head}] {
 			k = 0
 		}
 		if n > 0 && k != attrs {
-			return 0, false
+			return 0, "", "", false
 		}
 		attrs, n = k, n+1
+		mod, name = m, after
 	}
-	return attrs, n > 0
+	return attrs, mod, name, n > 0
 }
 
 // ownMethods counts the project's methods named name (FR-003): the
@@ -619,85 +622,63 @@ func (l *linker) inProjectPath(c refCtx, q string) bool {
 	return c.lang != "python" && l.csSuffixes[c.project][q]
 }
 
-// assigned reports whether name is assigned in scope sym (a function, or
-// -1 for module level).
-func (l *linker) assigned(fi, sym int, name string) bool {
-	for _, a := range l.assigns[fi][sym] {
-		if a.Target == name {
-			return true
-		}
+// typed is the way-3 row of a receiver whose bindings all have a known
+// type: a qualified call over the targets of every bound type, with
+// BoundTypes when there are two or more. The project's own type is a
+// candidate that no target names; a name that no import and no project
+// type binds, or one that is no type name, leaves the receiver without a
+// type (nil), as does an unknown value (spec 005).
+func (l *linker) typed(c refCtx, name string, s bound) []row {
+	if !s.typed() {
+		return nil
 	}
-	return false
+	var targets []string
+	for _, t := range s.types {
+		if !dottedName(t.name) {
+			return nil
+		}
+		ts := l.typeTargets(l.b.ctxIn(c, t.file), t.name)
+		if len(ts) == 0 && len(l.b.projectTypes(c, t)) == 0 {
+			return nil
+		}
+		targets = append(targets, ts...)
+	}
+	return []row{{name: name, mode: ModeQualified, targets: targets, bound: l.boundCount(c, s)}}
 }
 
-// bindingTypes returns the types name may hold in scope sym (a function,
-// or -1 for module level), flow-insensitively (T027): the type each
-// constructor that a binding of the name builds, wherever the binding sits
-// (a loop carries a later one back to the call), each branch of a
-// conditional, and each member of a union annotation. None and null bind
-// no type. ok is false when a binding has no constructor type (a
-// parameter, a loop or with target, a factory call) or when no binding
-// builds one (an annotation alone): the receiver has no type until spec
-// 005, and a link on part of its types would be a guess (FR-002).
-func (l *linker) bindingTypes(c refCtx, sym int, name string) (types []string, ok bool) {
-	for _, a := range l.assigns[c.file][sym] {
-		if a.Target == name && !l.valueTypes(c, a.Value, a.Type, &types) {
-			return nil, false
-		}
+// fieldMember is the way-5 row of field name of the enclosing type, with
+// the BoundTypes its bindings across the type give it.
+func (l *linker) fieldMember(c refCtx, name, field string) []row {
+	r := row{name: name, mode: ModeMember, targets: l.memberTargets(c)}
+	if k, ok := enclosing(c); ok {
+		r.bound = l.boundCount(c, l.b.field(k, field))
 	}
-	if len(types) == 0 {
-		return nil, false
-	}
-	for _, v := range l.locals[c.file][sym][name] {
-		if !v.Declared {
-			return nil, false
-		}
-		types = append(types, v.Union...)
-	}
-	return sortedUnique(types), true
+	return []row{r}
 }
 
-// valueTypes appends the types value v builds (decl: the declared type of
-// a C# typed local, for a target-typed `new()`): one per constructor, both
-// branches of a conditional, none for None or null. It reports false for
-// any other value.
-func (l *linker) valueTypes(c refCtx, v syntax.Expr, decl string, out *[]string) bool {
-	switch v.Kind {
-	case syntax.ExprNull:
-		return true
-	case syntax.ExprCond:
-		for _, b := range v.Args {
-			if !l.valueTypes(c, b, decl, out) {
-				return false
+// boundCount is a receiver's BoundTypes: its distinct bound types (the
+// project's type a name resolves to, else the targets it gives, else the
+// name as written), one more for an unknown value beside known types that
+// no union annotation bounds; 0 below two.
+func (l *linker) boundCount(c refCtx, s bound) int {
+	keys := map[string]bool{}
+	for _, t := range s.types {
+		k := l.b.typeKey(c, t)
+		if strings.HasPrefix(k, "name:") && dottedName(t.name) {
+			if ts := l.typeTargets(l.b.ctxIn(c, t.file), t.name); len(ts) > 0 {
+				k = "targets:" + strings.Join(sortedUnique(ts), ",")
 			}
 		}
-		return len(v.Args) > 0
+		keys[k] = true
 	}
-	t, ctor := l.ctorType(c, v, decl)
-	if !ctor || t == "" {
-		return false
+	n := len(keys)
+	if n > 0 && s.unknown && !s.union {
+		n++
 	}
-	*out = append(*out, t)
-	return true
-}
-
-// typesTargets are the targets of the members of each type. A type the
-// targets cannot reach (the project's own, a name no import binds, no type
-// name at all) gives nil for the whole set: its methods would be
-// candidates no target names.
-func (l *linker) typesTargets(c refCtx, types []string) []string {
-	var out []string
-	for _, t := range types {
-		if !dottedName(t) {
-			return nil
-		}
-		ts := l.typeTargets(c, t)
-		if len(ts) == 0 {
-			return nil
-		}
-		out = append(out, ts...)
+	if n < 2 {
+		return 0
 	}
-	return out
+	return n
 }
 
 // dottedName reports whether s is a dotted chain of identifiers.
@@ -715,78 +696,24 @@ func dottedName(s string) bool {
 	return true
 }
 
-// ctorType returns the type path a constructor value builds: C# `new
-// T(...)` or target-typed `T x = new(...)` (decl T), Python `T(...)` with a
-// capitalised T (the extractor's constructor hint). ctor is false for any
-// other value.
-func (l *linker) ctorType(c refCtx, v syntax.Expr, decl string) (string, bool) {
-	if v.Kind != syntax.ExprCall {
-		return "", false
-	}
-	if c.lang == "python" {
-		if v.Text == "" || !upper(v.Text) {
-			return "", false
-		}
-	} else {
-		if !v.New {
-			return "", false
-		}
-		if v.Text == "" {
-			return decl, true
-		}
-	}
-	if v.Recv == nil {
-		return v.Text, true
-	}
-	head, ok := exprChain(v.Recv)
-	if !ok {
-		return "", true
-	}
-	return head + "." + v.Text, true
-}
-
 // memberVariable reports whether name is a field, property or event of the
 // enclosing C# type (or its bases).
 func (l *linker) memberVariable(c refCtx, name string) bool {
-	if c.lang == "python" {
-		return false
-	}
 	k, ok := enclosing(c)
-	return ok && len(l.r.walk([]classKey{k}, name, filter{kinds: variableKinds})) > 0
+	return ok && l.b.memberVariable(k, name)
 }
 
 // variable reports whether name is a local (an assignment in the function or
 // file, a parameter, a loop, with or catch target) or a member variable of
 // the enclosing type.
 func (l *linker) variable(c refCtx, ref syntax.Reference, name string) bool {
-	if l.isLocal(c.file, ref.FromSymbol, name) {
+	if l.b.isLocal(c.file, ref.FromSymbol, name) {
 		return true
 	}
-	if (ref.FromSymbol >= 0 && l.assigned(c.file, ref.FromSymbol, name)) || l.assigned(c.file, -1, name) {
+	if (ref.FromSymbol >= 0 && l.b.assigned(c.file, ref.FromSymbol, name)) || l.b.assigned(c.file, -1, name) {
 		return true
 	}
 	return l.memberVariable(c, name)
-}
-
-// isLocal reports whether name is bound inside function sym: a parameter, a
-// loop, with or catch target, a C# local declaration, or a name a Python
-// function assigns anywhere (a C# assignment may set a field).
-func (l *linker) isLocal(fi, sym int, name string) bool {
-	if sym < 0 {
-		return false
-	}
-	if len(l.locals[fi][sym][name]) > 0 {
-		return true
-	}
-	if l.r.files[fi].Language != "python" {
-		return false
-	}
-	for _, a := range l.assigns[fi][sym] {
-		if a.Target == name {
-			return true
-		}
-	}
-	return false
 }
 
 var variableKinds = set("field", "property", "event", "const", "var")
@@ -830,6 +757,7 @@ func (l *linker) outbound() []Outbound {
 		if i, ok := at[k]; ok {
 			out[i].Targets = sortedUnique(append(out[i].Targets, o.Targets...))
 			out[i].LocalCandidates = max(out[i].LocalCandidates, o.LocalCandidates)
+			out[i].BoundTypes = max(out[i].BoundTypes, o.BoundTypes)
 			continue
 		}
 		at[k] = len(out)

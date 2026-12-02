@@ -1243,3 +1243,38 @@ class C {
 		"9 v declared=false",
 	})
 }
+
+// Fields a type binds (T027 fix round 1): `this.x = v` in a member and a
+// field declarator with a value; a declarator without a value binds none,
+// and `x = v` stays an Assign of the member.
+func TestFacts_Fields(t *testing.T) {
+	src := `namespace N;
+class C {
+  IRecordCounter counter = new UserStore();
+  UserStore users;
+  C(UserStore users) { this.users = users; }
+  void Reset(bool c) {
+    this.counter = c ? new InvoiceArchive() : null;
+    counter = new UserStore();
+    other.users = null;
+  }
+}`
+	res := extractFacts(t, "C.cs", src)
+	var got []string
+	for _, f := range res.Fields {
+		v := "-"
+		if f.Value != nil {
+			v = f.Value.String()
+		}
+		got = append(got, fmt.Sprintf("%d %s %s = %s", f.Line, res.Symbols[f.FromSymbol].Name, f.Name, v))
+	}
+	sort.Strings(got)
+	compareFacts(t, "fields", got, []string{
+		"3 counter counter = UserStore()",
+		"5 C users = users",
+		"7 Reset counter = <InvoiceArchive() | null>",
+	})
+	compareFacts(t, "assigns", assignFacts(t, res), []string{
+		`8 Reset counter = UserStore()`,
+	})
+}

@@ -19,6 +19,9 @@ type OutboundCall struct {
 	Mode            string // "qualified" | "member"
 	Targets         []string
 	LocalCandidates int
+	// BoundTypes is the number of types the call's receiver is bound to,
+	// when two or more (outbound_calls.bound_types, T027); 0 otherwise.
+	BoundTypes int
 }
 
 // PythonReexport is one Python package re-export (python_reexports).
@@ -96,10 +99,10 @@ func (db *DB) ReplaceDataLinks(ctx context.Context, outbound []OutboundCall, ree
 			if targets == nil {
 				targets = []string{}
 			}
-			rows = append(rows, []any{o.SourceType, o.SourceID, o.Language, o.Name, o.Line, o.Mode, targets, o.LocalCandidates})
+			rows = append(rows, []any{o.SourceType, o.SourceID, o.Language, o.Name, o.Line, o.Mode, targets, o.LocalCandidates, o.BoundTypes})
 		}
 		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"outbound_calls"},
-			[]string{"source_type", "source_id", "language", "name", "line", "mode", "targets", "local_candidates"},
+			[]string{"source_type", "source_id", "language", "name", "line", "mode", "targets", "local_candidates", "bound_types"},
 			pgx.CopyFromRows(rows)); err != nil {
 			return fmt.Errorf("storage: replace data links: copy outbound calls: %w", err)
 		}
@@ -186,7 +189,7 @@ func (db *DB) QualifiedOutboundCalls(ctx context.Context, lang string) ([]Outbou
 // file sources alike, with the caller's display data.
 func (db *DB) outboundCalls(ctx context.Context, what, where string, args ...any) ([]OutboundCallRow, error) {
 	rows, err := db.Pool.Query(ctx, `
-		SELECT o.source_type, o.source_id, o.language, o.name, o.line, o.mode, o.targets, o.local_candidates,
+		SELECT o.source_type, o.source_id, o.language, o.name, o.line, o.mode, o.targets, o.local_candidates, o.bound_types,
 		       COALESCE(s.name, ''), COALESCE(s.kind, ''), COALESCE(s.receiver, ''),
 		       COALESCE(s.scip_symbol, ''), COALESCE(s.package_name, ''), f.path
 		FROM outbound_calls o
@@ -201,7 +204,7 @@ func (db *DB) outboundCalls(ctx context.Context, what, where string, args ...any
 	var out []OutboundCallRow
 	for rows.Next() {
 		var r OutboundCallRow
-		if err := rows.Scan(&r.SourceType, &r.SourceID, &r.Language, &r.Name, &r.Line, &r.Mode, &r.Targets, &r.LocalCandidates,
+		if err := rows.Scan(&r.SourceType, &r.SourceID, &r.Language, &r.Name, &r.Line, &r.Mode, &r.Targets, &r.LocalCandidates, &r.BoundTypes,
 			&r.SymbolName, &r.SymbolKind, &r.Receiver, &r.Scip, &r.Package, &r.FilePath); err != nil {
 			return nil, fmt.Errorf("storage: %s: scan: %w", what, err)
 		}
@@ -222,7 +225,7 @@ func (db *DB) OutboundCallsBySources(ctx context.Context, symbolIDs []int64) ([]
 		return nil, nil
 	}
 	rows, err := db.Pool.Query(ctx, `
-		SELECT o.source_type, o.source_id, o.language, o.name, o.line, o.mode, o.targets, o.local_candidates,
+		SELECT o.source_type, o.source_id, o.language, o.name, o.line, o.mode, o.targets, o.local_candidates, o.bound_types,
 		       s.name, s.kind, COALESCE(s.receiver, ''), COALESCE(s.scip_symbol, ''), COALESCE(s.package_name, ''), f.path
 		FROM outbound_calls o
 		JOIN symbols s ON s.id = o.source_id
@@ -236,7 +239,7 @@ func (db *DB) OutboundCallsBySources(ctx context.Context, symbolIDs []int64) ([]
 	var out []OutboundCallRow
 	for rows.Next() {
 		var r OutboundCallRow
-		if err := rows.Scan(&r.SourceType, &r.SourceID, &r.Language, &r.Name, &r.Line, &r.Mode, &r.Targets, &r.LocalCandidates,
+		if err := rows.Scan(&r.SourceType, &r.SourceID, &r.Language, &r.Name, &r.Line, &r.Mode, &r.Targets, &r.LocalCandidates, &r.BoundTypes,
 			&r.SymbolName, &r.SymbolKind, &r.Receiver, &r.Scip, &r.Package, &r.FilePath); err != nil {
 			return nil, fmt.Errorf("storage: outbound calls by sources: scan: %w", err)
 		}

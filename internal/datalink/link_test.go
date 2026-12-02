@@ -1086,3 +1086,44 @@ func TestPinNames(t *testing.T) {
 		t.Fatalf("PinNames = %v, want %v", got, want)
 	}
 }
+
+// boundCall is call with the receiver's BoundTypes (T027).
+func boundCall(c storage.OutboundCallRow, n int) storage.OutboundCallRow {
+	c.BoundTypes = n
+	return c
+}
+
+// T027 fix round 1 (I-1): every type a receiver is bound to is a
+// candidate. When one bound type does not itself define the method (it
+// inherits it, or the type lies outside the workspace), only one group
+// matches, yet the call is unresolved with the bound type count; it links
+// to nothing. One bound type links as before; no group at all keeps the
+// unmatched rule.
+func TestLinkBoundTypes(t *testing.T) {
+	archive := typeDef(20, "shop_lib.db", "ArchiveDb")
+	main := typeDef(21, "shop_lib.db", "MainDb")
+	both := []string{"shop_lib.db:ArchiveDb", "shop_lib.db:MainDb"}
+	in := Input{
+		Helpers: shopHelpers(),
+		Members: map[string]Member{
+			"shop-lib": shopLib(archive, main),
+			"orders-svc": orders(
+				boundCall(call(50, "either", 12, "python", "find_user", "qualified", 0, both...), 2),
+				call(51, "one", 13, "python", "find_user", "qualified", 0, "shop_lib.db:MainDb"),
+				boundCall(call(52, "field", 14, "python", "save", "member", 0, "shop_lib.db:*"), 2),
+				boundCall(call(53, "none", 15, "python", "flush", "qualified", 0, both...), 2),
+			),
+		},
+	}
+	got := summarise(Link(in))
+	want := []string{
+		"orders-svc one@13 read users hops=1 via=MainDb.find_user repo=shop-lib",
+		"unmatched=1",
+		"unresolved orders-svc either@12 find_user candidates=2 nodes=users",
+		"unresolved orders-svc field@14 save candidates=2 nodes=users",
+	}
+	sort.Strings(want)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+}

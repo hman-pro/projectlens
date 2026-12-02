@@ -108,6 +108,15 @@ public class StoreConsumer
         return reassigned.CountAll(); // expect: unresolved 2 containers=main/users,main/invoices
     }
 
+    // A field bound to two types across the class (T027 fix round 1): way 5,
+    // two candidates although only UserStore defines SaveUser.
+    private dynamic recordStore = new UserStore();
+
+    public void UseInvoices() => this.recordStore = new InvoiceArchive();
+
+    public void SaveToRecordStore(object user) =>
+        recordStore.SaveUser(user); // expect: unresolved 2 containers=main/users
+
     // null binds no type: the local holds a UserStore or nothing.
     public void SaveIfFresh(object user, bool isNew)
     {

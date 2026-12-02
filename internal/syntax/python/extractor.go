@@ -166,6 +166,7 @@ func (w *walker) walk(n *sitter.Node) {
 		}
 		if w.fc.Facts {
 			w.assignmentFact(n)
+			w.fieldFact(n)
 			if left := n.ChildByFieldId(w.g.left); w.ident(left) == "" {
 				w.locals(left, w.fromSymbol()) // a, b = ...; [a, *b] = ...
 			} else {
@@ -804,6 +805,39 @@ func (w *walker) declaration(n, left *sitter.Node) {
 	})
 }
 
+// fieldFact records a binding of a field of the enclosing class (T027):
+// `self.x = v`, `self.x: T [= v]` in a method, `x = v`, `x: T [= v]` in a
+// class body. An annotation without a value is kept only for a union.
+func (w *walker) fieldFact(n *sitter.Node) {
+	top, left := w.top(), n.ChildByFieldId(w.g.left)
+	if top == nil || left == nil {
+		return
+	}
+	var name string
+	switch {
+	case top.isClass:
+		name = w.ident(left)
+	case left.KindId() == w.g.kAttribute && w.ident(left.ChildByFieldId(w.g.object)) == "self" &&
+		top.sym >= 0 && w.res.Symbols[top.sym].Kind == KindMethod:
+		name = w.ident(left.ChildByFieldId(w.g.attribute))
+	}
+	if name == "" {
+		return
+	}
+	f := syntax.Field{FromSymbol: top.sym, Name: name, Line: int(n.StartPosition().Row) + 1}
+	if right := n.ChildByFieldId(w.g.right); right != nil {
+		v := w.expr(right, 1)
+		f.Value = &v
+	}
+	if typ := n.ChildByFieldName("type"); typ != nil {
+		f.Union = unionMembers(typ.Utf8Text(w.src))
+	}
+	if f.Value == nil && f.Union == nil {
+		return
+	}
+	w.res.Fields = append(w.res.Fields, f)
+}
+
 // unionMembers returns the members of a union annotation as written
 // (`A | B`, `Union[A, B]`, `Optional[A | B]`, a quoted forward reference),
 // None dropped, or nil when fewer than two remain.
@@ -822,9 +856,14 @@ func unionMembers(annotation string) []string {
 			}
 			return
 		}
-		for _, wrap := range []string{"Union[", "typing.Union[", "Optional[", "typing.Optional["} {
-			if strings.HasPrefix(t, wrap) && strings.HasSuffix(t, "]") {
-				for _, p := range splitTop(t[len(wrap):len(t)-1], ',') {
+		if open := strings.IndexByte(t, '['); open > 0 && strings.HasSuffix(t, "]") {
+			// Union[...], Optional[...], typing.Union[...], t.Optional[...]
+			head := t[:open]
+			if i := strings.LastIndexByte(head, '.'); i >= 0 {
+				head = head[i+1:]
+			}
+			if head == "Union" || head == "Optional" {
+				for _, p := range splitTop(t[open+1:len(t)-1], ',') {
 					add(p)
 				}
 				return

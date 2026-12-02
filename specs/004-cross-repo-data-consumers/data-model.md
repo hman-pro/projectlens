@@ -39,6 +39,19 @@ symbols
   declaration the step clears both tables and resets `data_excluded`.
 - Batch inserts use `COPY` (Postgres parameter limits).
 
+## Migration 014_outbound_bound_types (every member schema)
+
+```text
+outbound_calls
+  + bound_types INT NOT NULL DEFAULT 0              -- T027: distinct types the receiver is bound to
+```
+
+- Set only when the receiver's bindings give it two or more types (FR-002, R2 way 3/5);
+  `0` otherwise. The join treats a call with `bound_types > candidates` as having
+  `bound_types` candidates, so it is never linked (only blocks, never creates a link).
+- A new migration rather than a revision of 013, so schemas already at 013 keep working.
+  The down migration drops the column.
+
 ## In-memory facts
 
 ```go
@@ -52,6 +65,7 @@ type Outbound struct {
     Mode            string   // "qualified" | "member"
     Targets         []string // as stored
     LocalCandidates int
+    BoundTypes      int      // T027: >= 2 when the receiver is bound to several types, else 0
 }
 type Reexport struct{ Module, Name, TargetModule, TargetName, File string; Line int }
 
@@ -59,6 +73,33 @@ type Reexport struct{ Module, Name, TargetModule, TargetName, File string; Line 
 // re-exports in one pass (the edges are identical to Resolve's).
 func ResolveLinks(files []syntax.FileResult, cap int) ([]Edge, []Outbound, []Reexport)
 ```
+
+Binding facts the extractors emit when `Facts` is on (T026/T027, `internal/syntax`):
+
+```go
+const ExprCond = "cond"  // c ? a : b, a if c else b: Args [a, b]; the condition is not kept
+const ExprNull = "null"  // C# null, Python None: binds no type
+type Local struct {
+    // ... name, symbol, line, value as T026
+    Declared bool     // a declaration with no value of its own (annotation, typed local)
+    Union    []string // members of a Python union annotation: A | B, Union[A, B], Optional[A]
+}
+type Field struct {  // a field binding: class-body x = v / x: T, self.x = v, this.x = v,
+                     // a C# field declarator with a value
+    FromSymbol int     // the binding member, the class (Python class body) or the C# field symbol
+    Name       string
+    Value      *Expr    // nil for an annotation without a value
+    Union      []string
+    Line       int
+}
+// FileResult gains Fields []Field.
+```
+
+The resolver's binder (`internal/syntax/resolve/bindings.go`) collects a name's bindings
+flow-insensitively: every `x = A()`, both branches of a conditional and every union member is
+a type; `null`/`None` binds none; a parameter, loop target or other call is an unknown value
+(one more type unless a union annotation bounds it). Locals use the function's bindings,
+module-level names the module's, fields the whole class's plus its indexed bases'.
 
 The indexer maps `SourceScip` to a symbol row exactly as `dataEdges` maps access sources
 (skipping shared SCIP ids), and a module-level call to its file row.

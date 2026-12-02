@@ -277,8 +277,9 @@ func (ix *index) consistent(defs []definition) bool {
 // Link links every member's outbound calls (research R5 step 5): a call
 // whose candidates (definition groups across members, an inconsistent
 // overload group counting once per overload, plus a member-mode call's
-// local_candidates) number exactly one is linked to that group's helpers;
-// more, with one reaching a container in scope, is unresolved; none counts
+// local_candidates; at least the receiver's bound types, T027) number
+// exactly one is linked to that group's helpers; more, with one reaching
+// a container in scope, is unresolved; none counts
 // as unmatched for a qualified call whose module or type the workspace
 // defines (research R7). A member-mode fallback at a call site its
 // qualified call pins is skipped (pinned).
@@ -302,6 +303,12 @@ func Link(in Input) Result {
 				} else {
 					candidates++
 				}
+			}
+			if len(m.groups) > 0 && c.BoundTypes > candidates {
+				// T027: every type the receiver is bound to is a candidate,
+				// also one that does not define the method itself (it
+				// inherits it, or lies outside the workspace).
+				candidates = c.BoundTypes
 			}
 			switch {
 			case candidates == 0:

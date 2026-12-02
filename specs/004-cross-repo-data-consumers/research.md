@@ -40,7 +40,12 @@ hops).
        module-level name, at module level) counts, wherever it sits, so a receiver bound to
        several types gets one target per type (T027): each constructor assigned, each branch of
        a conditional (`A() if c else B()`, `c ? new A() : new B()`) and each member of a Python
-       union annotation (`x: A | B`, `Union[A, B]`); None and null bind no type. A single
+       union annotation (`x: A | B`, `Union[A, B]`, `Optional[A | B]`); None and null bind no
+       type. Every bound type is a candidate, whether or not it defines the method (T027 fix
+       round 1): when a type inherits it, sits on an unindexed base, lies outside the workspace
+       or is the consumer's own type, the call is not linkable, and it is unresolved with
+       `candidates` = the bound type count (`bound_types`) when any candidate reaches a
+       container. `bound_types` only blocks a link, never makes one. A single
        declared type (`x: Base = A()`, `IStore s = new A()`) is not what the name holds. One
        binding of unknown type (a parameter, a loop or with target, a factory call), a type
        that resolves to no library target, or an annotation alone leaves the receiver without
@@ -64,6 +69,13 @@ hops).
      `shop_lib.main_db:*`, with `local_candidates`). The link side uses the fallback only when
      the qualified row is not pinned: it matches no definition and names no module or type a
      member defines (an object). The fallback is never counted as unmatched (R7).
+     A way-5 receiver's bindings block a link the same way (T027): a field's bindings across
+     its whole class and the class's indexed bases (class-body `x = v` / `x: A | B`,
+     `self.x = v` / `this.x = v` in any method, a C# field initializer or a member's `x = v`),
+     a module-level name's bindings at module level (if/else branches included) and an
+     own-module name's bindings in its module. Two or more distinct types set `bound_types`;
+     an unknown value beside known types counts as one more unless a union annotation bounds
+     it. The row stays member mode; the join treats it as having `bound_types` candidates.
      Parameters and function-local names without a constructor are neither linked nor counted
      as unresolved: spec 005 types them. Parameters, loop, `with` / `using` and `catch`
      targets and assigned names are function-local: they shadow a module-level name, an
@@ -73,7 +85,11 @@ hops).
      guess.
 - In-project edges are unchanged: the resolver still emits exactly the edges it emits today
   (FR-019). Constructor-local typing is used for outbound calls only; typing in-project receivers
-  is spec 005.
+  is spec 005. One exception (T027 fix round 1), only when binding facts are on (a declared
+  workspace): a receiver bound to two or more types follows every bound type. The call targets
+  each type's method found through its bases (step `class`): one target is an inferred edge,
+  several an ambiguous edge, and a bound type outside the project or without the method gives
+  no edge, where the file step would have linked it to one type on a guess.
 - Calls into the C# builtin types, and Python calls with no import binding and no qualifier, are
   never outbound.
 - C# overloads that reach different (container, direction) sets count as one candidate per

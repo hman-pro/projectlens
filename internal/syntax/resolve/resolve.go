@@ -208,9 +208,10 @@ func run(files []syntax.FileResult, cap int, withLinks bool) ([]Edge, []Outbound
 	}
 	r.bases = bases
 
+	b := newBinder(r, order)
 	var lk *linker
 	if withLinks {
-		lk = newLinker(r, order)
+		lk = newLinker(r, b, order)
 	}
 
 	// Phase 2: calls.
@@ -225,6 +226,12 @@ func run(files []syntax.FileResult, cap int, withLinks bool) ([]Edge, []Outbound
 				continue
 			}
 			cands, step := r.candidates(c, ref)
+			if typed, ok := b.typedCandidates(c, ref, filter{kinds: callableKinds, memberOnly: true}); ok {
+				cands, step = typed, StepClass // a receiver bound to several types (T027)
+				if len(typed) == 0 {
+					step = ""
+				}
+			}
 			if lk != nil {
 				lk.call(c, ref, cands, step)
 			}

@@ -182,8 +182,10 @@ services' repositories.
 - **FR-002**: A link MUST be made only when exactly one definition matches. When several match,
   or the same qualified name is defined in more than one repository, the call MUST NOT be linked,
   and MUST be counted as unresolved. A receiver bound to more than one type (`x = A() if c else
-  B()`, `x = A()` and elsewhere `x = B()`, `x: A | B = A()`) has one candidate per type that
-  defines the method; a binding whose type is unknown (a parameter, a factory call) leaves the
+  B()`, `x = A()` and elsewhere `x = B()`, `x: A | B = A()`, a field or module-level name
+  assigned different types) has one candidate per bound type, and MUST NOT be linked even when
+  only one of the types defines the method; it is unresolved when any candidate reaches a
+  container. A local binding whose type is unknown (a parameter, a factory call) leaves the
   receiver without a type.
 - **FR-003**: The consumer's own definitions MUST keep their current resolution order (same file,
   same module, imports). Definitions in other projects MUST join at the import step only. A call

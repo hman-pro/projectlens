@@ -1,0 +1,404 @@
+package resolve
+
+import (
+	"sort"
+	"strings"
+
+	"github.com/hman-pro/projectlens/internal/parser"
+	"github.com/hman-pro/projectlens/internal/syntax"
+)
+
+// binder holds the binding facts that give a receiver its types (T027):
+// the assignments and declarations of a name in a function or at module
+// level, and the values and annotations a type gives its fields. The
+// resolver uses it for receivers bound to several types (their call
+// reaches each type's method, never one picked by name) and the linker for
+// outbound calls (one candidate per bound type).
+type binder struct {
+	r       *resolver
+	assigns []map[int][]syntax.Assign           // by file, then FromSymbol
+	locals  []map[int]map[string][]syntax.Local // by file, FromSymbol, then name
+	fields  map[classKey][]fieldBinding         // by the type whose field is bound
+	pyFiles map[string]map[string]int           // project -> Python module -> file
+}
+
+// fieldBinding is one binding of a field: a Field fact, or (C#) an Assign
+// of a member to a name it does not declare.
+type fieldBinding struct {
+	file  int
+	name  string
+	value *syntax.Expr
+	union []string
+}
+
+func newBinder(r *resolver, order []int) *binder {
+	b := &binder{
+		r:       r,
+		assigns: make([]map[int][]syntax.Assign, len(r.files)),
+		locals:  make([]map[int]map[string][]syntax.Local, len(r.files)),
+		fields:  map[classKey][]fieldBinding{},
+		pyFiles: map[string]map[string]int{},
+	}
+	for _, fi := range order {
+		f := &r.files[fi]
+		b.assigns[fi] = map[int][]syntax.Assign{}
+		for _, a := range f.Assigns {
+			b.assigns[fi][a.FromSymbol] = append(b.assigns[fi][a.FromSymbol], a)
+		}
+		b.locals[fi] = map[int]map[string][]syntax.Local{}
+		for _, v := range f.Locals {
+			if b.locals[fi][v.FromSymbol] == nil {
+				b.locals[fi][v.FromSymbol] = map[string][]syntax.Local{}
+			}
+			b.locals[fi][v.FromSymbol][v.Name] = append(b.locals[fi][v.FromSymbol][v.Name], v)
+		}
+		for _, fd := range f.Fields {
+			if k, ok := b.owner(fi, fd.FromSymbol); ok {
+				b.fields[k] = append(b.fields[k], fieldBinding{file: fi, name: fd.Name, value: fd.Value, union: fd.Union})
+			}
+		}
+		if f.Language == "csharp" {
+			// `x = v` in a member that declares no x sets a field.
+			for _, a := range f.Assigns {
+				if a.FromSymbol < 0 || len(b.locals[fi][a.FromSymbol][a.Target]) > 0 {
+					continue
+				}
+				if k, ok := b.owner(fi, a.FromSymbol); ok {
+					v := a.Value
+					b.fields[k] = append(b.fields[k], fieldBinding{file: fi, name: a.Target, value: &v})
+				}
+			}
+		}
+		if f.Language == "python" && f.Package != "" {
+			proj := f.Project
+			for i := range f.Symbols {
+				if proj == "" {
+					proj = f.Symbols[i].Project
+				}
+			}
+			if b.pyFiles[proj] == nil {
+				b.pyFiles[proj] = map[string]int{}
+			}
+			if _, dup := b.pyFiles[proj][f.Package]; !dup {
+				b.pyFiles[proj][f.Package] = fi
+			}
+		}
+	}
+	return b
+}
+
+// owner is the type whose field a binding in symbol sym of file fi binds:
+// the symbol itself when it is a type, else its receiver.
+func (b *binder) owner(fi, sym int) (classKey, bool) {
+	f := &b.r.files[fi]
+	if sym < 0 || sym >= len(f.Symbols) {
+		return classKey{}, false
+	}
+	s := &f.Symbols[sym]
+	if typeKinds[s.Kind] {
+		return typeKey(f.Language, s), true
+	}
+	if s.Receiver == "" {
+		return classKey{}, false
+	}
+	return classKey{f.Language, s.Project, s.Package, s.Receiver}, true
+}
+
+// boundType is a type a binding gives a receiver, named as written in file.
+type boundType struct {
+	file int
+	name string
+}
+
+// bound is what a receiver's bindings give it.
+type bound struct {
+	types []boundType
+	// unknown: a binding of unknown type (a parameter, a loop or with
+	// target, a factory call).
+	unknown bool
+	// union: a union annotation bounds the name's values, the unknown ones
+	// included.
+	union bool
+}
+
+// typed reports whether every value the receiver may hold has a known
+// type: at least one type, and no unknown value outside a union annotation.
+func (s bound) typed() bool { return len(s.types) > 0 && (!s.unknown || s.union) }
+
+// addValue adds the types value v builds (decl: a C# typed local's declared
+// type, for a target-typed `new()`): one per constructor, both branches of
+// a conditional, none for None or null. Any other value is unknown.
+func (s *bound) addValue(lang string, fi int, v syntax.Expr, decl string) {
+	switch v.Kind {
+	case syntax.ExprNull:
+		return
+	case syntax.ExprCond:
+		if len(v.Args) == 0 {
+			s.unknown = true
+		}
+		for _, br := range v.Args {
+			s.addValue(lang, fi, br, decl)
+		}
+		return
+	}
+	t, ctor := ctorType(lang, v, decl)
+	if !ctor || t == "" {
+		s.unknown = true
+		return
+	}
+	s.types = append(s.types, boundType{fi, t})
+}
+
+func (s *bound) addUnion(fi int, members []string) {
+	if len(members) == 0 {
+		return
+	}
+	s.union = true
+	for _, m := range members {
+		s.types = append(s.types, boundType{fi, m})
+	}
+}
+
+// local returns the bindings of name in scope sym of file fi (a function,
+// or -1 for module level), flow-insensitively: every assignment wherever
+// it sits (a loop carries a later one back to the call), every declaration
+// and other binding.
+func (b *binder) local(fi, sym int, name string) bound {
+	var s bound
+	lang := b.r.files[fi].Language
+	for _, a := range b.assigns[fi][sym] {
+		if a.Target == name {
+			s.addValue(lang, fi, a.Value, a.Type)
+		}
+	}
+	for _, v := range b.locals[fi][sym][name] {
+		if !v.Declared {
+			s.unknown = true
+		}
+		s.addUnion(fi, v.Union)
+	}
+	return s
+}
+
+// field returns the bindings of field name across type k and the
+// project's bases of k: the class's methods all see the same field.
+func (b *binder) field(k classKey, name string) bound {
+	var s bound
+	seen := map[classKey]bool{}
+	for level := []classKey{k}; len(level) > 0; {
+		var next []classKey
+		for _, ck := range level {
+			if seen[ck] {
+				continue
+			}
+			seen[ck] = true
+			for _, fb := range b.fields[ck] {
+				if fb.name != name {
+					continue
+				}
+				if fb.value != nil {
+					s.addValue(ck.lang, fb.file, *fb.value, "")
+				}
+				s.addUnion(fb.file, fb.union)
+			}
+			next = append(next, b.r.bases[ck]...)
+		}
+		level = next
+	}
+	return s
+}
+
+// moduleName returns the module-level bindings of name in Python module
+// mod of the caller's project, when the project has that module's file.
+func (b *binder) moduleName(project, mod, name string) (bound, bool) {
+	fi, ok := b.pyFiles[project][mod]
+	if !ok {
+		return bound{}, false
+	}
+	return b.local(fi, -1, name), true
+}
+
+// ctxIn is c moved to file fi (a binding's file), whose imports name the
+// binding's types: a module-level source of that file and c's project.
+func (b *binder) ctxIn(c refCtx, fi int) refCtx {
+	if fi == c.file {
+		return c
+	}
+	f := &b.r.files[fi]
+	src := &parser.Symbol{Package: f.Package, Project: c.project, Language: f.Language}
+	return refCtx{file: fi, lang: f.Language, project: c.project, src: src}
+}
+
+// projectTypes returns the project's types a bound type names, as the
+// resolver's qualifier step finds them from the binding's file.
+func (b *binder) projectTypes(c refCtx, t boundType) []*entry {
+	if !dottedName(t.name) {
+		return nil
+	}
+	cc := b.ctxIn(c, t.file)
+	tname, prefix := splitLast(t.name)
+	types, _ := b.r.steps(cc, tname, filter{kinds: qualifierTypeKinds, where: pathSuffix(prefix)}, false)
+	return types
+}
+
+// receiver returns the bindings of a call's receiver when it is a name
+// whose bindings the binder knows: a local, a module-level name of the
+// file, or a field (`self.x`, `this.x`, a C# field by its bare name).
+func (b *binder) receiver(c refCtx, ref syntax.Reference) (bound, bool) {
+	q := ref.Qualifier
+	if q == "" {
+		return bound{}, false
+	}
+	first, rest, dotted := strings.Cut(q, ".")
+	switch first {
+	case "self", "this":
+		if !dotted || strings.Contains(rest, ".") {
+			return bound{}, false
+		}
+		k, ok := enclosing(c)
+		if !ok {
+			return bound{}, false
+		}
+		return b.field(k, rest), true
+	}
+	if dotted {
+		return bound{}, false
+	}
+	if b.isLocal(c.file, ref.FromSymbol, q) {
+		return b.local(c.file, ref.FromSymbol, q), true
+	}
+	if c.lang == "python" {
+		if b.assigned(c.file, -1, q) || len(b.locals[c.file][-1][q]) > 0 {
+			return b.local(c.file, -1, q), true
+		}
+		return bound{}, false
+	}
+	if k, ok := enclosing(c); ok && b.memberVariable(k, q) {
+		return b.field(k, q), true
+	}
+	return bound{}, false
+}
+
+// assigned reports whether name is assigned in scope sym of file fi (a
+// function, or -1 for module level).
+func (b *binder) assigned(fi, sym int, name string) bool {
+	for _, a := range b.assigns[fi][sym] {
+		if a.Target == name {
+			return true
+		}
+	}
+	return false
+}
+
+// isLocal reports whether name is bound inside function sym: a parameter, a
+// loop, with or catch target, a declaration, or a name a Python function
+// assigns anywhere (a C# assignment may set a field).
+func (b *binder) isLocal(fi, sym int, name string) bool {
+	if sym < 0 {
+		return false
+	}
+	if len(b.locals[fi][sym][name]) > 0 {
+		return true
+	}
+	return b.r.files[fi].Language == "python" && b.assigned(fi, sym, name)
+}
+
+// memberVariable reports whether name is a field, property or event of C#
+// type k or its bases.
+func (b *binder) memberVariable(k classKey, name string) bool {
+	return k.lang != "python" && len(b.r.walk([]classKey{k}, name, filter{kinds: variableKinds})) > 0
+}
+
+// typedCandidates is the resolver's candidate set for a call whose receiver
+// is bound to two or more types of the project (T027): each type's members
+// named like the call, its bases searched. A type outside the project, or
+// one whose hierarchy has no such member, leaves the call with no
+// candidate: the call may land anywhere, so no edge is a guess. ok is false
+// when the receiver is not bound to two or more types; the name-based
+// steps then decide, as before.
+func (b *binder) typedCandidates(c refCtx, ref syntax.Reference, f filter) ([]*entry, bool) {
+	if ref.Kind != syntax.RefCall || ref.IsConstructor {
+		return nil, false
+	}
+	s, ok := b.receiver(c, ref)
+	if !ok || len(s.types) < 2 {
+		return nil, false
+	}
+	keys := map[string]bool{}
+	var found []*entry
+	for _, t := range s.types {
+		types := b.projectTypes(c, t)
+		if len(types) == 0 {
+			return nil, b.distinct(c, s.types) >= 2 // a type outside the project
+		}
+		var starts []classKey
+		for _, e := range types {
+			starts = append(starts, typeKey(e.lang, e.sym))
+			keys[e.sym.Scip] = true
+		}
+		got := b.r.walk(starts, ref.Name, f)
+		if len(got) == 0 {
+			return nil, b.distinct(c, s.types) >= 2
+		}
+		found = append(found, got...)
+	}
+	if len(keys) < 2 {
+		return nil, false // one type, however it is written: the steps decide
+	}
+	return dedupe(found), true
+}
+
+// distinct counts the distinct types of ts: the project's type a name
+// resolves to, else the name as written.
+func (b *binder) distinct(c refCtx, ts []boundType) int {
+	keys := map[string]bool{}
+	for _, t := range ts {
+		keys[b.typeKey(c, t)] = true
+	}
+	return len(keys)
+}
+
+// typeKey identifies a bound type: the SCIP ids of the project's types it
+// names, else the name as written.
+func (b *binder) typeKey(c refCtx, t boundType) string {
+	types := b.projectTypes(c, t)
+	if len(types) == 0 {
+		return "name:" + t.name
+	}
+	ids := make([]string, 0, len(types))
+	for _, e := range types {
+		ids = append(ids, e.sym.Scip)
+	}
+	sort.Strings(ids)
+	return "project:" + strings.Join(ids, ",")
+}
+
+// ctorType returns the type path a constructor value builds: C# `new
+// T(...)` or target-typed `T x = new(...)` (decl T), Python `T(...)` with a
+// capitalised T (the extractor's constructor hint). ctor is false for any
+// other value.
+func ctorType(lang string, v syntax.Expr, decl string) (string, bool) {
+	if v.Kind != syntax.ExprCall {
+		return "", false
+	}
+	if lang == "python" {
+		if v.Text == "" || !upper(v.Text) {
+			return "", false
+		}
+	} else {
+		if !v.New {
+			return "", false
+		}
+		if v.Text == "" {
+			return decl, true
+		}
+	}
+	if v.Recv == nil {
+		return v.Text, true
+	}
+	head, ok := exprChain(v.Recv)
+	if !ok {
+		return "", true
+	}
+	return head + "." + v.Text, true
+}

@@ -132,7 +132,7 @@ func TestOutboundCallsByNames(t *testing.T) {
 	f := newLinksFixture(t)
 	outbound := []storage.OutboundCall{
 		{SourceType: "symbol", SourceID: f.save, Language: "python", Name: "helper", Line: 5, Mode: "qualified", Targets: []string{"lib.util"}},
-		{SourceType: "file", SourceID: f.fileA, Language: "python", Name: "helper", Line: 9, Mode: "member", Targets: []string{"x"}, LocalCandidates: 1},
+		{SourceType: "file", SourceID: f.fileA, Language: "python", Name: "helper", Line: 9, Mode: "member", Targets: []string{"x"}, LocalCandidates: 1, BoundTypes: 2},
 		{SourceType: "symbol", SourceID: f.load, Language: "python", Name: "unrelated", Line: 2, Mode: "member", Targets: []string{}},
 		{SourceType: "symbol", SourceID: f.load, Language: "csharp", Name: "helper", Line: 2, Mode: "member", Targets: []string{}},
 	}
@@ -154,7 +154,7 @@ func TestOutboundCallsByNames(t *testing.T) {
 		t.Fatalf("symbol row = %+v", r)
 	}
 	r = rows[1]
-	if r.SourceType != "file" || r.FilePath != "svc/repo.py" || r.SymbolName != "" || r.LocalCandidates != 1 || r.Line != 9 {
+	if r.SourceType != "file" || r.FilePath != "svc/repo.py" || r.SymbolName != "" || r.LocalCandidates != 1 || r.BoundTypes != 2 || r.Line != 9 {
 		t.Fatalf("file row = %+v", r)
 	}
 	if rows, err := f.db.OutboundCallsByNames(f.ctx, "python", nil); err != nil || len(rows) != 0 {

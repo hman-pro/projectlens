@@ -250,3 +250,54 @@ func TestFixtureReexports(t *testing.T) {
 		}
 	}
 }
+
+// boundAt is the BoundTypes one call's row of mode must carry (T027).
+type boundAt struct {
+	line, mode string
+	bound      int
+}
+
+func checkBound(t *testing.T, member, rel string, want []boundAt) {
+	t.Helper()
+	_, out, _ := resolve.ResolveLinks(loadMember(t, member), resolve.DefaultCap)
+	for _, w := range want {
+		line := lineOf(t, member, rel, w.line)
+		found := false
+		for _, o := range out {
+			if o.File == rel && o.Line == line && o.Mode == w.mode {
+				found = true
+				if o.BoundTypes != w.bound {
+					t.Errorf("%s:%d %q: bound types %d, want %d (%+v)", rel, line, w.line, o.BoundTypes, w.bound, o)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s:%d %q: no %s row", rel, line, w.line, w.mode)
+		}
+	}
+}
+
+// T027: every type a receiver is bound to is a candidate.
+func TestFixtureBoundTypes(t *testing.T) {
+	const q, m = resolve.ModeQualified, resolve.ModeMember
+	checkBound(t, "orders-svc", "src/orders_svc/consumers.py", []boundAt{
+		{"return either.group_count()", q, 2},
+		{"return reassigned.group_count()", q, 2},
+		{"return annotated.group_count()", q, 2},
+		{"return either_db.find_user(user_id)", q, 2},
+		{"return own_or_lib.find_user(user_id)", q, 2},
+		{"return module_db.find_user(user_id)", q, 2},
+		{"return mixed_db.find_user(user_id)", m, 2},
+		{"return self.db.find_user(user_id)", m, 2},
+		{"return self.store.find_user(user_id)", m, 2},
+		{"fresh_db.save_user(user)", q, 0},
+		{"self.store.save_user(user)", m, 0}, // a field holding a parameter
+	})
+	checkBound(t, "billing-svc", "Users/StoreConsumer.cs", []boundAt{
+		{"return either.CountAll();", q, 2},
+		{"return reassigned.CountAll();", q, 2},
+		{"recordStore.SaveUser(user);", m, 2},
+		{"fresh.SaveUser(user);", q, 0},
+		{"users.SaveUser(user); // expect: write", m, 0},
+	})
+}

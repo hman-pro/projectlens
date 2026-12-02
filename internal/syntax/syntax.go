@@ -86,6 +86,7 @@ type FileResult struct {
 	Calls     []Call     // every call expression, nested ones included
 	Assigns   []Assign   // simple-name assignments
 	Locals    []Local    // other bindings: parameters, loop, with, catch, pattern targets, declarations
+	Fields    []Field    // values and union annotations given to fields of the enclosing type
 	Constants []Constant // class-body string constants
 }
 
@@ -225,6 +226,22 @@ type Local struct {
 	// are two or more. Such an annotation is also recorded at module level
 	// (FromSymbol -1), where no other Local is.
 	Union []string
+}
+
+// Field is a value or a union annotation a type gives one of its fields
+// (T027): Python `self.x = v`, `self.x: T = v` or `self.x: T` in a method
+// and `x = v`, `x: T = v` or `x: T` in a class body; C# `this.x = v` in a
+// member and a field declarator with a value (`T x = v;`). A C# `x = v` to
+// a field is an Assign of the member.
+type Field struct {
+	// FromSymbol is the member that binds the field, or the type itself (a
+	// Python class body) or the field's own symbol (a C# declarator): the
+	// type is the symbol's receiver, or the symbol when it is a type.
+	FromSymbol int
+	Name       string
+	Value      *Expr    // nil for an annotation without a value
+	Union      []string // a Python union annotation's members, as Local.Union
+	Line       int
 }
 
 // Constant is a class-body string constant: Python `NAME = "v"` in a class

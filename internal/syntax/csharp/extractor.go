@@ -82,6 +82,7 @@ func (e *Extractor) Extract(fc syntax.FileContext, src []byte) (syntax.FileResul
 		Calls:     w.calls,
 		Assigns:   w.assigns,
 		Locals:    w.locals,
+		Fields:    w.fields,
 		Constants: w.constants,
 	}
 	if root.HasError() {
@@ -161,6 +162,7 @@ type walker struct {
 	assigns   []syntax.Assign
 	locals    []syntax.Local
 	constants []syntax.Constant
+	fields    []syntax.Field
 	g         grammar
 	seen      map[string]int  // Scip -> occurrences so far, for the [n] suffix
 	partial   map[string]bool // Scips first declared as a partial type or member
@@ -385,6 +387,10 @@ func (w *walker) fieldDecl(n *sitter.Node, sc scope) {
 		w.symbols[idx].Signature = collapseSpace(header + " " + simple)
 		if constant {
 			w.addConstant(sc, simple, d)
+		}
+		if v := w.declaratorValue(d); v != nil && w.fc.Facts && len(sc.types) > 0 {
+			e := w.expr(v, 1)
+			w.fields = append(w.fields, syntax.Field{FromSymbol: idx, Name: simple, Value: &e, Line: int(d.StartPosition().Row) + 1})
 		}
 		dsc := sc
 		dsc.from = idx
@@ -886,6 +892,22 @@ func (w *walker) local(n *sitter.Node, sc scope) {
 	}
 }
 
+// thisFieldFact records `this.x = v` in a member as a Field (T027).
+func (w *walker) thisFieldFact(left, right *sitter.Node, sc scope) {
+	if sc.from < 0 || left == nil || left.KindId() != w.g.kMemberAccess {
+		return
+	}
+	if obj := left.ChildByFieldId(w.g.expression); obj == nil || (obj.KindId() != w.g.kThis && obj.KindId() != w.g.kThisNamed) {
+		return
+	}
+	name := w.simpleName(left.ChildByFieldId(w.g.name))
+	if name == "" {
+		return
+	}
+	v := w.expr(right, 1)
+	w.fields = append(w.fields, syntax.Field{FromSymbol: sc.from, Name: name, Value: &v, Line: int(left.StartPosition().Row) + 1})
+}
+
 // declare records the name a local declarator binds as a declared Local:
 // its value, if any, is the declarator's Assign (T027).
 func (w *walker) declare(n *sitter.Node, sc scope) {
@@ -898,9 +920,14 @@ func (w *walker) declare(n *sitter.Node, sc scope) {
 // assignFact records a simple `x = <expr>` assignment; compound operators
 // and member, element or tuple targets are skipped.
 func (w *walker) assignFact(n *sitter.Node, sc scope) {
-	name := w.ident(n.ChildByFieldId(w.g.left))
+	left := n.ChildByFieldId(w.g.left)
+	name := w.ident(left)
 	op, right := n.ChildByFieldId(w.g.operator), n.ChildByFieldId(w.g.right)
-	if name == "" || op == nil || op.KindId() != w.g.kEquals || right == nil {
+	if op == nil || op.KindId() != w.g.kEquals || right == nil {
+		return
+	}
+	if name == "" {
+		w.thisFieldFact(left, right, sc)
 		return
 	}
 	w.assigns = append(w.assigns, syntax.Assign{

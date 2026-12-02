@@ -61,6 +61,21 @@ func (b *fb) declared(from, line int, name string, union ...string) *fb {
 	return b
 }
 
+// field records a binding of a field of the type that symbol from belongs
+// to (or is): a value, a union annotation, or both.
+func (b *fb) field(from, line int, name string, v *syntax.Expr, union ...string) *fb {
+	b.r.Fields = append(b.r.Fields, syntax.Field{FromSymbol: from, Name: name, Line: line, Value: v, Union: union})
+	return b
+}
+
+func ptr(e syntax.Expr) *syntax.Expr { return &e }
+
+// bounded sets an expected row's BoundTypes.
+func bounded(o Outbound, n int) Outbound {
+	o.BoundTypes = n
+	return o
+}
+
 func (b *fb) typedAssign(from, line int, target, typ string, v syntax.Expr) *fb {
 	b.r.Assigns = append(b.r.Assigns, syntax.Assign{FromSymbol: from, Line: line, Target: target, Type: typ, Value: v})
 	return b
@@ -139,7 +154,7 @@ func wantOutbound(t *testing.T, got []Outbound, want ...Outbound) {
 
 func fmtOutbound(o Outbound) string {
 	return strings.Join([]string{o.Language, o.File, itoa(o.Line), o.SourceScip, o.Name, o.Mode,
-		"[" + strings.Join(o.Targets, " ") + "]", "local=" + itoa(o.LocalCandidates)}, " | ")
+		"[" + strings.Join(o.Targets, " ") + "]", "local=" + itoa(o.LocalCandidates), "bound=" + itoa(o.BoundTypes)}, " | ")
 }
 
 func itoa(n int) string {
@@ -497,7 +512,7 @@ func TestOutboundPythonBindingTypes(t *testing.T) {
 		assign(fn, 25, "g", main).assign(fn, 26, "g", callE("", "make")).callAt(fn, 27, "g", "find_user").                       // a factory
 		assign(fn, 28, "h", condE(main, callE("", "Local"))).callAt(fn, 29, "h", "find_user").                                   // the project's own type
 		declared(fn, 30, "u", "GroupStore", "list[GroupStore]").assign(fn, 30, "u", group).callAt(fn, 31, "u", "group_count").   // no type name
-		declared(fn, 32, "v", "GroupStore", "ArchivedGroupStore").callAt(fn, 33, "v", "group_count").                            // an annotation alone
+		declared(fn, 32, "v", "GroupStore", "ArchivedGroupStore").callAt(fn, 33, "v", "group_count").                            // an annotation alone bounds it
 		assign(fn, 34, "w", condE(main, condE(main, nullE))).callAt(fn, 35, "w", "find_user").                                   // one type
 		callAt(fn, 36, "DB", "group_count").
 		callAt(fn, 37, "ONE", "group_count").
@@ -507,15 +522,17 @@ func TestOutboundPythonBindingTypes(t *testing.T) {
 	both := []string{"shop_lib.groups:ArchivedGroupStore", "shop_lib.groups:GroupStore"}
 	member := []string{"shop_lib.db.MainDb:*", "shop_lib.db:*", "shop_lib.groups.ArchivedGroupStore:*", "shop_lib.groups.GroupStore:*", "shop_lib.groups:*"}
 	wantOutbound(t, out,
-		ob(f, fn, "group_count", 11, Q, 0, both...),
-		ob(f, fn, "group_count", 14, Q, 0, both...),
-		ob(f, fn, "group_count", 16, Q, 0, both...),
-		ob(f, fn, "group_count", 19, Q, 0, both...),
+		bounded(ob(f, fn, "group_count", 11, Q, 0, both...), 2),
+		bounded(ob(f, fn, "group_count", 14, Q, 0, both...), 2),
+		bounded(ob(f, fn, "group_count", 16, Q, 0, both...), 2),
+		bounded(ob(f, fn, "group_count", 19, Q, 0, both...), 2),
 		ob(f, fn, "find_user", 22, Q, 0, "shop_lib.db:MainDb"),
+		bounded(ob(f, fn, "find_user", 29, Q, 0, "shop_lib.db:MainDb"), 2), // the project's own type is a candidate too
+		bounded(ob(f, fn, "group_count", 33, Q, 0, both...), 2),
 		ob(f, fn, "find_user", 35, Q, 0, "shop_lib.db:MainDb"),
-		ob(f, fn, "group_count", 36, Q, 0, both...),
-		ob(f, fn, "group_count", 37, Q, 0, both...),
-		ob(f, fn, "group_count", 38, M, 0, member...),
+		bounded(ob(f, fn, "group_count", 36, Q, 0, both...), 2),
+		bounded(ob(f, fn, "group_count", 37, Q, 0, both...), 2),
+		bounded(ob(f, fn, "group_count", 38, M, 0, member...), 2), // GroupStore or an unknown value
 	)
 }
 
@@ -539,11 +556,105 @@ func TestOutboundCSharpBindingTypes(t *testing.T) {
 
 	_, out, _ := links(t, f)
 	wantOutbound(t, out,
-		ob(f, m, "CountAll", 11, Q, 0, "Records.Users:InvoiceArchive", "Records.Users:UserStore"),
-		ob(f, m, "CountAll", 14, Q, 0, "Records.Users:InvoiceArchive", "Records.Users:UserStore"),
+		bounded(ob(f, m, "CountAll", 11, Q, 0, "Records.Users:InvoiceArchive", "Records.Users:UserStore"), 2),
+		bounded(ob(f, m, "CountAll", 14, Q, 0, "Records.Users:InvoiceArchive", "Records.Users:UserStore"), 2),
 		ob(f, m, "SaveUser", 16, Q, 0, "Records.Users:UserStore"),
 		ob(f, m, "SaveUser", 21, Q, 0, "Records.Users:UserStore"),
 		ob(f, m, "SaveUser", 23, M, 0, "Records.Users:*"),
+	)
+}
+
+// (T027 fix round 1) Way 5 receivers keep member mode, but the types their
+// bindings give them block a link (BoundTypes): a module-level name bound
+// in branches, a `self.x` field with a union annotation or assigned
+// different types across the class (its bases included), a name imported
+// from the project's own module that binds two types. One known type plus
+// an unknown value counts two; an unknown value alone counts nothing.
+func TestOutboundWay5BoundTypes(t *testing.T) {
+	deps := py("orders_svc/deps.py", "orders_svc.deps", "orders")
+	deps.imp("GroupStore", "shop_lib.groups", "GroupStore")
+	deps.imp("ArchivedGroupStore", "shop_lib.groups", "ArchivedGroupStore")
+	group, archived, store := callE("", "GroupStore"), callE("", "ArchivedGroupStore"), *chainE("store")
+	deps.def("func", "", "unused")
+	deps.assign(-1, 3, "either", group).assign(-1, 5, "either", archived). // if c: ... else: ...
+										assign(-1, 6, "single", connectE())
+
+	f := py("orders_svc/svc.py", "orders_svc.svc", "orders")
+	f.imp("GroupStore", "shop_lib.groups", "GroupStore")
+	f.imp("ArchivedGroupStore", "shop_lib.groups", "ArchivedGroupStore")
+	f.imp("either", "orders_svc.deps", "either")
+	f.imp("single", "orders_svc.deps", "single")
+	f.assign(-1, 2, "DB", group).assign(-1, 4, "DB", archived). // branches at module level
+									assign(-1, 5, "MIXED", group).assign(-1, 6, "MIXED", connectE())
+	base := f.def("class", "", "Base")
+	initB := f.def("method", "Base", "__init__")
+	f.field(initB, 9, "inherited", ptr(group))
+	svc := f.def("class", "", "Svc")
+	f.base(svc, "", "Base")
+	f.field(svc, 11, "annotated", nil, "GroupStore", "ArchivedGroupStore") // annotated: GroupStore | ArchivedGroupStore
+	initS := f.def("method", "Svc", "__init__")
+	f.local(initS, 12, "store").
+		field(initS, 13, "annotated", ptr(store)). // bounded by the annotation
+		field(initS, 14, "reassigned", ptr(group)).
+		field(initS, 15, "given", ptr(store)).
+		field(initS, 16, "inherited", ptr(archived)).
+		field(initS, 17, "partly", ptr(store))
+	reset := f.def("method", "Svc", "reset")
+	f.field(reset, 20, "reassigned", ptr(archived)).
+		field(reset, 21, "partly", ptr(group))
+	run := f.def("method", "Svc", "run")
+	f.callAt(run, 30, "DB", "group_count").
+		callAt(run, 31, "MIXED", "group_count").
+		callAt(run, 32, "self.annotated", "group_count").
+		callAt(run, 33, "self.reassigned", "group_count").
+		callAt(run, 34, "self.given", "group_count").
+		callAt(run, 35, "self.inherited", "group_count").
+		callAt(run, 36, "self.partly", "group_count").
+		callAt(run, 37, "either", "group_count").
+		callAt(run, 38, "single", "group_count")
+	_ = base
+
+	_, out, _ := links(t, deps, f)
+	both := []string{"shop_lib.groups:ArchivedGroupStore", "shop_lib.groups:GroupStore"}
+	member := []string{"shop_lib.groups.ArchivedGroupStore:*", "shop_lib.groups.GroupStore:*", "shop_lib.groups:*"}
+	wantOutbound(t, out,
+		bounded(ob(f, run, "group_count", 30, Q, 0, both...), 2),
+		bounded(ob(f, run, "group_count", 31, M, 0, member...), 2),
+		bounded(ob(f, run, "group_count", 32, M, 0, member...), 2),
+		bounded(ob(f, run, "group_count", 33, M, 0, member...), 2),
+		ob(f, run, "group_count", 34, M, 0, member...),
+		bounded(ob(f, run, "group_count", 35, M, 0, member...), 2),
+		bounded(ob(f, run, "group_count", 36, M, 0, member...), 2),
+		bounded(ob(f, run, "group_count", 37, M, 0, member...), 2),
+		ob(f, run, "group_count", 38, M, 0, member...),
+	)
+}
+
+func connectE() syntax.Expr { return callE("", "connect") }
+
+// (T027 fix round 1) C#: a field initialised with one type and set to
+// another in a member, through this.x or its bare name, blocks a link; a
+// name that is neither a local nor a field but is assigned in the method
+// has no type at all.
+func TestOutboundCSharpFieldBoundTypes(t *testing.T) {
+	f := cs("Svc.cs", "Billing", "billing")
+	f.imp("", "Records.Users", "")
+	f.def("class", "", "Svc")
+	counter := f.def("field", "Svc", "counter")
+	f.field(counter, 3, "counter", ptr(newE("", "UserStore")))
+	f.def("field", "Svc", "users")
+	m := f.def("method", "Svc", "Reset")
+	f.field(m, 5, "counter", ptr(newE("", "InvoiceArchive"))).
+		callAt(m, 6, "this.counter", "CountAll").
+		callAt(m, 7, "counter", "CountAll").
+		callAt(m, 8, "users", "SaveUser").
+		callAt(m, 9, "stray", "SaveUser").assign(m, 10, "stray", newE("", "UserStore")) // neither a local nor a field
+
+	_, out, _ := links(t, f)
+	wantOutbound(t, out,
+		bounded(ob(f, m, "CountAll", 6, M, 0, "Records.Users:*"), 2),
+		bounded(ob(f, m, "CountAll", 7, M, 0, "Records.Users:*"), 2),
+		ob(f, m, "SaveUser", 8, M, 0, "Records.Users:*"),
 	)
 }
 
@@ -755,4 +866,49 @@ func TestEdgeLineIsFirstCallSite(t *testing.T) {
 	if len(edges) != 2 {
 		t.Fatalf("got %d edges, want 2", len(edges))
 	}
+}
+
+// (T027 fix round 1, A3) The project's own resolver, for a receiver bound
+// to two or more types (here a field with a union annotation): the call
+// reaches each type's method, its bases searched, never one that the file
+// step picks by name. A type that defines no such method and has none in
+// its bases, or a type outside the project, leaves the call without an
+// edge (it may go anywhere); its outbound row then blocks a link. A
+// receiver bound to one type resolves by name, as before.
+func TestReceiverBoundToSeveralTypesInProject(t *testing.T) {
+	db := py("shop_lib/db.py", "shop_lib.db", "shop")
+	db.def("class", "", "Base")
+	baseAdd := db.def("method", "Base", "add_license")
+	arch := db.def("class", "", "ArchiveDb")
+	db.base(arch, "", "Base")
+	db.def("class", "", "Bare")
+
+	lic := py("shop_lib/licenses.py", "shop_lib.licenses", "shop")
+	lic.imp("ArchiveDb", "shop_lib.db", "ArchiveDb").imp("Bare", "shop_lib.db", "Bare").imp("Outside", "other_lib", "Outside")
+	lic.def("class", "", "LocalDb")
+	localAdd := lic.def("method", "LocalDb", "add_license")
+	lm := lic.def("class", "", "LicenseManager")
+	lic.field(lm, 3, "db", nil, "LocalDb", "ArchiveDb").
+		field(lm, 4, "bare", nil, "LocalDb", "Bare").
+		field(lm, 5, "out", nil, "LocalDb", "Outside").
+		field(lm, 6, "one", ptr(callE("", "LocalDb")))
+	grant := lic.def("method", "LicenseManager", "grant")
+	bare := lic.def("method", "LicenseManager", "grant_bare")
+	out := lic.def("method", "LicenseManager", "grant_out")
+	one := lic.def("method", "LicenseManager", "grant_one")
+	lic.callAt(grant, 10, "self.db", "add_license").
+		callAt(bare, 11, "self.bare", "add_license").
+		callAt(out, 12, "self.out", "add_license").
+		callAt(one, 13, "self.one", "add_license")
+
+	edges, rows, _ := links(t, db, lic)
+	wantAmbiguous(t, edges, lic.scip(grant), "calls", []string{lic.scip(localAdd), db.scip(baseAdd)}, StepClass)
+	wantNone(t, edges, lic.scip(bare), "calls")
+	wantNone(t, edges, lic.scip(out), "calls")
+	wantInferred(t, edges, lic.scip(one), "calls", lic.scip(localAdd), StepFile)
+	member := []string{"other_lib.Outside:*", "other_lib:*"}
+	wantOutbound(t, rows,
+		bounded(ob(lic, bare, "add_license", 11, M, 0, member...), 2),
+		bounded(ob(lic, out, "add_license", 12, M, 0, member...), 2),
+	)
 }
