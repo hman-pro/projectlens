@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/hman-pro/projectlens/internal/syntax"
+	"github.com/hman-pro/projectlens/internal/syntax/resolve"
 )
 
 // typeKinds are the symbol kinds that declare a type (C# and Python).
@@ -147,6 +148,195 @@ func parentOf(q string) string {
 	return ""
 }
 
+// names lists the qualified names a dotted path may denote in sym's scope
+// (qualifiedCandidates), in Python each followed through the project's
+// re-export chains: a catalog or access class imported from a module that
+// only imported it is that catalog or class (research R3, in-project too).
+func (r *recogniser) names(fc *fileCtx, sym int, parts []string) []string {
+	qs := fc.qualifiedCandidates(sym, parts)
+	if fc.f.Language != "python" || r.rx == nil || len(r.rx.rows) == 0 {
+		return qs
+	}
+	var out []string
+	for _, q := range qs {
+		out = append(out, r.rx.expand(fc.f.Project, q)...)
+	}
+	return out
+}
+
+// maxReexportDepth caps how many re-exports one name is followed through
+// (research R3, as the query-time join does).
+const maxReexportDepth = 8
+
+// pyReexports are a member's Python re-exports (resolve.Reexports), followed
+// only inside the project that holds them.
+type pyReexports struct {
+	rows map[[2]string][]resolve.Reexport // (project, module) -> its re-exports
+	// hidden holds (project, qualified name) of each type its module does
+	// not export (a literal __all__ leaves it out): no wildcard carries it.
+	hidden map[[2]string]bool
+	// modules holds (project, module) of each Python file; defined holds
+	// (project, module, name) of each module-level definition or assignment.
+	modules map[[2]string]bool
+	defined map[[3]string]bool
+	bound   map[[3]string]bool     // (project, module, name) -> binds' answer
+	memo    map[[2]string][]string // (project, name) -> expand's answer
+	steps   int                    // rewrites applied, for tests
+}
+
+func newPyReexports(files []syntax.FileResult) *pyReexports {
+	rx := &pyReexports{
+		rows: map[[2]string][]resolve.Reexport{}, hidden: map[[2]string]bool{},
+		modules: map[[2]string]bool{}, defined: map[[3]string]bool{},
+		bound: map[[3]string]bool{}, memo: map[[2]string][]string{},
+	}
+	project := map[string]string{} // Python file path -> project
+	for i := range files {
+		f := &files[i]
+		if f.Language != "python" {
+			continue
+		}
+		project[f.Path] = f.Project
+		rx.modules[[2]string{f.Project, f.Package}] = true
+		for _, s := range f.Symbols {
+			if typeKinds[s.Kind] && !s.Exported {
+				rx.hidden[[2]string{f.Project, joinDot(s.Package, s.Receiver, s.Name)}] = true
+			}
+			if s.Receiver == "" {
+				rx.defined[[3]string{f.Project, s.Package, s.Name}] = true
+			}
+		}
+		for _, a := range f.Assigns {
+			if a.FromSymbol < 0 {
+				rx.defined[[3]string{f.Project, f.Package, a.Target}] = true
+			}
+		}
+	}
+	for _, re := range resolve.Reexports(files) {
+		k := [2]string{project[re.File], re.Module}
+		rx.rows[k] = append(rx.rows[k], re)
+	}
+	return rx
+}
+
+// rxName is a name under expansion: rewrites split it only after its first
+// from segments, the module it was rewritten into (0: any split).
+type rxName struct {
+	q    string
+	from int
+}
+
+// expand returns q and every qualified name q denotes through the project's
+// re-exports, breadth first, with a visited set (a cycle stops) and at most
+// maxReexportDepth re-exports followed.
+//
+// As in the query-time join (internal/datalink/reexport.go), a rewritten
+// name keeps its module apart from the rest: it is looked up in the target
+// module or below, never split again above it. So every name is a target
+// module, one name and a suffix of q: the answer is bounded by the
+// re-exports, not exponential in the wildcards (a wildcard used to rewrite
+// pkg.sub.X to pkg.tm.sub.X, and that again, one segment per re-export).
+func (rx *pyReexports) expand(project, q string) []string {
+	key := [2]string{project, q}
+	if out, ok := rx.memo[key]; ok {
+		return out
+	}
+	start := rxName{q: q}
+	seen := map[rxName]bool{start: true}
+	named := map[string]bool{q: true}
+	out := []string{q}
+	frontier := []rxName{start}
+	for depth := 1; depth <= maxReexportDepth && len(frontier) > 0; depth++ {
+		var next []rxName
+		for _, n := range frontier {
+			for _, t := range rx.rewrite(project, n) {
+				if seen[t] {
+					continue
+				}
+				seen[t] = true
+				next = append(next, t)
+				if !named[t.q] {
+					named[t.q] = true
+					out = append(out, t.q)
+				}
+			}
+		}
+		frontier = next
+	}
+	rx.memo[key] = out
+	return out
+}
+
+// rewrite follows one re-export: for each split of n into a module (at or
+// below n.from segments), a name and the rest, the module's import of that
+// name (`from tm import tn as name` -> tm.tn.rest) or its wildcard imports
+// (`from tm import *` -> tm.name.rest, only for a name tm binds, never a
+// private or unexported name).
+func (rx *pyReexports) rewrite(project string, n rxName) []rxName {
+	rx.steps++
+	segs := strings.Split(n.q, ".")
+	var out []rxName
+	for k := max(n.from, 1); k < len(segs); k++ {
+		mod, name, rest := strings.Join(segs[:k], "."), segs[k], strings.Join(segs[k+1:], ".")
+		for _, re := range rx.rows[[2]string{project, mod}] {
+			from := strings.Count(re.TargetModule, ".") + 1
+			switch {
+			case re.Name == "*":
+				if !rx.wildcardCarries(project, re.TargetModule, name) {
+					continue
+				}
+				out = append(out, rxName{joinDot(re.TargetModule, name, rest), from})
+			case re.Name == name:
+				out = append(out, rxName{joinDot(re.TargetModule, re.TargetName, rest), from})
+			}
+		}
+	}
+	return out
+}
+
+// wildcardCarries reports whether `from module import *` carries name: a
+// public, exported name the module binds (defines, assigns or re-exports,
+// in turn through its own wildcards). A submodule of the importing package
+// is not bound by the module, so it is never rewritten through a wildcard.
+// A module outside the project's files binds names nobody can see: any
+// public name is taken.
+func (rx *pyReexports) wildcardCarries(project, module, name string) bool {
+	if strings.HasPrefix(name, "_") || rx.hidden[[2]string{project, joinDot(module, name)}] {
+		return false
+	}
+	key := [3]string{project, module, name}
+	b, ok := rx.bound[key]
+	if !ok {
+		b = rx.binds(project, module, name, map[string]bool{})
+		rx.bound[key] = b
+	}
+	return b
+}
+
+// binds reports whether module binds name; visited stops a wildcard cycle.
+func (rx *pyReexports) binds(project, module, name string, visited map[string]bool) bool {
+	if !rx.modules[[2]string{project, module}] {
+		return true
+	}
+	if rx.defined[[3]string{project, module, name}] {
+		return true
+	}
+	if visited[module] {
+		return false
+	}
+	visited[module] = true
+	for _, re := range rx.rows[[2]string{project, module}] {
+		switch {
+		case re.Name == name:
+			return true
+		case re.Name == "*" && !rx.hidden[[2]string{project, joinDot(re.TargetModule, name)}] &&
+			rx.binds(project, re.TargetModule, name, visited):
+			return true
+		}
+	}
+	return false
+}
+
 // resolveCatalog returns the declared catalog a dotted expression names, or
 // nil when none or more than one match.
 func (r *recogniser) resolveCatalog(fc *fileCtx, sym int, e *syntax.Expr) *catalog {
@@ -155,7 +345,7 @@ func (r *recogniser) resolveCatalog(fc *fileCtx, sym int, e *syntax.Expr) *catal
 		return nil
 	}
 	var found *catalog
-	for _, q := range fc.qualifiedCandidates(sym, parts) {
+	for _, q := range r.names(fc, sym, parts) {
 		if ct := r.decl.catalogs[langKey(fc.f.Language, q)]; ct != nil {
 			if found != nil && found != ct {
 				return nil
@@ -170,7 +360,7 @@ func (r *recogniser) resolveCatalog(fc *fileCtx, sym int, e *syntax.Expr) *catal
 // or nil when none or more than one match.
 func (r *recogniser) resolveClass(fc *fileCtx, sym int, parts []string) *accessClass {
 	var found *accessClass
-	for _, q := range fc.qualifiedCandidates(sym, parts) {
+	for _, q := range r.names(fc, sym, parts) {
 		if ac := r.decl.classes[langKey(fc.f.Language, q)]; ac != nil {
 			if found != nil && found != ac {
 				return nil

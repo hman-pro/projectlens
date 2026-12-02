@@ -281,6 +281,11 @@ type DataContextPayload struct {
 	// is the full number.
 	Unresolved      []UnresolvedAccess `json:"unresolved,omitempty"`
 	UnresolvedCount int                `json:"unresolved_count,omitempty"`
+	// UnresolvedCalls lists calls with several candidate helpers, one of
+	// which reaches the container (spec 004 FR-015, capped);
+	// UnresolvedCallCount is the full number. Never readers or writers.
+	UnresolvedCalls     []UnresolvedCall `json:"unresolved_calls,omitempty"`
+	UnresolvedCallCount int              `json:"unresolved_call_count,omitempty"`
 	// Truncated is set when the line cap cut lines; counts stay complete.
 	Truncated bool         `json:"truncated"`
 	Trust     *Trust       `json:"trust,omitempty"`
@@ -311,17 +316,23 @@ type RepoDataAccess struct {
 // DataLine is one source's access to a container: a symbol, or a file for
 // module-level code (Symbol, Kind and ScipSymbol empty). Direction is read,
 // write, both or reference. Via and Hops are set on inferred lines,
-// CandidateDatabases on ambiguous ones.
+// CandidateDatabases on ambiguous ones. A line a consumer gets through a
+// helper in another project (spec 004) also carries ViaRepo, the helper's
+// repository, and Calls, the library function called when it is not Via.
 type DataLine struct {
-	Direction          string   `json:"direction"`
-	Symbol             string   `json:"symbol"`
-	Kind               string   `json:"kind"`
-	ScipSymbol         string   `json:"scip_symbol"`
-	FilePath           string   `json:"file_path"`
-	Line               int      `json:"line"`
-	ConfidenceClass    string   `json:"confidence_class"`
-	Provenance         string   `json:"provenance"`
-	Via                string   `json:"via,omitempty"`
+	Direction       string `json:"direction"`
+	Symbol          string `json:"symbol"`
+	Kind            string `json:"kind"`
+	ScipSymbol      string `json:"scip_symbol"`
+	FilePath        string `json:"file_path"`
+	Line            int    `json:"line"`
+	ConfidenceClass string `json:"confidence_class"`
+	Provenance      string `json:"provenance"`
+	Via             string `json:"via,omitempty"`
+	// ViaScip is the stable id of the method Via names.
+	ViaScip            string   `json:"via_scip,omitempty"`
+	Calls              string   `json:"calls,omitempty"`
+	ViaRepo            string   `json:"via_repo,omitempty"`
 	Hops               int      `json:"hops,omitempty"`
 	CandidateDatabases []string `json:"candidate_databases,omitempty"`
 }
@@ -331,15 +342,23 @@ type DataLine struct {
 // indexed member defines a value for. Database is empty when it is unknown
 // or ambiguous (CandidateDatabases then lists the candidates).
 type DataAccessHit struct {
-	Direction          string   `json:"direction"` // read | write | both | reference
-	Kind               string   `json:"kind"`
-	Database           string   `json:"database"`
-	Name               string   `json:"name"`
-	Catalog            string   `json:"catalog,omitempty"`
-	Member             string   `json:"member,omitempty"`
-	Line               int      `json:"line"`
-	ConfidenceClass    string   `json:"confidence_class"`
-	Via                string   `json:"via,omitempty"`
+	Direction       string `json:"direction"` // read | write | both | reference
+	Kind            string `json:"kind"`
+	Database        string `json:"database"`
+	Name            string `json:"name"`
+	Catalog         string `json:"catalog,omitempty"`
+	Member          string `json:"member,omitempty"`
+	Line            int    `json:"line"`
+	ConfidenceClass string `json:"confidence_class"`
+	Via             string `json:"via,omitempty"`
+	// ViaScip, Calls, ViaRepo and Hops describe an access through a helper
+	// (spec 004): the helper's stable id, the library function the symbol
+	// calls when it is not the helper, the repository that defines the
+	// helper, and the call hops to the container.
+	ViaScip            string   `json:"via_scip,omitempty"`
+	Calls              string   `json:"calls,omitempty"`
+	ViaRepo            string   `json:"via_repo,omitempty"`
+	Hops               int      `json:"hops,omitempty"`
 	CandidateDatabases []string `json:"candidate_databases,omitempty"`
 	Provenance         string   `json:"provenance"`
 }
@@ -348,7 +367,11 @@ type DataAccessHit struct {
 type DataListPayload struct {
 	Databases       []DataDatabase `json:"databases"`
 	UnresolvedCount int            `json:"unresolved_count"`
-	Scope           *ScopeReport   `json:"scope"`
+	// UnresolvedCallCount is the number of consumer calls into a module
+	// the workspace defines that several helpers match, or that match no
+	// definition (spec 004 FR-015, research R7). Never readers or writers.
+	UnresolvedCallCount int          `json:"unresolved_call_count"`
+	Scope               *ScopeReport `json:"scope"`
 }
 
 // DataDatabase groups the containers of one (kind, database).
@@ -369,6 +392,18 @@ type DataContainer struct {
 	Writers    int      `json:"writers"`
 	References int      `json:"references"`
 	Repos      []string `json:"repos"`
+}
+
+// UnresolvedCall is a consumer's call that several helpers match, one of
+// which reaches the container (spec 004 FR-015): it is never attributed.
+// Symbol is empty for module-level code; Name is the called name.
+type UnresolvedCall struct {
+	Repo       string `json:"repo"`
+	Symbol     string `json:"symbol"`
+	FilePath   string `json:"file_path"`
+	Line       int    `json:"line"`
+	Name       string `json:"name"`
+	Candidates int    `json:"candidates"`
 }
 
 // UnresolvedAccess is an access through a catalog member that no indexed

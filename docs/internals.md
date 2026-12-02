@@ -1,6 +1,6 @@
 # ProjectLens Internals
 
-Last verified against: `cmd/lens`, `internal/indexer`, `internal/syntax`, `internal/dataaccess`, `internal/datastore`, `internal/history`, `internal/mcpserver`, `internal/workspace`, `internal/tui`, `internal/storage`, `migrations/*.up.sql`, and `migrations/catalog/` on 2026-11-30 (the multi-language sections follow [`specs/001-multi-language-indexing/`](../specs/001-multi-language-indexing/); the workspace sections follow [`specs/002-workspaces/`](../specs/002-workspaces/); the data-access sections follow [`specs/003-shared-data-containers/`](../specs/003-shared-data-containers/)).
+Last verified against: `cmd/lens`, `internal/indexer`, `internal/syntax`, `internal/dataaccess`, `internal/datastore`, `internal/history`, `internal/mcpserver`, `internal/workspace`, `internal/tui`, `internal/storage`, `migrations/*.up.sql`, and `migrations/catalog/` on 2026-11-30 (the multi-language sections follow [`specs/001-multi-language-indexing/`](../specs/001-multi-language-indexing/); the workspace sections follow [`specs/002-workspaces/`](../specs/002-workspaces/); the data-access sections follow [`specs/003-shared-data-containers/`](../specs/003-shared-data-containers/) and [`specs/004-cross-repo-data-consumers/`](../specs/004-cross-repo-data-consumers/)).
 
 This guide explains how ProjectLens works under the hood without requiring a code walk.
 
@@ -79,6 +79,8 @@ For each reference, candidates narrow in this order. The **first** step that yie
 | 4 | `import` | Symbols in modules or namespaces the file imports (Python `alias.name` and `from m import name` resolve directly). |
 | 5 | `project` | Symbols with that name anywhere in the same project. |
 
+A receiver whose bindings give it two or more types in the project (`self.x = A() if c else B()`, `x: A | B`, a parameter `db: A | B` or a field assigned one, a field assigned different types across its class, bases and subtypes) skips the steps: its candidates are each bound type's member, found through that type's bases (`narrowed_by = class`), and a bound type outside the project or without the member stores nothing. The extractors collect these binding facts (`Assigns`, `Locals`, `Fields`) in every run, so the edges do not depend on a data declaration (spec 004 T027).
+
 Every step is filtered to the same language **and** the same project; there is no step beyond the project, so a syntax edge never crosses a language or project boundary. A qualifier naming a type (`Foo.Bar()`) first narrows to members of `Foo`. Call references match callable kinds (method, func, constructor, delegate); base references match type kinds.
 
 | Candidates after narrowing | Stored |
@@ -101,13 +103,28 @@ Runs inside the code stage, after syntax resolution, on every run of a workspace
 
 | Step | Package | What it does |
 |---|---|---|
-| Facts | `internal/syntax/csharp`, `internal/syntax/python` | When `FileContext.Facts` is set (only with a declaration), the extractors also emit `Calls` (every call expression as a small expression tree: name, attribute, call, subscript, string, depth-bounded), `Assigns` (simple-name assignments) and `Constants` (class-body string constants), within the existing walk. Without a declaration nothing extra is collected. |
+| Facts | `internal/syntax/csharp`, `internal/syntax/python` | When `FileContext.Facts` is set (only with a declaration), the extractors also emit `Calls` (every call expression as a small expression tree: name, attribute, call, subscript, string, depth-bounded) and `Constants` (class-body string constants), within the existing walk. `Assigns` (simple-name assignments), `Locals` and `Fields` are collected in every run (the resolver types receivers from them); without a declaration only `Calls` and `Constants` are skipped. |
 | Compile | `internal/dataaccess` | `Compile` turns the declaration into lookup maps and merges the built-in SDK defaults of kind `cosmos`. |
 | Recognise | `internal/dataaccess` (pure Go) | `Recognise(files, calls, decl)` binds receivers to declared access classes (`self` in the class, `inner` attributes, a local `x = Class()`, else the method name: one declaring class binds it, several give one `ambiguous` access per candidate database up to `resolution.ambiguity_cap`, more give the unknown database `''`; a string literal counts only on a bound receiver, and a literal given to a name-bound getter is `ambiguous` over the kind's databases), reads the container argument (a catalog member, Python `Catalog.member.value` included, or a string literal), and emits accesses: access methods, SDK methods on a container object (getter call, subscript, delegate, local alias), literal SDK calls, and references. Callers of a helper that accesses a container, up to 3 hops over this run's `inferred` `calls` edges, get `inferred` accesses with `via`. It also returns the member's catalog values and the declaration entries that matched. Excluded classes, modules and paths, the catalog's own file, and test code (never parsed) contribute nothing. |
 | Store | `internal/storage` | `ReplaceDataAccess`, one transaction: upsert this run's nodes (ids stay stable), replace `data_catalog_values`, replace the `data_access` edges, delete `origin = 'code'` nodes no edge references. |
-| Metrics | `internal/indexer` | `index_runs.metrics.data`: `accesses`, `extracted`, `inferred`, `ambiguous`, `references`, `matched_decls`. `index_status` adds `unresolved` at query time and derives `data_declarations_unmatched` from `matched_decls`. |
+| Metrics | `internal/indexer` | `index_runs.metrics.data`: `accesses`, `extracted`, `inferred`, `ambiguous`, `references`, `matched_decls`, `outbound_calls` and `reexports` (rows stored by the [link step](#cross-repository-links)). `index_status` adds `unresolved` at query time and derives `data_declarations_unmatched` from `matched_decls`. |
 
 An incremental run with nothing to do still runs the step (from a fresh parse and an in-memory resolve), so a declaration change applies without a full reindex. Without a declaration the step logs `data access: no declaration, skipped` and deletes rows an earlier declaration left; a member with no source files clears them too.
+
+#### Cross-repository links
+
+Design: [`specs/004-cross-repo-data-consumers/`](../specs/004-cross-repo-data-consumers/) (research R1-R9). A member stores only its own facts; the join happens when a tool answers, so a library re-index changes every consumer's answer and indexing order never matters.
+
+| Part | Where | What it does |
+|---|---|---|
+| Outbound calls | `internal/syntax` resolvers, `internal/indexer/data.go`, table `outbound_calls` | While resolving a project's calls, each call left external whose target could be in another project becomes one row per call site. `qualified` rows name the pinned module or type (`m:x`, `m:T`; one target per C# `using` namespace); `member` rows are untyped receivers (a field, `self.x` / `this.x`, a module-level name or one imported from the project's own modules) with `m:*` targets over the file's imported modules and namespaces (one the project also declares included) and `local_candidates` for the project's same-named methods. A field or name whose every binding has a known type is pinned like a typed local: one library type gives a `qualified` row, a literal, builtin collection, own or third-party type gives none. A receiver bound to two or more types stores `bound_types` and is never linked. Parameters and function-local names without a constructor store nothing. Rows exist only when the workspace declares `datastore.data`; without it they are cleared. |
+| Re-exports | `python_reexports` | Targets are rewritten through the re-export rows, recursively, with a visited set and a depth cap of 8. A wildcard rewrites only names its target module binds. |
+| Exclusion | `symbols.data_excluded` | Migration 013 column set by the data step for definitions that `datastore.data.exclude` or a catalog file removes. Excluded definitions are never link targets and pass nothing to their callers. |
+| Join | `internal/datalink` (pure Go, no cgo; `lens-mcp` imports it), `internal/mcpserver/datalinks.go` | Helpers are the `extracted` or `inferred` read/write lines with fewer than 3 hops. Each member's outbound calls named like a helper, its re-exports and its definitions are fetched by bounded fan-outs, targets expanded, and definitions grouped across members (same-named C# overloads of one type in one file are one group, linking only when they reach the same containers and directions). Exactly one group links; several are unresolved; none is counted only for a qualified call whose module or type some member defines. |
+| Callers | `calls` edges | From a linked call the consumer's own `inferred` `calls` edges are walked backwards up to `3 - helper hops - 1` levels, so each reached symbol gets a line at its call into the next one. Total `hops` = the helper's hops + 1 for the boundary + the consumer level. |
+| Merge | `internal/dataaccess` `Preferred` | A stored line beats a linked one for the same repo, source and direction (extracted, ambiguous, smallest line, fewest hops). |
+
+Syntax `calls` edges gain a `line` property (the first call site of the caller and callee pair; additive). Edges stored before it use the symbol's first line.
 
 ### Datastore Stage
 
@@ -206,6 +223,8 @@ Go `imports` edges are not stored: their endpoint is a package, not a symbol (se
 | `git_refs` | Branch to commit mapping. |
 | `datastore_tables` | Data nodes: SQL tables from migrations (`origin = 'migration'`, with schema, columns, and source migration file) and data containers recognised in code (`origin = 'code'`). See [Data nodes](#data-nodes-added-in-migration-011). |
 | `data_catalog_values` | The values of the declared catalogs this member defines (`catalog`, `member`, `value`, `file_path`, `line`), replaced each code run. |
+| `outbound_calls` | Migration 013. Calls a member could not resolve inside its own project and whose target may live in another one: caller (`source_type` `symbol` or `file`, `source_id`), `language`, `name`, `line`, `mode` (`qualified` or `member`), `targets` (qualified names), `local_candidates`, `bound_types`. Replaced each code run by the data step. See [Cross-repository links](#cross-repository-links). |
+| `python_reexports` | Migration 013. One row per module-level Python `from ... import ...` (`module`, `name`, `target_module`, `target_name`, `file_path`, `line`; a wildcard stores `*`), replaced each code run. |
 | `documents` | External document metadata/body for planned docs ingestion. |
 | `symbol_history` | Commits touching symbols. |
 | `file_history` | Commits touching files. |
@@ -376,8 +395,8 @@ Tool behavior:
 | `search_code` | Retrieval router across indexed code (all languages) and available context, optional language filter. Identifier-only queries, including snake_case and dotted names, route to exact-symbol lookup; dotted file names (`main.go`, `index.yaml`) keep the semantic + lexical route. |
 | `get_symbol_context` | Exact symbol lookup (`retrieval.ResolveSymbol`) plus callers and callees (`calls` edges only), implementors (any type with incoming `implements`), bases (outgoing `inherits`/`implements`), derived (incoming `inherits`), `data_access` (outgoing data edges, catalog values mapped across the workspace), and related knowledge. Edge-bearing hits carry `provenance` + `confidence_class`; payload includes top-level `Trust.worst_class`. |
 | `get_package_summary` | Summary and exported symbol lookup (stored `exported` flag) for a Go package, C# namespace, or Python module, plus related knowledge. Exact match first, then last-segment match, within the optional language filter. |
-| `get_data_context` | Data-node lookup by stored name or mapped catalog value (SQL tables by bare or schema-qualified name), then the `reads_table`/`writes_table`/`references_table` edges of both provenances, merged per symbol (`both` for read and write), grouped by member, capped at 200 lines with full counts. Payload includes `Trust.worst_class`. |
-| `list_data_containers` | Every data node with distinct reader, writer and reference counts per (kind, database, name) across the members in scope. |
+| `get_data_context` | Data-node lookup by stored name or mapped catalog value (SQL tables by bare or schema-qualified name), then the `reads_table`/`writes_table`/`references_table` edges of both provenances, merged per symbol (`both` for read and write), grouped by member, capped at 200 lines with full counts. Consumers that reach the container through another member's helper are joined in ([Cross-repository links](#cross-repository-links)) and count toward the caps; unresolved calls are returned beside `unresolved`. Payload includes `Trust.worst_class`. |
+| `list_data_containers` | Every data node with distinct reader, writer and reference counts per (kind, database, name) across the members in scope, linked consumers included, and the workspace's unresolved-call count. |
 | `index_status` | Per-member state, indexed commit vs HEAD, staleness, last run, stage freshness, and per-language results; the latest workspace run from the catalog; provider probes. |
 | `get_change_history` | File history lookup, else exact symbol lookup (`retrieval.ResolveSymbol`) and that symbol's history. |
 | `get_coupling` | Co-change file coupling lookup. Entries carry `provenance` + `confidence_class`; payload includes `Trust.worst_class`. |

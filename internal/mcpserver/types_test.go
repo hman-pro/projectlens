@@ -245,6 +245,13 @@ func TestDataContextPayloadJSONKeys(t *testing.T) {
 		"direction", "symbol", "kind", "scip_symbol", "file_path", "line", "confidence_class", "provenance")
 	assertKeys(t, "inferred DataLine", DataLine{Direction: "read", Via: "Db.find", Hops: 1},
 		"direction", "symbol", "kind", "scip_symbol", "file_path", "line", "confidence_class", "provenance", "via", "hops")
+	assertKeys(t, "linked DataLine", DataLine{Direction: "read", ConfidenceClass: "inferred", Via: "MainDb.find_user", ViaScip: "s", Calls: "MainDb.load_profile", ViaRepo: "shop-lib", Hops: 2},
+		"direction", "symbol", "kind", "scip_symbol", "file_path", "line", "confidence_class", "provenance", "via", "via_scip", "calls", "via_repo", "hops")
+	assertKeys(t, "UnresolvedCall", UnresolvedCall{Repo: "billing-svc", Symbol: "StoreConsumer.LookupRecord", FilePath: "Users/StoreConsumer.cs", Line: 60, Name: "FindRecord", Candidates: 2},
+		"repo", "symbol", "file_path", "line", "name", "candidates")
+	assertKeys(t, "answer DataContextPayload with unresolved calls",
+		DataContextPayload{Name: "users", Repos: []RepoDataAccess{}, UnresolvedCalls: []UnresolvedCall{{Repo: "a"}}, UnresolvedCallCount: 1, Scope: fullScope()},
+		"name", "kind", "database", "not_found", "ambiguous", "repos", "unresolved_calls", "unresolved_call_count", "truncated", "scope")
 	assertKeys(t, "ambiguous DataLine", DataLine{Direction: "read", CandidateDatabases: []string{"archive", "main"}},
 		"direction", "symbol", "kind", "scip_symbol", "file_path", "line", "confidence_class", "provenance", "candidate_databases")
 	assertKeys(t, "UnresolvedAccess", UnresolvedAccess{Repo: "alpha", Catalog: "c", Member: "m", FilePath: "f.py", Line: 7},
@@ -266,7 +273,7 @@ func TestDataAccessPayloadJSONKeys(t *testing.T) {
 		SymbolContextPayload{Repo: "alpha", DataAccess: []DataAccessHit{{}}},
 		"repo", "target", "data_access")
 	assertKeys(t, "DataListPayload", DataListPayload{Databases: []DataDatabase{{Containers: []DataContainer{{}}}}, Scope: fullScope()},
-		"databases", "unresolved_count", "scope")
+		"databases", "unresolved_count", "unresolved_call_count", "scope")
 	assertKeys(t, "DataDatabase", DataDatabase{}, "kind", "database", "containers")
 	assertKeys(t, "DataContainer", DataContainer{}, "name", "readers", "writers", "references", "repos")
 	assertKeys(t, "migration DataContainer", DataContainer{Repo: "alpha"}, "name", "repo", "readers", "writers", "references", "repos")

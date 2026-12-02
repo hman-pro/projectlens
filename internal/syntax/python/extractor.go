@@ -66,7 +66,7 @@ func (e *Extractor) Close() {
 // Syntax errors do not fail the call: ERROR and MISSING subtrees are skipped
 // and counted in FileResult.ErrorNodes, and their siblings are still read.
 func (e *Extractor) Extract(fc syntax.FileContext, src []byte) (syntax.FileResult, error) {
-	res := syntax.FileResult{Path: fc.RelPath, Language: Language, Package: fc.Module}
+	res := syntax.FileResult{Path: fc.RelPath, Language: Language, Package: fc.Module, Project: fc.Project.Key}
 	if e.parser == nil {
 		return res, errors.New("python extractor: Extract called after Close")
 	}
@@ -164,9 +164,23 @@ func (w *walker) walk(n *sitter.Node) {
 		if len(w.scopes) == 0 {
 			w.moduleAssignment(n)
 		}
-		if w.fc.Facts {
-			w.assignmentFact(n)
+		// Binding facts are collected in every run: the resolver types a
+		// receiver bound to several types from them (T027).
+		w.assignmentFact(n)
+		w.fieldFact(n)
+		if left := n.ChildByFieldId(w.g.left); w.ident(left) == "" {
+			w.locals(left, w.fromSymbol()) // a, b = ...; [a, *b] = ...
+		} else {
+			w.declaration(n, left) // x: T; x: T = v
 		}
+	case "for_statement", "for_in_clause":
+		w.locals(n.ChildByFieldName("left"), w.fromSymbol())
+	case "as_pattern": // with ... as x, except E as x
+		w.locals(n.ChildByFieldName("alias"), w.fromSymbol())
+	case "named_expression":
+		w.locals(n.ChildByFieldName("name"), w.fromSymbol())
+	case "lambda":
+		w.locals(n.ChildByFieldName("parameters"), w.fromSymbol())
 	case "augmented_assignment":
 		if len(w.scopes) == 0 && w.isAllIdent(n.ChildByFieldName("left")) {
 			w.all.dynamic = true
@@ -234,6 +248,7 @@ func (w *walker) function(def, span *sitter.Node, decorators []string) {
 	}
 	desc := w.parentDesc() + name + "()."
 	idx := w.addSymbol(name, kind, desc, def, span, body, decorators)
+	w.locals(def.ChildByFieldName("parameters"), idx)
 	if body != nil {
 		w.push(scope{name: name, desc: desc, sym: idx})
 		w.walk(body)
@@ -625,6 +640,7 @@ func (w *walker) addImport(name, imported, member string, line int) {
 		Name:       name,
 		Imported:   imported,
 		Member:     member,
+		Nested:     len(w.scopes) > 0,
 		Line:       line,
 	})
 }
@@ -671,7 +687,10 @@ type grammar struct {
 	attribute, object, function, arguments, value, subscript, name, left, right uint16
 	// node kinds
 	kIdentifier, kAttribute, kCall, kSubscript, kString, kStringStart, kStringEnd, kInterpolation,
-	kAwait, kParenthesized, kArgumentList, kKeywordArgument, kComment uint16
+	kAwait, kParenthesized, kArgumentList, kKeywordArgument, kComment, kConditional, kNone uint16
+	// literals: the kinds of a literal value (syntax.ExprLiteral) other
+	// than a string
+	literals map[uint16]bool
 }
 
 // grammarIDs are constants of the Python grammar, looked up once.
@@ -686,8 +705,23 @@ var grammarIDs = sync.OnceValue(func() grammar {
 		kString: k("string"), kStringStart: k("string_start"), kStringEnd: k("string_end"),
 		kInterpolation: k("interpolation"), kAwait: k("await"), kParenthesized: k("parenthesized_expression"),
 		kArgumentList: k("argument_list"), kKeywordArgument: k("keyword_argument"), kComment: k("comment"),
+		kConditional: k("conditional_expression"), kNone: k("none"),
+		literals: kindSet(k, "integer", "float", "true", "false", "concatenated_string",
+			"dictionary", "list", "set", "tuple",
+			"list_comprehension", "dictionary_comprehension", "set_comprehension", "generator_expression"),
 	}
 })
+
+// kindSet maps node kinds to their ids.
+func kindSet(k func(string) uint16, kinds ...string) map[uint16]bool {
+	out := make(map[uint16]bool, len(kinds))
+	for _, kind := range kinds {
+		out[k(kind)] = true
+	}
+	return out
+}
+
+var literalExpr = syntax.Expr{Kind: syntax.ExprLiteral}
 
 var otherExpr = syntax.Expr{Kind: syntax.ExprOther}
 
@@ -705,7 +739,8 @@ func (w *walker) addCallFact(n, fn *sitter.Node) {
 }
 
 // assignmentFact records `name = <expr>` as an Assign in functions and at
-// module level, and `NAME = "literal"` in a class body as a Constant.
+// module level, and, with FileContext.Facts, `NAME = "literal"` in a class
+// body as a Constant.
 // Attribute, subscript and tuple targets are skipped.
 func (w *walker) assignmentFact(n *sitter.Node) {
 	name := w.ident(n.ChildByFieldId(w.g.left))
@@ -719,7 +754,7 @@ func (w *walker) assignmentFact(n *sitter.Node) {
 		if class == "" {
 			return
 		}
-		if value, ok := w.literal(right); ok {
+		if value, ok := w.literal(right); ok && w.fc.Facts {
 			w.res.Constants = append(w.res.Constants, syntax.Constant{Class: class, Name: name, Value: value, Line: line})
 		}
 		return
@@ -730,6 +765,218 @@ func (w *walker) assignmentFact(n *sitter.Node) {
 		Value:      w.expr(right, 1),
 		Line:       line,
 	})
+}
+
+// locals records the names a parameter list or binding target n binds
+// inside function sym as Local facts: they shadow module-level names and
+// imports. Attribute and subscript targets bind no name; a module-level
+// binding (sym -1) is no local.
+func (w *walker) locals(n *sitter.Node, sym int) {
+	if sym < 0 || n == nil {
+		return
+	}
+	switch n.Kind() {
+	case "identifier":
+		if name := w.ident(n); name != "" {
+			w.res.Locals = append(w.res.Locals, syntax.Local{FromSymbol: sym, Name: name, Line: int(n.StartPosition().Row) + 1})
+		}
+	case "default_parameter":
+		w.locals(n.ChildByFieldName("name"), sym)
+	case "typed_parameter", "typed_default_parameter": // (identifier) type: (type ...)
+		id := n.ChildByFieldName("name")
+		if n.Kind() == "typed_parameter" && n.NamedChildCount() > 0 {
+			id = n.NamedChild(0)
+		}
+		name := w.ident(id)
+		if name == "" {
+			w.locals(id, sym) // *args: T, **kw: T
+			return
+		}
+		l := syntax.Local{FromSymbol: sym, Name: name, Line: int(id.StartPosition().Row) + 1}
+		if typ := n.ChildByFieldName("type"); typ != nil {
+			l.Union = unionMembers(typ.Utf8Text(w.src)) // `x: A | B`: the caller's value is one of them (T027)
+		}
+		w.res.Locals = append(w.res.Locals, l)
+	case "parameters", "lambda_parameters", "pattern_list", "tuple_pattern", "list_pattern",
+		"tuple", "list", "parenthesized_expression", "as_pattern_target",
+		"list_splat_pattern", "dictionary_splat_pattern", "list_splat":
+		for i := uint(0); i < n.NamedChildCount(); i++ {
+			w.locals(n.NamedChild(i), sym)
+		}
+	}
+}
+
+// declaration records the annotation of a simple-name target (`x: T`, `x:
+// T = v`) as a declared Local: it binds no value of its own (T027). In a
+// function an annotation without a value is recorded as such (it makes x
+// local); a union annotation (two or more members) is recorded with its
+// members wherever the name is bound, module level included, since each
+// member is a type the name may hold.
+func (w *walker) declaration(n, left *sitter.Node) {
+	typ := n.ChildByFieldName("type")
+	if typ == nil {
+		return // x = v
+	}
+	sym, valued := w.fromSymbol(), n.ChildByFieldId(w.g.right) != nil
+	if top := w.top(); top != nil && top.isClass {
+		if !valued {
+			w.locals(left, sym) // a class-body annotation, as before
+		}
+		return
+	}
+	union := unionMembers(typ.Utf8Text(w.src))
+	if union == nil && (sym < 0 || valued) {
+		return // a single declared type: the value, if any, is what the name holds
+	}
+	w.res.Locals = append(w.res.Locals, syntax.Local{
+		FromSymbol: sym, Name: w.ident(left), Line: int(left.StartPosition().Row) + 1,
+		Declared: true, Union: union,
+	})
+}
+
+// fieldFact records a binding of a field of the enclosing class (T027):
+// `self.x = v`, `self.x: T [= v]` in a method, `x = v`, `x: T [= v]` in a
+// class body. An annotation without a value is kept only for a union.
+func (w *walker) fieldFact(n *sitter.Node) {
+	top, left := w.top(), n.ChildByFieldId(w.g.left)
+	if left == nil {
+		return
+	}
+	if left.KindId() != w.g.kAttribute {
+		w.targetFields(left)
+	}
+	if top == nil && left.KindId() != w.g.kAttribute {
+		return
+	}
+	var name string
+	switch {
+	case top != nil && top.isClass && left.KindId() != w.g.kAttribute:
+		name = w.ident(left)
+	case left.KindId() == w.g.kAttribute:
+		if !w.selfField(left) {
+			w.outsideField(left)
+			return
+		}
+		name = w.ident(left.ChildByFieldId(w.g.attribute))
+	}
+	if name == "" {
+		return
+	}
+	f := syntax.Field{FromSymbol: top.sym, Name: name, Line: int(n.StartPosition().Row) + 1}
+	if right := n.ChildByFieldId(w.g.right); right != nil {
+		v := w.expr(right, 1)
+		f.Value = &v
+	}
+	if typ := n.ChildByFieldName("type"); typ != nil {
+		f.Union = unionMembers(typ.Utf8Text(w.src))
+	}
+	if f.Value == nil && f.Union == nil {
+		return
+	}
+	w.res.Fields = append(w.res.Fields, f)
+}
+
+// selfField reports whether attribute target n is `self.x` in a method.
+func (w *walker) selfField(n *sitter.Node) bool {
+	top := w.top()
+	return top != nil && !top.isClass && w.ident(n.ChildByFieldId(w.g.object)) == "self" &&
+		top.sym >= 0 && w.res.Symbols[top.sym].Kind == KindMethod
+}
+
+// outsideField records an attribute target that is no `self.x` of a method
+// (`x.f = v`, `self.a.f = v`) as an Outside field: another object's field,
+// of a type nobody wrote (T027).
+func (w *walker) outsideField(n *sitter.Node) {
+	if name := w.ident(n.ChildByFieldId(w.g.attribute)); name != "" {
+		w.res.Fields = append(w.res.Fields, syntax.Field{
+			FromSymbol: w.fromSymbol(), Name: name, Line: int(n.StartPosition().Row) + 1, Outside: true,
+		})
+	}
+}
+
+// targetFields records the attribute targets inside a tuple or list target
+// (`self.a, b.c = ...`): `self.x` binds a value nobody recorded, another
+// object's attribute is an Outside field.
+func (w *walker) targetFields(n *sitter.Node) {
+	switch n.Kind() {
+	case "pattern_list", "tuple_pattern", "list_pattern", "tuple", "list", "parenthesized_expression", "list_splat_pattern":
+		for i := uint(0); i < n.NamedChildCount(); i++ {
+			w.targetFields(n.NamedChild(i))
+		}
+	case "attribute":
+		if !w.selfField(n) {
+			w.outsideField(n)
+			return
+		}
+		if name := w.ident(n.ChildByFieldId(w.g.attribute)); name != "" {
+			v := syntax.Expr{Kind: syntax.ExprOther}
+			w.res.Fields = append(w.res.Fields, syntax.Field{
+				FromSymbol: w.top().sym, Name: name, Value: &v, Line: int(n.StartPosition().Row) + 1,
+			})
+		}
+	}
+}
+
+// unionMembers returns the members of a union annotation as written
+// (`A | B`, `Union[A, B]`, `Optional[A | B]`, a quoted forward reference),
+// None dropped, or nil when fewer than two remain.
+func unionMembers(annotation string) []string {
+	var out []string
+	var add func(t string)
+	add = func(t string) {
+		t = strings.TrimSpace(collapse(t))
+		if len(t) >= 2 && (t[0] == '"' || t[0] == '\'') && t[len(t)-1] == t[0] {
+			add(t[1 : len(t)-1])
+			return
+		}
+		if parts := splitTop(t, '|'); len(parts) > 1 {
+			for _, p := range parts {
+				add(p)
+			}
+			return
+		}
+		if open := strings.IndexByte(t, '['); open > 0 && strings.HasSuffix(t, "]") {
+			// Union[...], Optional[...], typing.Union[...], t.Optional[...]
+			head := t[:open]
+			if i := strings.LastIndexByte(head, '.'); i >= 0 {
+				head = head[i+1:]
+			}
+			if head == "Union" || head == "Optional" {
+				for _, p := range splitTop(t[open+1:len(t)-1], ',') {
+					add(p)
+				}
+				return
+			}
+		}
+		if t != "" && t != "None" {
+			out = append(out, t)
+		}
+	}
+	add(annotation)
+	if len(out) < 2 {
+		return nil
+	}
+	return out
+}
+
+// splitTop splits s at sep outside brackets.
+func splitTop(s string, sep byte) []string {
+	var out []string
+	depth, start := 0, 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '[', '(':
+			depth++
+		case ']', ')':
+			depth--
+		case sep:
+			if depth == 0 {
+				out = append(out, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	return append(out, s[start:])
 }
 
 // constantClass is `<module>.<Class>[.<Nested>]` for a class body nested only
@@ -777,8 +1024,23 @@ func (w *walker) expr(n *sitter.Node, depth int) syntax.Expr {
 		if value, ok := w.literal(n); ok {
 			return syntax.Expr{Kind: syntax.ExprString, Text: value}
 		}
+		if !n.HasError() {
+			return literalExpr // an f-string, t-string or bytes
+		}
 	case w.g.kAwait, w.g.kParenthesized:
 		return w.expr(w.soleChild(n), depth) // transparent
+	case w.g.kConditional: // a if c else b
+		if n.NamedChildCount() == 3 {
+			return syntax.Expr{Kind: syntax.ExprCond, Args: []syntax.Expr{
+				w.expr(n.NamedChild(0), depth+1), w.expr(n.NamedChild(2), depth+1),
+			}}
+		}
+	case w.g.kNone:
+		return syntax.Expr{Kind: syntax.ExprNull}
+	default:
+		if w.g.literals[n.KindId()] {
+			return literalExpr
+		}
 	}
 	return otherExpr
 }

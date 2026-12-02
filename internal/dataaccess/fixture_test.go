@@ -1,7 +1,6 @@
 package dataaccess_test
 
 import (
-	"bufio"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +12,7 @@ import (
 	"github.com/hman-pro/projectlens/internal/classifier"
 	"github.com/hman-pro/projectlens/internal/config"
 	"github.com/hman-pro/projectlens/internal/dataaccess"
+	"github.com/hman-pro/projectlens/internal/dataexpect"
 	"github.com/hman-pro/projectlens/internal/syntax"
 	"github.com/hman-pro/projectlens/internal/syntax/csharp"
 	"github.com/hman-pro/projectlens/internal/syntax/python"
@@ -21,7 +21,7 @@ import (
 
 const fixtureRoot = "../../testdata/data-workspace"
 
-var fixtureMembers = []string{"shop-lib", "orders-svc", "billing-svc"}
+var fixtureMembers = []string{"shop-lib", "orders-svc", "billing-svc", "records-lib"}
 
 // member is one parsed fixture repository: the facts and inferred call edges
 // the indexer would hand to Recognise.
@@ -130,42 +130,24 @@ func loadDecl(t testing.TB) (*dataaccess.Compiled, *config.DataDeclaration, int)
 }
 
 // expectations reads every `expect:` comment of a member, keyed by
-// "relpath:line"; `expect: none` yields an empty, present entry.
+// "relpath:line"; `expect: none` yields an empty, present entry. Spec 004
+// entries (a linked line with `repo=`, `unresolved`) are links across
+// projects, which spec 003 never records: they add nothing.
 func expectations(t *testing.T, name string) map[string][]string {
 	t.Helper()
-	out := map[string][]string{}
-	root := filepath.Join(fixtureRoot, name)
-	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || (filepath.Ext(p) != ".py" && filepath.Ext(p) != ".cs") {
-			return err
-		}
-		f, err := os.Open(p)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		rel, _ := filepath.Rel(root, p)
-		sc := bufio.NewScanner(f)
-		for line := 1; sc.Scan(); line++ {
-			text := sc.Text()
-			i := strings.Index(text, "expect: ")
-			if i < 0 || !(strings.Contains(text[:i], "# ") || strings.Contains(text[:i], "// ")) {
-				continue
-			}
-			key := fmt.Sprintf("%s:%d", filepath.ToSlash(rel), line)
-			out[key] = []string{}
-			spec := strings.TrimSpace(text[i+len("expect: "):])
-			if spec == "none" {
-				continue
-			}
-			for _, e := range strings.Split(spec, ";") {
-				out[key] = append(out[key], strings.Join(strings.Fields(e), " "))
-			}
-		}
-		return sc.Err()
-	})
+	comments, err := dataexpect.Member(fixtureRoot, name)
 	if err != nil {
 		t.Fatal(err)
+	}
+	out := map[string][]string{}
+	for _, c := range comments {
+		key := fmt.Sprintf("%s:%d", c.File, c.Line)
+		out[key] = []string{}
+		for _, f := range c.Entries {
+			if !dataexpect.IsLink(f) {
+				out[key] = append(out[key], strings.Join(f, " "))
+			}
+		}
 	}
 	return out
 }

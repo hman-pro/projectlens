@@ -622,6 +622,27 @@ func TestFunctionLocalImportIsModuleLevelRef(t *testing.T) {
 	compareRefs(t, refKeys(t, res, syntax.RefImport), want)
 }
 
+// Nested marks imports inside a function or class body: they bind no name of
+// the module, so they are never re-exports (spec 004 R3).
+func TestNestedImportFlag(t *testing.T) {
+	src := "from a import x\ntry:\n    import b\nexcept ImportError:\n    b = None\n" +
+		"def f():\n    from c import y\nclass K:\n    import d\n"
+	res := extract(t, "svc/m.py", "m", src)
+	got := map[string]bool{}
+	for _, r := range res.Refs {
+		if r.Kind == syntax.RefImport {
+			got[r.Imported] = r.Nested
+		}
+	}
+	want := map[string]bool{"a": false, "b": false, "c": true, "d": true}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("nested = %v, want %v", got, want)
+	}
+	if res.Project != testProject.Key {
+		t.Errorf("FileResult.Project = %q, want %q", res.Project, testProject.Key)
+	}
+}
+
 // --- Real fixture ---
 
 const smokeRepo = "../../../testdata/smoke-repo"
@@ -966,9 +987,13 @@ func TestFactsDoNotChangeSymbolsOrRefs(t *testing.T) {
 
 func TestFactsOffByDefault(t *testing.T) {
 	res := extract(t, "svc/pkg/data/containers.py", "pkg.data.containers", factsSrc)
-	if res.Calls != nil || res.Assigns != nil || res.Constants != nil {
-		t.Errorf("Facts false: got %d calls, %d assigns, %d constants; want none",
-			len(res.Calls), len(res.Assigns), len(res.Constants))
+	if res.Calls != nil || res.Constants != nil {
+		t.Errorf("Facts false: got %d calls, %d constants; want none", len(res.Calls), len(res.Constants))
+	}
+	// Binding facts are collected in every run (T027): the resolver's edges
+	// must not depend on a data declaration.
+	if on := extractFacts(t, "svc/pkg/data/containers.py", "pkg.data.containers", factsSrc); len(res.Assigns) == 0 || !reflect.DeepEqual(res.Assigns, on.Assigns) {
+		t.Errorf("Facts false: got %d assigns, want the %d of a Facts run", len(res.Assigns), len(on.Assigns))
 	}
 }
 
@@ -1000,4 +1025,225 @@ func TestFactsConstantInProjectRootInit(t *testing.T) {
 	if !reflect.DeepEqual(res.Constants, want) {
 		t.Errorf("constants = %+v, want %+v", res.Constants, want)
 	}
+}
+
+// Parameters and loop, with, except, walrus, tuple and annotation-only
+// targets are function-local names (T026 I-2): they shadow module-level
+// names and imports. A module-level loop target is no local.
+func TestFactsLocals(t *testing.T) {
+	src := `for top in items: pass
+def f(a, b: int, c=1, d: str = "", *args, e, **kw):
+    for x, (y, z) in items: pass
+    with open(p) as fh, g() as (h1, h2): pass
+    try: pass
+    except Exception as err: pass
+    if (w := 3): pass
+    t1, t2 = 1, 2
+    [l1, *l2] = 3
+    ann: int
+    q = lambda la, lb=1: la
+    [cx for cx in ys]
+    self.attr = 1
+`
+	res := extractFacts(t, "svc/pkg/m.py", "pkg.m", src)
+	var got []string
+	for _, l := range res.Locals {
+		got = append(got, fmt.Sprintf("%d %s %s", l.Line, res.Symbols[l.FromSymbol].Name, l.Name))
+	}
+	want := []string{
+		"2 f a", "2 f b", "2 f c", "2 f d", "2 f args", "2 f e", "2 f kw",
+		"3 f x", "3 f y", "3 f z",
+		"4 f fh", "4 f h1", "4 f h2",
+		"6 f err",
+		"7 f w",
+		"8 f t1", "8 f t2",
+		"9 f l1", "9 f l2",
+		"10 f ann",
+		"11 f la", "11 f lb",
+		"12 f cx",
+	}
+	sort.Strings(got)
+	sort.Strings(want)
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("locals:\n got  %v\n want %v", got, want)
+	}
+	if plain := extract(t, "svc/pkg/m.py", "pkg.m", src); !reflect.DeepEqual(plain.Locals, res.Locals) {
+		t.Errorf("Facts false: got %d locals, want the %d of a Facts run (bindings in every run, T027)", len(plain.Locals), len(res.Locals))
+	}
+}
+
+// A conditional value keeps both branches and None is a null value; an
+// annotation is a declared local that binds no value of its own, and a
+// union annotation lists its members (T027: a receiver bound to more than
+// one type gets one candidate per type).
+func TestFactsBindingTypes(t *testing.T) {
+	src := `def f(c, d):
+    a = A() if c else B()
+    b = None
+    s: A | B = A()
+    t: "Optional[A]"
+    u: Union[A, mod.B, None]
+    v: int
+    w = (A() if c else (B() if d else None))
+    k: int = 3
+x: "A | B" = A()
+y: A = A()
+`
+	res := extractFacts(t, "svc/pkg/m.py", "pkg.m", src)
+	compareFacts(t, "assigns", assignFacts(t, res), []string{
+		`10 - x = A()`,
+		`11 - y = A()`,
+		`2 f a = <A() | B()>`,
+		`3 f b = null`,
+		`4 f s = A()`,
+		`8 f w = <A() | <B() | null>>`,
+		`9 f k = {lit}`,
+	})
+	var got []string
+	for _, l := range res.Locals {
+		if l.Declared || l.Union != nil {
+			got = append(got, fmt.Sprintf("%d %s %s declared=%v %v", l.Line, fromName(t, res, l.FromSymbol), l.Name, l.Declared, l.Union))
+		}
+	}
+	sort.Strings(got)
+	compareFacts(t, "declared locals", got, []string{
+		"10 - x declared=true [A B]",
+		"4 f s declared=true [A B]",
+		"5 f t declared=true []",
+		"6 f u declared=true [A mod.B]",
+		"7 f v declared=true []",
+	})
+}
+
+// Fields a class binds (T027 fix round 1): `self.x = v` and `self.x: T`
+// in a method, `x = v` and `x: T` in a class body; a local attribute
+// (`other.x = v`) is no field of the class. Aliased and Optional unions
+// parse too.
+func TestFactsFields(t *testing.T) {
+	src := `import typing as t
+class Svc:
+    db: A | B
+    plain = A()
+    def __init__(self, store, c):
+        self.store = store
+        self.db = A() if c else B()
+        self.other: t.Union[A, mod.B] = A()
+        self.opt: Optional[A] = None
+        self.either: t.Optional[A | B]
+        other.x = A()
+    def reset(self):
+        self.store = None
+        self.inner.kept = A()
+        self.pair, holder.pair = make()
+def swap(holder):
+    holder.store = B()
+holder.db = None
+`
+	res := extractFacts(t, "svc/pkg/m.py", "pkg.m", src)
+	var got []string
+	for _, f := range res.Fields {
+		v := "-"
+		if f.Value != nil {
+			v = f.Value.String()
+		}
+		from := "-"
+		if f.FromSymbol >= 0 {
+			from = fromName(t, res, f.FromSymbol)
+		}
+		out := ""
+		if f.Outside {
+			out = " outside"
+		}
+		got = append(got, fmt.Sprintf("%d %s %s = %s %v%s", f.Line, from, f.Name, v, f.Union, out))
+	}
+	sort.Strings(got)
+	compareFacts(t, "fields", got, []string{
+		"10 __init__ either = - [A B]",
+		"11 __init__ x = - [] outside", // another object's attribute
+		"13 reset store = null []",
+		"14 reset kept = - [] outside", // self.inner.kept
+		"15 reset pair = - [] outside",
+		"15 reset pair = ? []", // self.pair in a tuple target: a value nobody recorded
+		"17 swap store = - [] outside",
+		"18 - db = - [] outside",
+		"3 Svc db = - [A B]",
+		"4 Svc plain = A() []",
+		"6 __init__ store = store []",
+		"7 __init__ db = <A() | B()> []",
+		"8 __init__ other = A() [A mod.B]",
+		"9 __init__ opt = null []",
+	})
+	if plain := extract(t, "svc/pkg/m.py", "pkg.m", src); !reflect.DeepEqual(plain.Fields, res.Fields) {
+		t.Errorf("Facts false: got %d fields, want the %d of a Facts run (bindings in every run, T027)", len(plain.Fields), len(res.Fields))
+	}
+}
+
+// A parameter's union annotation bounds the caller's value (T027 fix round
+// 2, A4): the Local lists the members; a single type or no annotation
+// lists none.
+func TestFactsParameterUnions(t *testing.T) {
+	src := `def f(self, a: A | B, b: Union[A, mod.B] = None, c: Optional[A] = None, d: A, e, *args: A | B, **kw):
+    pass
+`
+	res := extractFacts(t, "svc/pkg/m.py", "pkg.m", src)
+	var got []string
+	for _, l := range res.Locals {
+		got = append(got, fmt.Sprintf("%s declared=%v %v", l.Name, l.Declared, l.Union))
+	}
+	sort.Strings(got)
+	compareFacts(t, "parameters", got, []string{
+		"a declared=false [A B]",
+		"args declared=false []",
+		"b declared=false [A mod.B]",
+		"c declared=false []",
+		"d declared=false []",
+		"e declared=false []",
+		"kw declared=false []",
+		"self declared=false []",
+	})
+}
+
+// (I-1 shape 2) A literal or a builtin collection display is recorded as a
+// literal value, so a receiver bound to one has a known type that is no
+// library's; a plain string stays a string, a call to dict() a call.
+func TestFactsLiteralValues(t *testing.T) {
+	src := `SETTINGS = {}
+NAMES = ["a"]
+COUNT = 3
+RATIO = 0.5
+FLAG = True
+PAIR = (1, 2)
+SEEN = {1}
+SQUARES = [x * x for x in range(3)]
+INDEX = {k: v for k, v in PAIRS}
+LABEL = f"v{COUNT}"
+JOINED = "a" "b"
+PLAIN = "users"
+EMPTY = dict()
+class Svc:
+    def __init__(self):
+        self.cache = {}
+        self.items = []
+`
+	res := extractFacts(t, "svc/pkg/m.py", "pkg.m", src)
+	compareFacts(t, "assigns", assignFacts(t, res), []string{
+		`1 - SETTINGS = {lit}`,
+		`2 - NAMES = {lit}`,
+		`3 - COUNT = {lit}`,
+		`4 - RATIO = {lit}`,
+		`5 - FLAG = {lit}`,
+		`6 - PAIR = {lit}`,
+		`7 - SEEN = {lit}`,
+		`8 - SQUARES = {lit}`,
+		`9 - INDEX = {lit}`,
+		`10 - LABEL = {lit}`,
+		`11 - JOINED = {lit}`,
+		`12 - PLAIN = "users"`,
+		`13 - EMPTY = dict()`,
+	})
+	var fields []string
+	for _, f := range res.Fields {
+		fields = append(fields, fmt.Sprintf("%d %s = %s", f.Line, f.Name, f.Value))
+	}
+	compareFacts(t, "fields", fields, []string{"16 cache = {lit}", "17 items = {lit}"})
 }

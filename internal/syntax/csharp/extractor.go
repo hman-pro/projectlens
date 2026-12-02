@@ -75,11 +75,14 @@ func (e *Extractor) Extract(fc syntax.FileContext, src []byte) (syntax.FileResul
 	res := syntax.FileResult{
 		Path:      fc.RelPath,
 		Language:  Language,
+		Project:   fc.Project.Key,
 		Package:   w.filePkg,
 		Symbols:   w.symbols,
 		Refs:      w.refs,
 		Calls:     w.calls,
 		Assigns:   w.assigns,
+		Locals:    w.locals,
+		Fields:    w.fields,
 		Constants: w.constants,
 	}
 	if root.HasError() {
@@ -157,7 +160,9 @@ type walker struct {
 	// Data-access facts (data-model.md § In-memory facts).
 	calls     []syntax.Call
 	assigns   []syntax.Assign
+	locals    []syntax.Local
 	constants []syntax.Constant
+	fields    []syntax.Field
 	g         grammar
 	seen      map[string]int  // Scip -> occurrences so far, for the [n] suffix
 	partial   map[string]bool // Scips first declared as a partial type or member
@@ -238,6 +243,12 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 		}
 		partial := hasModifier(n, w.src, "partial") // C# 13 partial property
 		idx := w.addSymbol(n, sc, name.Utf8Text(w.src), symKind, sc.scipPrefix()+name.Utf8Text(w.src)+".", partial)
+		if v := n.ChildByFieldName("value"); v != nil && len(sc.types) > 0 {
+			// `T P { get; set; } = v;` binds the property (T027).
+			e := w.expr(v, 1)
+			w.fields = append(w.fields, syntax.Field{FromSymbol: idx, Name: name.Utf8Text(w.src), Value: &e,
+				Type: w.declaredType(n.ChildByFieldId(w.g.typ)), Line: int(v.StartPosition().Row) + 1})
+		}
 		sc.from = idx
 		w.walkChildren(n, sc)
 	case "field_declaration", "event_field_declaration":
@@ -251,17 +262,27 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 	case "variable_declaration":
 		// Locals (`var x = ...;`, `T x = ...;`, using and for declarations);
 		// fieldDecl reads field declarations without coming here.
-		if w.fc.Facts {
-			w.localAssigns(n, sc)
-		}
+		w.localAssigns(n, sc) // binding facts: every run (T027)
 		w.walkChildren(n, sc)
 	case "assignment_expression":
-		if w.fc.Facts {
-			w.assignFact(n, sc)
+		w.assignFact(n, sc)
+		w.walkChildren(n, sc)
+	case "with_initializer":
+		// `r with { X = v }` sets X of r's type, which is not written.
+		if id := n.NamedChild(0); id != nil && id.Kind() == "identifier" {
+			w.fields = append(w.fields, syntax.Field{FromSymbol: sc.from, Name: id.Utf8Text(w.src), Line: int(id.StartPosition().Row) + 1, Outside: true})
 		}
 		w.walkChildren(n, sc)
 	case "object_creation_expression":
 		w.addConstruction(n, sc)
+		w.walkChildren(n, sc)
+	case "parameter", "catch_declaration", "declaration_pattern", "declaration_expression", "from_clause":
+		w.local(n.ChildByFieldId(w.g.name), sc)
+		w.walkChildren(n, sc)
+	case "implicit_parameter": // y => ...
+		w.local(n, sc)
+	case "foreach_statement":
+		w.local(n.ChildByFieldName("left"), sc)
 		w.walkChildren(n, sc)
 	default:
 		w.walkChildren(n, sc)
@@ -374,6 +395,10 @@ func (w *walker) fieldDecl(n *sitter.Node, sc scope) {
 		w.symbols[idx].Signature = collapseSpace(header + " " + simple)
 		if constant {
 			w.addConstant(sc, simple, d)
+		}
+		if v := w.declaratorValue(d); v != nil && len(sc.types) > 0 {
+			e := w.expr(v, 1)
+			w.fields = append(w.fields, syntax.Field{FromSymbol: idx, Name: simple, Value: &e, Type: w.declaredType(typ), Line: int(d.StartPosition().Row) + 1})
 		}
 		dsc := sc
 		dsc.from = idx
@@ -604,6 +629,16 @@ func (w *walker) addImport(n *sitter.Node) {
 	if alias != nil {
 		ref.Name = alias.Utf8Text(w.src)
 	}
+	for i := uint(0); i < n.ChildCount(); i++ { // `global` and `static` are anonymous tokens
+		if c := n.Child(i); c != nil && !c.IsNamed() {
+			switch c.Kind() {
+			case "global":
+				ref.Global = true
+			case "static":
+				ref.Static = true
+			}
+		}
+	}
 	w.refs = append(w.refs, ref)
 }
 
@@ -632,6 +667,23 @@ func (w *walker) addBases(list *sitter.Node, from int) {
 			Line:       int(c.StartPosition().Row) + 1,
 		})
 	}
+}
+
+// declaredType is a declaration's type t as Assign.Type and Field.Type
+// record it: dotted, generic arguments dropped; "" for a predefined, array,
+// nullable or tuple type and for `var`.
+func (w *walker) declaredType(t *sitter.Node) string {
+	if t == nil || t.HasError() {
+		return ""
+	}
+	name, qual, ok := w.typeName(t)
+	if !ok {
+		return ""
+	}
+	if qual != "" {
+		return qual + "." + name
+	}
+	return name
 }
 
 // typeName splits a named type into its simple name (generic arguments
@@ -760,12 +812,16 @@ func (w *walker) addConstruction(n *sitter.Node, sc scope) {
 // allocates on every call, which matter on a walk over every call site.
 type grammar struct {
 	// fields
-	function, arguments, expression, name, condition, subscript, left, right, operator, typ, qualifier uint16
+	function, arguments, expression, name, condition, subscript, left, right, operator, typ, qualifier,
+	consequence, alternative uint16
 	// node kinds
 	kIdentifier, kPredefinedType, kThis, kThisNamed, kBase, kBaseNamed, kGenericName,
 	kMemberAccess, kConditionalAccess, kMemberBinding, kElementBinding, kInvocation,
 	kElementAccess, kStringLiteral, kVerbatimString, kAwait, kParenthesized, kArgument,
-	kVariableDeclarator, kEquals, kObjectCreation, kQualifiedName uint16
+	kVariableDeclarator, kEquals, kObjectCreation, kImplicitObjectCreation, kQualifiedName,
+	kConditional, kNull, kInitializer, kAssignment uint16
+	// literals: the kinds of a literal value (syntax.ExprLiteral)
+	literals map[uint16]bool
 }
 
 // grammarIDs are constants of the C# grammar, looked up once.
@@ -776,7 +832,7 @@ var grammarIDs = sync.OnceValue(func() grammar {
 	return grammar{
 		function: f("function"), arguments: f("arguments"), expression: f("expression"), name: f("name"),
 		condition: f("condition"), subscript: f("subscript"), left: f("left"), right: f("right"), operator: f("operator"),
-		typ: f("type"), qualifier: f("qualifier"),
+		typ: f("type"), qualifier: f("qualifier"), consequence: f("consequence"), alternative: f("alternative"),
 		kIdentifier: k("identifier"), kPredefinedType: k("predefined_type"),
 		kThis: l.IdForNodeKind("this", false), kThisNamed: k("this"),
 		kBase: l.IdForNodeKind("base", false), kBaseNamed: k("base"),
@@ -788,8 +844,26 @@ var grammarIDs = sync.OnceValue(func() grammar {
 		kParenthesized: k("parenthesized_expression"), kArgument: k("argument"),
 		kVariableDeclarator: k("variable_declarator"), kEquals: l.IdForNodeKind("=", false),
 		kObjectCreation: k("object_creation_expression"), kQualifiedName: k("qualified_name"),
+		kImplicitObjectCreation: k("implicit_object_creation_expression"),
+		kConditional:            k("conditional_expression"), kNull: k("null_literal"),
+		literals: kindSet(k, "integer_literal", "real_literal", "boolean_literal", "character_literal",
+			"interpolated_string_expression", "raw_string_literal",
+			"collection_expression", "array_creation_expression", "implicit_array_creation_expression",
+			"stackalloc_expression", "implicit_stackalloc_expression"),
+		kInitializer: k("initializer_expression"), kAssignment: k("assignment_expression"),
 	}
 })
+
+// kindSet maps node kinds to their ids.
+func kindSet(k func(string) uint16, kinds ...string) map[uint16]bool {
+	out := make(map[uint16]bool, len(kinds))
+	for _, kind := range kinds {
+		out[k(kind)] = true
+	}
+	return out
+}
+
+var literalExpr = syntax.Expr{Kind: syntax.ExprLiteral}
 
 var otherExpr = syntax.Expr{Kind: syntax.ExprOther}
 
@@ -806,14 +880,21 @@ func (w *walker) addCallFact(n *sitter.Node, sc scope) {
 	})
 }
 
-// localAssigns records each `x = <expr>` declarator of a local declaration.
+// localAssigns records each `x = <expr>` declarator of a local declaration,
+// with the declared type of a typed declaration (`T x = ...`).
 func (w *walker) localAssigns(n *sitter.Node, sc scope) {
+	typ := w.declaredType(n.ChildByFieldId(w.g.typ))
 	for i := uint(0); i < n.NamedChildCount(); i++ {
 		d := n.NamedChild(i)
 		if d.KindId() != w.g.kVariableDeclarator || d.HasError() {
 			continue
 		}
 		name := w.ident(d.ChildByFieldId(w.g.name))
+		if name != "" {
+			w.declare(d.ChildByFieldId(w.g.name), sc) // T x; var x = ...;
+		} else if d.NamedChildCount() > 0 {
+			w.local(d.NamedChild(0), sc) // var (a, b) = ...;
+		}
 		value := w.declaratorValue(d)
 		if name == "" || value == nil {
 			continue
@@ -823,16 +904,98 @@ func (w *walker) localAssigns(n *sitter.Node, sc scope) {
 			Target:     name,
 			Value:      w.expr(value, 1),
 			Line:       int(d.StartPosition().Row) + 1,
+			Type:       typ,
 		})
 	}
+}
+
+// local records the names a declaration, parameter, loop, catch or pattern
+// binding n binds inside function sc.from as Local facts: they shadow
+// fields and properties (an assignment may set a field: no local). A
+// binding outside a function is no local.
+func (w *walker) local(n *sitter.Node, sc scope) {
+	if sc.from < 0 || n == nil || n.IsMissing() {
+		return
+	}
+	switch n.Kind() {
+	case "identifier", "implicit_parameter":
+		w.locals = append(w.locals, syntax.Local{FromSymbol: sc.from, Name: n.Utf8Text(w.src), Line: int(n.StartPosition().Row) + 1})
+	case "tuple_pattern", "parenthesized_variable_designation", "single_variable_designation":
+		for i := uint(0); i < n.NamedChildCount(); i++ {
+			w.local(n.NamedChild(i), sc)
+		}
+	}
+}
+
+// thisFieldFact records `this.x = v` in a member as a Field (T027), and an
+// assignment through another object (`x.f = v`, `this.a.f = v`) as an
+// Outside field.
+func (w *walker) thisFieldFact(left, right *sitter.Node, sc scope) {
+	if left == nil || left.KindId() != w.g.kMemberAccess {
+		return
+	}
+	name := w.simpleName(left.ChildByFieldId(w.g.name))
+	if name == "" {
+		return
+	}
+	line := int(left.StartPosition().Row) + 1
+	if obj := left.ChildByFieldId(w.g.expression); sc.from < 0 || obj == nil || (obj.KindId() != w.g.kThis && obj.KindId() != w.g.kThisNamed) {
+		w.fields = append(w.fields, syntax.Field{FromSymbol: sc.from, Name: name, Line: line, Outside: true})
+		return
+	}
+	v := w.expr(right, 1)
+	w.fields = append(w.fields, syntax.Field{FromSymbol: sc.from, Name: name, Value: &v, Line: line})
+}
+
+// initializerFact records `X = v` in an object initializer: a binding of
+// field X of the type `new T { ... }` builds (Owner T), or, in a nested or
+// any other initializer whose type is not written, an Outside field. It is
+// no assignment of the enclosing member.
+func (w *walker) initializerFact(init, left *sitter.Node, name string, right *sitter.Node, sc scope) {
+	if name == "" {
+		return // `[key] = v`: an element, no field
+	}
+	line := int(left.StartPosition().Row) + 1
+	if ctor := init.Parent(); ctor != nil && ctor.KindId() == w.g.kObjectCreation {
+		if t := ctor.ChildByFieldName("type"); t != nil {
+			if tname, qual, ok := w.typeName(t); ok {
+				owner := tname
+				if qual != "" {
+					owner = qual + "." + tname
+				}
+				v := w.expr(right, 1)
+				w.fields = append(w.fields, syntax.Field{FromSymbol: sc.from, Name: name, Value: &v, Line: line, Owner: owner})
+				return
+			}
+		}
+	}
+	w.fields = append(w.fields, syntax.Field{FromSymbol: sc.from, Name: name, Line: line, Outside: true})
+}
+
+// declare records the name a local declarator binds as a declared Local:
+// its value, if any, is the declarator's Assign (T027).
+func (w *walker) declare(n *sitter.Node, sc scope) {
+	if sc.from < 0 || n == nil || n.IsMissing() {
+		return
+	}
+	w.locals = append(w.locals, syntax.Local{FromSymbol: sc.from, Name: n.Utf8Text(w.src), Line: int(n.StartPosition().Row) + 1, Declared: true})
 }
 
 // assignFact records a simple `x = <expr>` assignment; compound operators
 // and member, element or tuple targets are skipped.
 func (w *walker) assignFact(n *sitter.Node, sc scope) {
-	name := w.ident(n.ChildByFieldId(w.g.left))
+	left := n.ChildByFieldId(w.g.left)
+	name := w.ident(left)
 	op, right := n.ChildByFieldId(w.g.operator), n.ChildByFieldId(w.g.right)
-	if name == "" || op == nil || op.KindId() != w.g.kEquals || right == nil {
+	if op == nil || op.KindId() != w.g.kEquals || right == nil {
+		return
+	}
+	if init := n.Parent(); init != nil && init.Kind() == "initializer_expression" {
+		w.initializerFact(init, left, name, right, sc)
+		return
+	}
+	if name == "" {
+		w.thisFieldFact(left, right, sc)
 		return
 	}
 	w.assigns = append(w.assigns, syntax.Assign{
@@ -915,6 +1078,13 @@ func (w *walker) expr(n *sitter.Node, depth int) syntax.Expr {
 		if n.NamedChildCount() == 1 {
 			return w.expr(n.NamedChild(0), depth) // transparent
 		}
+	case w.g.kConditional: // c ? a : b
+		a, b := n.ChildByFieldId(w.g.consequence), n.ChildByFieldId(w.g.alternative)
+		if a != nil && b != nil {
+			return syntax.Expr{Kind: syntax.ExprCond, Args: []syntax.Expr{w.expr(a, depth+1), w.expr(b, depth+1)}}
+		}
+	case w.g.kNull:
+		return syntax.Expr{Kind: syntax.ExprNull}
 	case w.g.kObjectCreation:
 		// `new T(a)` is a call named T (`new A.B.T(a)`: Recv A.B), so a
 		// local assigned one can be bound to a declared class (research R7).
@@ -923,7 +1093,7 @@ func (w *walker) expr(n *sitter.Node, depth int) syntax.Expr {
 		if t == nil {
 			break
 		}
-		e := syntax.Expr{Kind: syntax.ExprCall}
+		e := syntax.Expr{Kind: syntax.ExprCall, New: true}
 		if t.KindId() == w.g.kQualifiedName {
 			q := w.typeExpr(t.ChildByFieldId(w.g.qualifier), depth+1)
 			e.Recv = &q
@@ -936,6 +1106,23 @@ func (w *walker) expr(n *sitter.Node, depth int) syntax.Expr {
 			e.Args = w.args(args, depth+1)
 		}
 		return e
+	case w.g.kImplicitObjectCreation:
+		// Target-typed `new(a)`: the type is the declaration's (Assign.Type).
+		e := syntax.Expr{Kind: syntax.ExprCall, New: true}
+		if args := firstNamedOfKind(n, "argument_list"); args != nil {
+			e.Args = w.args(args, depth+1)
+		}
+		return e
+	case w.g.kInitializer:
+		// `T[] x = { 1, 2 }` is an array; `X = { Y = v }` in an object
+		// initializer sets members of the existing X, no value.
+		if p := n.Parent(); p == nil || p.KindId() != w.g.kAssignment {
+			return literalExpr
+		}
+	default:
+		if w.g.literals[n.KindId()] {
+			return literalExpr
+		}
 	}
 	return otherExpr
 }

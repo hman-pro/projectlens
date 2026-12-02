@@ -44,6 +44,14 @@ type Reference struct {
 	// or constructor named Name.
 	IsConstructor bool
 
+	// Import flags (Kind RefImport). Static marks a C# `using static N.T;`
+	// (Imported is the type), Global a C# `global using` (in scope in every
+	// file of the project), and Nested a Python import inside a function or
+	// class body (it binds no name of the module, so it is no re-export).
+	// The in-project resolver ignores them; spec 004's outbound calls and
+	// re-exports read them.
+	Static, Global, Nested bool
+
 	Line int // 1-based
 }
 
@@ -53,9 +61,11 @@ type FileContext struct {
 	Project Project // from ProjectIndex.ProjectFor
 	Module  string  // Python dotted module path (ProjectIndex.PythonModulePath); empty for C#
 
-	// Facts asks the extractor for FileResult.Calls, Assigns and Constants.
-	// Off by default: a workspace without a data declaration pays nothing
-	// for them (spec 003 SC-005).
+	// Facts asks the extractor for FileResult.Calls and Constants. Off by
+	// default: a workspace without a data declaration pays nothing for them
+	// (spec 003 SC-005). Binding facts (Assigns, Locals, Fields) are
+	// collected in every run: the resolver's edges for a receiver bound to
+	// several types must not depend on the declaration (T027).
 	Facts bool
 }
 
@@ -63,6 +73,9 @@ type FileContext struct {
 type FileResult struct {
 	Path     string // repo-relative
 	Language string
+	// Project is the file's project key (FileContext.Project.Key), set even
+	// when the file declares no symbol (a C# GlobalUsings.cs).
+	Project string
 	// Package is the file-level package: the first namespace declared in a
 	// C# file ("" if none), or the Python module path.
 	Package    string
@@ -70,10 +83,14 @@ type FileResult struct {
 	Refs       []Reference
 	ErrorNodes int // count of ERROR/MISSING nodes skipped (FR-005)
 
-	// Facts for data-access recognition (internal/dataaccess), collected in
-	// the same walk as Symbols and Refs when FileContext.Facts is set.
+	// Facts for data-access recognition (internal/dataaccess) and receiver
+	// typing, collected in the same walk as Symbols and Refs. Calls and
+	// Constants only when FileContext.Facts is set; the binding facts
+	// (Assigns, Locals, Fields) always.
 	Calls     []Call     // every call expression, nested ones included
 	Assigns   []Assign   // simple-name assignments
+	Locals    []Local    // other bindings: parameters, loop, with, catch, pattern targets, declarations
+	Fields    []Field    // values and union annotations given to fields of the enclosing type
 	Constants []Constant // class-body string constants
 }
 
@@ -84,8 +101,17 @@ const (
 	ExprCall      = "call"      // a.f(x): Text "f", Recv a (nil for f(x)), Args [x]
 	ExprSubscript = "subscript" // a[i]: Recv a, Args [i]
 	ExprString    = "string"    // a plain string literal: Text is the unquoted value
+	ExprCond      = "cond"      // c ? a : b, a if c else b: Args [a, b] (the condition is not kept)
+	ExprNull      = "null"      // C# null, Python None
+	ExprLiteral   = "literal"   // another builtin value (see below)
 	ExprOther     = "other"     // anything else, or deeper than MaxExprDepth
 )
+
+// An ExprLiteral is a value of a builtin type other than a plain string or
+// null: a number, a boolean, a character, an f-string or interpolated
+// string, a Python dict/list/set/tuple display or comprehension, a C#
+// collection expression, array creation or array initializer. A receiver
+// bound to one holds no library's type (spec 004 way 5).
 
 // MaxExprDepth bounds an expression tree: a node nested deeper than this
 // (the root is depth 1) is recorded as ExprOther. Six keeps the root of
@@ -104,7 +130,11 @@ type Expr struct {
 	Text string
 	Key  string // keyword-argument name (Python `k=v`, C# `k: v`); "" if positional
 	Recv *Expr  // attr: object; call: object the method is called on (nil for a bare name); subscript: object
-	Args []Expr // call: arguments in order; subscript: index expressions
+	Args []Expr // call: arguments in order; subscript: index expressions; cond: the two branches
+	// New marks a C# object creation: `new T(a)` is a call named T, and a
+	// target-typed `new(a)` a call with Text "" (the declared type is then
+	// Assign.Type). Python constructor calls are plain calls.
+	New bool
 }
 
 // String renders e compactly for tests and diagnostics, for example
@@ -128,12 +158,18 @@ func (e Expr) write(b *strings.Builder) {
 	case ExprCall:
 		e.writeRecv(b, e.Text != "")
 		b.WriteString(e.Text)
-		writeArgs(b, "(", e.Args, ")")
+		writeArgs(b, "(", e.Args, ")", ", ")
 	case ExprSubscript:
 		e.writeRecv(b, false)
-		writeArgs(b, "[", e.Args, "]")
+		writeArgs(b, "[", e.Args, "]", ", ")
 	case ExprString:
 		b.WriteString(strconv.Quote(e.Text))
+	case ExprCond:
+		writeArgs(b, "<", e.Args, ">", " | ")
+	case ExprNull:
+		b.WriteString("null")
+	case ExprLiteral:
+		b.WriteString("{lit}")
 	default:
 		b.WriteString("?")
 	}
@@ -151,11 +187,11 @@ func (e Expr) writeRecv(b *strings.Builder, dot bool) {
 	}
 }
 
-func writeArgs(b *strings.Builder, open string, args []Expr, end string) {
+func writeArgs(b *strings.Builder, open string, args []Expr, end, sep string) {
 	b.WriteString(open)
 	for i, a := range args {
 		if i > 0 {
-			b.WriteString(", ")
+			b.WriteString(sep)
 		}
 		a.write(b)
 	}
@@ -178,6 +214,63 @@ type Assign struct {
 	Target     string
 	Value      Expr
 	Line       int
+	// Type is the declared type of a C# typed local (`T x = ...`), dotted,
+	// generic arguments dropped; "" for `var`, other assignments and Python.
+	Type string
+}
+
+// Local is a name a function binds other than by `name = <expr>`: a
+// parameter (of the function or a lambda in it), a loop, with/using, catch
+// or except target, a pattern or `out var` designation, a tuple or walrus
+// target, or a declaration. The value is unknown; the name shadows a
+// module-level name, a field or an import inside that function (spec 004
+// way 5).
+type Local struct {
+	FromSymbol int // the enclosing symbol, as Assign.FromSymbol
+	Name       string
+	Line       int
+	// Declared marks a declaration that binds no value of its own (T027): a
+	// C# local declaration (`T x;`, `var x = v;`: the value is an Assign)
+	// and a Python annotation (`x: T`, `x: T = v`). Any other Local binds a
+	// value nobody recorded.
+	Declared bool
+	// Union lists the members of a Python union annotation (`x: A | B`,
+	// `Union[A, B]`, `Optional[A | B]`; None dropped) as written, when there
+	// are two or more, on a declaration or a parameter (`def f(x: A | B)`:
+	// not Declared, its value is the caller's, bounded by the annotation).
+	// Such an annotation is also recorded at module level (FromSymbol -1),
+	// where no other Local is.
+	Union []string
+}
+
+// Field is a value or a union annotation a type gives one of its fields
+// (T027): Python `self.x = v`, `self.x: T = v` or `self.x: T` in a method
+// and `x = v`, `x: T = v` or `x: T` in a class body; C# `this.x = v` in a
+// member, a field declarator with a value (`T x = v;`) and an object
+// initializer's `X = v` (Owner). A C# `x = v` to a field is an Assign of
+// the member. An assignment through another object is an Outside field.
+type Field struct {
+	// FromSymbol is the member that binds the field, or the type itself (a
+	// Python class body) or the field's own symbol (a C# declarator): the
+	// type is the symbol's receiver, or the symbol when it is a type.
+	FromSymbol int
+	Name       string
+	Value      *Expr    // nil for an annotation without a value
+	Union      []string // a Python union annotation's members, as Local.Union
+	Line       int
+	// Owner is the type a C# object initializer builds (`new T { X = v }`),
+	// as written: the field is T's, and FromSymbol only places the
+	// binding (its file and namespace) for resolving T.
+	Owner string
+	// Type is the declared type of a C# field or property (`T x = v;`, `T
+	// P { get; set; } = v;`), dotted, generic arguments dropped: the type a
+	// target-typed `new()` builds. "" for Python and other bindings.
+	Type string
+	// Outside marks a binding through another object (`x.f = v`,
+	// `self.a.f = v`, `this.a.f = v`) whose type is unknown: any field of
+	// that name in the project may hold a value nobody typed. Value and
+	// Union are not set.
+	Outside bool
 }
 
 // Constant is a class-body string constant: Python `NAME = "v"` in a class

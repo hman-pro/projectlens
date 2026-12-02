@@ -609,8 +609,8 @@ namespace N
 		imp("", "System", 1),
 		imp("", "System.Collections.Generic", 2),
 		imp("Alias", "Acme.Billing.Ledger", 3),
-		imp("", "System.Math", 4),
-		imp("", "Acme.Shared", 5),
+		{Kind: syntax.RefImport, FromSymbol: -1, Imported: "System.Math", Static: true, Line: 4},
+		{Kind: syntax.RefImport, FromSymbol: -1, Imported: "Acme.Shared", Global: true, Line: 5},
 		imp("", "Inner.Stuff", 8),
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -947,7 +947,7 @@ func TestFacts_Calls(t *testing.T) {
 		`25 Save repo.QueryAsync(ContainerNames.Users, q, partitionKey="pk")`,
 		`26 Save GetContainer(ContainerNames.Users)`,
 		`27 Save this._db.GetContainer("main", "groups")`,
-		`30 Save c.GetItemQueryIterator(?)`, // ?. is transparent; generic args dropped; $"" is other
+		`30 Save c.GetItemQueryIterator({lit})`, // ?. is transparent; generic args dropped; $"" is a literal
 	})
 
 	// The receiver chain, structurally (research R2).
@@ -985,6 +985,59 @@ func TestFacts_Assigns(t *testing.T) {
 		`28 Save d = c`,
 		`31 Save v = Ctx.Items[Keys.Main]`,
 	})
+}
+
+// A typed local keeps its declared type, and an object creation is marked
+// New; a target-typed `new()` is a New call with no name (spec 004 way 3).
+func TestFacts_ConstructorAssigns(t *testing.T) {
+	src := `global using static Records.Users.Helpers;
+namespace Billing;
+class C
+{
+    void M()
+    {
+        var a = new UserStore(db);
+        UserStore b = new();
+        Records.Users.UserStore c = new(db);
+        var d = new Records.Users.UserStore();
+        List<int> e = GetList();
+        var f = GetStore();
+    }
+}
+`
+	res := extractFacts(t, "C.cs", src)
+	type fact struct {
+		Target, Type, Value string
+		New                 bool
+		Text                string
+	}
+	var got []fact
+	for _, a := range res.Assigns {
+		got = append(got, fact{a.Target, a.Type, a.Value.String(), a.Value.New, a.Value.Text})
+	}
+	want := []fact{
+		{"a", "", "UserStore(db)", true, "UserStore"},
+		{"b", "UserStore", "()", true, ""},
+		{"c", "Records.Users.UserStore", "(db)", true, ""},
+		{"d", "", "Records.Users.UserStore()", true, "UserStore"},
+		{"e", "List", "GetList()", false, "GetList"},
+		{"f", "", "GetStore()", false, "GetStore"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("assigns:\n got  %+v\n want %+v", got, want)
+	}
+	if res.Project != testProject.Key {
+		t.Errorf("FileResult.Project = %q, want %q", res.Project, testProject.Key)
+	}
+	var imp syntax.Reference
+	for _, r := range res.Refs {
+		if r.Kind == syntax.RefImport {
+			imp = r
+		}
+	}
+	if !imp.Global || !imp.Static || imp.Imported != "Records.Users.Helpers" {
+		t.Errorf("global using static = %+v, want Global and Static", imp)
+	}
 }
 
 func TestFacts_Constants(t *testing.T) {
@@ -1042,9 +1095,13 @@ func TestFacts_DoNotChangeSymbolsOrRefs(t *testing.T) {
 
 func TestFacts_OffByDefault(t *testing.T) {
 	res := extract(t, "Shop/Data/Repo.cs", factsSrc)
-	if res.Calls != nil || res.Assigns != nil || res.Constants != nil {
-		t.Errorf("Facts false: got %d calls, %d assigns, %d constants; want none",
-			len(res.Calls), len(res.Assigns), len(res.Constants))
+	if res.Calls != nil || res.Constants != nil {
+		t.Errorf("Facts false: got %d calls, %d constants; want none", len(res.Calls), len(res.Constants))
+	}
+	// Binding facts are collected in every run (T027): the resolver's edges
+	// must not depend on a data declaration.
+	if on := extractFacts(t, "Shop/Data/Repo.cs", factsSrc); len(res.Assigns) == 0 || !reflect.DeepEqual(res.Assigns, on.Assigns) {
+		t.Errorf("Facts false: got %d assigns, want the %d of a Facts run", len(res.Assigns), len(on.Assigns))
 	}
 }
 
@@ -1103,10 +1160,205 @@ class Reader {
 	compareFacts(t, "assigns", assignFacts(t, res), []string{
 		`4 Read a = Records(db)`,
 		`5 Read b = Shop.Data.Records(db, "main")`,
-		`6 Read c = ?`,
-		`7 Read d = ?`,
+		`6 Read c = (db)`, // target-typed new(): a nameless New call, the type is Assign.Type
+		`7 Read d = {lit}`,
 	})
 	if len(res.Calls) != 0 {
 		t.Errorf("object creation recorded as call facts: %+v", res.Calls)
 	}
+}
+
+// Parameters, foreach, catch, pattern, out-var, LINQ and local
+// declarations bind function-local names (T026 I-2): they shadow fields. An
+// assignment (`users = ...`) may set a field: no local.
+func TestFacts_Locals(t *testing.T) {
+	src := `namespace N;
+class C {
+  UserStore users;
+  void M(UserStore users, ref int n, int d = 1) {
+    foreach (var u in all) {}
+    foreach (var (k, v) in pairs) {}
+    try {} catch (Exception ex) {}
+    if (o is UserStore s) {}
+    Try(out var r);
+    UserStore decl;
+    Action<int> g = y => {};
+    Func<int, int> f = (x) => x;
+    var (a, b) = pair;
+    var q = from qi in xs select qi;
+    var set = 1;
+    users = null;
+  }
+}`
+	res := extractFacts(t, "C.cs", src)
+	var got []string
+	for _, l := range res.Locals {
+		got = append(got, fmt.Sprintf("%d %s %s", l.Line, res.Symbols[l.FromSymbol].Name, l.Name))
+	}
+	want := []string{
+		"4 M users", "4 M n", "4 M d",
+		"5 M u", "6 M k", "6 M v", "7 M ex", "8 M s", "9 M r", "10 M decl",
+		"11 M g", "11 M y", "12 M f", "12 M x", "13 M a", "13 M b", "14 M q", "14 M qi", "15 M set",
+	}
+	sort.Strings(got)
+	sort.Strings(want)
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("locals:\n got  %v\n want %v", got, want)
+	}
+	if plain := extract(t, "C.cs", src); !reflect.DeepEqual(plain.Locals, res.Locals) {
+		t.Errorf("Facts false: got %d locals, want the %d of a Facts run (bindings in every run, T027)", len(plain.Locals), len(res.Locals))
+	}
+}
+
+// A conditional value keeps both branches and null is a null value; a
+// local declaration binds no value of its own (its value, if any, is an
+// Assign), unlike a parameter, loop, catch, pattern or deconstruction
+// variable (T027).
+func TestFacts_BindingTypes(t *testing.T) {
+	src := `namespace N;
+class C {
+  void M(UserStore p) {
+    var a = c ? new UserStore() : new InvoiceArchive();
+    UserStore b = null;
+    UserStore d;
+    d = c ? new() : null;
+    foreach (var u in all) {}
+    var (k, v) = pair;
+  }
+}`
+	res := extractFacts(t, "C.cs", src)
+	compareFacts(t, "assigns", assignFacts(t, res), []string{
+		`4 M a = <UserStore() | InvoiceArchive()>`,
+		`5 M b = null`,
+		`7 M d = <() | null>`,
+	})
+	var got []string
+	for _, l := range res.Locals {
+		got = append(got, fmt.Sprintf("%d %s declared=%v", l.Line, l.Name, l.Declared))
+	}
+	sort.Strings(got)
+	compareFacts(t, "locals", got, []string{
+		"3 p declared=false",
+		"4 a declared=true",
+		"5 b declared=true",
+		"6 d declared=true",
+		"8 u declared=false",
+		"9 k declared=false",
+		"9 v declared=false",
+	})
+}
+
+// Fields a type binds (T027 fix round 1): `this.x = v` in a member and a
+// field declarator with a value; a declarator without a value binds none,
+// and `x = v` stays an Assign of the member.
+func TestFacts_Fields(t *testing.T) {
+	src := `namespace N;
+class C {
+  IRecordCounter counter = new UserStore();
+  UserStore users;
+  C(UserStore users) { this.users = users; }
+  void Reset(bool c) {
+    this.counter = c ? new InvoiceArchive() : null;
+    counter = new UserStore();
+    other.users = null;
+    this.inner.users = null;
+  }
+  dynamic Store { get; set; } = new UserStore();
+  object Make(object r) {
+    var h = new Holder { Store = new InvoiceArchive(), Inner = { Kept = null }, [0] = null };
+    var q = new Repo.Holder() { Store = null };
+    Holder t = new() { Store = null };
+    return r with { Store = null };
+  }
+}`
+	res := extractFacts(t, "C.cs", src)
+	var got []string
+	for _, f := range res.Fields {
+		v := "-"
+		if f.Value != nil {
+			v = f.Value.String()
+		}
+		owner := ""
+		if f.Owner != "" {
+			owner = " owner=" + f.Owner
+		}
+		if f.Outside {
+			owner = " outside"
+		}
+		got = append(got, fmt.Sprintf("%d %s %s = %s%s", f.Line, res.Symbols[f.FromSymbol].Name, f.Name, v, owner))
+	}
+	sort.Strings(got)
+	compareFacts(t, "fields", got, []string{
+		"10 Reset users = - outside", // this.inner.users: another object's field
+		"12 Store Store = UserStore()",
+		"14 Make Inner = ? owner=Holder",
+		"14 Make Kept = - outside",
+		"14 Make Store = InvoiceArchive() owner=Holder",
+		"15 Make Store = null owner=Repo.Holder",
+		"16 Make Store = - outside", // target-typed new(): the type is not written
+		"17 Make Store = - outside", // with: the type is not written
+		"3 counter counter = UserStore()",
+		"5 C users = users",
+		"7 Reset counter = <InvoiceArchive() | null>",
+		"9 Reset users = - outside",
+	})
+	// An initializer's `X = v` is no assignment of the member.
+	compareFacts(t, "assigns", assignFacts(t, res), []string{
+		`14 Make h = Holder()`,
+		`15 Make q = Repo.Holder()`,
+		`16 Make t = ()`,
+		`8 Reset counter = UserStore()`,
+	})
+}
+
+// (I-1 shape 2) A C# field or property records its declared type, which a
+// target-typed `new()` builds (a predefined or array type is not recorded);
+// a numeric, boolean, character or
+// interpolated literal and a collection or array value are literals.
+func TestFacts_FieldTypesAndLiterals(t *testing.T) {
+	src := `namespace N;
+class C {
+  private Dictionary<string, int> cache = new Dictionary<string, int>();
+  private List<string> items = new();
+  private System.Collections.Generic.HashSet<int> seen = new();
+  private int count = 0;
+  private double ratio = 0.5;
+  private bool on = true;
+  private char sep = ',';
+  private string label = $"x{count}";
+  private int[] ids = { 1, 2 };
+  private List<int> more = [];
+  private int[] arr = new int[3];
+  private string name = "users";
+  public List<string> Names { get; set; } = new();
+  void M() {
+    var n = 3;
+    List<int> xs = [];
+  }
+}`
+	res := extractFacts(t, "C.cs", src)
+	var got []string
+	for _, f := range res.Fields {
+		got = append(got, fmt.Sprintf("%d %s = %s type=%s", f.Line, f.Name, f.Value, f.Type))
+	}
+	sort.Strings(got)
+	compareFacts(t, "fields", got, []string{
+		"3 cache = Dictionary() type=Dictionary",
+		"4 items = () type=List",
+		"5 seen = () type=System.Collections.Generic.HashSet",
+		"6 count = {lit} type=",
+		"7 ratio = {lit} type=",
+		"8 on = {lit} type=",
+		"9 sep = {lit} type=",
+		"10 label = {lit} type=",
+		"11 ids = {lit} type=",
+		"12 more = {lit} type=List",
+		"13 arr = {lit} type=",
+		`14 name = "users" type=`,
+		"15 Names = () type=List",
+	})
+	compareFacts(t, "assigns", assignFacts(t, res), []string{
+		`17 M n = {lit}`,
+		`18 M xs = {lit}`,
+	})
 }

@@ -25,22 +25,27 @@ backlogs should be folded here instead of creating another competing list.
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
-| — | None. The next P1 is spec 004, consumers that reach a container through another repository's library helper (Planned, below). | — | — | — |
+| — | None. Spec 004 shipped; next is spec 005 (receiver types from declarations), then spec 006 (interface dispatch). | — | — | — |
 
 ## Next Tasks
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
-| — | None. The next P1 is spec 004, consumers that reach a container through another repository's library helper (Planned, below). | — | — | — |
+| — | None. Spec 005 (receiver types from declarations) is next, then spec 006 (interface dispatch). | — | — | — |
 
 ## Planned Tasks
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
-| `P1` | Consumers that reach a data container through a shared library's helper in another repository — spec 004 | Planned | Write the Spec Kit spec; depends on 003. Today helper hops follow resolved calls inside one repository, so a service that calls a library helper that reads a container is not listed. Needs Python receiver typing from source (annotations, constructor assignments), declared Python source roots in a monorepo, and multi-hop chains through library repositories. | `get_data_context` lists a consumer in one member that reaches a container only through a helper defined in another member, as `inferred` with `via` naming the helper. |
+| `P1` | Receiver types from declarations — spec 005 | Planned | Write the Spec Kit spec next. Type a call's receiver from source: Python parameter annotations, class-level annotations, `self.x` set in `__init__`; C# parameter, field and property types (dependency injection). Improves in-member call edges and spec 004's cross-repository links. Also covers bindings spec 004 does not collect: cross-project object initializers, `for self.x in` / `with ... as self.x`, C# tuple deconstruction into fields, `setattr`, Python `global` rebinding (each errs toward a missed link), and a field assigned through another object (`obj.db = ...`), which makes every same-named field in the project untyped. | A call on an annotated parameter or typed field resolves to that type's method, inside a member and across members. |
+| `P1` | Interface and abstract-base dispatch, and inherited library helpers — spec 006 | Planned | Write the Spec Kit spec after 005. A call on an interface or abstract method reaches its single implementation in the workspace (several: unresolved); `self`/`this` in a subclass of a library class reaches the inherited helper. C# consumers that inject interfaces mostly link only after this. | A C# service calling an injected `IStore` method is listed as a consumer of the container its single implementation reaches. |
+| `P2` | Data-access chains through a second library (consumer → library A helper → library B helper) | Planned | Follow-on of spec 004, which crosses one project boundary only. | A consumer reaching a container through two libraries is listed, `inferred`, within the hop budget. |
 | `P1` | SQL and ORM data access from C#/Python onto the same data nodes | Planned | Write the Spec Kit spec. Raised from P2 because relational stores are the common case: recognise SQL strings and ORM entity mappings in C#/Python and attach `reads_table`/`writes_table` edges to the existing `datastore_tables` nodes, with trust labels, as spec 003 did for document containers. | `get_data_context` on a migration table lists C#/Python readers and writers beside the Go SQL scanner's. |
 | `P1` | Cross-service dependency edges (HTTP/REST first; then gRPC/`.proto`, queues, generated clients) | Planned | Write the Spec Kit spec. It builds on 001 (C#/Python symbols) and 002 (workspaces: the services are members of one workspace, so an edge can link a caller in one member schema to an endpoint in another); it may split by transport. | Agents can see which service calls which endpoint, RPC, or queue across the members of a workspace, in C#, Python, and Go, with trust labels. |
 | `P2` | TypeScript/JavaScript indexing | Planned | Add a tree-sitter extractor and resolver rules for TS/JS following spec 001 (symbols, calls, data-access facts), keeping cgo inside `lens`. | TS/JS symbols and calls index with `syntax` provenance and trust labels, and work in every MCP tool. |
+| `P2` | Argument-sensitive data access | Planned | A helper that touches a container only under a flag argument still links every caller, because linked lines are flow-insensitive ("may access"). Link only the callers whose argument can reach the access. | A caller passing the flag value that skips the access is not listed. |
+| `P2` | Python wildcard imports in consumers | Planned | `from m import *` in a consumer does not bind bare names for outbound calls. | A bare call to a name a wildcard import binds links to the library helper. |
+| `P3` | C# resolver gaps: `global using`, keyword arguments, registration code | Planned | The in-project C# resolver ignores `global using`; a `container_arg` declared by position misses keyword-argument calls; C# composition code that only builds objects holding lambdas is counted as a data access at registration. | `global using` names resolve; keyword-argument calls read their container; registration code is not listed as a reader. |
 | `P2` | Python project roots inside a monorepo | Planned | Today a Python root is the nearest `pyproject.toml`/`setup.py`/`setup.cfg`; packages under source roots without a marker get wrong module paths, so imports and catalogs do not resolve. Let the config declare source roots. | Module paths, imports and catalog classes resolve for packages under declared source roots. |
 | `P2` | Go import edges are not stored (their endpoint is a package, not a symbol) | Planned | Since exact Go edge matching, the indexer skips every `imports` edge (logged as `imports_skipped`). Resolve them to packages, or keep them out on purpose; confirm with a test on ProjectLens itself. | Go `imports` edges either resolve correctly or are deliberately not produced, with docs matching. |
 | `P2` | Re-anchor knowledge edges to new symbol ids by `scip_symbol` after reindex (anchors dangle when a file changes) | Planned | Design how a reindex re-points `knowledge_about` edges whose symbol row was replaced; orphan-edge cleanup currently keeps them dangling on purpose. | A knowledge entry anchored to a symbol still resolves after its file is edited and reindexed. |
@@ -71,6 +76,7 @@ backlogs should be folded here instead of creating another competing list.
 
 | Priority | Task | Status | Evidence |
 |---|---|---|---|
+| `P1` | Consumers that reach a declared data container only through a helper defined in another repository of the workspace (spec 004; `get_data_context`, `list_data_containers` and `get_symbol_context` link them at query time) | Done | [`specs/004-cross-repo-data-consumers/`](../specs/004-cross-repo-data-consumers/); migration 013, `internal/datalink/`, `internal/mcpserver/datalinks.go`, `testdata/data-workspace/` (`shop-lib`, `records-lib` libraries, `orders-svc`, `billing-svc` consumers); `TestSmoke_DataContainers` cross-repository scenario in `internal/smoketest/data_smoke_test.go` (`make smoke`); `TestDataLinksPerf` (`go test -tags 'integration perf' -count=1 -timeout 30m -run TestDataLinksPerf -v ./internal/indexer/`) on 5 repositories x 500 functions: index time +3.9% declared, +2.5% undeclared (limit 10%), `get_data_context` ~11 ms, `list_data_containers` ~34 ms; [`operations.md`](operations.md#data-containers) |
 | `P1` | TUI job runner lost the last output lines: it called `cmd.Wait()`, which closes the pipes, before the scanners finished reading (red `main` CI) | Done | `internal/tui/jobs/runner.go` reads both pipes to EOF before `Wait`; `TestRunner_KeepsLastLinesUnderOneCPU` (failed on every few runs under one CPU before the fix) |
 | `P1` | Shared data containers: who reads and writes a declared data container or SQL table across a workspace (spec 003; `get_table_context` replaced by `get_data_context`) | Done | [`specs/003-shared-data-containers/`](../specs/003-shared-data-containers/); migration 011, `internal/config/data.go`, `internal/dataaccess/`, `internal/indexer/data.go`, `get_data_context`/`list_data_containers` in `internal/mcpserver/data.go`, `testdata/data-workspace/`, `make smoke` data scenario, [`operations.md`](operations.md#data-containers) |
 | `P1` | `get_symbol_context` and `get_change_history` resolve a symbol exactly (`scip_symbol`, `Receiver.Name`) and answer `ambiguous` with candidates instead of taking the top lexical hit | Done | [design](2026-11-30-exact-symbol-resolution-design.md); `retrieval.ResolveSymbol` in `internal/retrieval/resolve.go`, `internal/mcpserver/handlers.go`; contract in [`operations.md`](operations.md#mcp) |
@@ -98,8 +104,7 @@ Additional future-spec inputs:
 
 ## Suggested Sequence
 
-1. Next: consumers through another repository's library helper (spec 004),
-   then SQL/ORM data access from C#/Python and cross-service dependency
+1. Now: receiver typing (spec 005), then interface dispatch (006), SQL/ORM data access from C#/Python and cross-service dependency
    edges (REST first), which link members of one workspace.
 2. Revisit Confluence only if external document/context ingestion becomes
    a product priority again.

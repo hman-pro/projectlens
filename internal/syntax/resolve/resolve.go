@@ -47,6 +47,9 @@ type Edge struct {
 	Confidence      float32 // 0.8 inferred; 0.8/n ambiguous
 	Candidates      int     // n, properties.candidates
 	NarrowedBy      string  // Step*, properties.narrowed_by
+	// Line is the first call site of this caller→callee pair (properties.line;
+	// spec 004 places consumer lines with it). 0 for inherits/implements.
+	Line int
 }
 
 func set(xs ...string) map[string]bool {
@@ -148,6 +151,18 @@ type resolver struct {
 // (source, target, type) and sorted by language, source, type, target;
 // it does not depend on the order of files.
 func Resolve(files []syntax.FileResult, cap int) []Edge {
+	edges, _, _ := run(files, cap, false)
+	return edges
+}
+
+// ResolveLinks returns Resolve's edges, plus the project's outbound calls
+// (calls whose target may be in another project, research R2) and its Python
+// re-exports (R3), in one pass. The edges are identical to Resolve's.
+func ResolveLinks(files []syntax.FileResult, cap int) ([]Edge, []Outbound, []Reexport) {
+	return run(files, cap, true)
+}
+
+func run(files []syntax.FileResult, cap int, withLinks bool) ([]Edge, []Outbound, []Reexport) {
 	if cap < 1 {
 		cap = DefaultCap
 	}
@@ -169,7 +184,7 @@ func Resolve(files []syntax.FileResult, cap int) []Edge {
 	}
 
 	var out []Edge
-	seen := map[[4]string]bool{}
+	seen := map[[4]string]int{} // edge key -> index in out
 
 	// Phase 1: base references. They never use the class step, so they
 	// resolve without the hierarchy and then define it for phase 2.
@@ -193,15 +208,36 @@ func Resolve(files []syntax.FileResult, cap int) []Edge {
 	}
 	r.bases = bases
 
+	b := newBinder(r, order)
+	var lk *linker
+	if withLinks {
+		lk = newLinker(r, b, order)
+	}
+
 	// Phase 2: calls.
 	for _, fi := range order {
 		f := &files[fi]
 		for _, ref := range f.Refs {
 			c, ok := r.ctx(fi, ref)
+			if !ok && lk != nil {
+				c, ok = lk.moduleCtx(fi, ref) // module-level code: outbound only, no edge
+			}
 			if !ok || ref.Kind != syntax.RefCall {
 				continue
 			}
 			cands, step := r.candidates(c, ref)
+			if typed, ok := b.typedCandidates(c, ref, filter{kinds: callableKinds, memberOnly: true}); ok {
+				cands, step = typed, StepClass // a receiver bound to several types (T027)
+				if len(typed) == 0 {
+					step = ""
+				}
+			}
+			if lk != nil {
+				lk.call(c, ref, cands, step)
+			}
+			if c.src.Scip == "" {
+				continue
+			}
 			if ref.IsConstructor {
 				cands = r.toConstructors(cands)
 			}
@@ -222,7 +258,10 @@ func Resolve(files []syntax.FileResult, cap int) []Edge {
 		}
 		return a.TargetScip < b.TargetScip
 	})
-	return out
+	if lk == nil {
+		return out, nil, nil
+	}
+	return out, lk.outbound(), lk.reexports()
 }
 
 func appendKey(ks []classKey, k classKey) []classKey {
@@ -545,7 +584,7 @@ func (r *resolver) toConstructors(cands []*entry) []*entry {
 
 // emit appends the edges of one reference's outcome and reports whether the
 // candidate set was within the cap.
-func (r *resolver) emit(out *[]Edge, seen map[[4]string]bool, c refCtx, ref syntax.Reference, cands []*entry, step string) bool {
+func (r *resolver) emit(out *[]Edge, seen map[[4]string]int, c refCtx, ref syntax.Reference, cands []*entry, step string) bool {
 	n := len(cands)
 	if n == 0 || n > r.cap {
 		return false
@@ -562,11 +601,18 @@ func (r *resolver) emit(out *[]Edge, seen map[[4]string]bool, c refCtx, ref synt
 				et = EdgeImplements
 			}
 		}
+		line := 0
+		if et == EdgeCalls {
+			line = ref.Line
+		}
 		key := [4]string{c.lang, c.src.Scip, e.sym.Scip, et}
-		if seen[key] {
+		if i, ok := seen[key]; ok {
+			if prev := &(*out)[i]; line > 0 && (prev.Line == 0 || line < prev.Line) {
+				prev.Line = line // the first call site of the pair
+			}
 			continue
 		}
-		seen[key] = true
+		seen[key] = len(*out)
 		*out = append(*out, Edge{
 			Language:        c.lang,
 			SourceScip:      c.src.Scip,
@@ -576,6 +622,7 @@ func (r *resolver) emit(out *[]Edge, seen map[[4]string]bool, c refCtx, ref synt
 			Confidence:      conf,
 			Candidates:      n,
 			NarrowedBy:      step,
+			Line:            line,
 		})
 	}
 	return true

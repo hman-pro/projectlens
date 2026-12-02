@@ -3,12 +3,10 @@
 package smoketest
 
 import (
-	"bufio"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -16,33 +14,16 @@ import (
 	"github.com/mark3labs/mcp-go/client"
 	"gopkg.in/yaml.v3"
 
+	"github.com/hman-pro/projectlens/internal/dataexpect"
 	"github.com/hman-pro/projectlens/internal/mcpserver"
 	"github.com/hman-pro/projectlens/internal/workspace"
 )
 
-// dataMembers are the members of testdata/data-workspace (spec 003).
-var dataMembers = []string{"billing-svc", "orders-svc", "shop-lib"}
+// dataMembers are the members of testdata/data-workspace (specs 003 and 004).
+var dataMembers = []string{"billing-svc", "orders-svc", "records-lib", "shop-lib"}
 
 // dataKey is one container answer: a database ("" when unknown) and a name.
-type dataKey struct{ database, name string }
-
-// dataExpect is one seeded `expect:` entry of the fixture.
-type dataExpect struct {
-	repo, file string
-	line       int
-	direction  string // read | write | both | reference
-	class      string
-	key        dataKey
-}
-
-// row renders an expected or answered access as a comparable string.
-func dataRow(repo, file string, line int, direction, class string, candidates []string) string {
-	s := fmt.Sprintf("%s %s:%d %s %s", repo, file, line, direction, class)
-	if len(candidates) > 0 {
-		s += " candidates=" + strings.Join(candidates, ",")
-	}
-	return s
-}
+type dataKey = dataexpect.Container
 
 // readTree returns every file under dir keyed by its slash-separated
 // relative path.
@@ -70,77 +51,75 @@ func readTree(t *testing.T, dir string) map[string]string {
 	return files
 }
 
-// dataExpectations parses every `# expect:` / `// expect:` comment of the
-// fixture: `<direction> <class> <database> <container>` entries separated by
-// `;` ("-" = unknown database, readwrite = both), or `none`. It returns the
-// entries and the "repo file:line" of every `none` comment.
-func dataExpectations(t *testing.T, fixture string) ([]dataExpect, []string) {
+// dataExpectations returns the fixture's spec 003 rows per container and
+// the "repo file:line" of every `expect: none` comment (dataexpect has the
+// grammar). Spec 004 entries (`repo=`, `unresolved`) are skipped here.
+func dataExpectations(t *testing.T, fixture string) (map[dataKey][]string, []string) {
 	t.Helper()
-	var entries []dataExpect
+	comments, err := dataexpect.Members(fixture, dataMembers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accesses, err := dataexpect.Accesses(comments)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var none []string
-	for _, repo := range dataMembers {
-		for rel, body := range readTree(t, filepath.Join(fixture, repo)) {
-			if !strings.HasSuffix(rel, ".py") && !strings.HasSuffix(rel, ".cs") {
-				continue
-			}
-			sc := bufio.NewScanner(strings.NewReader(body))
-			for line := 1; sc.Scan(); line++ {
-				text := sc.Text()
-				i := strings.Index(text, "expect: ")
-				if i < 0 || !(strings.Contains(text[:i], "# ") || strings.Contains(text[:i], "// ")) {
-					continue
-				}
-				spec := strings.TrimSpace(text[i+len("expect: "):])
-				if spec == "none" {
-					none = append(none, fmt.Sprintf("%s %s:%d", repo, rel, line))
-					continue
-				}
-				for _, e := range strings.Split(spec, ";") {
-					f := strings.Fields(e)
-					if len(f) != 4 {
-						t.Fatalf("%s/%s:%d: expect entry %q does not have 4 tokens", repo, rel, line, e)
-					}
-					dir, database := f[0], f[2]
-					if dir == "readwrite" {
-						dir = "both"
-					}
-					if database == "-" {
-						database = ""
-					}
-					entries = append(entries, dataExpect{repo: repo, file: rel, line: line, direction: dir,
-						class: f[1], key: dataKey{database: database, name: f[3]}})
-				}
-			}
+	for _, c := range comments {
+		if c.None {
+			none = append(none, fmt.Sprintf("%s %s:%d", c.Repo, c.File, c.Line))
 		}
 	}
-	return entries, none
+	return dataexpect.Rows(accesses), none
 }
 
-// wantRows groups the expected rows by container. An ambiguous entry's
-// candidates are the known databases its comment names for that container.
-func wantRows(entries []dataExpect) map[dataKey][]string {
-	out := map[dataKey][]string{}
-	for _, e := range entries {
-		var candidates []string
-		if e.class == "ambiguous" {
-			for _, o := range entries {
-				if o.repo == e.repo && o.file == e.file && o.line == e.line && o.key.name == e.key.name &&
-					o.key.database != "" && !slices.Contains(candidates, o.key.database) {
-					candidates = append(candidates, o.key.database)
-				}
+// crossRepoWants is what the fixture's spec 004 entries promise: each linked
+// consumer line (`repo=`) and the number of `unresolved` entries, which is
+// list_data_containers' unresolved_call_count.
+type crossRepoWants struct {
+	links      []crossRepoLink
+	unresolved int
+}
+
+type crossRepoLink struct {
+	repo, file string
+	line       int
+	link       dataexpect.Link
+}
+
+func crossRepoExpectations(t *testing.T, fixture string) crossRepoWants {
+	t.Helper()
+	comments, err := dataexpect.Members(fixture, dataMembers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w crossRepoWants
+	for _, c := range comments {
+		for _, f := range c.Entries {
+			if !dataexpect.IsLink(f) {
+				continue
 			}
-			sort.Strings(candidates)
+			if f[0] == "unresolved" {
+				if _, err := dataexpect.ParseUnresolved(f); err != nil {
+					t.Fatalf("%s/%s:%d: %v", c.Repo, c.File, c.Line, err)
+				}
+				w.unresolved++
+				continue
+			}
+			l, err := dataexpect.ParseLink(f)
+			if err != nil {
+				t.Fatalf("%s/%s:%d: %v", c.Repo, c.File, c.Line, err)
+			}
+			w.links = append(w.links, crossRepoLink{c.Repo, c.File, c.Line, l})
 		}
-		out[e.key] = append(out[e.key], dataRow(e.repo, e.file, e.line, e.direction, e.class, candidates))
 	}
-	for k := range out {
-		sort.Strings(out[k])
-	}
-	return out
+	return w
 }
 
 // answerRows renders every line and reference line of a get_data_context
-// answer, optionally only those of one repo.
+// answer, optionally only those of one repo. Lines consumers get through a
+// helper in another project (spec 004, via_repo set) are left out: they
+// have their own scenario.
 func answerRows(p mcpserver.DataContextPayload, repo string) []string {
 	rows := []string{}
 	for _, r := range p.Repos {
@@ -148,7 +127,9 @@ func answerRows(p mcpserver.DataContextPayload, repo string) []string {
 			continue
 		}
 		for _, l := range append(append([]mcpserver.DataLine{}, r.Lines...), r.ReferenceLines...) {
-			rows = append(rows, dataRow(r.Repo, l.FilePath, l.Line, l.Direction, l.ConfidenceClass, l.CandidateDatabases))
+			if l.ViaRepo == "" {
+				rows = append(rows, dataexpect.Row(r.Repo, l.FilePath, l.Line, l.Direction, l.ConfidenceClass, l.CandidateDatabases))
+			}
 		}
 	}
 	sort.Strings(rows)
@@ -159,14 +140,14 @@ func answerRows(p mcpserver.DataContextPayload, repo string) []string {
 // by name alone.
 func dataContext(t *testing.T, c *client.Client, key dataKey) mcpserver.DataContextPayload {
 	t.Helper()
-	args := map[string]any{"name": key.name}
-	if key.database != "" {
-		args["database"] = key.database
+	args := map[string]any{"name": key.Name}
+	if key.Database != "" {
+		args["database"] = key.Database
 	}
 	p := callTool[mcpserver.DataContextPayload](t, c, "get_data_context", args)
-	if p.NotFound || p.Ambiguous || p.Database != key.database || p.Truncated {
+	if p.NotFound || p.Ambiguous || p.Database != key.Database || p.Truncated {
 		t.Fatalf("get_data_context %+v = not_found %v ambiguous %v database %q truncated %v, want an answer for database %q",
-			key, p.NotFound, p.Ambiguous, p.Database, p.Truncated, key.database)
+			key, p.NotFound, p.Ambiguous, p.Database, p.Truncated, key.Database)
 	}
 	return p
 }
@@ -237,8 +218,7 @@ func TestSmoke_DataContainers(t *testing.T) {
 
 	base := startMCP(t, reg, env)
 	ws := mcpClient(t, base+"/data/mcp")
-	entries, none := dataExpectations(t, fixture)
-	want := wantRows(entries)
+	want, none := dataExpectations(t, fixture)
 
 	// SC-001, SC-002, SC-007: each container's answer holds exactly the
 	// seeded accesses, once each, with their direction and trust.
@@ -251,15 +231,15 @@ func TestSmoke_DataContainers(t *testing.T) {
 				strings.Join(got[key], "\n        "), strings.Join(rows, "\n        "))
 		}
 		wantKind := "cosmos"
-		if key.name == "orders" {
+		if key.Name == "orders" {
 			wantKind = "docstore" // SC-007: an SDK method only the declaration names
 		}
 		if p.Kind != wantKind {
 			t.Errorf("get_data_context %+v kind = %q, want %q", key, p.Kind, wantKind)
 		}
 	}
-	users := dataKey{database: "main", name: "users"}
-	if len(want[users]) == 0 || len(want[dataKey{name: "orders"}]) == 0 {
+	users := dataKey{Database: "main", Name: "users"}
+	if len(want[users]) == 0 || len(want[dataKey{Name: "orders"}]) == 0 {
 		t.Fatalf("fixture expectations lack users/main or the docstore orders: %v", want)
 	}
 
@@ -290,15 +270,15 @@ func TestSmoke_DataContainers(t *testing.T) {
 	listed := map[dataKey]mcpserver.DataContainer{}
 	for _, d := range lp.Databases {
 		for _, c := range d.Containers {
-			listed[dataKey{database: d.Database, name: c.Name}] = c
+			listed[dataKey{Database: d.Database, Name: c.Name}] = c
 		}
 	}
 	var listedKeys, wantKeys []string
 	for k := range listed {
-		listedKeys = append(listedKeys, fmt.Sprintf("%s/%s", k.database, k.name))
+		listedKeys = append(listedKeys, fmt.Sprintf("%s/%s", k.Database, k.Name))
 	}
 	for k := range want {
-		wantKeys = append(wantKeys, fmt.Sprintf("%s/%s", k.database, k.name))
+		wantKeys = append(wantKeys, fmt.Sprintf("%s/%s", k.Database, k.Name))
 	}
 	sort.Strings(listedKeys)
 	sort.Strings(wantKeys)
@@ -307,6 +287,8 @@ func TestSmoke_DataContainers(t *testing.T) {
 	}
 	for key := range want {
 		p := dataContext(t, ws, key)
+		// Full counts: consumers linked through a library (spec 004) count
+		// on both sides (FR-014).
 		var readers, writers, refs int
 		var repos []string
 		for _, r := range p.Repos {
@@ -318,6 +300,36 @@ func TestSmoke_DataContainers(t *testing.T) {
 			t.Errorf("list_data_containers %+v = %+v, get_data_context counts readers %d writers %d references %d repos %v",
 				key, c, readers, writers, refs, repos)
 		}
+	}
+
+	// Spec 004: consumers that reach a container only through a helper in
+	// another repository are linked, with via_repo and hops as the fixture
+	// says, and the overview counts the calls it could not attribute.
+	cross := crossRepoExpectations(t, fixture)
+	if lp.UnresolvedCallCount != cross.unresolved || cross.unresolved == 0 {
+		t.Errorf("list_data_containers unresolved_call_count = %d, want %d (the fixture's `unresolved` entries)", lp.UnresolvedCallCount, cross.unresolved)
+	}
+	linkedByLang := map[string]int{}
+	for _, w := range cross.links {
+		p := dataContext(t, ws, dataKey(w.link.Container))
+		found := false
+		for _, r := range p.Repos {
+			for _, l := range r.Lines {
+				if r.Repo == w.repo && l.FilePath == w.file && l.Line == w.line && l.ViaRepo == w.link.ViaRepo &&
+					l.Hops == w.link.Hops && l.Direction == w.link.Direction && l.ConfidenceClass == "inferred" {
+					found = true
+				}
+			}
+		}
+		if !found {
+			t.Errorf("get_data_context %+v lacks the linked line %s %s:%d (%s, via_repo %s, hops %d)",
+				w.link.Container, w.repo, w.file, w.line, w.link.Direction, w.link.ViaRepo, w.link.Hops)
+			continue
+		}
+		linkedByLang[filepath.Ext(w.file)]++
+	}
+	if linkedByLang[".py"] == 0 || linkedByLang[".cs"] == 0 {
+		t.Errorf("linked cross-repository lines by extension = %v, want at least one .py and one .cs", linkedByLang)
 	}
 
 	// index_status reports each member's data and no unmatched declaration.
@@ -357,7 +369,7 @@ func TestSmoke_DataContainers(t *testing.T) {
 			t.Errorf("re-indexing shop-lib changed %s:\nbefore %v\nafter  %v", slug, before, after)
 		}
 	}
-	people := dataContext(t, ws, dataKey{database: "main", name: "people"})
+	people := dataContext(t, ws, dataKey{Database: "main", Name: "people"})
 	wantOrders := []string{}
 	for _, r := range want[users] {
 		if strings.HasPrefix(r, "orders-svc ") {

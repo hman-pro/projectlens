@@ -215,6 +215,9 @@ type DataAccessLine struct {
 	Scip            string
 	FilePath        string
 	LineStart       int // symbol sources; 0 for a file source
+	// Package and Language are the source symbol's; empty for a file source.
+	Package  string
+	Language string
 	// Line is properties.line when set (data_access), else LineStart.
 	Line int
 }
@@ -289,6 +292,7 @@ const dataAccessLinesQuery = `
 	       COALESCE(e.confidence, 0)::float8, e.properties, e.source_type, e.source_id,
 	       COALESCE(s.name, ''), COALESCE(s.kind, ''), COALESCE(s.receiver, ''),
 	       COALESCE(s.scip_symbol, ''), f.path, COALESCE(s.line_start, 0),
+	       COALESCE(s.package_name, ''), COALESCE(s.language, ''),
 	       COALESCE((e.properties->>'line')::int, s.line_start, 0) AS line
 	FROM edges e
 	JOIN datastore_tables n ON n.id = e.target_id
@@ -332,7 +336,7 @@ func (db *DB) dataAccessLines(ctx context.Context, what, cond string, args ...an
 		var props []byte
 		if err := rows.Scan(&l.NodeID, &l.Node.Kind, &l.Node.Database, &l.Node.Name, &l.Node.Catalog, &l.Node.Member,
 			&l.EdgeType, &l.Provenance, &l.ConfidenceClass, &l.Confidence, &props, &l.SourceType, &l.SourceID,
-			&l.SymbolName, &l.SymbolKind, &l.Receiver, &l.Scip, &l.FilePath, &l.LineStart, &l.Line); err != nil {
+			&l.SymbolName, &l.SymbolKind, &l.Receiver, &l.Scip, &l.FilePath, &l.LineStart, &l.Package, &l.Language, &l.Line); err != nil {
 			return nil, fmt.Errorf("storage: %s: scan: %w", what, err)
 		}
 		if len(props) > 0 {

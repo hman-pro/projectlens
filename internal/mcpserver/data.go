@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/hman-pro/projectlens/internal/datalink"
 	"github.com/hman-pro/projectlens/internal/storage"
 )
 
@@ -134,21 +137,49 @@ func (m *member) dataAccess(ctx context.Context, q dataQuery, values catalogValu
 	return out, nil
 }
 
+// dataLinks is what the join across projects found for one answer
+// (spec 004, research R5): consumer lines into the answer's container and
+// calls several helpers match. Empty when no helper passes across.
+type dataLinks struct {
+	lines      []datalink.Linked
+	unresolved []datalink.UnresolvedCall
+	// groups are the containers a repo-limited call reaches only through
+	// linked lines (its own repo names none of the matched ones), sorted;
+	// nil otherwise (FR-014, T026).
+	groups []DataCandidate
+}
+
+// answerGroups returns the groups (see groupOf) the members' matches could
+// answer for: none is not found, several ambiguous.
+func answerGroups(q dataQuery, members []memberDataAccess) []DataCandidate {
+	return candidateGroups(q, preferExactTables(members))
+}
+
 // buildDataContext merges the members' matches into one answer: not found,
 // ambiguous over several groups (a code container's (kind, database), or one
 // member's migration table), or the container's lines grouped by repo. Not
 // found and ambiguous answers still list the unresolved catalog accesses (of
-// q.kind, else any kind): the container may be among them (FR-018). It sets
-// no scope; counts holds each answering member's number of lines before the
-// cap, for the scope.
-func buildDataContext(q dataQuery, members []memberDataAccess) (DataContextPayload, map[string]int) {
+// q.kind, else any kind): the container may be among them (FR-018). The
+// linked lines (spec 004) join the answer's lines per repo after the group
+// is chosen, one line per (repo, source, direction) as datalink.Merge
+// ranks them (FR-011), so counts, the cap and truncation cover them
+// (FR-016); unresolved calls are listed on every answer. A repo-limited
+// answer whose own matches have no group answers for the groups its linked
+// lines reach (links.groups, FR-014). It sets no scope;
+// counts holds each answering repo's number of lines before the cap, for
+// the scope.
+func buildDataContext(q dataQuery, members []memberDataAccess, links dataLinks) (DataContextPayload, map[string]int) {
 	p := DataContextPayload{Name: q.name, Kind: q.kind, Database: q.database}
+	p.UnresolvedCalls, p.UnresolvedCallCount = unresolvedCallsOf(links.unresolved)
 	counts := map[string]int{}
 	for _, m := range members {
 		counts[m.repo] = 0
 	}
 	members = preferExactTables(members)
 	groups := candidateGroups(q, members)
+	if len(groups) == 0 {
+		groups = links.groups
+	}
 	switch len(groups) {
 	case 0:
 		p.NotFound = true
@@ -168,7 +199,7 @@ func buildDataContext(q dataQuery, members []memberDataAccess) (DataContextPaylo
 
 	sorted := append([]memberDataAccess(nil), members...)
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].repo < sorted[j].repo })
-	var classes []string
+	stored := map[string][]storage.DataAccessLine{}
 	for _, m := range sorted {
 		for _, n := range m.nodes {
 			if n.row.Origin == "migration" {
@@ -181,12 +212,24 @@ func buildDataContext(q dataQuery, members []memberDataAccess) (DataContextPaylo
 				}
 			}
 		}
-		if len(m.lines) == 0 {
+		if len(m.lines) > 0 {
+			stored[m.repo] = m.lines
+		}
+	}
+	// Linked lines carry no node id here (the node is the helper's), so
+	// they join after inGroup; every one of them is into this container.
+	if len(links.lines) > 0 {
+		stored = datalink.Merge(stored, links.lines)
+	}
+	var classes []string
+	for _, repo := range slices.Sorted(maps.Keys(stored)) {
+		lines := stored[repo]
+		if len(lines) == 0 {
 			continue
 		}
-		r := repoAccess(m.repo, m.lines)
-		counts[m.repo] = len(r.Lines) + len(r.ReferenceLines)
-		for _, l := range m.lines {
+		r := repoAccess(repo, lines)
+		counts[repo] = len(r.Lines) + len(r.ReferenceLines)
+		for _, l := range lines {
 			classes = append(classes, l.ConfidenceClass)
 		}
 		p.Repos = append(p.Repos, r)
@@ -197,6 +240,20 @@ func buildDataContext(q dataQuery, members []memberDataAccess) (DataContextPaylo
 	}
 	p.Unresolved, p.UnresolvedCount = unresolvedOf(sorted, p.Kind)
 	return p, counts
+}
+
+// unresolvedCallsOf lists the unresolved calls (already ordered by repo,
+// file and line), capped; it returns the full count too.
+func unresolvedCallsOf(calls []datalink.UnresolvedCall) ([]UnresolvedCall, int) {
+	if len(calls) == 0 {
+		return nil, 0
+	}
+	n := min(len(calls), dataUnresolvedCap)
+	out := make([]UnresolvedCall, 0, n)
+	for _, c := range calls[:n] {
+		out = append(out, UnresolvedCall{Repo: c.Repo, Symbol: c.Symbol, FilePath: c.FilePath, Line: c.Line, Name: c.Name, Candidates: c.Candidates})
+	}
+	return out, len(calls)
 }
 
 // groupOf is the answer group of a matched node: its (kind, database), and
@@ -274,6 +331,12 @@ func candidateGroups(q dataQuery, members []memberDataAccess) []DataCandidate {
 	for g := range pick {
 		out = append(out, g)
 	}
+	sortCandidates(out)
+	return out
+}
+
+// sortCandidates orders groups by kind, database and repo.
+func sortCandidates(out []DataCandidate) {
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Kind != out[j].Kind {
 			return out[i].Kind < out[j].Kind
@@ -283,7 +346,6 @@ func candidateGroups(q dataQuery, members []memberDataAccess) []DataCandidate {
 		}
 		return out[i].Repo < out[j].Repo
 	})
-	return out
 }
 
 // inGroup keeps each member's nodes of group g and the lines into them.
@@ -411,9 +473,10 @@ func dataLine(dir string, l storage.DataAccessLine) DataLine {
 			d.Symbol = l.Receiver + "." + l.SymbolName
 		}
 	}
-	if via, ok := l.Properties["via"].(string); ok {
-		d.Via = via
-	}
+	d.Via, _ = l.Properties["via"].(string)
+	d.ViaScip, _ = l.Properties["via_scip"].(string)
+	d.Calls, _ = l.Properties["calls"].(string)
+	d.ViaRepo, _ = l.Properties["via_repo"].(string)
 	if hops, ok := l.Properties["hops"].(float64); ok {
 		d.Hops = int(hops)
 	}
@@ -497,6 +560,7 @@ func renderDataContext(p DataContextPayload, members []string) string {
 		fmt.Fprintf(&b, "No data container or table named %q in %s.\n", p.Name, strings.Join(members, ", "))
 		b.WriteString("SQL tables come from 'lens index-datastore'; data containers from the workspace's data declaration and 'lens reindex'.\n")
 		writeUnresolved(&b, p)
+		writeUnresolvedCalls(&b, p)
 		return b.String()
 	case p.Ambiguous:
 		fmt.Fprintf(&b, "%q exists in several databases; call again with database (and kind), or repo for a SQL table, set to one of:\n", p.Name)
@@ -508,6 +572,7 @@ func renderDataContext(p DataContextPayload, members []string) string {
 			}
 		}
 		writeUnresolved(&b, p)
+		writeUnresolvedCalls(&b, p)
 		return b.String()
 	}
 	if p.Database == "" {
@@ -538,6 +603,7 @@ func renderDataContext(p DataContextPayload, members []string) string {
 		fmt.Fprintf(&b, "  readers %d, writers %d, references %d\n", r.Readers, r.Writers, r.References)
 	}
 	writeUnresolved(&b, p)
+	writeUnresolvedCalls(&b, p)
 	if p.Trust != nil {
 		fmt.Fprintf(&b, "\nTrust: worst edge class is %q.\n", p.Trust.WorstClass)
 	}
@@ -555,6 +621,21 @@ func writeUnresolved(b *strings.Builder, p DataContextPayload) {
 	}
 }
 
+// writeUnresolvedCalls lists the calls several helpers match (spec 004).
+func writeUnresolvedCalls(b *strings.Builder, p DataContextPayload) {
+	if p.UnresolvedCallCount == 0 {
+		return
+	}
+	fmt.Fprintf(b, "\nUnresolved calls (%d of %d): several helpers match; none is attributed\n", len(p.UnresolvedCalls), p.UnresolvedCallCount)
+	for _, u := range p.UnresolvedCalls {
+		sym := u.Symbol
+		if sym == "" {
+			sym = "(module level)"
+		}
+		fmt.Fprintf(b, "  %s  %s  %s:%d  %s → %d candidates\n", u.Repo, sym, u.FilePath, u.Line, u.Name, u.Candidates)
+	}
+}
+
 // dataLineText is one access line, e.g.
 // "  read  extracted  OrdersRepo.GetUser  src/Orders/OrdersRepo.cs:42".
 func dataLineText(l DataLine) string {
@@ -568,7 +649,15 @@ func dataLineText(l DataLine) string {
 		if l.Hops == 1 {
 			hops = "hop"
 		}
-		s += fmt.Sprintf("  via %s (%d %s)", l.Via, l.Hops, hops)
+		if l.ViaRepo == "" {
+			s += fmt.Sprintf("  via %s (%d %s)", l.Via, l.Hops, hops)
+		} else { // through a helper in another project (spec 004)
+			s += fmt.Sprintf("  via %s (%s)", l.Via, l.ViaRepo)
+			if l.Calls != "" {
+				s += ", calls " + l.Calls
+			}
+			s += fmt.Sprintf(", %d %s", l.Hops, hops)
+		}
 	}
 	if len(l.CandidateDatabases) > 0 {
 		s += "  databases " + strings.Join(l.CandidateDatabases, ", ")
@@ -687,6 +776,12 @@ func buildDataAccessHits(lines []storage.DataAccessLine, values catalogValues) [
 			ConfidenceClass: m.ConfidenceClass, Provenance: m.Provenance,
 		}
 		h.Via, _ = m.Properties["via"].(string)
+		h.ViaScip, _ = m.Properties["via_scip"].(string)
+		h.Calls, _ = m.Properties["calls"].(string)
+		h.ViaRepo, _ = m.Properties["via_repo"].(string)
+		if hops, ok := m.Properties["hops"].(float64); ok {
+			h.Hops = int(hops)
+		}
 		if k.ambiguous {
 			h.CandidateDatabases = g.candidates
 			sort.Strings(h.CandidateDatabases)
@@ -696,6 +791,11 @@ func buildDataAccessHits(lines []storage.DataAccessLine, values catalogValues) [
 		}
 		hits = append(hits, h)
 	}
+	sortDataAccessHits(hits)
+	return hits
+}
+
+func sortDataAccessHits(hits []DataAccessHit) {
 	sort.Slice(hits, func(i, j int) bool {
 		a, b := hits[i], hits[j]
 		switch {
@@ -710,6 +810,49 @@ func buildDataAccessHits(lines []storage.DataAccessLine, values catalogValues) [
 		}
 		return a.Direction < b.Direction
 	})
+}
+
+// buildSymbolDataHits is a symbol's data_access: its own lines' hits plus the
+// containers it reaches through library helpers in other projects (spec 004,
+// research R8). A linked hit is dropped when the symbol already accesses the
+// container in that direction itself (FR-011: the direct hit wins, whatever
+// its class); otherwise it stands as its own hit, since its via, calls and
+// via_repo differ from any direct line's.
+func buildSymbolDataHits(lines []storage.DataAccessLine, linked []datalink.Linked, values catalogValues) []DataAccessHit {
+	hits := buildDataAccessHits(lines, values)
+	if len(linked) == 0 {
+		return hits
+	}
+	type container struct{ kind, database, name, catalog, member string }
+	of := func(h DataAccessHit) container {
+		return container{h.Kind, h.Database, h.Name, h.Catalog, h.Member}
+	}
+	direct := map[container]map[string]bool{} // container -> directions covered
+	for _, h := range hits {
+		if direct[of(h)] == nil {
+			direct[of(h)] = map[string]bool{}
+		}
+		switch h.Direction {
+		case "both":
+			direct[of(h)]["read"], direct[of(h)]["write"] = true, true
+		default:
+			direct[of(h)][h.Direction] = true
+		}
+	}
+	for _, dir := range []string{"read", "write"} {
+		var ls []storage.DataAccessLine
+		for _, l := range linked {
+			if l.Direction == dir {
+				ls = append(ls, l.AccessLine())
+			}
+		}
+		for _, h := range buildDataAccessHits(ls, values) {
+			if !direct[of(h)][dir] {
+				hits = append(hits, h)
+			}
+		}
+	}
+	sortDataAccessHits(hits)
 	return hits
 }
 
@@ -760,6 +903,17 @@ func dataAccessText(hits []DataAccessHit) string {
 		fmt.Fprintf(&b, "  line %d", h.Line)
 		if h.Via != "" {
 			b.WriteString("  via " + h.Via)
+			if h.ViaRepo != "" { // through a helper in another project (spec 004)
+				b.WriteString(" (" + h.ViaRepo + ")")
+				if h.Calls != "" {
+					b.WriteString(", calls " + h.Calls)
+				}
+				hops := "hops"
+				if h.Hops == 1 {
+					hops = "hop"
+				}
+				fmt.Fprintf(&b, ", %d %s", h.Hops, hops)
+			}
 		}
 		if len(h.CandidateDatabases) > 0 {
 			b.WriteString("  databases " + strings.Join(h.CandidateDatabases, ", "))
@@ -807,52 +961,110 @@ type containerAgg struct {
 	repos                        []string
 }
 
+// listLinks is what the join across projects found for the overview
+// (spec 004 US3): the consumer lines linked through helpers into every
+// container in scope, the helper members outside the call's scope (their
+// nodes place the lines linked through them, nothing more), and the
+// unresolved calls.
+type listLinks struct {
+	lines           []datalink.Linked
+	others          []memberContainers
+	unresolvedCalls int
+}
+
+// containerKeysOf maps a member's nodes to the containers they are listed
+// as (a catalog node as each of its member's values), and returns the
+// catalog members with no value, which are not listed.
+func containerKeysOf(m memberContainers, values catalogValues) (map[int64][]containerKey, []catalogKey) {
+	keys := map[int64][]containerKey{}
+	var unresolved []catalogKey
+	for _, n := range m.nodes {
+		ns := []string{n.Name}
+		if n.Catalog != "" {
+			ns = values[catalogKey{n.Catalog, n.Member}]
+			if len(ns) == 0 {
+				unresolved = append(unresolved, catalogKey{n.Catalog, n.Member})
+				continue
+			}
+		}
+		repo := ""
+		if n.Origin == "migration" {
+			repo = m.repo
+		}
+		for _, name := range ns {
+			keys[n.ID] = append(keys[n.ID], containerKey{n.Kind, n.Database, name, repo})
+		}
+	}
+	return keys, unresolved
+}
+
 // buildDataList merges the members' nodes and lines into containers grouped
-// by (kind, database); each member's migration tables stay apart. Counts per container and repo come from repoAccess,
-// the same fold get_data_context uses, so the two always agree. counts holds
-// each member's number of containers it accesses, for the scope.
-func buildDataList(members []memberContainers, values catalogValues) (DataListPayload, map[string]int) {
+// by (kind, database); each member's migration tables stay apart. The lines
+// linked through helpers (spec 004) join each container's lines through
+// datalink.Merge, one line per (repo, source, direction), and every repo's
+// lines fold through repoAccess: the same steps get_data_context takes, so
+// the two always agree (FR-014). A linked line is placed by its helper's
+// node, in the helper's member. counts holds each member's number of
+// containers it accesses, for the scope.
+func buildDataList(members []memberContainers, values catalogValues, links listLinks) (DataListPayload, map[string]int) {
 	aggs := map[containerKey]*containerAgg{}
 	counts := map[string]int{}
 	unresolved := map[catalogKey]bool{}
+	nodeKeys := map[string]map[int64][]containerKey{}
+	stored := map[containerKey]map[string][]storage.DataAccessLine{}
 	for _, m := range members {
 		counts[m.repo] = 0
-		names := map[int64][]containerKey{}
-		for _, n := range m.nodes {
-			ns := []string{n.Name}
-			if n.Catalog != "" {
-				ns = values[catalogKey{n.Catalog, n.Member}]
-				if len(ns) == 0 {
-					unresolved[catalogKey{n.Catalog, n.Member}] = true
-					continue
-				}
-			}
-			repo := ""
-			if n.Origin == "migration" {
-				repo = m.repo
-			}
-			for _, name := range ns {
-				k := containerKey{n.Kind, n.Database, name, repo}
+		keys, lost := containerKeysOf(m, values)
+		nodeKeys[m.repo] = keys
+		for _, k := range lost {
+			unresolved[k] = true
+		}
+		for _, ks := range keys {
+			for _, k := range ks {
 				if aggs[k] == nil {
 					aggs[k] = &containerAgg{}
 				}
-				names[n.ID] = append(names[n.ID], k)
 			}
 		}
-		byContainer := map[containerKey][]storage.DataAccessLine{}
 		for _, l := range m.lines {
-			for _, k := range names[l.NodeID] {
-				byContainer[k] = append(byContainer[k], l)
+			for _, k := range keys[l.NodeID] {
+				if stored[k] == nil {
+					stored[k] = map[string][]storage.DataAccessLine{}
+				}
+				stored[k][m.repo] = append(stored[k][m.repo], l)
 			}
 		}
-		for k, ls := range byContainer {
-			r := repoAccess(m.repo, ls)
-			a := aggs[k]
+	}
+	for _, m := range links.others {
+		nodeKeys[m.repo], _ = containerKeysOf(m, values)
+	}
+	linked := map[containerKey][]datalink.Linked{}
+	for _, l := range links.lines {
+		for _, k := range nodeKeys[l.ViaRepo][l.NodeID] {
+			linked[k] = append(linked[k], l)
+		}
+	}
+
+	for k := range linked {
+		if aggs[k] == nil {
+			aggs[k] = &containerAgg{} // reached only through a helper outside the scope
+		}
+	}
+	for k, a := range aggs {
+		lines := stored[k]
+		if len(linked[k]) > 0 {
+			lines = datalink.Merge(lines, linked[k])
+		}
+		for repo, ls := range lines {
+			if len(ls) == 0 {
+				continue
+			}
+			r := repoAccess(repo, ls)
 			a.readers += r.Readers
 			a.writers += r.Writers
 			a.references += r.References
-			a.repos = append(a.repos, m.repo)
-			counts[m.repo]++
+			a.repos = append(a.repos, repo)
+			counts[repo]++
 		}
 	}
 
@@ -873,7 +1085,7 @@ func buildDataList(members []memberContainers, values catalogValues) (DataListPa
 		}
 		return a.repo < b.repo
 	})
-	p := DataListPayload{Databases: []DataDatabase{}, UnresolvedCount: len(unresolved)}
+	p := DataListPayload{Databases: []DataDatabase{}, UnresolvedCount: len(unresolved), UnresolvedCallCount: links.unresolvedCalls}
 	for _, k := range keys {
 		if n := len(p.Databases); n == 0 || p.Databases[n-1].Kind != k.kind || p.Databases[n-1].Database != k.database {
 			p.Databases = append(p.Databases, DataDatabase{Kind: k.kind, Database: k.database, Containers: []DataContainer{}})
@@ -911,6 +1123,9 @@ func renderDataList(p DataListPayload) string {
 	}
 	if p.UnresolvedCount > 0 {
 		fmt.Fprintf(&b, "\n%d catalog member(s) have no value in any indexed member; their accesses are not listed.\n", p.UnresolvedCount)
+	}
+	if p.UnresolvedCallCount > 0 {
+		fmt.Fprintf(&b, "\n%d unresolved call(s): several helpers or no definition match; none is attributed.\n", p.UnresolvedCallCount)
 	}
 	return b.String()
 }

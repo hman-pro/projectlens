@@ -15,6 +15,7 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 
 	"github.com/hman-pro/projectlens/internal/config"
+	"github.com/hman-pro/projectlens/internal/datalink"
 	"github.com/hman-pro/projectlens/internal/retrieval"
 	"github.com/hman-pro/projectlens/internal/storage"
 	"github.com/hman-pro/projectlens/internal/workspace"
@@ -495,6 +496,7 @@ func (w *Workspace) handleGetSymbolContext(ctx context.Context, req mcp.CallTool
 		}
 		return values, skipped
 	}
+	a.links = w.symbolLinks
 	return singleMemberTool(ctx, res, query, bindMethod((*member).symbolContext, a),
 		func(p SymbolContextPayload) bool { return p.NotFound },
 		func(p SymbolContextPayload, sc *ScopeReport) SymbolContextPayload {
@@ -556,11 +558,104 @@ func (w *Workspace) handleGetDataContext(ctx context.Context, req mcp.CallToolRe
 		}
 		answers = append(answers, o.val)
 	}
+
+	links, linkSkipped, err := w.dataLinksFor(ctx, res, q, values, answers)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	for _, s := range linkSkipped {
+		if !skippedRepos[s.Repo] {
+			skipped = append(skipped, s)
+			skippedRepos[s.Repo] = true
+		}
+	}
 	sort.SliceStable(skipped, func(i, j int) bool { return skipped[i].Repo < skipped[j].Repo })
 
-	payload, counts := buildDataContext(q, answers)
+	payload, counts := buildDataContext(q, answers, links)
 	payload.Scope = scopeFor(res, counts, skipped, payload.Truncated)
 	return mcp.NewToolResultStructured(payload, renderDataContext(payload, payload.Scope.Members)+scopeNote(payload.Scope)), nil
+}
+
+// dataLinksFor joins consumers in the call's scope to helpers in other
+// projects (spec 004): the helpers are the lines into the answer's
+// container (into every candidate of an ambiguous answer) of every member,
+// in scope or not, so a repo-limited answer lists the same lines for its
+// repo as the full one. A repo-limited call whose repo matches nothing
+// joins over the groups the other members match, and answers for those its
+// linked lines reach (links.groups, FR-014); none leaves spec 003's not
+// found. Nothing is asked when no member in scope matched on a call over
+// every member.
+func (w *Workspace) dataLinksFor(ctx context.Context, res resolution, q dataQuery, values catalogValues, answers []memberDataAccess) (dataLinks, []SkippedMember, error) {
+	groups := answerGroups(q, answers)
+	if len(groups) == 0 && !res.single {
+		return dataLinks{}, nil, nil
+	}
+	ready, skipped := w.linkMembers(ctx, res)
+	helperMembers := answers
+	consumers := map[string]bool{}
+	for _, a := range answers {
+		consumers[a.repo] = true
+	}
+	var others []*member
+	for _, m := range ready {
+		if !consumers[m.slug] && !slices.Contains(res.targets, m) {
+			others = append(others, m)
+		}
+	}
+	for _, o := range fanOutAll(ctx, others, func(ctx context.Context, m *member) (memberDataAccess, error) {
+		return m.dataAccess(ctx, q, values)
+	}) {
+		if o.reason != "" {
+			skipped = append(skipped, SkippedMember{Repo: o.repo, Reason: o.reason})
+			continue
+		}
+		helperMembers = append(helperMembers, o.val)
+	}
+	viaLinks := len(groups) == 0
+	if viaLinks {
+		if groups = answerGroups(q, helperMembers); len(groups) == 0 {
+			return dataLinks{}, skipped, nil
+		}
+	}
+	links, more, err := joinDataLinks(ctx, ready, consumers, linkScopeLines(helperMembers, groups))
+	skipped = append(skipped, more...)
+	if err != nil || !viaLinks {
+		return links, skipped, err
+	}
+	reached := linkedGroups(helperMembers, links.lines)
+	if len(reached) == 1 && len(groups) > 1 {
+		// One container reached: its lines and unresolved calls only, as
+		// an answer found by the repo's own matches would list them.
+		links, more, err = joinDataLinks(ctx, ready, consumers, linkScopeLines(helperMembers, reached))
+		skipped = append(skipped, more...)
+	}
+	links.groups = reached
+	return links, skipped, err
+}
+
+// linkedGroups returns the groups (see groupOf) of the helper nodes the
+// linked lines reach, sorted.
+func linkedGroups(members []memberDataAccess, lines []datalink.Linked) []DataCandidate {
+	type nodeKey struct {
+		repo string
+		id   int64
+	}
+	nodeGroup := map[nodeKey]DataCandidate{}
+	for _, m := range members {
+		for _, n := range m.nodes {
+			nodeGroup[nodeKey{m.repo, n.row.ID}] = groupOf(m.repo, n)
+		}
+	}
+	seen := map[DataCandidate]bool{}
+	var out []DataCandidate
+	for _, l := range lines {
+		if g, ok := nodeGroup[nodeKey{l.ViaRepo, l.NodeID}]; ok && !seen[g] {
+			seen[g] = true
+			out = append(out, g)
+		}
+	}
+	sortCandidates(out)
+	return out
 }
 
 // loadCatalogValues reads the catalog values of every member, whatever the
@@ -593,7 +688,8 @@ func (w *Workspace) loadCatalogValues(ctx context.Context, res resolution, tool 
 
 // handleListDataContainers answers list_data_containers: every container
 // and SQL table in scope (default every member) with reader, writer and
-// reference counts.
+// reference counts, consumers linked through a library's helpers included
+// (spec 004 US3), and the number of unresolved calls.
 func (w *Workspace) handleListDataContainers(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
 	kind, database := req.GetString("kind", ""), req.GetString("database", "")
 	repo := req.GetString("repo", "")
@@ -630,9 +726,19 @@ func (w *Workspace) handleListDataContainers(ctx context.Context, req mcp.CallTo
 		}
 		answers = append(answers, o.val)
 	}
+	links, linkSkipped, err := w.listDataLinks(ctx, res, kind, database, values, answers)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	for _, s := range linkSkipped {
+		if !skippedRepos[s.Repo] {
+			skipped = append(skipped, s)
+			skippedRepos[s.Repo] = true
+		}
+	}
 	sort.SliceStable(skipped, func(i, j int) bool { return skipped[i].Repo < skipped[j].Repo })
 
-	payload, counts := buildDataList(answers, values)
+	payload, counts := buildDataList(answers, values, links)
 	payload.Scope = scopeFor(res, counts, skipped, false)
 	return mcp.NewToolResultStructured(payload, renderDataList(payload)+scopeNote(payload.Scope)), nil
 }
