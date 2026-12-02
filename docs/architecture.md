@@ -46,7 +46,7 @@ flowchart LR
 |---|---|---|---|
 | Code | `files`, `symbols`, `chunks`, `edges` | `bootstrap`, `reindex`, `index-all` | MCP tools, CLI inspect/query/report/export |
 | Datastore | `datastore_tables` (`origin = 'migration'`), SQL scanner edges | `index-datastore`, `index-all` | `get_data_context`, `list_data_containers`, reports, graph export |
-| Data containers | `datastore_tables` (`origin = 'code'`), `data_catalog_values`, `data_access` edges | code stage (`bootstrap`, `reindex`, `index-all`), only when the workspace declares `datastore.data` | `get_data_context`, `list_data_containers`, `get_symbol_context.data_access`, `index_status.data` |
+| Data containers | `datastore_tables` (`origin = 'code'`), `data_catalog_values`, `data_access` edges, `outbound_calls`, `python_reexports` | code stage (`bootstrap`, `reindex`, `index-all`), only when the workspace declares `datastore.data` | `get_data_context`, `list_data_containers`, `get_symbol_context.data_access`, `index_status.data` |
 | History | `file_history`, `symbol_history`, coupling edges | `index-history`, `index-all` | `get_change_history`, `get_coupling`, reports |
 | Docs and knowledge | `documents`, `knowledge_entries`, knowledge chunks/edges | `save_knowledge`; external docs ingestion is planned | `search_knowledge`, related-knowledge blocks, reports |
 | Embeddings | `embeddings` | `index-embed`, `index-all`, `bootstrap`/`reindex` where applicable | semantic retrieval and knowledge search |

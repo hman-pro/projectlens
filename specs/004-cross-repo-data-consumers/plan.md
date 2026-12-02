@@ -41,7 +41,8 @@ on a generated 5 × 500-function workspace (SC-004, SC-005)
 
 **Constraints**: no cgo outside `internal/indexer` (`lens-mcp` builds with `CGO_ENABLED=0`, so
 `internal/datalink` imports no extractor); nothing attached to a guess; re-index one member
-keeps answers correct; in-project edges and answers unchanged (FR-019)
+keeps answers correct; in-project edges and answers unchanged, except `calls` edges on a
+receiver bound to several types, which no longer pick one by name (FR-019)
 
 **Scale/Scope**: workspaces of a handful of repositories, each up to tens of thousands of
 symbols; outbound calls in the same order as call sites

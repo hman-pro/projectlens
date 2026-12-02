@@ -232,9 +232,12 @@ services' repositories.
   with the same fields.
 - **FR-014**: The workspace container overview MUST count linked consumers among a container's
   readers and writers, and list their repositories among those involved.
-- **FR-015**: An unresolved call is a call whose import names a module or namespace that an
-  indexed project of the workspace defines, but that no single definition matches. Calls into
-  modules or namespaces no project of the workspace defines MUST NOT be counted as unresolved.
+- **FR-015**: An unresolved call is a call that no single definition of the workspace matches
+  although it may land on one: it has several candidates (FR-002, FR-003, FR-005), or it is a
+  qualified call that matches none while an indexed project defines the type it names (or, for
+  a module-level function, the module). Calls into types, modules or namespaces no project of
+  the workspace defines MUST NOT be counted as unresolved, nor a qualified call whose
+  namespace a project defines but whose type none does.
   A container answer MUST list, in its unresolved group and never as readers or writers, each
   unresolved call one of whose candidate helpers reaches that container, with its candidate
   count, under the existing unresolved cap. The workspace overview MUST report the total number
@@ -252,7 +255,9 @@ services' repositories.
   MUST be enough.
 - **FR-018**: Repositories MUST be indexable in any order, with the same final answers.
 - **FR-019**: Answers that do not involve a link across projects MUST stay as they are in
-  spec 003.
+  spec 003, with one exception: an in-project `calls` edge whose receiver is bound to two or
+  more types reaches each type's method (none when a type lies outside the project or has no
+  such method) instead of one picked by name, since that pick would be the guess FR-002 forbids.
 
 ### Key Entities
 

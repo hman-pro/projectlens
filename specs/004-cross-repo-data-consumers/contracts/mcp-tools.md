@@ -43,7 +43,10 @@ apply to them (FR-016).
 A repo-limited call (`repo` set) whose repo names none of the matched containers answers for the
 containers its linked lines reach (found for one, ambiguous for several), so it agrees with a
 repo-limited `list_data_containers` (FR-014). With neither stored nor linked lines in the repo it
-stays spec 003's `not_found`.
+stays spec 003's `not_found`. A repo-limited call whose repo has its own lines in one matched
+container answers for that container only, although the repo may also reach a container of the
+same name in another database through linked lines alone: `list_data_containers` with the same
+`repo` lists both, and pass `database` to ask about the other (the counts then agree).
 
 ## `list_data_containers` payload
 
@@ -56,7 +59,7 @@ consumer reaches only through a library is listed for that consumer, also on a r
 When `unresolved_call_count` is not 0, the text ends with:
 
 ```text
-24 unresolved call(s): several helpers or no definition match; none is attributed.
+26 unresolved call(s): several helpers or no definition match; none is attributed.
 ```
 
 ## `get_symbol_context` `data_access` hits
@@ -77,15 +80,16 @@ An answer with unresolved calls ends with (shown of total; the called name only,
 call's qualifier is not stored):
 
 ```text
-Unresolved calls (17 of 17): several helpers match; none is attributed
+Unresolved calls (18 of 18): several helpers match; none is attributed
   billing-svc  StoreConsumer.LookupRecord  Users/StoreConsumer.cs:60  FindRecord → 2 candidates
-  billing-svc  StoreConsumer.CountEither  Users/StoreConsumer.cs:100  CountAll → 2 candidates
-  billing-svc  StoreConsumer.CountReassigned  Users/StoreConsumer.cs:108  CountAll → 2 candidates
-  billing-svc  StoreConsumer.SaveToRecordStore  Users/StoreConsumer.cs:118  SaveUser → 2 candidates
-  billing-svc  RecordHolder.Save  Users/StoreConsumer.cs:135  SaveUser → 2 candidates
-  billing-svc  RecordKeeper.Save  Users/StoreConsumer.cs:149  SaveUser → 2 candidates
-  billing-svc  BaseRecordWriter.Save  Users/StoreConsumer.cs:163  SaveUser → 2 candidates
-  billing-svc  RecordSlot.Save  Users/StoreConsumer.cs:182  SaveUser → 2 candidates
+  billing-svc  StoreConsumer.LookupAccount  Users/StoreConsumer.cs:68  FindAccount → 2 candidates
+  billing-svc  StoreConsumer.CountEither  Users/StoreConsumer.cs:108  CountAll → 2 candidates
+  billing-svc  StoreConsumer.CountReassigned  Users/StoreConsumer.cs:116  CountAll → 2 candidates
+  billing-svc  StoreConsumer.SaveToRecordStore  Users/StoreConsumer.cs:126  SaveUser → 2 candidates
+  billing-svc  RecordHolder.Save  Users/StoreConsumer.cs:143  SaveUser → 2 candidates
+  billing-svc  RecordKeeper.Save  Users/StoreConsumer.cs:157  SaveUser → 2 candidates
+  billing-svc  BaseRecordWriter.Save  Users/StoreConsumer.cs:171  SaveUser → 2 candidates
+  billing-svc  RecordSlot.Save  Users/StoreConsumer.cs:190  SaveUser → 2 candidates
   orders-svc  user_from_either  src/orders_svc/consumers.py:266  find_user → 2 candidates
   orders-svc  user_from_own_or_library  src/orders_svc/consumers.py:293  find_user → 2 candidates
   orders-svc  user_from_module_db  src/orders_svc/consumers.py:305  find_user → 2 candidates
