@@ -83,13 +83,15 @@ hops).
      (`form = make_form(); form.add_error(...)`) in a file importing any library name made an
      unindexed third-party method look like the library's only method of that name, a link on a
      guess.
-- In-project edges are unchanged: the resolver still emits exactly the edges it emits today
-  (FR-019). Constructor-local typing is used for outbound calls only; typing in-project receivers
-  is spec 005. One exception (T027 fix round 1), only when binding facts are on (a declared
-  workspace): a receiver bound to two or more types follows every bound type. The call targets
-  each type's method found through its bases (step `class`): one target is an inferred edge,
-  several an ambiguous edge, and a bound type outside the project or without the method gives
-  no edge, where the file step would have linked it to one type on a guess.
+- In-project edges follow the existing resolution order (FR-019), and constructor-local typing
+  of a single type is used for outbound calls only (typing in-project receivers is spec 005).
+  A receiver bound to two or more types is never linked to one of them on a guess, in any
+  workspace (the "inferred or ambiguous, never guessed" rule of spec 001): the call targets
+  each bound type's method found through its bases (step `class`); one target is an inferred
+  edge, several an ambiguous edge, and a bound type outside the project or without the method
+  gives no edge. The extractors collect the binding facts (assignments, locals, fields) in every
+  run, so these edges are the same with or without a data declaration; only call and constant
+  facts wait for a declaration (spec 003 SC-005).
 - Calls into the C# builtin types, and Python calls with no import binding and no qualifier, are
   never outbound.
 - C# overloads that reach different (container, direction) sets count as one candidate per

@@ -15,6 +15,7 @@ outbound_calls                                     -- new, replaced each code ru
   mode              TEXT NOT NULL CHECK (mode IN ('qualified','member'))
   targets           TEXT[] NOT NULL                -- 'module:Receiver.Path' | 'module:' | 'module:*'
   local_candidates  INT  NOT NULL DEFAULT 0        -- member mode only (FR-003)
+  bound_types       INT  NOT NULL DEFAULT 0        -- distinct types the receiver is bound to, >= 2, else 0 (T027)
   INDEX (language, name)
   INDEX (source_type, source_id)
 
@@ -37,20 +38,10 @@ symbols
   lists `m.x:*` for `from m import x`.
 - `outbound_calls` is written only by the data step (a declared workspace); without a
   declaration the step clears both tables and resets `data_excluded`.
+- `bound_types` is set only when the receiver's bindings give it two or more types (FR-002,
+  R2 way 3/5). The join treats a call with `bound_types > candidates` as having `bound_types`
+  candidates, so it is never linked: the column only blocks a link, never makes one.
 - Batch inserts use `COPY` (Postgres parameter limits).
-
-## Migration 014_outbound_bound_types (every member schema)
-
-```text
-outbound_calls
-  + bound_types INT NOT NULL DEFAULT 0              -- T027: distinct types the receiver is bound to
-```
-
-- Set only when the receiver's bindings give it two or more types (FR-002, R2 way 3/5);
-  `0` otherwise. The join treats a call with `bound_types > candidates` as having
-  `bound_types` candidates, so it is never linked (only blocks, never creates a link).
-- A new migration rather than a revision of 013, so schemas already at 013 keep working.
-  The down migration drops the column.
 
 ## In-memory facts
 
@@ -74,7 +65,7 @@ type Reexport struct{ Module, Name, TargetModule, TargetName, File string; Line 
 func ResolveLinks(files []syntax.FileResult, cap int) ([]Edge, []Outbound, []Reexport)
 ```
 
-Binding facts the extractors emit when `Facts` is on (T026/T027, `internal/syntax`):
+Binding facts the extractors emit in every run, with or without `Facts` (T026/T027, `internal/syntax`):
 
 ```go
 const ExprCond = "cond"  // c ? a : b, a if c else b: Args [a, b]; the condition is not kept

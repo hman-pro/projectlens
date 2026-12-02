@@ -12,8 +12,9 @@ import (
 )
 
 // TestMigration013DataLinks checks migration 013 (specs/004 data-model.md §
-// Migration 013): outbound_calls, python_reexports and symbols.data_excluded
-// exist with their constraints, and the down migration removes them.
+// Migration 013): outbound_calls (with local_candidates and bound_types),
+// python_reexports and symbols.data_excluded exist with their constraints and
+// defaults, and the down migration removes them.
 func TestMigration013DataLinks(t *testing.T) {
 	ctx := context.Background()
 	dir := findMigrationsDirForTest(t)
@@ -43,9 +44,9 @@ func TestMigration013DataLinks(t *testing.T) {
 	if _, err := db.Pool.Exec(ctx, ins, "symbol", "qualified"); err != nil {
 		t.Fatalf("insert outbound call: %v", err)
 	}
-	var lc int
-	if err := db.Pool.QueryRow(ctx, `SELECT local_candidates FROM outbound_calls`).Scan(&lc); err != nil || lc != 0 {
-		t.Fatalf("local_candidates default: %d err=%v", lc, err)
+	var lc, bound int
+	if err := db.Pool.QueryRow(ctx, `SELECT local_candidates, bound_types FROM outbound_calls`).Scan(&lc, &bound); err != nil || lc != 0 || bound != 0 {
+		t.Fatalf("local_candidates, bound_types defaults: %d, %d err=%v", lc, bound, err)
 	}
 	if _, err := db.Pool.Exec(ctx, ins, "bogus", "qualified"); pgCode(err) != "23514" {
 		t.Fatalf("bogus source_type: want check violation, got %v", err)

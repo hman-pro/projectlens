@@ -61,9 +61,11 @@ type FileContext struct {
 	Project Project // from ProjectIndex.ProjectFor
 	Module  string  // Python dotted module path (ProjectIndex.PythonModulePath); empty for C#
 
-	// Facts asks the extractor for FileResult.Calls, Assigns and Constants.
-	// Off by default: a workspace without a data declaration pays nothing
-	// for them (spec 003 SC-005).
+	// Facts asks the extractor for FileResult.Calls and Constants. Off by
+	// default: a workspace without a data declaration pays nothing for them
+	// (spec 003 SC-005). Binding facts (Assigns, Locals, Fields) are
+	// collected in every run: the resolver's edges for a receiver bound to
+	// several types must not depend on the declaration (T027).
 	Facts bool
 }
 
@@ -81,8 +83,10 @@ type FileResult struct {
 	Refs       []Reference
 	ErrorNodes int // count of ERROR/MISSING nodes skipped (FR-005)
 
-	// Facts for data-access recognition (internal/dataaccess), collected in
-	// the same walk as Symbols and Refs when FileContext.Facts is set.
+	// Facts for data-access recognition (internal/dataaccess) and receiver
+	// typing, collected in the same walk as Symbols and Refs. Calls and
+	// Constants only when FileContext.Facts is set; the binding facts
+	// (Assigns, Locals, Fields) always.
 	Calls     []Call     // every call expression, nested ones included
 	Assigns   []Assign   // simple-name assignments
 	Locals    []Local    // other bindings: parameters, loop, with, catch, pattern targets, declarations

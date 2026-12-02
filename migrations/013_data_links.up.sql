@@ -13,7 +13,10 @@ CREATE TABLE outbound_calls (
     line             INT    NOT NULL,
     mode             TEXT   NOT NULL CHECK (mode IN ('qualified', 'member')),
     targets          TEXT[] NOT NULL,
-    local_candidates INT    NOT NULL DEFAULT 0
+    local_candidates INT    NOT NULL DEFAULT 0,
+    -- Distinct types the receiver is bound to when two or more, else 0: such a
+    -- call is never linked (spec 004 FR-002, T027).
+    bound_types      INT    NOT NULL DEFAULT 0
 );
 CREATE INDEX outbound_calls_language_name_idx ON outbound_calls (language, name);
 CREATE INDEX outbound_calls_source_idx ON outbound_calls (source_type, source_id);

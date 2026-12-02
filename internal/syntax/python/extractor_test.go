@@ -987,9 +987,13 @@ func TestFactsDoNotChangeSymbolsOrRefs(t *testing.T) {
 
 func TestFactsOffByDefault(t *testing.T) {
 	res := extract(t, "svc/pkg/data/containers.py", "pkg.data.containers", factsSrc)
-	if res.Calls != nil || res.Assigns != nil || res.Constants != nil {
-		t.Errorf("Facts false: got %d calls, %d assigns, %d constants; want none",
-			len(res.Calls), len(res.Assigns), len(res.Constants))
+	if res.Calls != nil || res.Constants != nil {
+		t.Errorf("Facts false: got %d calls, %d constants; want none", len(res.Calls), len(res.Constants))
+	}
+	// Binding facts are collected in every run (T027): the resolver's edges
+	// must not depend on a data declaration.
+	if on := extractFacts(t, "svc/pkg/data/containers.py", "pkg.data.containers", factsSrc); len(res.Assigns) == 0 || !reflect.DeepEqual(res.Assigns, on.Assigns) {
+		t.Errorf("Facts false: got %d assigns, want the %d of a Facts run", len(res.Assigns), len(on.Assigns))
 	}
 }
 
@@ -1063,8 +1067,8 @@ def f(a, b: int, c=1, d: str = "", *args, e, **kw):
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("locals:\n got  %v\n want %v", got, want)
 	}
-	if plain := extract(t, "svc/pkg/m.py", "pkg.m", src); plain.Locals != nil {
-		t.Errorf("Facts false: got %d locals, want none", len(plain.Locals))
+	if plain := extract(t, "svc/pkg/m.py", "pkg.m", src); !reflect.DeepEqual(plain.Locals, res.Locals) {
+		t.Errorf("Facts false: got %d locals, want the %d of a Facts run (bindings in every run, T027)", len(plain.Locals), len(res.Locals))
 	}
 }
 
@@ -1150,7 +1154,7 @@ class Svc:
 		"8 __init__ other = A() [A mod.B]",
 		"9 __init__ opt = null []",
 	})
-	if plain := extract(t, "svc/pkg/m.py", "pkg.m", src); plain.Fields != nil {
-		t.Errorf("Facts false: got %d fields, want none", len(plain.Fields))
+	if plain := extract(t, "svc/pkg/m.py", "pkg.m", src); !reflect.DeepEqual(plain.Fields, res.Fields) {
+		t.Errorf("Facts false: got %d fields, want the %d of a Facts run (bindings in every run, T027)", len(plain.Fields), len(res.Fields))
 	}
 }

@@ -164,14 +164,14 @@ func (w *walker) walk(n *sitter.Node) {
 		if len(w.scopes) == 0 {
 			w.moduleAssignment(n)
 		}
-		if w.fc.Facts {
-			w.assignmentFact(n)
-			w.fieldFact(n)
-			if left := n.ChildByFieldId(w.g.left); w.ident(left) == "" {
-				w.locals(left, w.fromSymbol()) // a, b = ...; [a, *b] = ...
-			} else {
-				w.declaration(n, left) // x: T; x: T = v
-			}
+		// Binding facts are collected in every run: the resolver types a
+		// receiver bound to several types from them (T027).
+		w.assignmentFact(n)
+		w.fieldFact(n)
+		if left := n.ChildByFieldId(w.g.left); w.ident(left) == "" {
+			w.locals(left, w.fromSymbol()) // a, b = ...; [a, *b] = ...
+		} else {
+			w.declaration(n, left) // x: T; x: T = v
 		}
 	case "for_statement", "for_in_clause":
 		w.locals(n.ChildByFieldName("left"), w.fromSymbol())
@@ -722,7 +722,8 @@ func (w *walker) addCallFact(n, fn *sitter.Node) {
 }
 
 // assignmentFact records `name = <expr>` as an Assign in functions and at
-// module level, and `NAME = "literal"` in a class body as a Constant.
+// module level, and, with FileContext.Facts, `NAME = "literal"` in a class
+// body as a Constant.
 // Attribute, subscript and tuple targets are skipped.
 func (w *walker) assignmentFact(n *sitter.Node) {
 	name := w.ident(n.ChildByFieldId(w.g.left))
@@ -736,7 +737,7 @@ func (w *walker) assignmentFact(n *sitter.Node) {
 		if class == "" {
 			return
 		}
-		if value, ok := w.literal(right); ok {
+		if value, ok := w.literal(right); ok && w.fc.Facts {
 			w.res.Constants = append(w.res.Constants, syntax.Constant{Class: class, Name: name, Value: value, Line: line})
 		}
 		return
@@ -754,7 +755,7 @@ func (w *walker) assignmentFact(n *sitter.Node) {
 // imports. Attribute and subscript targets bind no name; a module-level
 // binding (sym -1) is no local.
 func (w *walker) locals(n *sitter.Node, sym int) {
-	if !w.fc.Facts || sym < 0 || n == nil {
+	if sym < 0 || n == nil {
 		return
 	}
 	switch n.Kind() {

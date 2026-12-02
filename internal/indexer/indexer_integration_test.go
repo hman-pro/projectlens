@@ -375,6 +375,51 @@ func TestIndexer_Polyglot(t *testing.T) {
 	_ = ctx
 }
 
+// TestIndexer_ReceiverBoundToSeveralTypes (spec 004 T027): a receiver bound
+// to two types follows both in every run, with no data declaration: the
+// file step would link `self.store.add` to LocalStore.add alone (ArchiveStore
+// inherits add from BaseStore in another module), an inferred edge on a
+// guess. It is an ambiguous edge over both types' methods instead.
+func TestIndexer_ReceiverBoundToSeveralTypes(t *testing.T) {
+	db := testdb.Scratch(t, "ix_bound")
+	repo := fixtureRepo(t, func(dir string) {
+		writeFile(t, filepath.Join(dir, "services/reports/reports/base.py"), `class BaseStore:
+    def add(self, x):
+        return None
+`)
+		writeFile(t, filepath.Join(dir, "services/reports/reports/stores.py"), `from reports.base import BaseStore
+
+
+class LocalStore(BaseStore):
+    def add(self, x):
+        return x
+
+
+class ArchiveStore(BaseStore):
+    pass
+
+
+class Keeper:
+    def __init__(self, archived):
+        self.store = ArchiveStore() if archived else LocalStore()
+
+    def keep(self, x):
+        return self.store.add(x)
+`)
+	})
+	runIndexer(t, db, repo, true)
+
+	const stores = "python services/reports reports.stores . "
+	got := edgesFrom(syntaxEdges(t, db), stores+"Keeper#keep().", "calls")
+	want := []string{
+		"python services/reports reports.base . BaseStore#add(). calls ambiguous 2 class",
+		stores + "LocalStore#add(). calls ambiguous 2 class",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Keeper.keep calls = %v, want %v", got, want)
+	}
+}
+
 // TestIndexer_GoRowsUnchanged is SC-005/FR-026 on the fixture: the Go rows
 // of the mixed fixture equal those of the same fixture with every C# and
 // Python file removed.

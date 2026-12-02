@@ -256,14 +256,10 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 	case "variable_declaration":
 		// Locals (`var x = ...;`, `T x = ...;`, using and for declarations);
 		// fieldDecl reads field declarations without coming here.
-		if w.fc.Facts {
-			w.localAssigns(n, sc)
-		}
+		w.localAssigns(n, sc) // binding facts: every run (T027)
 		w.walkChildren(n, sc)
 	case "assignment_expression":
-		if w.fc.Facts {
-			w.assignFact(n, sc)
-		}
+		w.assignFact(n, sc)
 		w.walkChildren(n, sc)
 	case "object_creation_expression":
 		w.addConstruction(n, sc)
@@ -388,7 +384,7 @@ func (w *walker) fieldDecl(n *sitter.Node, sc scope) {
 		if constant {
 			w.addConstant(sc, simple, d)
 		}
-		if v := w.declaratorValue(d); v != nil && w.fc.Facts && len(sc.types) > 0 {
+		if v := w.declaratorValue(d); v != nil && len(sc.types) > 0 {
 			e := w.expr(v, 1)
 			w.fields = append(w.fields, syntax.Field{FromSymbol: idx, Name: simple, Value: &e, Line: int(d.StartPosition().Row) + 1})
 		}
@@ -879,7 +875,7 @@ func (w *walker) localAssigns(n *sitter.Node, sc scope) {
 // fields and properties (an assignment may set a field: no local). A
 // binding outside a function is no local.
 func (w *walker) local(n *sitter.Node, sc scope) {
-	if !w.fc.Facts || sc.from < 0 || n == nil || n.IsMissing() {
+	if sc.from < 0 || n == nil || n.IsMissing() {
 		return
 	}
 	switch n.Kind() {
@@ -911,7 +907,7 @@ func (w *walker) thisFieldFact(left, right *sitter.Node, sc scope) {
 // declare records the name a local declarator binds as a declared Local:
 // its value, if any, is the declarator's Assign (T027).
 func (w *walker) declare(n *sitter.Node, sc scope) {
-	if !w.fc.Facts || sc.from < 0 || n == nil || n.IsMissing() {
+	if sc.from < 0 || n == nil || n.IsMissing() {
 		return
 	}
 	w.locals = append(w.locals, syntax.Local{FromSymbol: sc.from, Name: n.Utf8Text(w.src), Line: int(n.StartPosition().Row) + 1, Declared: true})
