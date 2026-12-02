@@ -1257,3 +1257,74 @@ func TestDataLinks_IndexOrder(t *testing.T) {
 		t.Error("users/main has no linked line: the comparison proves nothing")
 	}
 }
+
+// linkedHitRows renders hits with their spec 004 fields.
+func linkedHitRows(hits []DataAccessHit) []string {
+	out := []string{}
+	for _, h := range hits {
+		s := fmt.Sprintf("%s %s/%s:%d %s", h.Direction, h.Database, h.Name, h.Line, h.ConfidenceClass)
+		if h.ViaRepo != "" {
+			s += fmt.Sprintf(" repo=%s via=%s calls=%s hops=%d scip=%v", h.ViaRepo, h.Via, h.Calls, h.Hops, h.ViaScip != "")
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// Spec 004 story 2: get_symbol_context on a consumer lists the containers it
+// reaches through library helpers in other projects.
+func TestIntegration_GetSymbolContext_Links(t *testing.T) {
+	dbs := indexDataMembers(t, allDataMembers...)
+	all := dataWorkspace(dbs, allDataMembers...)
+
+	check := func(t *testing.T, w *Workspace, repo, name string, want ...string) {
+		t.Helper()
+		hits, _ := symbolData(t, w, repo, name)
+		if got := linkedHitRows(hits); !reflect.DeepEqual(got, orEmpty(want)) {
+			t.Errorf("%s data_access:\n  got:  %v\n  want: %v", name, got, want)
+		}
+	}
+
+	t.Run("two helpers reach two containers: a read and a write", func(t *testing.T) {
+		check(t, all, "orders-svc", "archive_and_store",
+			"read archive/groups:143 inferred repo=shop-lib via=MainDb.list_archived_groups calls= hops=1 scip=true",
+			"write main/users:144 inferred repo=shop-lib via=MainDb.save_user calls= hops=1 scip=true")
+	})
+	t.Run("the walk follows the symbol's own calls; the library function is named", func(t *testing.T) {
+		check(t, all, "orders-svc", "profile_for",
+			"read main/users:59 inferred repo=shop-lib via=MainDb.find_user calls=MainDb.load_profile hops=2 scip=true")
+		check(t, all, "orders-svc", "profile_page",
+			"read main/users:63 inferred repo=shop-lib via=MainDb.find_user calls=MainDb.load_profile hops=3 scip=true")
+	})
+	t.Run("past three hops nothing is attributed", func(t *testing.T) {
+		check(t, all, "orders-svc", "profile_route")
+	})
+	t.Run("a container the symbol names itself keeps its direct hit (FR-011)", func(t *testing.T) {
+		check(t, all, "orders-svc", "user_with_direct_read", "read main/users:125 extracted")
+	})
+	t.Run("an unresolved call attributes nothing", func(t *testing.T) {
+		check(t, all, "orders-svc", "total_groups")
+	})
+	t.Run("a helper's own answer is unchanged (no via_repo)", func(t *testing.T) {
+		hits, _ := symbolData(t, all, "shop-lib", "save_user")
+		for _, h := range hits {
+			if h.ViaRepo != "" || h.Calls != "" {
+				t.Errorf("helper hit %+v is linked", h)
+			}
+		}
+	})
+	t.Run("text names the helper, its repo and the hops", func(t *testing.T) {
+		_, text := symbolData(t, all, "orders-svc", "archive_and_store")
+		for _, w := range []string{
+			"line 143  via MainDb.list_archived_groups (shop-lib), 1 hop\n",
+			"line 144  via MainDb.save_user (shop-lib), 1 hop\n",
+		} {
+			if !strings.Contains(text, w) {
+				t.Errorf("text lacks %q:\n%s", w, text)
+			}
+		}
+	})
+	t.Run("without the library nothing is linked", func(t *testing.T) {
+		check(t, dataWorkspace(dbs, "billing-svc", "orders-svc", "records-lib"), "orders-svc", "archive_and_store")
+	})
+}

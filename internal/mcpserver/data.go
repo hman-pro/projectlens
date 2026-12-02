@@ -762,6 +762,12 @@ func buildDataAccessHits(lines []storage.DataAccessLine, values catalogValues) [
 			ConfidenceClass: m.ConfidenceClass, Provenance: m.Provenance,
 		}
 		h.Via, _ = m.Properties["via"].(string)
+		h.ViaScip, _ = m.Properties["via_scip"].(string)
+		h.Calls, _ = m.Properties["calls"].(string)
+		h.ViaRepo, _ = m.Properties["via_repo"].(string)
+		if hops, ok := m.Properties["hops"].(float64); ok {
+			h.Hops = int(hops)
+		}
 		if k.ambiguous {
 			h.CandidateDatabases = g.candidates
 			sort.Strings(h.CandidateDatabases)
@@ -771,6 +777,11 @@ func buildDataAccessHits(lines []storage.DataAccessLine, values catalogValues) [
 		}
 		hits = append(hits, h)
 	}
+	sortDataAccessHits(hits)
+	return hits
+}
+
+func sortDataAccessHits(hits []DataAccessHit) {
 	sort.Slice(hits, func(i, j int) bool {
 		a, b := hits[i], hits[j]
 		switch {
@@ -785,6 +796,49 @@ func buildDataAccessHits(lines []storage.DataAccessLine, values catalogValues) [
 		}
 		return a.Direction < b.Direction
 	})
+}
+
+// buildSymbolDataHits is a symbol's data_access: its own lines' hits plus the
+// containers it reaches through library helpers in other projects (spec 004,
+// research R8). A linked hit is dropped when the symbol already accesses the
+// container in that direction itself (FR-011: the direct hit wins, whatever
+// its class); otherwise it stands as its own hit, since its via, calls and
+// via_repo differ from any direct line's.
+func buildSymbolDataHits(lines []storage.DataAccessLine, linked []datalink.Linked, values catalogValues) []DataAccessHit {
+	hits := buildDataAccessHits(lines, values)
+	if len(linked) == 0 {
+		return hits
+	}
+	type container struct{ kind, database, name, catalog, member string }
+	of := func(h DataAccessHit) container {
+		return container{h.Kind, h.Database, h.Name, h.Catalog, h.Member}
+	}
+	direct := map[container]map[string]bool{} // container -> directions covered
+	for _, h := range hits {
+		if direct[of(h)] == nil {
+			direct[of(h)] = map[string]bool{}
+		}
+		switch h.Direction {
+		case "both":
+			direct[of(h)]["read"], direct[of(h)]["write"] = true, true
+		default:
+			direct[of(h)][h.Direction] = true
+		}
+	}
+	for _, dir := range []string{"read", "write"} {
+		var ls []storage.DataAccessLine
+		for _, l := range linked {
+			if l.Direction == dir {
+				ls = append(ls, l.AccessLine())
+			}
+		}
+		for _, h := range buildDataAccessHits(ls, values) {
+			if !direct[of(h)][dir] {
+				hits = append(hits, h)
+			}
+		}
+	}
+	sortDataAccessHits(hits)
 	return hits
 }
 
@@ -835,6 +889,17 @@ func dataAccessText(hits []DataAccessHit) string {
 		fmt.Fprintf(&b, "  line %d", h.Line)
 		if h.Via != "" {
 			b.WriteString("  via " + h.Via)
+			if h.ViaRepo != "" { // through a helper in another project (spec 004)
+				b.WriteString(" (" + h.ViaRepo + ")")
+				if h.Calls != "" {
+					b.WriteString(", calls " + h.Calls)
+				}
+				hops := "hops"
+				if h.Hops == 1 {
+					hops = "hop"
+				}
+				fmt.Fprintf(&b, ", %d %s", h.Hops, hops)
+			}
 		}
 		if len(h.CandidateDatabases) > 0 {
 			b.WriteString("  databases " + strings.Join(h.CandidateDatabases, ", "))

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hman-pro/projectlens/internal/datalink"
 	"github.com/hman-pro/projectlens/internal/history"
 	"github.com/hman-pro/projectlens/internal/retrieval"
 	"github.com/hman-pro/projectlens/internal/storage"
@@ -41,6 +42,9 @@ type (
 		// edge needs them; nil maps none.
 		// It also returns the members whose values could not be read.
 		values func(context.Context) (catalogValues, []SkippedMember)
+		// links joins the symbol's outbound calls to the helpers of other
+		// members (spec 004); nil in a single-project server.
+		links func(ctx context.Context, m *member, symbolID int64, startLine int) ([]datalink.Linked, []SkippedMember, error)
 	}
 	packageSummaryArgs struct{ packageName, language string }
 	changeHistoryArgs  struct {
@@ -291,17 +295,33 @@ func (m *member) symbolContext(ctx context.Context, a symbolContextArgs) (Symbol
 	if err != nil {
 		slog.Warn("get_symbol_context: data access lookup failed", "member", m.slug, "error", err)
 	}
-	if len(lines) > 0 {
-		values := catalogValues{}
-		var skipped []SkippedMember
-		for _, l := range lines {
-			if l.Node.Catalog != "" && a.values != nil {
-				values, skipped = a.values(ctx)
-				break
-			}
+	var linked []datalink.Linked
+	var linkSkipped []SkippedMember
+	if a.links != nil && target.SymbolID > 0 && (target.Language == "python" || target.Language == "csharp") {
+		if linked, linkSkipped, err = a.links(ctx, m, target.SymbolID, target.LineStart); err != nil {
+			slog.Warn("get_symbol_context: cross-project data links failed", "member", m.slug, "error", err)
+			linked = nil
 		}
-		payload.DataAccess = buildDataAccessHits(lines, values)
-		b.WriteString(dataAccessText(payload.DataAccess))
+	}
+	if len(lines) > 0 || len(linked) > 0 || len(linkSkipped) > 0 {
+		values := catalogValues{}
+		skipped := linkSkipped
+		needValues := false
+		for _, l := range lines {
+			needValues = needValues || l.Node.Catalog != ""
+		}
+		for _, l := range linked {
+			needValues = needValues || l.Node.Catalog != ""
+		}
+		if needValues && a.values != nil {
+			var more []SkippedMember
+			values, more = a.values(ctx)
+			skipped = append(skipped, more...)
+		}
+		payload.DataAccess = buildSymbolDataHits(lines, linked, values)
+		if len(payload.DataAccess) > 0 {
+			b.WriteString(dataAccessText(payload.DataAccess))
+		}
 		if len(skipped) > 0 {
 			// Unmapped catalog accesses may only be unread values: say so.
 			payload.Scope = &ScopeReport{Requested: m.slug, Members: []string{m.slug}, Counts: map[string]int{m.slug: 1}, Skipped: skipped}

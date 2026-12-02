@@ -141,10 +141,10 @@ helpers.
 shows both containers, inferred, each naming its helper; a container it also names directly
 keeps the direct hit.
 
-- [ ] T016 [US2] Test-first: extend `internal/mcpserver/data_symbol_test.go` (unit) and the
+- [x] T016 [US2] Test-first: extend `internal/mcpserver/data_symbol_test.go` (unit) and the
   workspace integration test with the story's scenarios; add `DataAccessHit.Hops`, `.ViaScip`,
   `.Calls`, `.ViaRepo` to `types.go`.
-- [ ] T017 [US2] Implement the forward walk (R8) in `internal/mcpserver/handlers.go` /
+- [x] T017 [US2] Implement the forward walk (R8) in `internal/mcpserver/handlers.go` /
   `workspace.go`: `CalleesOf` up to 2 levels from the symbol, outbound calls of those symbols,
   link via `datalink`, merge hits in `buildDataAccessHits` (direct hit wins), text in
   `dataAccessText`.

@@ -342,15 +342,23 @@ type DataLine struct {
 // indexed member defines a value for. Database is empty when it is unknown
 // or ambiguous (CandidateDatabases then lists the candidates).
 type DataAccessHit struct {
-	Direction          string   `json:"direction"` // read | write | both | reference
-	Kind               string   `json:"kind"`
-	Database           string   `json:"database"`
-	Name               string   `json:"name"`
-	Catalog            string   `json:"catalog,omitempty"`
-	Member             string   `json:"member,omitempty"`
-	Line               int      `json:"line"`
-	ConfidenceClass    string   `json:"confidence_class"`
-	Via                string   `json:"via,omitempty"`
+	Direction       string `json:"direction"` // read | write | both | reference
+	Kind            string `json:"kind"`
+	Database        string `json:"database"`
+	Name            string `json:"name"`
+	Catalog         string `json:"catalog,omitempty"`
+	Member          string `json:"member,omitempty"`
+	Line            int    `json:"line"`
+	ConfidenceClass string `json:"confidence_class"`
+	Via             string `json:"via,omitempty"`
+	// ViaScip, Calls, ViaRepo and Hops describe an access through a helper
+	// (spec 004): the helper's stable id, the library function the symbol
+	// calls when it is not the helper, the repository that defines the
+	// helper, and the call hops to the container.
+	ViaScip            string   `json:"via_scip,omitempty"`
+	Calls              string   `json:"calls,omitempty"`
+	ViaRepo            string   `json:"via_repo,omitempty"`
+	Hops               int      `json:"hops,omitempty"`
 	CandidateDatabases []string `json:"candidate_databases,omitempty"`
 	Provenance         string   `json:"provenance"`
 }

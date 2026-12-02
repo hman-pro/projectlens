@@ -165,6 +165,32 @@ func TestOutboundCallsByNames(t *testing.T) {
 	}
 }
 
+func TestOutboundCallsBySources(t *testing.T) {
+	f := newLinksFixture(t)
+	outbound := []storage.OutboundCall{
+		{SourceType: "symbol", SourceID: f.save, Language: "python", Name: "helper", Line: 5, Mode: "qualified", Targets: []string{"lib.util"}},
+		{SourceType: "symbol", SourceID: f.save, Language: "python", Name: "other", Line: 6, Mode: "member", Targets: []string{}},
+		{SourceType: "file", SourceID: f.fileA, Language: "python", Name: "helper", Line: 9, Mode: "member", Targets: []string{"x"}},
+		{SourceType: "symbol", SourceID: f.load, Language: "python", Name: "unrelated", Line: 2, Mode: "member", Targets: []string{}},
+	}
+	if err := f.db.ReplaceDataLinks(f.ctx, outbound, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := f.db.OutboundCallsBySources(f.ctx, []int64{f.save})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Symbol sources only (a file's id space is separate), ordered by line.
+	if len(rows) != 2 || rows[0].Name != "helper" || rows[1].Name != "other" || rows[0].SourceID != f.save ||
+		rows[0].SymbolName != "save" || rows[0].Scip != "scip save" || rows[0].FilePath != "svc/repo.py" ||
+		!reflect.DeepEqual(rows[0].Targets, []string{"lib.util"}) {
+		t.Fatalf("rows = %+v", rows)
+	}
+	if rows, err := f.db.OutboundCallsBySources(f.ctx, nil); err != nil || len(rows) != 0 {
+		t.Fatalf("empty ids = %+v, %v", rows, err)
+	}
+}
+
 func TestDefinitionsByNamesAndPackages(t *testing.T) {
 	f := newLinksFixture(t)
 	if err := f.db.ReplaceDataLinks(f.ctx, nil, nil, []int64{f.helper}); err != nil {
@@ -220,7 +246,7 @@ func TestCallersAndCalleesOf(t *testing.T) {
 		mk(f.load, f.helper, "syntax", "inferred", `{"line": 3}`),
 		mk(f.save, f.helper, "syntax", "inferred", ""),
 		mk(f.helper, f.load, "syntax", "ambiguous", `{"line": 1}`), // wrong class
-		mk(f.helper, f.save, "callgraph", "inferred", ""),             // wrong provenance
+		mk(f.helper, f.save, "callgraph", "inferred", ""),          // wrong provenance
 	}); err != nil {
 		t.Fatal(err)
 	}

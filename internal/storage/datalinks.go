@@ -199,6 +199,41 @@ func (db *DB) OutboundCallsByNames(ctx context.Context, lang string, names []str
 	return out, nil
 }
 
+// OutboundCallsBySources returns the outbound calls whose caller is one of
+// the symbols, ordered by file path, line (the forward walk of
+// get_symbol_context, spec 004 research R8). File-level calls are not
+// included: they have no symbol to answer for.
+func (db *DB) OutboundCallsBySources(ctx context.Context, symbolIDs []int64) ([]OutboundCallRow, error) {
+	if len(symbolIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := db.Pool.Query(ctx, `
+		SELECT o.source_type, o.source_id, o.language, o.name, o.line, o.mode, o.targets, o.local_candidates,
+		       s.name, s.kind, COALESCE(s.receiver, ''), COALESCE(s.scip_symbol, ''), COALESCE(s.package_name, ''), f.path
+		FROM outbound_calls o
+		JOIN symbols s ON s.id = o.source_id
+		JOIN files f ON f.id = s.file_id
+		WHERE o.source_type = 'symbol' AND o.source_id = ANY($1)
+		ORDER BY f.path COLLATE "C", o.line, o.id`, symbolIDs)
+	if err != nil {
+		return nil, fmt.Errorf("storage: outbound calls by sources: %w", err)
+	}
+	defer rows.Close()
+	var out []OutboundCallRow
+	for rows.Next() {
+		var r OutboundCallRow
+		if err := rows.Scan(&r.SourceType, &r.SourceID, &r.Language, &r.Name, &r.Line, &r.Mode, &r.Targets, &r.LocalCandidates,
+			&r.SymbolName, &r.SymbolKind, &r.Receiver, &r.Scip, &r.Package, &r.FilePath); err != nil {
+			return nil, fmt.Errorf("storage: outbound calls by sources: scan: %w", err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: outbound calls by sources: %w", err)
+	}
+	return out, nil
+}
+
 // PythonReexports returns every stored re-export, ordered by module, name,
 // target module and target name.
 func (db *DB) PythonReexports(ctx context.Context) ([]PythonReexport, error) {

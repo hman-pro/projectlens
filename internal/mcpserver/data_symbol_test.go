@@ -1,6 +1,10 @@
 package mcpserver
 
 import (
+	"encoding/json"
+	"strings"
+
+	"github.com/hman-pro/projectlens/internal/datalink"
 	"reflect"
 	"testing"
 
@@ -86,5 +90,49 @@ func TestBuildDataListMigrationTablesPerRepo(t *testing.T) {
 	}
 	if counts["a"] != 0 || counts["b"] != 1 {
 		t.Errorf("counts = %v", counts)
+	}
+}
+
+// TestBuildSymbolDataHits_Linked: spec 004 story 2. A container reached
+// through a library helper in another project is a hit with hops, via,
+// via_scip, calls and via_repo; one the symbol names itself keeps its direct
+// hit (FR-011); a linked write beside a direct read is its own hit.
+func TestBuildSymbolDataHits_Linked(t *testing.T) {
+	users := storage.DataNode{Kind: "cosmos", Database: "main", Name: "users"}
+	archive := storage.DataNode{Kind: "cosmos", Database: "archive", Name: "groups"}
+	link := func(n storage.DataNode, dir string, line, hops int, via, calls string) datalink.Linked {
+		return datalink.Linked{Node: n, Direction: dir, Line: line, Hops: hops, Via: via, ViaScip: "scip " + via, Calls: calls, ViaRepo: "shop-lib"}
+	}
+	direct := []storage.DataAccessLine{nodeLine(users, "reads_table", "extracted", 9, nil)}
+	linked := []datalink.Linked{
+		link(users, "read", 5, 1, "MainDb.find_user", ""),         // direct read wins
+		link(users, "write", 6, 1, "MainDb.save_user", ""),        // no direct write: kept
+		link(archive, "read", 4, 2, "MainDb.list", "MainDb.page"), // new container
+	}
+	got := buildSymbolDataHits(direct, linked, catalogValues{})
+	want := []DataAccessHit{
+		{Direction: "read", Kind: "cosmos", Database: "archive", Name: "groups", Line: 4, ConfidenceClass: "inferred", Provenance: "data_access",
+			Via: "MainDb.list", ViaScip: "scip MainDb.list", Calls: "MainDb.page", ViaRepo: "shop-lib", Hops: 2},
+		{Direction: "read", Kind: "cosmos", Database: "main", Name: "users", Line: 9, ConfidenceClass: "extracted", Provenance: "data_access"},
+		{Direction: "write", Kind: "cosmos", Database: "main", Name: "users", Line: 6, ConfidenceClass: "inferred", Provenance: "data_access",
+			Via: "MainDb.save_user", ViaScip: "scip MainDb.save_user", ViaRepo: "shop-lib", Hops: 1},
+	}
+	want = []DataAccessHit{want[0], want[2], want[1]} // sorted by line within a container
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("hits =\n%+v\nwant\n%+v", got, want)
+	}
+
+	// No direct line at all: linked hits alone, and the text names the helper.
+	only := buildSymbolDataHits(nil, linked[2:], catalogValues{})
+	if len(only) != 1 || only[0].ViaRepo != "shop-lib" {
+		t.Fatalf("linked only = %+v", only)
+	}
+	text := dataAccessText(only)
+	if !strings.Contains(text, "line 4  via MainDb.list (shop-lib), calls MainDb.page, 2 hops\n") {
+		t.Errorf("text = %q", text)
+	}
+	// Hops and via_scip are optional keys.
+	if raw, _ := json.Marshal(want[2]); strings.Contains(string(raw), "hops") || strings.Contains(string(raw), "via_repo") {
+		t.Errorf("direct hit json = %s", raw)
 	}
 }
