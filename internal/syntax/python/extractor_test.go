@@ -622,6 +622,27 @@ func TestFunctionLocalImportIsModuleLevelRef(t *testing.T) {
 	compareRefs(t, refKeys(t, res, syntax.RefImport), want)
 }
 
+// Nested marks imports inside a function or class body: they bind no name of
+// the module, so they are never re-exports (spec 004 R3).
+func TestNestedImportFlag(t *testing.T) {
+	src := "from a import x\ntry:\n    import b\nexcept ImportError:\n    b = None\n" +
+		"def f():\n    from c import y\nclass K:\n    import d\n"
+	res := extract(t, "svc/m.py", "m", src)
+	got := map[string]bool{}
+	for _, r := range res.Refs {
+		if r.Kind == syntax.RefImport {
+			got[r.Imported] = r.Nested
+		}
+	}
+	want := map[string]bool{"a": false, "b": false, "c": true, "d": true}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("nested = %v, want %v", got, want)
+	}
+	if res.Project != testProject.Key {
+		t.Errorf("FileResult.Project = %q, want %q", res.Project, testProject.Key)
+	}
+}
+
 // --- Real fixture ---
 
 const smokeRepo = "../../../testdata/smoke-repo"

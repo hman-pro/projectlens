@@ -49,14 +49,14 @@ class, container or database name.
 
 ## Phase 2: Foundational (blocks all stories)
 
-- [ ] T003 [P] Test-first: `internal/syntax/resolve/outbound_test.go` — table tests over small
+- [X] T003 [P] Test-first: `internal/syntax/resolve/outbound_test.go` — table tests over small
   in-memory `syntax.FileResult`s for each R2 rule (qualified import binding, `boundPaths`
   alias, C# `Type.Method` with several usings, fully qualified call, constructor local in
   function and file scope, C# `new T()` and target-typed `T x = new()`, member mode with
   `local_candidates`, builtin types skipped, in-project calls never outbound) and R3 re-exports
   (`from .x import Y`, wildcard, alias, in `__init__.py` and in plain modules, research R3). Assert `ResolveLinks` returns the
   same edges as `Resolve` on the existing resolver test corpus.
-- [ ] T004 Implement `ResolveLinks` in `internal/syntax/resolve/resolve.go` and the rules in
+- [X] T004 Implement `ResolveLinks` in `internal/syntax/resolve/resolve.go` and the rules in
   `internal/syntax/resolve/outbound.go` per data-model.md § In-memory facts (`Outbound.Targets`,
   `Outbound.Mode`, `Outbound.LocalCandidates`, `Reexport`); add the first call line to each
   `calls` edge (`Edge.Line`). Edges must stay identical to `Resolve`'s apart from `Line`.

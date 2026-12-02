@@ -1,0 +1,495 @@
+package resolve
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/hman-pro/projectlens/internal/syntax"
+)
+
+// ---- builders for outbound facts ---------------------------------------------
+
+func (b *fb) callAt(from, line int, qual, name string) *fb {
+	return b.ref(syntax.Reference{Kind: syntax.RefCall, FromSymbol: from, Qualifier: qual, Name: name, Line: line})
+}
+
+func (b *fb) newAt(from, line int, qual, name string) *fb {
+	return b.ref(syntax.Reference{Kind: syntax.RefCall, FromSymbol: from, Qualifier: qual, Name: name, IsConstructor: true, Line: line})
+}
+
+func (b *fb) impAt(line int, name, imported, member string) *fb {
+	return b.ref(syntax.Reference{Kind: syntax.RefImport, FromSymbol: -1, Name: name, Imported: imported, Member: member, Line: line})
+}
+
+func (b *fb) staticImp(imported string) *fb {
+	return b.ref(syntax.Reference{Kind: syntax.RefImport, FromSymbol: -1, Imported: imported, Static: true})
+}
+
+func (b *fb) globalImp(imported string) *fb {
+	return b.ref(syntax.Reference{Kind: syntax.RefImport, FromSymbol: -1, Imported: imported, Global: true})
+}
+
+func (b *fb) nestedImp(line int, name, imported, member string) *fb {
+	return b.ref(syntax.Reference{Kind: syntax.RefImport, FromSymbol: -1, Name: name, Imported: imported, Member: member, Nested: true, Line: line})
+}
+
+// callFact records the Call fact of a call site (the receiver chain the
+// extractor keeps even when the reference's Qualifier is "").
+func (b *fb) callFact(from, line int, recv *syntax.Expr, name string) *fb {
+	b.r.Calls = append(b.r.Calls, syntax.Call{FromSymbol: from, Line: line, Expr: syntax.Expr{Kind: syntax.ExprCall, Text: name, Recv: recv}})
+	return b
+}
+
+func (b *fb) assign(from, line int, target string, v syntax.Expr) *fb {
+	b.r.Assigns = append(b.r.Assigns, syntax.Assign{FromSymbol: from, Line: line, Target: target, Value: v})
+	return b
+}
+
+func (b *fb) typedAssign(from, line int, target, typ string, v syntax.Expr) *fb {
+	b.r.Assigns = append(b.r.Assigns, syntax.Assign{FromSymbol: from, Line: line, Target: target, Type: typ, Value: v})
+	return b
+}
+
+// chainE builds a name/attr receiver chain from "a.b.c".
+func chainE(dotted string) *syntax.Expr {
+	segs := strings.Split(dotted, ".")
+	e := &syntax.Expr{Kind: syntax.ExprName, Text: segs[0]}
+	for _, s := range segs[1:] {
+		e = &syntax.Expr{Kind: syntax.ExprAttr, Text: s, Recv: e}
+	}
+	return e
+}
+
+// callE is a call value `recv.text(...)` (Python `T(...)` when capitalised).
+func callE(recv, text string) syntax.Expr {
+	e := syntax.Expr{Kind: syntax.ExprCall, Text: text}
+	if recv != "" {
+		e.Recv = chainE(recv)
+	}
+	return e
+}
+
+// newE is a C# object creation `new recv.text(...)`; text "" is a
+// target-typed `new(...)`.
+func newE(recv, text string) syntax.Expr {
+	e := callE(recv, text)
+	e.New = true
+	return e
+}
+
+// links runs ResolveLinks, checks its edges against Resolve and returns the
+// outbound calls and re-exports.
+func links(t *testing.T, bs ...*fb) ([]Edge, []Outbound, []Reexport) {
+	t.Helper()
+	fs := files(bs...)
+	edges, out, re := ResolveLinks(fs, 5)
+	if want := Resolve(fs, 5); !reflect.DeepEqual(edges, want) {
+		t.Fatalf("ResolveLinks edges differ from Resolve:\n got  %+v\n want %+v", edges, want)
+	}
+	return edges, out, re
+}
+
+func ob(b *fb, src int, name string, line int, mode string, local int, targets ...string) Outbound {
+	o := Outbound{Language: b.r.Language, File: b.r.Path, Name: name, Line: line, Mode: mode, Targets: targets, LocalCandidates: local}
+	if src >= 0 {
+		o.SourceScip = b.scip(src)
+	}
+	return o
+}
+
+func wantOutbound(t *testing.T, got []Outbound, want ...Outbound) {
+	t.Helper()
+	if len(got) == 0 && len(want) == 0 {
+		return
+	}
+	if !reflect.DeepEqual(got, want) {
+		var g, w strings.Builder
+		for _, o := range got {
+			g.WriteString("\n  " + fmtOutbound(o))
+		}
+		for _, o := range want {
+			w.WriteString("\n  " + fmtOutbound(o))
+		}
+		t.Fatalf("outbound calls:\n got:%s\n want:%s", g.String(), w.String())
+	}
+}
+
+func fmtOutbound(o Outbound) string {
+	return strings.Join([]string{o.Language, o.File, itoa(o.Line), o.SourceScip, o.Name, o.Mode,
+		"[" + strings.Join(o.Targets, " ") + "]", "local=" + itoa(o.LocalCandidates)}, " | ")
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	var d []byte
+	for ; n > 0; n /= 10 {
+		d = append([]byte{byte('0' + n%10)}, d...)
+	}
+	if neg {
+		d = append([]byte{'-'}, d...)
+	}
+	return string(d)
+}
+
+const (
+	Q = ModeQualified
+	M = ModeMember
+)
+
+// ---- Python: names bound by imports -----------------------------------------
+
+func TestOutboundPythonImportBinding(t *testing.T) {
+	f := py("orders_svc/consumers.py", "orders_svc.consumers", "orders")
+	f.imp("find_user_by_email", "shop_lib.db", "find_user_by_email")
+	f.imp("lookup", "shop_lib", "find_user_by_email") // from shop_lib import find_user_by_email as lookup
+	f.imp("MainDb", "shop_lib.db", "MainDb")
+	f.imp("json", "json", "")
+	a := f.def("func", "", "a")
+	f.callAt(a, 10, "", "find_user_by_email").
+		callAt(a, 11, "", "lookup").
+		newAt(a, 12, "", "MainDb"). // a constructor is not a helper call
+		callAt(a, 13, "", "len").   // no import binding, no qualifier
+		callAt(a, 14, "", "json")   // calling a module binding: nonsense, not outbound
+
+	_, out, _ := links(t, f)
+	wantOutbound(t, out,
+		ob(f, a, "find_user_by_email", 10, Q, 0, "shop_lib.db:"),
+		ob(f, a, "find_user_by_email", 11, Q, 0, "shop_lib:"), // the imported name, not the alias
+	)
+}
+
+func TestOutboundPythonQualifiers(t *testing.T) {
+	f := py("orders_svc/consumers.py", "orders_svc.consumers", "orders")
+	f.imp("shop_db", "shop_lib.db", "")     // import shop_lib.db as shop_db
+	f.imp("shop_lib", "shop_lib.db", "")    // import shop_lib.db
+	f.imp("db", "shop_lib", "db")           // from shop_lib import db
+	f.imp("json", "json", "")               // import json
+	f.imp("Store", "shop_lib.db", "MainDb") // from shop_lib.db import MainDb as Store
+	a := f.def("func", "", "a")
+	f.callAt(a, 20, "shop_db", "find_user_by_email").
+		callAt(a, 21, "shop_lib.db.MainDb", "find_user"). // fully qualified through `import shop_lib.db`
+		callAt(a, 22, "db", "find_user_by_email").        // db is a submodule or a name of shop_lib
+		callAt(a, 23, "json", "dumps").
+		callAt(a, 24, "Store", "find_user") // static method of an imported class
+
+	_, out, _ := links(t, f)
+	wantOutbound(t, out,
+		ob(f, a, "find_user_by_email", 20, Q, 0, "shop_lib.db:"),
+		ob(f, a, "find_user", 21, Q, 0, "shop_lib.db.MainDb:", "shop_lib.db:MainDb"),
+		ob(f, a, "find_user_by_email", 22, Q, 0, "shop_lib.db:", "shop_lib:db"),
+		ob(f, a, "dumps", 23, Q, 0, "json:"),
+		ob(f, a, "find_user", 24, Q, 0, "shop_lib.db.MainDb:", "shop_lib.db:MainDb"),
+	)
+}
+
+func TestOutboundPythonInProjectNeverOutbound(t *testing.T) {
+	util := py("orders_svc/util.py", "orders_svc.util", "orders")
+	helper := util.def("func", "", "helper")
+
+	f := py("orders_svc/consumers.py", "orders_svc.consumers", "orders")
+	f.imp("helper", "orders_svc.util", "helper")
+	f.imp("missing", "orders_svc.util", "missing")
+	f.imp("u", "orders_svc.util", "")
+	f.imp("pkg", "orders_svc", "") // a package of the project with no symbols of its own
+	a := f.def("func", "", "a")
+	f.callAt(a, 5, "", "helper"). // resolved in the project
+					callAt(a, 6, "", "missing"). // module of the project: a miss, not external
+					callAt(a, 7, "u", "gone").   // same
+					callAt(a, 8, "pkg", "gone"). // a package prefix of the project's modules
+					callAt(a, 9, "", "compute")  // unbound bare name
+
+	edges, out, _ := links(t, util, f)
+	wantInferred(t, edges, f.scip(a), "calls", util.scip(helper), "import")
+	wantOutbound(t, out)
+}
+
+// ---- C#: usings, aliases, using static, global using ---------------------------
+
+func billingConsumer() (*fb, *fb, int) {
+	g := cs("GlobalUsings.cs", "", "billing")
+	g.globalImp("Records.Invoices")
+
+	f := cs("Users/StoreConsumer.cs", "Billing.Users", "billing")
+	f.imp("", "Records.Users", "")
+	f.imp("", "System", "")
+	f.imp("Ledger", "Records.Invoices.InvoiceLedger", "")
+	f.staticImp("Records.Users.UserStore")
+	f.def("class", "", "StoreConsumer")
+	f.def("field", "StoreConsumer", "users")
+	f.def("property", "StoreConsumer", "Store")
+	run := f.def("method", "StoreConsumer", "Run")
+	return g, f, run
+}
+
+func TestOutboundCSharpQualified(t *testing.T) {
+	g, f, run := billingConsumer()
+	f.callAt(run, 10, "UserStore", "FindByEmail"). // Type.Method: one target per using, global included
+							callAt(run, 11, "", "FindByEmail"). // bare call: using static
+							callAt(run, 12, "Ledger", "ArchiveInvoice").
+							callAt(run, 13, "string", "Join"). // builtin type: never outbound
+							callAt(run, 14, "", "FindInvoice").
+							callFact(run, 14, chainE("Records.Invoices.InvoiceLedger"), "FindInvoice"). // fully qualified
+							callAt(run, 15, "this", "Missing")                                          // this: the class's own business
+
+	_, out, _ := links(t, g, f)
+	wantOutbound(t, out,
+		ob(f, run, "FindByEmail", 10, Q, 0, "Records.Invoices:UserStore", "Records.Users:UserStore", "System:UserStore"),
+		ob(f, run, "FindByEmail", 11, Q, 0, "Records.Users:UserStore", "Records:Users.UserStore"),
+		ob(f, run, "ArchiveInvoice", 12, Q, 0, "Records.Invoices:InvoiceLedger", "Records:Invoices.InvoiceLedger"),
+		ob(f, run, "FindInvoice", 14, Q, 0, "Records.Invoices:InvoiceLedger", "Records:Invoices.InvoiceLedger"),
+	)
+}
+
+func TestOutboundCSharpBareCallNeedsUsingStatic(t *testing.T) {
+	f := cs("Svc.cs", "Billing", "billing")
+	f.imp("", "Records.Users", "")
+	f.def("class", "", "Svc")
+	run := f.def("method", "Svc", "Run")
+	own := f.def("method", "Svc", "Own")
+	f.callAt(run, 5, "", "FindByEmail").callAt(run, 6, "", "Own")
+
+	edges, out, _ := links(t, f)
+	wantInferred(t, edges, f.scip(run), "calls", f.scip(own), "class")
+	wantOutbound(t, out)
+}
+
+func TestOutboundCSharpMemberMode(t *testing.T) {
+	g, f, run := billingConsumer()
+	data := cs("Data/Cache.cs", "Billing.Data", "billing")
+	data.def("class", "", "Cache")
+	f.imp("", "Billing.Data", "")           // a namespace of the project: never a member target
+	f.callAt(run, 20, "users", "SaveUser"). // a field
+						callAt(run, 21, "Store", "SaveUser"). // a capitalised property is still a variable
+						callAt(run, 22, "", "SaveUser").
+						callFact(run, 22, chainE("this.users"), "SaveUser").
+						callAt(run, 23, "store", "SaveCopy") // a parameter (lower case, unknown)
+
+	_, out, _ := links(t, g, f, data)
+	targets := []string{"Records.Invoices:*", "Records.Users:*", "System:*"}
+	wantOutbound(t, out,
+		ob(f, run, "SaveUser", 20, M, 0, targets...),
+		ob(f, run, "SaveUser", 21, M, 0, targets...),
+		ob(f, run, "SaveUser", 22, M, 0, targets...),
+		ob(f, run, "SaveCopy", 23, M, 0, targets...),
+	)
+}
+
+func TestOutboundCSharpInProjectType(t *testing.T) {
+	repo := cs("Repo.cs", "Billing.Data", "billing")
+	repo.def("class", "", "Repo")
+	create := repo.def("method", "Repo", "Create")
+
+	f := cs("Svc.cs", "Billing.Web", "billing")
+	f.imp("", "Billing.Data", "")
+	f.imp("", "Records.Users", "")
+	f.def("class", "", "Svc")
+	run := f.def("method", "Svc", "Run")
+	f.callAt(run, 5, "Repo", "Create").
+		callAt(run, 6, "Repo", "Destroy"). // known type without the member
+		callAt(run, 7, "", "Create").
+		callFact(run, 7, chainE("Billing.Data.Repo"), "Create")
+
+	edges, out, _ := links(t, repo, f)
+	wantInferred(t, edges, f.scip(run), "calls", repo.scip(create), "import")
+	wantOutbound(t, out)
+}
+
+func TestOutboundGlobalUsingFromFileWithoutProjectKeyOnCaller(t *testing.T) {
+	// The caller file carries no FileResult.Project: its symbols give it.
+	g, f, run := billingConsumer()
+	f.r.Project = ""
+	f.callAt(run, 30, "InvoiceLedger", "FindInvoice")
+	_, out, _ := links(t, g, f)
+	wantOutbound(t, out,
+		ob(f, run, "FindInvoice", 30, Q, 0, "Records.Invoices:InvoiceLedger", "Records.Users:InvoiceLedger", "System:InvoiceLedger"))
+}
+
+// ---- constructor locals (way 3) ------------------------------------------------
+
+func TestOutboundPythonConstructorLocals(t *testing.T) {
+	f := py("orders_svc/consumers.py", "orders_svc.consumers", "orders")
+	f.imp("MainDb", "shop_lib.db", "MainDb")
+	f.imp("shop_db", "shop_lib.db", "")
+	f.def("class", "", "Local")
+	f.def("method", "Local", "run")
+	f.assign(-1, 2, "DB", callE("", "MainDb")) // module level
+	fn := f.def("func", "", "store_user")
+	f.assign(fn, 30, "db", callE("", "MainDb")).callAt(fn, 31, "db", "save_user").
+		assign(fn, 32, "q", callE("shop_db", "MainDb")).callAt(fn, 33, "q", "find_user").
+		assign(fn, 34, "r", callE("", "make_db")).callAt(fn, 35, "r", "find_user").     // a factory: no type
+		assign(fn, 36, "l", callE("", "Local")).callAt(fn, 37, "l", "flush").           // an in-project class
+		callAt(fn, 38, "DB", "find_user").                                              // file scope
+		callAt(fn, 39, "late", "find_user").assign(fn, 40, "late", callE("", "MainDb")) // assigned after the call
+
+	_, out, _ := links(t, f)
+	member := []string{"shop_lib.db.MainDb:*", "shop_lib.db:*"}
+	wantOutbound(t, out,
+		ob(f, fn, "save_user", 31, Q, 0, "shop_lib.db:MainDb"),
+		ob(f, fn, "find_user", 33, Q, 0, "shop_lib.db:MainDb"),
+		ob(f, fn, "find_user", 35, M, 0, member...),
+		ob(f, fn, "find_user", 38, Q, 0, "shop_lib.db:MainDb"),
+		ob(f, fn, "find_user", 39, M, 0, member...),
+	)
+}
+
+func TestOutboundCSharpConstructorLocals(t *testing.T) {
+	f := cs("Svc.cs", "Billing", "billing")
+	f.imp("", "Records.Users", "")
+	f.def("class", "", "Local")
+	f.def("class", "", "Svc")
+	m := f.def("method", "Svc", "M")
+	f.assign(m, 20, "store", newE("", "UserStore")).callAt(m, 21, "store", "SaveUser").
+		typedAssign(m, 22, "s2", "UserStore", newE("", "")).callAt(m, 23, "s2", "FindUser"). // UserStore s2 = new();
+		assign(m, 24, "s3", newE("Records.Users", "UserStore")).callAt(m, 25, "s3", "FindUser").
+		assign(m, 26, "s4", callE("", "GetStore")).callAt(m, 27, "s4", "SaveUser"). // not a constructor
+		assign(m, 28, "l", newE("", "Local")).callAt(m, 29, "l", "Run")             // in-project type
+
+	_, out, _ := links(t, f)
+	wantOutbound(t, out,
+		ob(f, m, "SaveUser", 21, Q, 0, "Records.Users:UserStore"),
+		ob(f, m, "FindUser", 23, Q, 0, "Records.Users:UserStore"),
+		ob(f, m, "FindUser", 25, Q, 0, "Records.Users:UserStore", "Records:Users.UserStore"),
+		ob(f, m, "SaveUser", 27, M, 0, "Records.Users:*"),
+	)
+}
+
+// ---- member mode (way 5) -------------------------------------------------------
+
+func TestOutboundPythonMemberMode(t *testing.T) {
+	cache := py("orders_svc/cache.py", "orders_svc.cache", "orders")
+	cache.def("class", "", "InvoiceCache")
+	listInv := cache.def("method", "InvoiceCache", "list_invoices")
+
+	f := py("orders_svc/consumers.py", "orders_svc.consumers", "orders")
+	f.imp("MainDb", "shop_lib.db", "MainDb")
+	f.imp("json", "json", "")
+	f.imp("*", "shop_lib.api", "")
+	fn := f.def("func", "", "store_user_with")
+	f.callAt(fn, 60, "repo", "save_user").
+		callAt(fn, 61, "source", "list_invoices"). // also the project's own method: local candidate
+		callAt(fn, 62, "self.repo", "save_user")
+
+	// The import step finds the project's method: never outbound.
+	g := py("orders_svc/report.py", "orders_svc.report", "orders")
+	g.imp("InvoiceCache", "orders_svc.cache", "InvoiceCache")
+	g.imp("json", "json", "")
+	gf := g.def("func", "", "report")
+	g.callAt(gf, 5, "source", "list_invoices")
+
+	// Only in-project imports: no external module to look in.
+	h := py("orders_svc/inner.py", "orders_svc.inner", "orders")
+	h.imp("InvoiceCache", "orders_svc.cache", "InvoiceCache")
+	hf := h.def("func", "", "inner")
+	h.callAt(hf, 5, "x", "save_user")
+
+	edges, out, _ := links(t, cache, f, g, h)
+	// Known limitation (research R2): the project-step edge stays.
+	wantInferred(t, edges, f.scip(fn), "calls", cache.scip(listInv), "project")
+	wantInferred(t, edges, g.scip(gf), "calls", cache.scip(listInv), "import")
+	targets := []string{"json:*", "shop_lib.api:*", "shop_lib.db.MainDb:*", "shop_lib.db:*"}
+	wantOutbound(t, out,
+		ob(f, fn, "save_user", 60, M, 0, targets...),
+		ob(f, fn, "list_invoices", 61, M, 1, targets...),
+		ob(f, fn, "save_user", 62, M, 0, targets...),
+	)
+}
+
+func TestOutboundModuleLevelCall(t *testing.T) {
+	f := py("orders_svc/script.py", "orders_svc.script", "orders")
+	f.imp("find_user_by_email", "shop_lib.db", "find_user_by_email")
+	f.def("func", "", "unused")
+	f.callAt(-1, 9, "", "find_user_by_email")
+
+	edges, out, _ := links(t, f)
+	if len(edges) != 0 {
+		t.Fatalf("module-level call made edges: %v", edges)
+	}
+	wantOutbound(t, out, ob(f, -1, "find_user_by_email", 9, Q, 0, "shop_lib.db:"))
+}
+
+func TestOutboundOrderIndependent(t *testing.T) {
+	g, f, run := billingConsumer()
+	f.callAt(run, 10, "UserStore", "FindByEmail").callAt(run, 11, "users", "SaveUser")
+	p := py("orders_svc/c.py", "orders_svc.c", "orders")
+	p.imp("find", "shop_lib.db", "find")
+	pf := p.def("func", "", "a")
+	p.callAt(pf, 3, "", "find")
+
+	_, first, _ := links(t, g, f, p)
+	_, second, _ := links(t, p, f, g)
+	if !reflect.DeepEqual(first, second) || len(first) != 3 {
+		t.Fatalf("outbound depends on file order or is incomplete:\n%+v\n%+v", first, second)
+	}
+}
+
+// ---- Python re-exports (R3) ----------------------------------------------------
+
+func TestReexports(t *testing.T) {
+	initF := py("shop_lib/__init__.py", "shop_lib", "shop")
+	initF.impAt(3, "MainDb", "shop_lib.db", "MainDb")              // from .db import MainDb
+	initF.impAt(4, "lookup", "shop_lib.api", "find_user_by_email") // from .api import find_user_by_email as lookup
+	initF.impAt(5, "MainDb", "shop_lib.db", "MainDb")              // repeated: one row
+	initF.impAt(6, "annotations", "__future__", "annotations")     // a compiler directive
+
+	api := py("shop_lib/api/__init__.py", "shop_lib.api", "shop")
+	api.impAt(3, "*", "shop_lib.db", "") // from ..db import *
+
+	plain := py("shop_lib/ai_db.py", "shop_lib.ai_db", "shop")
+	plain.impAt(1, "UserStore", "shop_lib.store", "UserStore") // a plain module re-exports too
+	plain.impAt(2, "json", "json", "")                         // `import json`: not a from-import
+	fn := plain.def("func", "", "f")
+	_ = fn
+	plain.nestedImp(8, "helper", "shop_lib.util", "helper") // inside a function: not a module name
+
+	c := cs("Data/X.cs", "Records.Data", "records")
+	c.imp("", "Records.Users", "")
+
+	_, _, re := links(t, initF, api, plain, c)
+	want := []Reexport{
+		{Module: "shop_lib", Name: "MainDb", TargetModule: "shop_lib.db", TargetName: "MainDb", File: "shop_lib/__init__.py", Line: 3},
+		{Module: "shop_lib", Name: "lookup", TargetModule: "shop_lib.api", TargetName: "find_user_by_email", File: "shop_lib/__init__.py", Line: 4},
+		{Module: "shop_lib.ai_db", Name: "UserStore", TargetModule: "shop_lib.store", TargetName: "UserStore", File: "shop_lib/ai_db.py", Line: 1},
+		{Module: "shop_lib.api", Name: "*", TargetModule: "shop_lib.db", TargetName: "*", File: "shop_lib/api/__init__.py", Line: 3},
+	}
+	if !reflect.DeepEqual(re, want) {
+		t.Fatalf("re-exports:\n got  %+v\n want %+v", re, want)
+	}
+}
+
+// ---- Edge.Line -------------------------------------------------------------------
+
+func TestEdgeLineIsFirstCallSite(t *testing.T) {
+	f := py("m.py", "m", "app")
+	tgt := f.def("func", "", "helper")
+	run := f.def("func", "", "run")
+	f.callAt(run, 12, "", "helper").callAt(run, 7, "", "helper")
+	base := f.def("class", "", "Base")
+	kid := f.def("class", "", "Kid")
+	f.ref(syntax.Reference{Kind: syntax.RefBase, FromSymbol: kid, Name: "Base", Line: 20})
+
+	edges, _, _ := links(t, f)
+	for _, e := range edges {
+		switch {
+		case e.SourceScip == f.scip(run) && e.TargetScip == f.scip(tgt):
+			if e.Line != 7 {
+				t.Errorf("calls edge line = %d, want 7 (first call site)", e.Line)
+			}
+		case e.SourceScip == f.scip(kid) && e.TargetScip == f.scip(base):
+			if e.Line != 0 {
+				t.Errorf("inherits edge line = %d, want 0", e.Line)
+			}
+		default:
+			t.Errorf("unexpected edge %+v", e)
+		}
+	}
+	if len(edges) != 2 {
+		t.Fatalf("got %d edges, want 2", len(edges))
+	}
+}

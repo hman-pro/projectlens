@@ -1,0 +1,658 @@
+package resolve
+
+import (
+	"sort"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/hman-pro/projectlens/internal/parser"
+	"github.com/hman-pro/projectlens/internal/syntax"
+)
+
+// Outbound call modes (outbound_calls.mode, spec 004 research R2).
+const (
+	// ModeQualified: the call names its target's module or namespace (an
+	// import binding, a using, a fully qualified path or a local built with
+	// a constructor of an imported type).
+	ModeQualified = "qualified"
+	// ModeMember: a call on a receiver without a type; the target is any
+	// type's member in one of the file's external imports.
+	ModeMember = "member"
+)
+
+// Outbound is a call the resolver leaves external whose target could be in
+// another project of the workspace (research R2). One per call site.
+type Outbound struct {
+	Language   string
+	SourceScip string // "" for module-level code: File is the source
+	File       string
+	// Name is the called simple name; for a Python name imported under an
+	// alias (`from m import f as g; g()`) it is the imported name f.
+	Name string
+	Line int
+	Mode string // ModeQualified or ModeMember
+	// Targets are "<module or namespace>:<receiver chain>", sorted: "m:" a
+	// module-level function, "m:T" a member of type T, "m:*" (member mode)
+	// a member of any type in m.
+	Targets []string
+	// LocalCandidates is the number of the project's own definitions only
+	// the project-wide step found (an in-project edge may exist for them).
+	LocalCandidates int
+}
+
+// Reexport is one module-level Python `from … import …` of a module: Module
+// makes Name importable as TargetModule's TargetName (research R3). A
+// wildcard import has Name and TargetName "*".
+type Reexport struct {
+	Module, Name, TargetModule, TargetName, File string
+	Line                                         int
+}
+
+// callKey matches a call reference to its Call fact.
+type callKey struct {
+	from, line int
+	name       string
+}
+
+// linker computes outbound calls and re-exports beside the edge resolution.
+// It reads the resolver's indexes and never changes a candidate set.
+type linker struct {
+	r           *resolver
+	order       []int
+	fileProject []string                      // by file index
+	pyModules   map[string]map[string]bool    // project -> its modules and their package prefixes
+	csSpaces    map[string]map[string]bool    // project -> namespaces that declare symbols
+	csSuffixes  map[string]map[string]bool    // project -> every dotted suffix of those namespaces
+	globals     map[string][]syntax.Reference // C# project -> its `global using` directives
+	calls       []map[callKey][]*syntax.Expr  // by file: receivers of the Call facts
+	assigns     []map[int][]syntax.Assign     // by file, then FromSymbol
+	members     map[int][]string              // by file: member-mode targets
+	fileImps    map[int][]syntax.Reference    // by file: imports plus the project's global usings
+	out         []Outbound
+}
+
+func newLinker(r *resolver, order []int) *linker {
+	l := &linker{
+		r:           r,
+		order:       order,
+		fileProject: make([]string, len(r.files)),
+		pyModules:   map[string]map[string]bool{},
+		csSpaces:    map[string]map[string]bool{},
+		csSuffixes:  map[string]map[string]bool{},
+		globals:     map[string][]syntax.Reference{},
+		calls:       make([]map[callKey][]*syntax.Expr, len(r.files)),
+		assigns:     make([]map[int][]syntax.Assign, len(r.files)),
+		members:     map[int][]string{},
+		fileImps:    map[int][]syntax.Reference{},
+	}
+	add := func(m map[string]map[string]bool, project, name string) {
+		if m[project] == nil {
+			m[project] = map[string]bool{}
+		}
+		m[project][name] = true
+	}
+	for _, fi := range order {
+		f := &r.files[fi]
+		proj := f.Project
+		if proj == "" {
+			for i := range f.Symbols {
+				if p := f.Symbols[i].Project; p != "" {
+					proj = p
+					break
+				}
+			}
+		}
+		l.fileProject[fi] = proj
+		switch f.Language {
+		case "python":
+			// A module and every package above it are the project's.
+			for p := f.Package; p != ""; p, _ = splitLastPrefix(p) {
+				add(l.pyModules, proj, p)
+			}
+		case "csharp":
+			for i := range f.Symbols {
+				if s := &f.Symbols[i]; s.Package != "" && !l.csSpaces[s.Project][s.Package] {
+					add(l.csSpaces, s.Project, s.Package)
+					for suf := s.Package; ; {
+						add(l.csSuffixes, s.Project, suf)
+						_, rest, more := strings.Cut(suf, ".")
+						if !more {
+							break
+						}
+						suf = rest
+					}
+				}
+			}
+			for _, imp := range r.imports[fi] {
+				if imp.Global {
+					l.globals[proj] = append(l.globals[proj], imp)
+				}
+			}
+		}
+		l.calls[fi] = map[callKey][]*syntax.Expr{}
+		for _, c := range f.Calls {
+			k := callKey{c.FromSymbol, c.Line, c.Expr.Text}
+			l.calls[fi][k] = append(l.calls[fi][k], c.Expr.Recv)
+		}
+		l.assigns[fi] = map[int][]syntax.Assign{}
+		for _, a := range f.Assigns {
+			l.assigns[fi][a.FromSymbol] = append(l.assigns[fi][a.FromSymbol], a)
+		}
+	}
+	return l
+}
+
+// splitLastPrefix returns the dotted prefix of p ("a.b" for "a.b.c", "" for "a").
+func splitLastPrefix(p string) (string, bool) {
+	if i := strings.LastIndex(p, "."); i >= 0 {
+		return p[:i], true
+	}
+	return "", false
+}
+
+// moduleCtx is the context of a module-level call (FromSymbol -1): a source
+// with the file's package and project and no SCIP id, so it yields outbound
+// calls but never an edge.
+func (l *linker) moduleCtx(fi int, ref syntax.Reference) (refCtx, bool) {
+	if ref.Kind != syntax.RefCall || ref.FromSymbol != -1 || ref.Name == "" {
+		return refCtx{}, false
+	}
+	f := &l.r.files[fi]
+	proj := l.fileProject[fi]
+	src := &parser.Symbol{Package: f.Package, Project: proj, Language: f.Language}
+	return refCtx{file: fi, lang: f.Language, project: proj, src: src}, true
+}
+
+// call records the outbound call of one call reference, if any, given the
+// in-project candidates. A candidate set decided by the class, file, module
+// or import step is the project's own call: never outbound. One found only
+// by the project-wide step is counted in LocalCandidates (FR-003).
+func (l *linker) call(c refCtx, ref syntax.Reference, cands []*entry, step string) {
+	if ref.IsConstructor {
+		return // a constructor is not a helper call
+	}
+	local := 0
+	if len(cands) > 0 {
+		if step != StepProject {
+			return
+		}
+		local = len(cands)
+	}
+	for _, row := range l.classify(c, ref) {
+		if len(row.targets) == 0 {
+			continue
+		}
+		l.out = append(l.out, Outbound{
+			Language:        c.lang,
+			SourceScip:      c.src.Scip,
+			File:            l.r.files[c.file].Path,
+			Name:            row.name,
+			Line:            ref.Line,
+			Mode:            row.mode,
+			Targets:         sortedUnique(row.targets),
+			LocalCandidates: local,
+		})
+	}
+}
+
+type row struct {
+	name, mode string
+	targets    []string
+}
+
+// classify applies research R2 to a call the project leaves unresolved (or
+// resolves only project-wide).
+func (l *linker) classify(c refCtx, ref syntax.Reference) []row {
+	py := c.lang == "python"
+	q, ok := l.qualifier(c.file, ref)
+	if !ok {
+		return nil // a receiver that is no name chain (a call result, a subscript)
+	}
+	qualified := func(ts []string) []row { return []row{{ref.Name, ModeQualified, ts}} }
+	member := func() []row { return []row{{ref.Name, ModeMember, l.memberTargets(c)}} }
+
+	if q == "" {
+		if py {
+			return l.pyBound(c, ref.Name) // a bare name bound by `from m import x`
+		}
+		var ts []string // a bare C# call: `using static N.T;`
+		for _, imp := range l.imports(c) {
+			if imp.Static && imp.Name == "" {
+				ts = append(ts, l.pathTargets(c, imp.Imported, 1, true)...)
+			}
+		}
+		return qualified(ts)
+	}
+
+	first, _, dotted := strings.Cut(q, ".")
+	switch first {
+	case "self", "cls", "this", "base", "super()":
+		if !dotted {
+			return nil // the enclosing class's own business
+		}
+		return member() // self.x.m(), this.users.M()
+	}
+	if ts, bound := l.boundTargets(c, q, !py); bound {
+		return qualified(ts) // an import or using alias pins the module
+	}
+	if !py && csharpBuiltinTypes[q] {
+		return nil
+	}
+	if l.inProjectPath(c, q) {
+		return nil // an in-project type or namespace
+	}
+	if !dotted {
+		if a, ok := l.assignment(c.file, ref.FromSymbol, ref.Line, q); ok {
+			if t, ctor := l.ctorType(c, a); ctor {
+				return qualified(l.typeTargets(c, t)) // way 3: a constructor local
+			}
+			return member()
+		}
+		if py || l.memberVariable(c, q) || !upper(q) {
+			return member()
+		}
+		return qualified(l.usingTargets(c, q)) // C# Type.Method
+	}
+	// A dotted receiver chain not bound by an import.
+	if py {
+		return member() // Python binds every module by import: a variable chain
+	}
+	if l.variable(c, ref, first) || !upper(first) {
+		return member()
+	}
+	return qualified(l.pathTargets(c, q, 1, true)) // fully qualified A.B.Type.M()
+}
+
+// qualifier is the call's qualifier, from the reference or, when the C#
+// extractor left it empty for a complex receiver, from the Call fact's
+// receiver chain. ok is false for a receiver that is no name chain.
+func (l *linker) qualifier(fi int, ref syntax.Reference) (string, bool) {
+	if ref.Qualifier != "" {
+		return ref.Qualifier, true
+	}
+	recvs, ok := l.calls[fi][callKey{ref.FromSymbol, ref.Line, ref.Name}]
+	if !ok {
+		return "", true // no facts: the reference is all there is
+	}
+	for _, r := range recvs {
+		if r == nil {
+			return "", true
+		}
+	}
+	for _, r := range recvs {
+		if s, ok := exprChain(r); ok {
+			return s, true
+		}
+	}
+	return "", false
+}
+
+// exprChain renders a name/attribute chain ("a.b.c").
+func exprChain(e *syntax.Expr) (string, bool) {
+	switch {
+	case e == nil:
+		return "", false
+	case e.Kind == syntax.ExprName:
+		return e.Text, e.Text != ""
+	case e.Kind == syntax.ExprAttr:
+		head, ok := exprChain(e.Recv)
+		return head + "." + e.Text, ok && e.Text != ""
+	}
+	return "", false
+}
+
+// imports are the file's import references plus, for C#, the project's
+// `global using` directives.
+func (l *linker) imports(c refCtx) []syntax.Reference {
+	own := l.r.imports[c.file]
+	if c.lang != "csharp" || len(l.globals[c.project]) == 0 {
+		return own
+	}
+	if all, ok := l.fileImps[c.file]; ok {
+		return all
+	}
+	all := append(append([]syntax.Reference(nil), own...), l.globals[c.project]...)
+	l.fileImps[c.file] = all
+	return all
+}
+
+// pyBound is the Python bare-call rule: a name bound by `from m import x [as
+// y]` with m outside the project targets "m:" under the imported name.
+func (l *linker) pyBound(c refCtx, name string) []row {
+	var rows []row
+	at := map[string]int{}
+	for _, imp := range l.imports(c) {
+		if imp.Name != name || imp.Member == "" || imp.Imported == "" || l.pyDefined(c, imp.Imported) {
+			continue
+		}
+		i, ok := at[imp.Member]
+		if !ok {
+			i = len(rows)
+			at[imp.Member] = i
+			rows = append(rows, row{name: imp.Member, mode: ModeQualified})
+		}
+		rows[i].targets = append(rows[i].targets, imp.Imported+":")
+	}
+	return rows
+}
+
+// boundTargets applies boundPaths' bindings to q, keeping how much of each
+// bound path is certainly a module (the floor of the module/receiver split).
+// needRecv drops the module-level split (a C# path, or a type).
+func (l *linker) boundTargets(c refCtx, q string, needRecv bool) ([]string, bool) {
+	py := c.lang == "python"
+	first, rest, _ := strings.Cut(q, ".")
+	var out []string
+	bound := false
+	for _, imp := range l.imports(c) {
+		if imp.Name == "" || imp.Name == "*" || imp.Name != first || imp.Imported == "" {
+			continue
+		}
+		bound = true
+		denoted, floor := imp.Imported, 1
+		switch {
+		case imp.Member != "": // from m import x [as y]: x is a submodule or a name of m
+			denoted, floor = join(imp.Imported, imp.Member), segments(imp.Imported)
+		case py && firstSegment(imp.Imported) == imp.Name: // import a.b binds a
+			denoted = imp.Name
+			if p := join(denoted, rest); p == imp.Imported || strings.HasPrefix(p, imp.Imported+".") {
+				floor = segments(imp.Imported)
+			}
+		case py: // import a.b as c
+			floor = segments(imp.Imported)
+		}
+		out = append(out, l.pathTargets(c, join(denoted, rest), floor, needRecv)...)
+	}
+	return out, bound
+}
+
+// pathTargets splits a dotted path into "module:receiver" targets, the
+// module taking at least floor segments; needRecv keeps only splits with a
+// receiver. Splits the caller's project defines are dropped.
+func (l *linker) pathTargets(c refCtx, p string, floor int, needRecv bool) []string {
+	segs := strings.Split(p, ".")
+	last := len(segs)
+	if needRecv {
+		last--
+	}
+	var out []string
+	for k := max(floor, 1); k <= last; k++ {
+		mod, recv := strings.Join(segs[:k], "."), strings.Join(segs[k:], ".")
+		if c.lang == "python" {
+			if l.pyDefined(c, mod) {
+				continue
+			}
+		} else if l.r.classes[classKey{c.lang, c.project, mod, recv}] {
+			continue
+		}
+		out = append(out, mod+":"+recv)
+	}
+	return out
+}
+
+// usingTargets is the C# `Type.Method` rule: one target per using namespace
+// of the file, global usings included.
+func (l *linker) usingTargets(c refCtx, typ string) []string {
+	var out []string
+	for _, imp := range l.imports(c) {
+		if imp.Name != "" || imp.Static || imp.Imported == "" {
+			continue
+		}
+		if !l.r.classes[classKey{c.lang, c.project, imp.Imported, typ}] {
+			out = append(out, imp.Imported+":"+typ)
+		}
+	}
+	return out
+}
+
+// typeTargets are the targets of a type path T for the members of T: an
+// import-bound first segment pins the module, an in-project or unbound
+// Python type yields nothing, a C# simple name goes through the usings.
+func (l *linker) typeTargets(c refCtx, t string) []string {
+	if t == "" {
+		return nil
+	}
+	if ts, bound := l.boundTargets(c, t, true); bound {
+		return ts
+	}
+	if c.lang == "python" || l.inProjectPath(c, t) {
+		return nil
+	}
+	if !strings.Contains(t, ".") {
+		return l.usingTargets(c, t)
+	}
+	return l.pathTargets(c, t, 1, true)
+}
+
+// memberTargets are the member-mode targets of a file: "m:*" for each
+// imported module or namespace the project does not define, Python also
+// "m.x:*" for `from m import x` (as imported() does in member mode).
+func (l *linker) memberTargets(c refCtx) []string {
+	if ts, ok := l.members[c.file]; ok {
+		return ts
+	}
+	var out []string
+	for _, imp := range l.imports(c) {
+		mod := imp.Imported
+		if mod == "" {
+			continue
+		}
+		if c.lang == "python" {
+			if l.pyDefined(c, mod) {
+				continue
+			}
+			out = append(out, mod+":*")
+			if imp.Member != "" {
+				out = append(out, join(mod, imp.Member)+":*")
+			}
+			continue
+		}
+		if imp.Name == "" && !imp.Static && !l.csSpaces[c.project][mod] {
+			out = append(out, mod+":*")
+		}
+	}
+	out = sortedUnique(out)
+	l.members[c.file] = out
+	return out
+}
+
+// pyDefined reports whether the caller's project defines Python module or
+// package m.
+func (l *linker) pyDefined(c refCtx, m string) bool { return l.pyModules[c.project][m] }
+
+// inProjectPath reports whether q names a type of the caller's project (as
+// the resolver's qualifier step finds it) or one of its C# namespaces.
+func (l *linker) inProjectPath(c refCtx, q string) bool {
+	tname, prefix := splitLast(q)
+	if types, _ := l.r.steps(c, tname, filter{kinds: qualifierTypeKinds, where: pathSuffix(prefix)}, false); len(types) > 0 {
+		return true
+	}
+	return c.lang != "python" && l.csSuffixes[c.project][q]
+}
+
+// assignment finds the assignment that gives name its value at line in sym:
+// the last one at or before line in the same function, else the last
+// module-level one (as spec 003's recogniser does).
+func (l *linker) assignment(fi, sym, line int, name string) (syntax.Assign, bool) {
+	var best syntax.Assign
+	found := false
+	for _, a := range l.assigns[fi][sym] {
+		if a.Target == name && a.Line <= line && (!found || a.Line >= best.Line) {
+			best, found = a, true
+		}
+	}
+	if found || sym < 0 {
+		return best, found
+	}
+	for _, a := range l.assigns[fi][-1] {
+		if a.Target == name {
+			best, found = a, true
+		}
+	}
+	return best, found
+}
+
+// ctorType returns the type path a constructor assignment builds: C# `new
+// T(...)` or target-typed `T x = new(...)`, Python `T(...)` with a
+// capitalised T (the extractor's constructor hint). ctor is false for any
+// other value.
+func (l *linker) ctorType(c refCtx, a syntax.Assign) (string, bool) {
+	v := a.Value
+	if v.Kind != syntax.ExprCall {
+		return "", false
+	}
+	if c.lang == "python" {
+		if v.Text == "" || !upper(v.Text) {
+			return "", false
+		}
+	} else {
+		if !v.New {
+			return "", false
+		}
+		if v.Text == "" {
+			return a.Type, true
+		}
+	}
+	if v.Recv == nil {
+		return v.Text, true
+	}
+	head, ok := exprChain(v.Recv)
+	if !ok {
+		return "", true
+	}
+	return head + "." + v.Text, true
+}
+
+// memberVariable reports whether name is a field, property or event of the
+// enclosing C# type (or its bases).
+func (l *linker) memberVariable(c refCtx, name string) bool {
+	if c.lang == "python" {
+		return false
+	}
+	k, ok := enclosing(c)
+	return ok && len(l.r.walk([]classKey{k}, name, filter{kinds: variableKinds})) > 0
+}
+
+// variable reports whether name is a local (an assignment in the function or
+// file) or a member variable of the enclosing type.
+func (l *linker) variable(c refCtx, ref syntax.Reference, name string) bool {
+	if _, ok := l.assignment(c.file, ref.FromSymbol, ref.Line, name); ok {
+		return true
+	}
+	return l.memberVariable(c, name)
+}
+
+var variableKinds = set("field", "property", "event", "const", "var")
+
+func upper(s string) bool {
+	r, _ := utf8.DecodeRuneInString(s)
+	return unicode.IsUpper(r)
+}
+
+func segments(p string) int { return strings.Count(p, ".") + 1 }
+
+func sortedUnique(xs []string) []string {
+	if len(xs) == 0 {
+		return xs
+	}
+	out := append([]string(nil), xs...)
+	sort.Strings(out)
+	j := 0
+	for i := range out {
+		if i == 0 || out[i] != out[j-1] {
+			out[j] = out[i]
+			j++
+		}
+	}
+	return out[:j]
+}
+
+// outbound returns the recorded calls sorted, one row per (source, line,
+// name, mode) with the union of their targets.
+func (l *linker) outbound() []Outbound {
+	type key struct {
+		lang, file string
+		line       int
+		src, name  string
+		mode       string
+	}
+	at := map[key]int{}
+	var out []Outbound
+	for _, o := range l.out {
+		k := key{o.Language, o.File, o.Line, o.SourceScip, o.Name, o.Mode}
+		if i, ok := at[k]; ok {
+			out[i].Targets = sortedUnique(append(out[i].Targets, o.Targets...))
+			out[i].LocalCandidates = max(out[i].LocalCandidates, o.LocalCandidates)
+			continue
+		}
+		at[k] = len(out)
+		out = append(out, o)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		switch {
+		case a.Language != b.Language:
+			return a.Language < b.Language
+		case a.File != b.File:
+			return a.File < b.File
+		case a.Line != b.Line:
+			return a.Line < b.Line
+		case a.SourceScip != b.SourceScip:
+			return a.SourceScip < b.SourceScip
+		case a.Name != b.Name:
+			return a.Name < b.Name
+		}
+		return a.Mode < b.Mode
+	})
+	return out
+}
+
+// reexports returns every module-level `from … import …` of the Python files
+// (research R3), one row per (module, name, target module, target name),
+// the first occurrence kept, sorted by that key. `__future__` imports are
+// compiler directives, not names.
+func (l *linker) reexports() []Reexport {
+	seen := map[[4]string]bool{}
+	var out []Reexport
+	for _, fi := range l.order {
+		f := &l.r.files[fi]
+		if f.Language != "python" || f.Package == "" {
+			continue
+		}
+		for _, imp := range l.r.imports[fi] {
+			if imp.Nested || imp.Imported == "" || imp.Imported == "__future__" {
+				continue
+			}
+			var re Reexport
+			switch {
+			case imp.Name == "*":
+				re = Reexport{Module: f.Package, Name: "*", TargetModule: imp.Imported, TargetName: "*"}
+			case imp.Member != "" && imp.Name != "":
+				re = Reexport{Module: f.Package, Name: imp.Name, TargetModule: imp.Imported, TargetName: imp.Member}
+			default:
+				continue // `import a.b [as c]` binds a module, not a re-exported name
+			}
+			k := [4]string{re.Module, re.Name, re.TargetModule, re.TargetName}
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			re.File, re.Line = f.Path, imp.Line
+			out = append(out, re)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		switch {
+		case a.Module != b.Module:
+			return a.Module < b.Module
+		case a.Name != b.Name:
+			return a.Name < b.Name
+		case a.TargetModule != b.TargetModule:
+			return a.TargetModule < b.TargetModule
+		}
+		return a.TargetName < b.TargetName
+	})
+	return out
+}

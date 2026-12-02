@@ -75,6 +75,7 @@ func (e *Extractor) Extract(fc syntax.FileContext, src []byte) (syntax.FileResul
 	res := syntax.FileResult{
 		Path:      fc.RelPath,
 		Language:  Language,
+		Project:   fc.Project.Key,
 		Package:   w.filePkg,
 		Symbols:   w.symbols,
 		Refs:      w.refs,
@@ -604,6 +605,16 @@ func (w *walker) addImport(n *sitter.Node) {
 	if alias != nil {
 		ref.Name = alias.Utf8Text(w.src)
 	}
+	for i := uint(0); i < n.ChildCount(); i++ { // `global` and `static` are anonymous tokens
+		if c := n.Child(i); c != nil && !c.IsNamed() {
+			switch c.Kind() {
+			case "global":
+				ref.Global = true
+			case "static":
+				ref.Static = true
+			}
+		}
+	}
 	w.refs = append(w.refs, ref)
 }
 
@@ -765,7 +776,7 @@ type grammar struct {
 	kIdentifier, kPredefinedType, kThis, kThisNamed, kBase, kBaseNamed, kGenericName,
 	kMemberAccess, kConditionalAccess, kMemberBinding, kElementBinding, kInvocation,
 	kElementAccess, kStringLiteral, kVerbatimString, kAwait, kParenthesized, kArgument,
-	kVariableDeclarator, kEquals, kObjectCreation, kQualifiedName uint16
+	kVariableDeclarator, kEquals, kObjectCreation, kImplicitObjectCreation, kQualifiedName uint16
 }
 
 // grammarIDs are constants of the C# grammar, looked up once.
@@ -788,6 +799,7 @@ var grammarIDs = sync.OnceValue(func() grammar {
 		kParenthesized: k("parenthesized_expression"), kArgument: k("argument"),
 		kVariableDeclarator: k("variable_declarator"), kEquals: l.IdForNodeKind("=", false),
 		kObjectCreation: k("object_creation_expression"), kQualifiedName: k("qualified_name"),
+		kImplicitObjectCreation: k("implicit_object_creation_expression"),
 	}
 })
 
@@ -806,8 +818,18 @@ func (w *walker) addCallFact(n *sitter.Node, sc scope) {
 	})
 }
 
-// localAssigns records each `x = <expr>` declarator of a local declaration.
+// localAssigns records each `x = <expr>` declarator of a local declaration,
+// with the declared type of a typed declaration (`T x = ...`).
 func (w *walker) localAssigns(n *sitter.Node, sc scope) {
+	var typ string
+	if t := n.ChildByFieldId(w.g.typ); t != nil && !t.HasError() {
+		if name, qual, ok := w.typeName(t); ok {
+			typ = name
+			if qual != "" {
+				typ = qual + "." + name
+			}
+		}
+	}
 	for i := uint(0); i < n.NamedChildCount(); i++ {
 		d := n.NamedChild(i)
 		if d.KindId() != w.g.kVariableDeclarator || d.HasError() {
@@ -823,6 +845,7 @@ func (w *walker) localAssigns(n *sitter.Node, sc scope) {
 			Target:     name,
 			Value:      w.expr(value, 1),
 			Line:       int(d.StartPosition().Row) + 1,
+			Type:       typ,
 		})
 	}
 }
@@ -923,7 +946,7 @@ func (w *walker) expr(n *sitter.Node, depth int) syntax.Expr {
 		if t == nil {
 			break
 		}
-		e := syntax.Expr{Kind: syntax.ExprCall}
+		e := syntax.Expr{Kind: syntax.ExprCall, New: true}
 		if t.KindId() == w.g.kQualifiedName {
 			q := w.typeExpr(t.ChildByFieldId(w.g.qualifier), depth+1)
 			e.Recv = &q
@@ -933,6 +956,13 @@ func (w *walker) expr(n *sitter.Node, depth int) syntax.Expr {
 			break
 		}
 		if args := n.ChildByFieldId(w.g.arguments); args != nil {
+			e.Args = w.args(args, depth+1)
+		}
+		return e
+	case w.g.kImplicitObjectCreation:
+		// Target-typed `new(a)`: the type is the declaration's (Assign.Type).
+		e := syntax.Expr{Kind: syntax.ExprCall, New: true}
+		if args := firstNamedOfKind(n, "argument_list"); args != nil {
 			e.Args = w.args(args, depth+1)
 		}
 		return e

@@ -1,0 +1,197 @@
+package resolve_test
+
+// Fixture check (spec 004 R11): every way in seeded in
+// testdata/data-workspace produces an outbound call with the target the
+// query-time join needs. This file parses with the real extractors, so it
+// lives in the external test package: the resolve package itself imports
+// no cgo.
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/hman-pro/projectlens/internal/census"
+	"github.com/hman-pro/projectlens/internal/classifier"
+	"github.com/hman-pro/projectlens/internal/syntax"
+	"github.com/hman-pro/projectlens/internal/syntax/csharp"
+	"github.com/hman-pro/projectlens/internal/syntax/python"
+	"github.com/hman-pro/projectlens/internal/syntax/resolve"
+)
+
+const fixtureRoot = "../../../testdata/data-workspace"
+
+// loadMember extracts a fixture member as the indexer does: census walk,
+// handwritten non-test C#/Python files, facts on.
+func loadMember(t *testing.T, name string) []syntax.FileResult {
+	t.Helper()
+	root := filepath.Join(fixtureRoot, name)
+	res, err := census.Walk(root, classifier.DefaultConfig())
+	if err != nil {
+		t.Fatalf("census %s: %v", name, err)
+	}
+	py, err := python.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer py.Close()
+	cs, err := csharp.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+
+	var out []syntax.FileResult
+	for _, f := range res.Files {
+		if f.Classification.IsTest || f.Classification.IsGenerated {
+			continue
+		}
+		var ex syntax.Extractor
+		switch f.Language {
+		case classifier.LangPython:
+			ex = py
+		case classifier.LangCSharp:
+			ex = cs
+		default:
+			continue
+		}
+		rel := filepath.ToSlash(f.RelPath)
+		fc := syntax.FileContext{RelPath: rel, Project: f.Project, Facts: true}
+		if f.Language == classifier.LangPython {
+			fc.Module = res.Projects.PythonModulePath(rel)
+		}
+		src, err := os.ReadFile(f.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fr, err := ex.Extract(fc, src)
+		if err != nil {
+			t.Fatalf("extract %s: %v", rel, err)
+		}
+		out = append(out, fr)
+	}
+	return out
+}
+
+// lineOf finds the one line of a member file whose trimmed text starts with
+// prefix.
+func lineOf(t *testing.T, member, rel, prefix string) int {
+	t.Helper()
+	src, err := os.ReadFile(filepath.Join(fixtureRoot, member, filepath.FromSlash(rel)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for i, l := range strings.Split(string(src), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(l), prefix) {
+			if found != 0 {
+				t.Fatalf("%s: %q matches lines %d and %d", rel, prefix, found, i+1)
+			}
+			found = i + 1
+		}
+	}
+	if found == 0 {
+		t.Fatalf("%s: no line starts with %q", rel, prefix)
+	}
+	return found
+}
+
+type wayIn struct {
+	line   string // trimmed line prefix of the call
+	name   string // called name ("" = no outbound call expected)
+	mode   string
+	target string // one target the row must list
+	local  int
+}
+
+func checkWays(t *testing.T, member, rel string, ways []wayIn) {
+	t.Helper()
+	_, out, _ := resolve.ResolveLinks(loadMember(t, member), resolve.DefaultCap)
+	for _, w := range ways {
+		line := lineOf(t, member, rel, w.line)
+		var at []resolve.Outbound
+		for _, o := range out {
+			if o.File == rel && o.Line == line {
+				at = append(at, o)
+			}
+		}
+		if w.name == "" {
+			if len(at) != 0 {
+				t.Errorf("%s:%d %q: got outbound %+v, want none", rel, line, w.line, at)
+			}
+			continue
+		}
+		if len(at) != 1 {
+			t.Errorf("%s:%d %q: got %d outbound calls %+v, want 1", rel, line, w.line, len(at), at)
+			continue
+		}
+		o := at[0]
+		if o.Name != w.name || o.Mode != w.mode || o.LocalCandidates != w.local || !slices.Contains(o.Targets, w.target) {
+			t.Errorf("%s:%d %q: got %s %s local=%d %v, want %s %s local=%d with %s",
+				rel, line, w.line, o.Name, o.Mode, o.LocalCandidates, o.Targets, w.name, w.mode, w.local, w.target)
+		}
+		if o.SourceScip == "" {
+			t.Errorf("%s:%d: no source symbol", rel, line)
+		}
+	}
+}
+
+func TestFixturePythonWaysIn(t *testing.T) {
+	const q, m = resolve.ModeQualified, resolve.ModeMember
+	checkWays(t, "orders-svc", "src/orders_svc/consumers.py", []wayIn{
+		{"return find_user_by_email(email)", "find_user_by_email", q, "shop_lib.db:", 0},
+		{"return email_lookup(request)", "", "", "", 0}, // in-project caller
+		{"return shop_db.find_user_by_email(email)", "find_user_by_email", q, "shop_lib.db:", 0},
+		{"db.save_user(user)", "save_user", q, "shop_lib.db:MainDb", 0},
+		{"return db.merge_user(user)", "merge_user", q, "shop_lib:MainDb", 0}, // through the package re-export
+		{"return lookup_by_email(email)", "find_user_by_email", q, "shop_lib:", 0},
+		{"repo.save_user(user)", "save_user", m, "shop_lib.db:*", 0},
+		{"return db.load_profile(user_id)", "load_profile", q, "shop_lib.db:MainDb", 0},
+		{"return profile_for(user_id)", "", "", "", 0},
+		{"return db.load_account(user_id)", "load_account", q, "shop_lib.db:MainDb", 0},
+		{"return db.load_summary(user_id)", "load_summary", q, "shop_lib.db:MainDb", 0},
+		{"return db.find_user(user_id)", "find_user", q, "shop_lib.db:MainDb", 0},
+		{"return read_user_raw(client, user_id)", "read_user_raw", q, "shop_lib.admin:", 0},
+		{"return db.describe(name)", "describe", q, "shop_lib.db:MainDb", 0},
+		{"return store.group_count()", "group_count", m, "shop_lib.groups:*", 0},
+		{"return source.list_invoices()", "list_invoices", m, "shop_lib.db:*", 1}, // orders_svc.cache's own
+		{"return db.query(Containers.users, user_id)", "query", q, "shop_lib.db:MainDb", 0},
+		{"return db.flush()", "flush", q, "shop_lib.db:MainDb", 0},
+		{"return json.dumps(user)", "dumps", q, "json:", 0},
+	})
+}
+
+func TestFixtureCSharpWaysIn(t *testing.T) {
+	const q, m = resolve.ModeQualified, resolve.ModeMember
+	checkWays(t, "billing-svc", "Users/StoreConsumer.cs", []wayIn{
+		{"UserStore.FindByEmail(email);", "FindByEmail", q, "Records.Users:UserStore", 0},
+		{"LookupByEmail(email);", "", "", "", 0},
+		{"FindByEmail(email);", "FindByEmail", q, "Records.Users:UserStore", 0},                                    // using static
+		{"InvoiceLedger.FindInvoice(id);", "FindInvoice", q, "Records.Invoices:InvoiceLedger", 0},                  // global using
+		{"Records.Invoices.InvoiceLedger.FindInvoice(id);", "FindInvoice", q, "Records.Invoices:InvoiceLedger", 0}, // fully qualified
+		{"Ledger.ArchiveInvoice(invoice);", "ArchiveInvoice", q, "Records.Invoices:InvoiceLedger", 0},
+		{"store.SaveUser(user);", "SaveUser", q, "Records.Users:UserStore", 0},
+		{"return store.FindUser(email);", "FindUser", q, "Records.Users:UserStore", 0}, // target-typed new()
+		{"return store.FindRecord(id);", "FindRecord", q, "Records.Users:UserStore", 0},
+		{"users.SaveUser(user);", "SaveUser", m, "Records.Users:*", 0},
+		{"store.SaveCopy(user);", "SaveCopy", m, "Records.Users:*", 0}, // extension method on a parameter
+	})
+}
+
+func TestFixtureReexports(t *testing.T) {
+	_, _, re := resolve.ResolveLinks(loadMember(t, "shop-lib"), resolve.DefaultCap)
+	for _, want := range [][4]string{
+		{"shop_lib", "find_user_by_email", "shop_lib.api", "find_user_by_email"},
+		{"shop_lib", "MainDb", "shop_lib.db", "MainDb"},
+		{"shop_lib.api", "*", "shop_lib.db", "*"},
+		{"shop_lib.admin", "MainDb", "shop_lib.db", "MainDb"}, // a plain module
+	} {
+		if !slices.ContainsFunc(re, func(r resolve.Reexport) bool {
+			return [4]string{r.Module, r.Name, r.TargetModule, r.TargetName} == want
+		}) {
+			t.Errorf("missing re-export %v in %+v", want, re)
+		}
+	}
+}

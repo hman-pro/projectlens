@@ -66,7 +66,7 @@ func (e *Extractor) Close() {
 // Syntax errors do not fail the call: ERROR and MISSING subtrees are skipped
 // and counted in FileResult.ErrorNodes, and their siblings are still read.
 func (e *Extractor) Extract(fc syntax.FileContext, src []byte) (syntax.FileResult, error) {
-	res := syntax.FileResult{Path: fc.RelPath, Language: Language, Package: fc.Module}
+	res := syntax.FileResult{Path: fc.RelPath, Language: Language, Package: fc.Module, Project: fc.Project.Key}
 	if e.parser == nil {
 		return res, errors.New("python extractor: Extract called after Close")
 	}
@@ -625,6 +625,7 @@ func (w *walker) addImport(name, imported, member string, line int) {
 		Name:       name,
 		Imported:   imported,
 		Member:     member,
+		Nested:     len(w.scopes) > 0,
 		Line:       line,
 	})
 }

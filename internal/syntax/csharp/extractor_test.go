@@ -609,8 +609,8 @@ namespace N
 		imp("", "System", 1),
 		imp("", "System.Collections.Generic", 2),
 		imp("Alias", "Acme.Billing.Ledger", 3),
-		imp("", "System.Math", 4),
-		imp("", "Acme.Shared", 5),
+		{Kind: syntax.RefImport, FromSymbol: -1, Imported: "System.Math", Static: true, Line: 4},
+		{Kind: syntax.RefImport, FromSymbol: -1, Imported: "Acme.Shared", Global: true, Line: 5},
 		imp("", "Inner.Stuff", 8),
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -987,6 +987,59 @@ func TestFacts_Assigns(t *testing.T) {
 	})
 }
 
+// A typed local keeps its declared type, and an object creation is marked
+// New; a target-typed `new()` is a New call with no name (spec 004 way 3).
+func TestFacts_ConstructorAssigns(t *testing.T) {
+	src := `global using static Records.Users.Helpers;
+namespace Billing;
+class C
+{
+    void M()
+    {
+        var a = new UserStore(db);
+        UserStore b = new();
+        Records.Users.UserStore c = new(db);
+        var d = new Records.Users.UserStore();
+        List<int> e = GetList();
+        var f = GetStore();
+    }
+}
+`
+	res := extractFacts(t, "C.cs", src)
+	type fact struct {
+		Target, Type, Value string
+		New                 bool
+		Text                string
+	}
+	var got []fact
+	for _, a := range res.Assigns {
+		got = append(got, fact{a.Target, a.Type, a.Value.String(), a.Value.New, a.Value.Text})
+	}
+	want := []fact{
+		{"a", "", "UserStore(db)", true, "UserStore"},
+		{"b", "UserStore", "()", true, ""},
+		{"c", "Records.Users.UserStore", "(db)", true, ""},
+		{"d", "", "Records.Users.UserStore()", true, "UserStore"},
+		{"e", "List", "GetList()", false, "GetList"},
+		{"f", "", "GetStore()", false, "GetStore"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("assigns:\n got  %+v\n want %+v", got, want)
+	}
+	if res.Project != testProject.Key {
+		t.Errorf("FileResult.Project = %q, want %q", res.Project, testProject.Key)
+	}
+	var imp syntax.Reference
+	for _, r := range res.Refs {
+		if r.Kind == syntax.RefImport {
+			imp = r
+		}
+	}
+	if !imp.Global || !imp.Static || imp.Imported != "Records.Users.Helpers" {
+		t.Errorf("global using static = %+v, want Global and Static", imp)
+	}
+}
+
 func TestFacts_Constants(t *testing.T) {
 	res := extractFacts(t, "Shop/Data/Repo.cs", factsSrc)
 	want := []syntax.Constant{
@@ -1103,7 +1156,7 @@ class Reader {
 	compareFacts(t, "assigns", assignFacts(t, res), []string{
 		`4 Read a = Records(db)`,
 		`5 Read b = Shop.Data.Records(db, "main")`,
-		`6 Read c = ?`,
+		`6 Read c = (db)`, // target-typed new(): a nameless New call, the type is Assign.Type
 		`7 Read d = ?`,
 	})
 	if len(res.Calls) != 0 {

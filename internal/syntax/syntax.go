@@ -44,6 +44,14 @@ type Reference struct {
 	// or constructor named Name.
 	IsConstructor bool
 
+	// Import flags (Kind RefImport). Static marks a C# `using static N.T;`
+	// (Imported is the type), Global a C# `global using` (in scope in every
+	// file of the project), and Nested a Python import inside a function or
+	// class body (it binds no name of the module, so it is no re-export).
+	// The in-project resolver ignores them; spec 004's outbound calls and
+	// re-exports read them.
+	Static, Global, Nested bool
+
 	Line int // 1-based
 }
 
@@ -63,6 +71,9 @@ type FileContext struct {
 type FileResult struct {
 	Path     string // repo-relative
 	Language string
+	// Project is the file's project key (FileContext.Project.Key), set even
+	// when the file declares no symbol (a C# GlobalUsings.cs).
+	Project string
 	// Package is the file-level package: the first namespace declared in a
 	// C# file ("" if none), or the Python module path.
 	Package    string
@@ -105,6 +116,10 @@ type Expr struct {
 	Key  string // keyword-argument name (Python `k=v`, C# `k: v`); "" if positional
 	Recv *Expr  // attr: object; call: object the method is called on (nil for a bare name); subscript: object
 	Args []Expr // call: arguments in order; subscript: index expressions
+	// New marks a C# object creation: `new T(a)` is a call named T, and a
+	// target-typed `new(a)` a call with Text "" (the declared type is then
+	// Assign.Type). Python constructor calls are plain calls.
+	New bool
 }
 
 // String renders e compactly for tests and diagnostics, for example
@@ -178,6 +193,9 @@ type Assign struct {
 	Target     string
 	Value      Expr
 	Line       int
+	// Type is the declared type of a C# typed local (`T x = ...`), dotted,
+	// generic arguments dropped; "" for `var`, other assignments and Python.
+	Type string
 }
 
 // Constant is a class-body string constant: Python `NAME = "v"` in a class

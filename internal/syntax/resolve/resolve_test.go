@@ -22,11 +22,11 @@ type fb struct {
 }
 
 func cs(path, ns, project string) *fb {
-	return &fb{r: syntax.FileResult{Path: path, Language: "csharp", Package: ns}, pkg: ns, project: project}
+	return &fb{r: syntax.FileResult{Path: path, Language: "csharp", Package: ns, Project: project}, pkg: ns, project: project}
 }
 
 func py(path, module, project string) *fb {
-	return &fb{r: syntax.FileResult{Path: path, Language: "python", Package: module}, pkg: module, project: project}
+	return &fb{r: syntax.FileResult{Path: path, Language: "python", Package: module, Project: project}, pkg: module, project: project}
 }
 
 var testTypeKinds = map[string]bool{"class": true, "struct": true, "record": true, "interface": true, "enum": true, "delegate": true}
@@ -105,6 +105,18 @@ func files(bs ...*fb) []syntax.FileResult {
 		out[i] = b.r
 	}
 	return out
+}
+
+// checkedResolve runs Resolve and asserts that ResolveLinks returns the same
+// edges for the same files (spec 004 FR-019: the outbound facts change no
+// in-project edge), so every resolver test also covers ResolveLinks.
+func checkedResolve(t *testing.T, fs []syntax.FileResult, cap int) []Edge {
+	t.Helper()
+	edges := Resolve(fs, cap)
+	if got, _, _ := ResolveLinks(fs, cap); !reflect.DeepEqual(got, edges) {
+		t.Fatalf("ResolveLinks edges differ from Resolve:\n got  %+v\n want %+v", got, edges)
+	}
+	return edges
 }
 
 // from returns the edges whose source is src (and, if edgeType != "", whose
@@ -187,7 +199,7 @@ func TestClassStepBeatsFile(t *testing.T) {
 	runThis := f.def("method", "Svc", "RunThis")
 	f.call(run, "", "Save").call(runThis, "this", "Save")
 
-	edges := Resolve(files(f), 5)
+	edges := checkedResolve(t, files(f), 5)
 	wantInferred(t, edges, f.scip(run), "calls", f.scip(save), "class")
 	wantInferred(t, edges, f.scip(runThis), "calls", f.scip(save), "class")
 }
@@ -211,7 +223,7 @@ func TestClassStepWalksBasesTransitively(t *testing.T) {
 	c.def("class", "", "Unrelated")
 	c.def("method", "Unrelated", "Helper")
 
-	edges := Resolve(files(a, b, c), 5)
+	edges := checkedResolve(t, files(a, b, c), 5)
 	wantInferred(t, edges, c.scip(run), "calls", a.scip(helper), "class")
 }
 
@@ -226,7 +238,7 @@ func TestClassStepNearestDefinitionShadowsBase(t *testing.T) {
 	viaBase := f.def("method", "Derived", "ViaBase")
 	f.call(run, "this", "Save").call(viaBase, "base", "Save")
 
-	edges := Resolve(files(f), 5)
+	edges := checkedResolve(t, files(f), 5)
 	wantInferred(t, edges, f.scip(run), "calls", f.scip(derivedSave), "class")
 	wantInferred(t, edges, f.scip(viaBase), "calls", f.scip(baseSave), "class")
 }
@@ -245,7 +257,7 @@ func TestPythonSuperAndSelfUseBases(t *testing.T) {
 	work := child.def("method", "Child", "work")
 	child.call(cinit, "super()", "__init__").call(work, "self", "helper")
 
-	edges := Resolve(files(base, child), 5)
+	edges := checkedResolve(t, files(base, child), 5)
 	wantInferred(t, edges, child.scip(cinit), "calls", base.scip(pinit), "class")
 	wantInferred(t, edges, child.scip(work), "calls", base.scip(phelp), "class")
 }
@@ -259,7 +271,7 @@ func TestClassStepSurvivesInheritanceCycle(t *testing.T) {
 	bOnly := f.def("method", "B", "OnlyInB")
 	f.call(run, "this", "OnlyInB").call(run, "this", "Nowhere")
 
-	edges := Resolve(files(f), 5)
+	edges := checkedResolve(t, files(f), 5)
 	wantInferred(t, edges, f.scip(run), "calls", f.scip(bOnly), "class")
 }
 
@@ -277,7 +289,7 @@ func TestFileStepBeatsModule(t *testing.T) {
 	f2.def("class", "", "Y")
 	f2.def("method", "Y", "Helper")
 
-	edges := Resolve(files(f1, f2), 5)
+	edges := checkedResolve(t, files(f1, f2), 5)
 	wantInferred(t, edges, f1.scip(run), "calls", f1.scip(near), "file")
 }
 
@@ -298,7 +310,7 @@ func TestModuleStepBeatsImport(t *testing.T) {
 	pay := f.def("method", "Invoice", "Pay")
 	f.call(pay, "svc", "Charge")
 
-	edges := Resolve(files(core, same, f), 5)
+	edges := checkedResolve(t, files(core, same, f), 5)
 	wantInferred(t, edges, f.scip(pay), "calls", same.scip(sameCharge), "module")
 }
 
@@ -319,7 +331,7 @@ func TestImportStepBeatsProjectCSharp(t *testing.T) {
 	render := f.def("method", "Page", "Render")
 	f.call(render, "logger", "Log")
 
-	edges := Resolve(files(core, other, f), 5)
+	edges := checkedResolve(t, files(core, other, f), 5)
 	wantInferred(t, edges, f.scip(render), "calls", core.scip(log), "import")
 }
 
@@ -338,7 +350,7 @@ func TestImportStepCSharpAlias(t *testing.T) {
 	render := f.def("method", "Page", "Render")
 	f.call(render, "U", "Stamp")
 
-	edges := Resolve(files(core, other, f), 5)
+	edges := checkedResolve(t, files(core, other, f), 5)
 	wantInferred(t, edges, f.scip(render), "calls", core.scip(stamp), "import")
 }
 
@@ -368,7 +380,7 @@ func TestImportStepPython(t *testing.T) {
 		call(viaDotted, "reports.util", "build").
 		call(viaStar, "", "star_only")
 
-	edges := Resolve(files(util, other, f), 5)
+	edges := checkedResolve(t, files(util, other, f), 5)
 	wantInferred(t, edges, f.scip(viaFrom), "calls", util.scip(helper), "import")
 	wantInferred(t, edges, f.scip(viaAlias), "calls", util.scip(build), "import")
 	wantInferred(t, edges, f.scip(viaDotted), "calls", util.scip(build), "import")
@@ -385,7 +397,7 @@ func TestImportBoundQualifierNeverFallsBackToBareName(t *testing.T) {
 	run := f.def("func", "", "run")
 	f.call(run, "os", "getcwd")
 
-	wantNone(t, Resolve(files(lib, f), 5), f.scip(run), "calls")
+	wantNone(t, checkedResolve(t, files(lib, f), 5), f.scip(run), "calls")
 }
 
 // ---- step 5: project -------------------------------------------------------
@@ -398,7 +410,7 @@ func TestProjectStep(t *testing.T) {
 	run := f.def("func", "", "run")
 	f.call(run, "", "compute")
 
-	edges := Resolve(files(lib, f), 5)
+	edges := checkedResolve(t, files(lib, f), 5)
 	wantInferred(t, edges, f.scip(run), "calls", lib.scip(target), "project")
 }
 
@@ -425,16 +437,16 @@ func TestCapBoundary(t *testing.T) {
 	for _, d := range defs {
 		want = append(want, d.scip(1))
 	}
-	edges := Resolve(files(append(defs, f)...), 5)
+	edges := checkedResolve(t, files(append(defs, f)...), 5)
 	wantAmbiguous(t, edges, f.scip(show), "calls", want, "project")
 
 	f6, defs6, show6 := renderProject(6)
-	wantNone(t, Resolve(files(append(defs6, f6)...), 5), f6.scip(show6), "calls")
+	wantNone(t, checkedResolve(t, files(append(defs6, f6)...), 5), f6.scip(show6), "calls")
 }
 
 func TestTwoCandidatesAmbiguous(t *testing.T) {
 	f, defs, show := renderProject(2)
-	edges := Resolve(files(append(defs, f)...), 5)
+	edges := checkedResolve(t, files(append(defs, f)...), 5)
 	wantAmbiguous(t, edges, f.scip(show), "calls", []string{defs[0].scip(1), defs[1].scip(1)}, "project")
 	for _, e := range edges {
 		if !approx(e.Confidence, 0.4) {
@@ -445,8 +457,8 @@ func TestTwoCandidatesAmbiguous(t *testing.T) {
 
 func TestCapIsConfigurable(t *testing.T) {
 	f, defs, show := renderProject(3)
-	wantNone(t, Resolve(files(append(defs, f)...), 2), f.scip(show), "calls")
-	if got := from(Resolve(files(append(defs, f)...), 0), f.scip(show), "calls"); len(got) != 3 {
+	wantNone(t, checkedResolve(t, files(append(defs, f)...), 2), f.scip(show), "calls")
+	if got := from(checkedResolve(t, files(append(defs, f)...), 0), f.scip(show), "calls"); len(got) != 3 {
 		t.Fatalf("cap 0 must fall back to DefaultCap (%d): got %d edges", DefaultCap, len(got))
 	}
 }
@@ -455,7 +467,7 @@ func TestZeroCandidates(t *testing.T) {
 	f := py("main.py", "main", "app")
 	run := f.def("func", "", "run")
 	f.call(run, "", "missing").call(run, "x", "missing")
-	if edges := Resolve(files(f), 5); len(edges) != 0 {
+	if edges := checkedResolve(t, files(f), 5); len(edges) != 0 {
 		t.Fatalf("got %v, want none", edges)
 	}
 }
@@ -464,7 +476,7 @@ func TestFileLevelRefsProduceNoEdge(t *testing.T) {
 	f := py("main.py", "main", "app")
 	f.def("func", "", "run")
 	f.call(-1, "", "run")
-	if edges := Resolve(files(f), 5); len(edges) != 0 {
+	if edges := checkedResolve(t, files(f), 5); len(edges) != 0 {
 		t.Fatalf("got %v, want none (no source symbol)", edges)
 	}
 }
@@ -479,12 +491,12 @@ func TestCrossProjectIsolation(t *testing.T) {
 	b := py("svc_b/store.py", "store_b", "svc_b")
 	b.def("func", "", "save")
 
-	wantNone(t, Resolve(files(a, b), 5), a.scip(run), "calls")
+	wantNone(t, checkedResolve(t, files(a, b), 5), a.scip(run), "calls")
 
 	// With a local definition in its own project it resolves there only.
 	a2 := py("svc_a/db.py", "db_a", "svc_a")
 	own := a2.def("func", "", "save")
-	edges := Resolve(files(a, b, a2), 5)
+	edges := checkedResolve(t, files(a, b, a2), 5)
 	wantInferred(t, edges, a.scip(run), "calls", a2.scip(own), "project")
 }
 
@@ -505,7 +517,7 @@ func TestCrossLanguageIsolation(t *testing.T) {
 	c2.def("class", "", "Other")
 	c2.def("method", "Other", "Save")
 
-	edges := Resolve(files(c, p, c2), 5)
+	edges := checkedResolve(t, files(c, p, c2), 5)
 	for _, e := range edges {
 		srcLang := strings.SplitN(e.SourceScip, " ", 2)[0]
 		dstLang := strings.SplitN(e.TargetScip, " ", 2)[0]
@@ -528,14 +540,14 @@ func TestCallsOnlyResolveToCallableKinds(t *testing.T) {
 	run := f.def("method", "Order", "Run")
 	f.call(run, "", "Total").call(run, "", "Count").call(run, "", "Count2")
 
-	edges := Resolve(files(f), 5)
+	edges := checkedResolve(t, files(f), 5)
 	wantNone(t, edges, f.scip(run), "calls")
 
 	// A method elsewhere in the project is still reachable by the same name.
 	g := cs("Calc.cs", "Acme.Calc", "app.csproj")
 	g.def("class", "", "Calc")
 	total := g.def("method", "Calc", "Total")
-	edges = Resolve(files(f, g), 5)
+	edges = checkedResolve(t, files(f, g), 5)
 	wantInferred(t, edges, f.scip(run), "calls", g.scip(total), "project")
 }
 
@@ -547,7 +559,7 @@ func TestPythonUnqualifiedCallSkipsMethods(t *testing.T) {
 	run := f.def("method", "Service", "run")
 	f.call(run, "", "save")
 
-	edges := Resolve(files(f), 5)
+	edges := checkedResolve(t, files(f), 5)
 	wantInferred(t, edges, f.scip(run), "calls", f.scip(fn), "file")
 }
 
@@ -557,7 +569,7 @@ func TestDelegateIsCallable(t *testing.T) {
 	f.def("class", "", "Bus")
 	fire := f.def("method", "Bus", "Fire")
 	f.call(fire, "", "Handler")
-	wantInferred(t, Resolve(files(f), 5), f.scip(fire), "calls", f.scip(d), "file")
+	wantInferred(t, checkedResolve(t, files(f), 5), f.scip(fire), "calls", f.scip(d), "file")
 }
 
 // ---- constructors ----------------------------------------------------------
@@ -575,7 +587,7 @@ func TestConstructorCalls(t *testing.T) {
 	mkPlain := f.def("method", "Factory", "MakePlain")
 	f.newc(mk, "", "Widget").newc(mkPlain, "", "Plain")
 
-	edges := Resolve(files(w, f), 5)
+	edges := checkedResolve(t, files(w, f), 5)
 	wantAmbiguous(t, edges, f.scip(mk), "calls", []string{w.scip(c1), w.scip(c2)}, "module")
 	wantInferred(t, edges, f.scip(mkPlain), "calls", w.scip(plain), "module")
 }
@@ -589,7 +601,7 @@ func TestPythonConstructorCalls(t *testing.T) {
 	mkBare := p.def("func", "", "make_bare")
 	p.newc(mkCart, "", "Cart").newc(mkBare, "", "Bare")
 
-	edges := Resolve(files(p), 5)
+	edges := checkedResolve(t, files(p), 5)
 	wantInferred(t, edges, p.scip(mkCart), "calls", p.scip(cinit), "file")
 	wantInferred(t, edges, p.scip(mkBare), "calls", p.scip(bare), "file")
 }
@@ -603,7 +615,7 @@ func TestNestedTypeConstructorViaClassStep(t *testing.T) {
 	g := cs("Elsewhere.cs", "Acme.Else", "app.csproj")
 	g.def("class", "", "Inner")
 
-	wantInferred(t, Resolve(files(f, g), 5), f.scip(mk), "calls", f.scip(inner), "class")
+	wantInferred(t, checkedResolve(t, files(f, g), 5), f.scip(mk), "calls", f.scip(inner), "class")
 }
 
 // ---- qualifier naming a type ----------------------------------------------
@@ -626,7 +638,7 @@ func TestQualifierNamingATypeNarrowsToItsMembers(t *testing.T) {
 	f.def("class", "", "Zap")
 	f.def("method", "Zap", "Destroy")
 
-	edges := Resolve(files(repo, other, f), 5)
+	edges := checkedResolve(t, files(repo, other, f), 5)
 	wantInferred(t, edges, f.scip(run), "calls", repo.scip(create), "import")
 	// The type is known but has no such member: no fallback to a bare-name match.
 	wantNone(t, edges, f.scip(missing), "calls")
@@ -634,7 +646,7 @@ func TestQualifierNamingATypeNarrowsToItsMembers(t *testing.T) {
 
 func TestUnknownQualifierResolvesByBareName(t *testing.T) {
 	f, defs, show := renderProject(2)
-	edges := Resolve(files(append(defs, f)...), 5)
+	edges := checkedResolve(t, files(append(defs, f)...), 5)
 	if got := from(edges, f.scip(show), "calls"); len(got) != 2 {
 		t.Fatalf("x.Render() on unknown x: got %d edges, want 2", len(got))
 	}
@@ -656,7 +668,7 @@ func TestBasesImplementsVersusInherits(t *testing.T) {
 	f.base(s, "", "IHandler")
 	f.base(h, "", "BaseHandler2")
 
-	edges := Resolve(files(core, f), 5)
+	edges := checkedResolve(t, files(core, f), 5)
 	wantInferred(t, edges, f.scip(h), "inherits", core.scip(baseCls), "import")
 	wantInferred(t, edges, f.scip(h), "implements", core.scip(iface), "import")
 	wantInferred(t, edges, f.scip(s), "implements", core.scip(iface), "import")
@@ -675,7 +687,7 @@ func TestBasesNamespaceQualified(t *testing.T) {
 	h := f.def("class", "", "Handler")
 	f.base(h, "Acme.Core", "BaseHandler")
 
-	wantInferred(t, Resolve(files(core, alt, f), 5), f.scip(h), "inherits", core.scip(baseCls), "project")
+	wantInferred(t, checkedResolve(t, files(core, alt, f), 5), f.scip(h), "inherits", core.scip(baseCls), "project")
 }
 
 func TestPythonBasesAlwaysInherit(t *testing.T) {
@@ -688,7 +700,7 @@ func TestPythonBasesAlwaysInherit(t *testing.T) {
 	impl := f.def("class", "", "Impl")
 	f.base(impl, "", "Proto").base(impl, "abc", "ABC")
 
-	edges := Resolve(files(b, f), 5)
+	edges := checkedResolve(t, files(b, f), 5)
 	wantInferred(t, edges, f.scip(impl), "inherits", b.scip(proto), "import")
 	if n := len(from(edges, f.scip(impl), "")); n != 1 {
 		t.Errorf("Impl: %d edges, want 1 (abc.ABC is external)", n)
@@ -704,7 +716,7 @@ func TestBaseNeverTargetsItself(t *testing.T) {
 	foo := f.def("class", "", "Foo")
 	f.base(foo, "", "Foo")
 
-	wantInferred(t, Resolve(files(b, f), 5), f.scip(foo), "inherits", b.scip(orig), "import")
+	wantInferred(t, checkedResolve(t, files(b, f), 5), f.scip(foo), "inherits", b.scip(orig), "import")
 }
 
 func TestBaseOnPartialPartAndRolesZeroIgnored(t *testing.T) {
@@ -718,7 +730,7 @@ func TestBaseOnPartialPartAndRolesZeroIgnored(t *testing.T) {
 	part := b.partialPart("class", "", "Widget")
 	b.base(part, "", "IRepo") // base list on the non-canonical part
 
-	edges := Resolve(files(a, b), 5)
+	edges := checkedResolve(t, files(a, b), 5)
 	wantInferred(t, edges, a.scip(widget), "implements", a.scip(irepo), "module")
 
 	// Constructor call with a Roles=0 duplicate type part: still one candidate.
@@ -726,7 +738,7 @@ func TestBaseOnPartialPartAndRolesZeroIgnored(t *testing.T) {
 	c.def("class", "", "Maker")
 	mk := c.def("method", "Maker", "Make")
 	c.newc(mk, "", "Widget")
-	edges = Resolve(files(a, b, c), 5)
+	edges = checkedResolve(t, files(a, b, c), 5)
 	wantInferred(t, edges, c.scip(mk), "calls", a.scip(widget), "module")
 }
 
@@ -739,7 +751,7 @@ func TestPartialMembersReachableThroughClassStep(t *testing.T) {
 	b.partialPart("class", "", "Svc")
 	flush := b.def("method", "Svc", "Flush")
 
-	wantInferred(t, Resolve(files(a, b), 5), a.scip(run), "calls", b.scip(flush), "class")
+	wantInferred(t, checkedResolve(t, files(a, b), 5), a.scip(run), "calls", b.scip(flush), "class")
 }
 
 // ---- dedup and order -------------------------------------------------------
@@ -749,7 +761,7 @@ func TestDeduplicatesIdenticalEdges(t *testing.T) {
 	tgt := f.def("func", "", "helper")
 	run := f.def("func", "", "run")
 	f.call(run, "", "helper").call(run, "", "helper")
-	edges := Resolve(files(f), 5)
+	edges := checkedResolve(t, files(f), 5)
 	wantInferred(t, edges, f.scip(run), "calls", f.scip(tgt), "file")
 }
 
@@ -761,12 +773,12 @@ func TestDeterministicOrder(t *testing.T) {
 	extra.call(xr, "", "go_")
 	all := append(defs, f, extra)
 
-	first := Resolve(files(all...), 5)
+	first := checkedResolve(t, files(all...), 5)
 	rev := make([]*fb, len(all))
 	for i := range all {
 		rev[i] = all[len(all)-1-i]
 	}
-	second := Resolve(files(rev...), 5)
+	second := checkedResolve(t, files(rev...), 5)
 	if !reflect.DeepEqual(first, second) {
 		t.Fatalf("output depends on input order:\n%v\n%v", first, second)
 	}
@@ -809,7 +821,7 @@ func TestConstructorQualifierIsANamespaceHint(t *testing.T) {
 	ext := f.def("method", "Use", "External")
 	f.newc(mk, "Acme.Widgets", "Gen").newc(ext, "System.Text", "Gen")
 
-	edges := Resolve(files(ns, decoy, f), 5)
+	edges := checkedResolve(t, files(ns, decoy, f), 5)
 	wantInferred(t, edges, f.scip(mk), "calls", ns.scip(gen), "project")
 	// An explicit namespace that matches nothing in the project is external.
 	wantNone(t, edges, f.scip(ext), "calls")
@@ -823,7 +835,7 @@ func TestConstructorQualifierNestedType(t *testing.T) {
 	f.def("class", "", "User")
 	mk := f.def("method", "User", "Make")
 	f.newc(mk, "Outer", "Inner")
-	wantInferred(t, Resolve(files(f), 5), f.scip(mk), "calls", f.scip(inner), "file")
+	wantInferred(t, checkedResolve(t, files(f), 5), f.scip(mk), "calls", f.scip(inner), "file")
 }
 
 func TestBuiltinTypeQualifierIsExternal(t *testing.T) {
@@ -833,7 +845,7 @@ func TestBuiltinTypeQualifierIsExternal(t *testing.T) {
 	run := f.def("method", "Text", "Run")
 	f.call(run, "string", "Join").call(run, "int", "Parse")
 	f.def("method", "Text", "Parse")
-	wantNone(t, Resolve(files(f), 5), f.scip(run), "calls")
+	wantNone(t, checkedResolve(t, files(f), 5), f.scip(run), "calls")
 }
 
 func TestFieldQualifierResolvesByMemberName(t *testing.T) {
@@ -846,5 +858,5 @@ func TestFieldQualifierResolvesByMemberName(t *testing.T) {
 	f.def("class", "", "Svc")
 	run := f.def("method", "Svc", "Run")
 	f.call(run, "_ledger", "Post")
-	wantInferred(t, Resolve(files(l, f), 5), f.scip(run), "calls", l.scip(post), "project")
+	wantInferred(t, checkedResolve(t, files(l, f), 5), f.scip(run), "calls", l.scip(post), "project")
 }
