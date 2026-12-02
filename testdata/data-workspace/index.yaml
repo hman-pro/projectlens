@@ -29,12 +29,15 @@
 #   for a module-level function, the module) it names, not merely its
 #   namespace; a member-mode call that matches nothing is never counted.
 #   list_data_containers' unresolved_call_count is the number of
-#   `expect: unresolved` entries: 4 (3 in orders-svc, 1 in billing-svc); a call
+#   `expect: unresolved` entries: 5 (4 in orders-svc, 1 in billing-svc); a call
 #   with no spec 004 entry is neither linked nor counted.
 #   Way 5 (a receiver without a type) takes a field or `self.x` / `this.x`
 #   attribute, a module-level name, or a name imported from a module (T026);
-#   a parameter or a function-local name without a constructor waits for
-#   spec 005: neither linked nor counted.
+#   a name imported from a library module that is neither a module nor a type
+#   the workspace defines (an object) is matched against that module's types.
+#   A parameter, a loop, with or catch target or a function-local name without
+#   a constructor waits for spec 005 (and shadows a module-level name or field
+#   of the same name): neither linked nor counted.
 #   expect: none on a consumer call: no line from spec 003 or spec 004, and the
 #     call is not counted as unresolved.
 # Spec 003 recognition records nothing on a line whose entries are all spec 004

@@ -81,6 +81,7 @@ func (e *Extractor) Extract(fc syntax.FileContext, src []byte) (syntax.FileResul
 		Refs:      w.refs,
 		Calls:     w.calls,
 		Assigns:   w.assigns,
+		Locals:    w.locals,
 		Constants: w.constants,
 	}
 	if root.HasError() {
@@ -158,6 +159,7 @@ type walker struct {
 	// Data-access facts (data-model.md § In-memory facts).
 	calls     []syntax.Call
 	assigns   []syntax.Assign
+	locals    []syntax.Local
 	constants []syntax.Constant
 	g         grammar
 	seen      map[string]int  // Scip -> occurrences so far, for the [n] suffix
@@ -263,6 +265,14 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 		w.walkChildren(n, sc)
 	case "object_creation_expression":
 		w.addConstruction(n, sc)
+		w.walkChildren(n, sc)
+	case "parameter", "catch_declaration", "declaration_pattern", "declaration_expression", "from_clause":
+		w.local(n.ChildByFieldId(w.g.name), sc)
+		w.walkChildren(n, sc)
+	case "implicit_parameter": // y => ...
+		w.local(n, sc)
+	case "foreach_statement":
+		w.local(n.ChildByFieldName("left"), sc)
 		w.walkChildren(n, sc)
 	default:
 		w.walkChildren(n, sc)
@@ -836,6 +846,11 @@ func (w *walker) localAssigns(n *sitter.Node, sc scope) {
 			continue
 		}
 		name := w.ident(d.ChildByFieldId(w.g.name))
+		if name != "" {
+			w.local(d.ChildByFieldId(w.g.name), sc) // T x; var x = ...;
+		} else if d.NamedChildCount() > 0 {
+			w.local(d.NamedChild(0), sc) // var (a, b) = ...;
+		}
 		value := w.declaratorValue(d)
 		if name == "" || value == nil {
 			continue
@@ -847,6 +862,24 @@ func (w *walker) localAssigns(n *sitter.Node, sc scope) {
 			Line:       int(d.StartPosition().Row) + 1,
 			Type:       typ,
 		})
+	}
+}
+
+// local records the names a declaration, parameter, loop, catch or pattern
+// binding n binds inside function sc.from as Local facts: they shadow
+// fields and properties (an assignment may set a field: no local). A
+// binding outside a function is no local.
+func (w *walker) local(n *sitter.Node, sc scope) {
+	if !w.fc.Facts || sc.from < 0 || n == nil || n.IsMissing() {
+		return
+	}
+	switch n.Kind() {
+	case "identifier", "implicit_parameter":
+		w.locals = append(w.locals, syntax.Local{FromSymbol: sc.from, Name: n.Utf8Text(w.src), Line: int(n.StartPosition().Row) + 1})
+	case "tuple_pattern", "parenthesized_variable_designation", "single_variable_designation":
+		for i := uint(0); i < n.NamedChildCount(); i++ {
+			w.local(n.NamedChild(i), sc)
+		}
 	}
 }
 

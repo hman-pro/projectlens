@@ -166,7 +166,18 @@ func (w *walker) walk(n *sitter.Node) {
 		}
 		if w.fc.Facts {
 			w.assignmentFact(n)
+			if left := n.ChildByFieldId(w.g.left); w.ident(left) == "" || n.ChildByFieldId(w.g.right) == nil {
+				w.locals(left, w.fromSymbol()) // a, b = ...; [a, *b] = ...; x: int
+			}
 		}
+	case "for_statement", "for_in_clause":
+		w.locals(n.ChildByFieldName("left"), w.fromSymbol())
+	case "as_pattern": // with ... as x, except E as x
+		w.locals(n.ChildByFieldName("alias"), w.fromSymbol())
+	case "named_expression":
+		w.locals(n.ChildByFieldName("name"), w.fromSymbol())
+	case "lambda":
+		w.locals(n.ChildByFieldName("parameters"), w.fromSymbol())
 	case "augmented_assignment":
 		if len(w.scopes) == 0 && w.isAllIdent(n.ChildByFieldName("left")) {
 			w.all.dynamic = true
@@ -234,6 +245,7 @@ func (w *walker) function(def, span *sitter.Node, decorators []string) {
 	}
 	desc := w.parentDesc() + name + "()."
 	idx := w.addSymbol(name, kind, desc, def, span, body, decorators)
+	w.locals(def.ChildByFieldName("parameters"), idx)
 	if body != nil {
 		w.push(scope{name: name, desc: desc, sym: idx})
 		w.walk(body)
@@ -731,6 +743,34 @@ func (w *walker) assignmentFact(n *sitter.Node) {
 		Value:      w.expr(right, 1),
 		Line:       line,
 	})
+}
+
+// locals records the names a parameter list or binding target n binds
+// inside function sym as Local facts: they shadow module-level names and
+// imports. Attribute and subscript targets bind no name; a module-level
+// binding (sym -1) is no local.
+func (w *walker) locals(n *sitter.Node, sym int) {
+	if !w.fc.Facts || sym < 0 || n == nil {
+		return
+	}
+	switch n.Kind() {
+	case "identifier":
+		if name := w.ident(n); name != "" {
+			w.res.Locals = append(w.res.Locals, syntax.Local{FromSymbol: sym, Name: name, Line: int(n.StartPosition().Row) + 1})
+		}
+	case "default_parameter", "typed_default_parameter":
+		w.locals(n.ChildByFieldName("name"), sym)
+	case "typed_parameter": // (identifier) type: (type ...)
+		if n.NamedChildCount() > 0 {
+			w.locals(n.NamedChild(0), sym)
+		}
+	case "parameters", "lambda_parameters", "pattern_list", "tuple_pattern", "list_pattern",
+		"tuple", "list", "parenthesized_expression", "as_pattern_target",
+		"list_splat_pattern", "dictionary_splat_pattern", "list_splat":
+		for i := uint(0); i < n.NamedChildCount(); i++ {
+			w.locals(n.NamedChild(i), sym)
+		}
+	}
 }
 
 // constantClass is `<module>.<Class>[.<Nested>]` for a class body nested only

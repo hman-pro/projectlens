@@ -189,7 +189,11 @@ services' repositories.
   consumer's own same-named methods. Way 5 MUST accept only receivers that are a name imported
   from another project or module, a module-level name, or a field or `self.x` / `this.x`
   attribute; a call on a parameter or a function-local name without a constructor MUST be
-  neither linked nor counted as unresolved (spec 005 types them).
+  neither linked nor counted as unresolved (spec 005 types them). A parameter, loop, with,
+  using or catch target is function-local and MUST shadow a module-level name or field of the
+  same name. A name imported from a library module that is neither a module nor a type the
+  workspace defines (an object the module binds) MUST be matched like a module-level name,
+  against the methods of that module's types.
 - **FR-004**: A Python name imported through a package re-export MUST resolve to the original
   definition, following re-exports through several packages. A re-export cycle MUST NOT loop.
 - **FR-005**: Same-named C# overloads of one type MUST count as one helper when they all reach the

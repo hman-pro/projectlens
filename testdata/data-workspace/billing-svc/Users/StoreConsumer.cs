@@ -85,4 +85,9 @@ public class StoreConsumer
     // Records.Users and Records.Invoices (T026 e): neither linked nor counted.
     public void LogEmail(string email) =>
         Console.WriteLine(email); // expect: none
+
+    // A parameter named like the field shadows it (T026 I-2): no type until
+    // spec 005, so not linked, although SaveUser is the one method of that name.
+    public void SaveWith(UserStore users, object user) =>
+        users.SaveUser(user); // expect: none
 }

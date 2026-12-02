@@ -85,6 +85,7 @@ type FileResult struct {
 	// the same walk as Symbols and Refs when FileContext.Facts is set.
 	Calls     []Call     // every call expression, nested ones included
 	Assigns   []Assign   // simple-name assignments
+	Locals    []Local    // other function-local bindings (parameters, loop, with, catch, pattern targets)
 	Constants []Constant // class-body string constants
 }
 
@@ -196,6 +197,18 @@ type Assign struct {
 	// Type is the declared type of a C# typed local (`T x = ...`), dotted,
 	// generic arguments dropped; "" for `var`, other assignments and Python.
 	Type string
+}
+
+// Local is a name a function binds other than by `name = <expr>`: a
+// parameter (of the function or a lambda in it), a loop, with/using, catch
+// or except target, a pattern or `out var` designation, a tuple or walrus
+// target, or a C# local declared without a value. The value is unknown;
+// the name shadows a module-level name, a field or an import inside that
+// function (spec 004 way 5).
+type Local struct {
+	FromSymbol int // the enclosing symbol, as Assign.FromSymbol
+	Name       string
+	Line       int
 }
 
 // Constant is a class-body string constant: Python `NAME = "v"` in a class

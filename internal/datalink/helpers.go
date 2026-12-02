@@ -175,3 +175,39 @@ func CallNames(calls []storage.OutboundCallRow, reexports []storage.PythonReexpo
 	}
 	return ExpandNames(names, reexports)
 }
+
+// PinNames returns, per language, the names to fetch definitions for so
+// Link can tell whether a qualified call pins the member-mode fallback
+// recorded at its call site (T026 I-1): CallNames of those qualified calls
+// only. Empty when no call has a fallback.
+func PinNames(calls []storage.OutboundCallRow, reexports []storage.PythonReexport) map[string][]string {
+	fallback := map[site]bool{}
+	for _, c := range calls {
+		if c.Mode == modeMember {
+			fallback[siteOf(c)] = true
+		}
+	}
+	var pinning []storage.OutboundCallRow
+	for _, c := range calls {
+		if c.Mode == modeQualified && fallback[siteOf(c)] {
+			pinning = append(pinning, c)
+		}
+	}
+	if len(pinning) == 0 {
+		return nil
+	}
+	return CallNames(pinning, reexports)
+}
+
+// site is one call site: a qualified call and its member-mode fallback
+// share it.
+type site struct {
+	sourceType string
+	sourceID   int64
+	line       int
+	name       string
+}
+
+func siteOf(c storage.OutboundCallRow) site {
+	return site{c.SourceType, c.SourceID, c.Line, c.Name}
+}

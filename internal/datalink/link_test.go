@@ -962,3 +962,127 @@ func callee(caller, callee int64, line int, name string) storage.CallEdgeRow {
 	return storage.CallEdgeRow{SourceID: caller, TargetID: callee, Line: line,
 		Other: storage.DefinitionRow{ID: callee, Name: name, Kind: "function", LineStart: 1}}
 }
+
+// TestLinkObjectFallback: a Python receiver bound by `from m import x` is
+// recorded twice at one call site (T026 I-1): qualified (x a module or a
+// type) and member mode over m (x an object m binds). The member row is
+// used only when the qualified one is not pinned: it matches no definition
+// and names no module or type a member defines.
+func TestLinkObjectFallback(t *testing.T) {
+	archive := storage.DataNode{Kind: "sql", Database: "archive", Name: "users"}
+	q := func(name string, targets ...string) storage.OutboundCallRow {
+		return call(50, "load", 12, "python", name, "qualified", 0, targets...)
+	}
+	m := func(name string, local int, targets ...string) storage.OutboundCallRow {
+		return call(50, "load", 12, "python", name, "member", local, targets...)
+	}
+	archiveHelpers := append(shopHelpers(),
+		helper("shop-lib", "python", 4, "shop_lib.db", "ArchiveDb", "find_user", archive, "read"),
+		helper("shop-lib", "python", 6, "shop_lib.db", "ArchiveDb", "purge", users, "write"))
+	cases := []struct {
+		name string
+		in   Input
+		want []string
+	}{
+		{
+			name: "a type the qualified row matches pins the call: the fallback is unused",
+			in: Input{
+				Helpers: archiveHelpers,
+				Members: map[string]Member{
+					"shop-lib": shopLib(def(4, "shop_lib.db", "ArchiveDb", "find_user")),
+					"orders-svc": orders(
+						m("find_user", 0, "shop_lib.db.MainDb:*", "shop_lib.db:*"),
+						q("find_user", "shop_lib.db.MainDb:", "shop_lib.db:MainDb")),
+				},
+			},
+			want: []string{"orders-svc load@12 read users hops=1 via=MainDb.find_user repo=shop-lib"},
+		},
+		{
+			name: "a defined type without the method pins the call: counted, never linked to another type",
+			in: Input{
+				Helpers: archiveHelpers,
+				Members: map[string]Member{
+					"shop-lib": shopLib(typeDef(5, "shop_lib.db", "MainDb"), def(6, "shop_lib.db", "ArchiveDb", "purge")),
+					"orders-svc": orders(
+						m("purge", 0, "shop_lib.db.MainDb:*", "shop_lib.db:*"),
+						q("purge", "shop_lib.db.MainDb:", "shop_lib.db:MainDb")),
+				},
+			},
+			want: []string{"unmatched=1"},
+		},
+		{
+			name: "an imported object with one candidate links through the fallback",
+			in: Input{
+				Helpers:   archiveHelpers,
+				Reexports: []storage.PythonReexport{re("shop_lib", "MainDb", "shop_lib.db", "MainDb")},
+				Members: map[string]Member{
+					"shop-lib": shopLib(def(4, "shop_lib.db", "ArchiveDb", "find_user")),
+					"orders-svc": orders(
+						m("find_user", 0, "shop_lib.default_db:*", "shop_lib:*"),
+						q("find_user", "shop_lib.default_db:", "shop_lib:default_db")),
+				},
+			},
+			want: []string{"orders-svc load@12 read users hops=1 via=MainDb.find_user repo=shop-lib"},
+		},
+		{
+			name: "an imported object whose method two types define is unresolved",
+			in: Input{
+				Helpers: archiveHelpers,
+				Reexports: []storage.PythonReexport{
+					re("shop_lib", "MainDb", "shop_lib.db", "MainDb"),
+					re("shop_lib", "ArchiveDb", "shop_lib.db", "ArchiveDb"),
+				},
+				Members: map[string]Member{
+					"shop-lib": shopLib(def(4, "shop_lib.db", "ArchiveDb", "find_user")),
+					"orders-svc": orders(
+						m("find_user", 0, "shop_lib.default_db:*", "shop_lib:*"),
+						q("find_user", "shop_lib.default_db:", "shop_lib:default_db")),
+				},
+			},
+			want: []string{"unresolved orders-svc load@12 find_user candidates=2 nodes=users,users"},
+		},
+		{
+			name: "the fallback counts the caller's own same-named methods (FR-003)",
+			in: Input{
+				Helpers:   archiveHelpers,
+				Reexports: []storage.PythonReexport{re("shop_lib", "MainDb", "shop_lib.db", "MainDb")},
+				Members: map[string]Member{
+					"shop-lib": shopLib(),
+					"orders-svc": orders(
+						m("find_user", 1, "shop_lib.default_db:*", "shop_lib:*"),
+						q("find_user", "shop_lib.default_db:", "shop_lib:default_db")),
+				},
+			},
+			want: []string{"unresolved orders-svc load@12 find_user candidates=2 nodes=users"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := summarise(Link(tc.in)); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("Link:\n got  %v\n want %v", got, tc.want)
+			}
+		})
+	}
+
+	// Match skips a pinned call's fallback too: ArchiveDb.find_user is no
+	// definition the call may land on.
+	got := Match(cases[0].in).All
+	if want := map[string][]int64{"shop-lib": {1}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Match.All = %v, want %v", got, want)
+	}
+}
+
+// TestPinNames: Link needs the type definitions a fallback's qualified row
+// names to tell whether it pins the call; only calls with a fallback ask.
+func TestPinNames(t *testing.T) {
+	got := PinNames([]storage.OutboundCallRow{
+		call(50, "a", 1, "python", "find_user", "member", 0, "shop_lib.db.Store:*", "shop_lib.db:*"),
+		call(50, "a", 1, "python", "find_user", "qualified", 0, "shop_lib.db.Store:", "shop_lib.db:Store"),
+		call(51, "b", 2, "python", "flush", "qualified", 0, "shop_lib:Db"),
+		call(52, "c", 3, "python", "save", "member", 0, "shop_lib:*"),
+	}, []storage.PythonReexport{re("shop_lib.db", "Store", "shop_lib.store", "MainStore")})
+	want := map[string][]string{"python": {"MainStore", "Store", "find_user"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("PinNames = %v, want %v", got, want)
+	}
+}

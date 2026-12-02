@@ -70,6 +70,7 @@ type linker struct {
 	globals     map[string][]syntax.Reference // C# project -> its `global using` directives
 	calls       []map[callKey][]*syntax.Expr  // by file: receivers of the Call facts
 	assigns     []map[int][]syntax.Assign     // by file, then FromSymbol
+	locals      []map[int]map[string]bool     // by file, then FromSymbol: parameters, loop, with and catch targets, C# declarations
 	members     map[int][]string              // by file: member-mode targets
 	fileImps    map[int][]syntax.Reference    // by file: imports plus the project's global usings
 	out         []Outbound
@@ -87,6 +88,7 @@ func newLinker(r *resolver, order []int) *linker {
 		globals:     map[string][]syntax.Reference{},
 		calls:       make([]map[callKey][]*syntax.Expr, len(r.files)),
 		assigns:     make([]map[int][]syntax.Assign, len(r.files)),
+		locals:      make([]map[int]map[string]bool, len(r.files)),
 		members:     map[int][]string{},
 		fileImps:    map[int][]syntax.Reference{},
 	}
@@ -145,6 +147,13 @@ func newLinker(r *resolver, order []int) *linker {
 		l.assigns[fi] = map[int][]syntax.Assign{}
 		for _, a := range f.Assigns {
 			l.assigns[fi][a.FromSymbol] = append(l.assigns[fi][a.FromSymbol], a)
+		}
+		l.locals[fi] = map[int]map[string]bool{}
+		for _, v := range f.Locals {
+			if l.locals[fi][v.FromSymbol] == nil {
+				l.locals[fi][v.FromSymbol] = map[string]bool{}
+			}
+			l.locals[fi][v.FromSymbol][v.Name] = true
 		}
 	}
 	return l
@@ -249,6 +258,19 @@ func (l *linker) classify(c refCtx, ref syntax.Reference) []row {
 		}
 		return member() // self.x.m(), this.users.M()
 	}
+	if l.isLocal(c.file, ref.FromSymbol, first) {
+		// A parameter, loop, with or catch target or an assigned local
+		// shadows an import, a module-level name and a field.
+		if dotted {
+			return nil // an attribute of a local
+		}
+		if a, _, ok := l.assignment(c.file, ref.FromSymbol, ref.Line, q); ok {
+			if t, ctor := l.ctorType(c, a); ctor {
+				return qualified(l.typeTargets(c, t)) // way 3: a constructor local
+			}
+		}
+		return nil // a local without a type (spec 005)
+	}
 	if py {
 		if attrs, own := l.ownModuleName(c, q); own {
 			if attrs != 1 {
@@ -260,7 +282,16 @@ func (l *linker) classify(c refCtx, ref syntax.Reference) []row {
 		}
 	}
 	if ts, bound := l.boundTargets(c, q, !py); bound {
-		return qualified(ts) // an import or using alias pins the module
+		rows := qualified(ts) // an import or using alias pins the module
+		if py {
+			// from m import obj; obj.f(): obj may be an object m binds,
+			// not a module or a type. The member row over m is used only
+			// when the qualified targets name nothing defined (datalink).
+			if ts := l.objectTargets(c, q); len(ts) > 0 {
+				rows = append(rows, row{name: ref.Name, mode: ModeMember, targets: ts, local: l.ownMethods(c, ref.Name)})
+			}
+		}
+		return rows
 	}
 	if !py && csharpBuiltinTypes[q] {
 		return nil
@@ -282,7 +313,7 @@ func (l *linker) classify(c refCtx, ref syntax.Reference) []row {
 			return member() // way 5: a C# field or property (this.x)
 		}
 		if py || !upper(q) {
-			return nil // a parameter or an unassigned local (spec 005)
+			return nil // an unassigned name (spec 005)
 		}
 		return qualified(l.usingTargets(c, q)) // C# Type.Method
 	}
@@ -383,15 +414,7 @@ func (l *linker) ownModuleName(c refCtx, q string) (attrs int, own bool) {
 		if imp.Name == "" || imp.Name == "*" || imp.Name != first || imp.Imported == "" {
 			continue
 		}
-		var p string
-		switch {
-		case imp.Member != "":
-			p = join(join(imp.Imported, imp.Member), rest)
-		case firstSegment(imp.Imported) == imp.Name: // import a.b binds a
-			p = join(imp.Name, rest)
-		default: // import a.b as c
-			p = join(imp.Imported, rest)
-		}
+		p, _ := l.boundPath(c, imp, rest)
 		if l.pyDefined(c, p) {
 			return 0, false // a module of the project
 		}
@@ -428,11 +451,11 @@ func (l *linker) ownMethods(c refCtx, name string) int {
 	return n
 }
 
-// boundTargets applies boundPaths' bindings to q, keeping how much of each
-// bound path is certainly a module (the floor of the module/receiver split).
-// needRecv drops the module-level split (a C# path, or a type).
+// boundTargets applies the import bindings of q's first segment to q,
+// keeping how much of each bound path is certainly a module (the floor of
+// the module/receiver split). needRecv drops the module-level split (a C#
+// path, or a type).
 func (l *linker) boundTargets(c refCtx, q string, needRecv bool) ([]string, bool) {
-	py := c.lang == "python"
 	first, rest, _ := strings.Cut(q, ".")
 	var out []string
 	bound := false
@@ -441,21 +464,51 @@ func (l *linker) boundTargets(c refCtx, q string, needRecv bool) ([]string, bool
 			continue
 		}
 		bound = true
-		denoted, floor := imp.Imported, 1
-		switch {
-		case imp.Member != "": // from m import x [as y]: x is a submodule or a name of m
-			denoted, floor = join(imp.Imported, imp.Member), segments(imp.Imported)
-		case py && firstSegment(imp.Imported) == imp.Name: // import a.b binds a
-			denoted = imp.Name
-			if p := join(denoted, rest); p == imp.Imported || strings.HasPrefix(p, imp.Imported+".") {
-				floor = segments(imp.Imported)
-			}
-		case py: // import a.b as c
-			floor = segments(imp.Imported)
-		}
-		out = append(out, l.pathTargets(c, join(denoted, rest), floor, needRecv)...)
+		p, floor := l.boundPath(c, imp, rest)
+		out = append(out, l.pathTargets(c, p, floor, needRecv)...)
 	}
 	return out, bound
+}
+
+// boundPath is the dotted path an import binding gives q (its first
+// segment bound by imp, rest the segments after it) and the number of
+// leading segments that are certainly a module.
+func (l *linker) boundPath(c refCtx, imp syntax.Reference, rest string) (p string, floor int) {
+	py := c.lang == "python"
+	denoted, floor := imp.Imported, 1
+	switch {
+	case imp.Member != "": // from m import x [as y]: x is a submodule or a name of m
+		denoted, floor = join(imp.Imported, imp.Member), segments(imp.Imported)
+	case py && firstSegment(imp.Imported) == imp.Name: // import a.b binds a
+		denoted = imp.Name
+		if p := join(denoted, rest); p == imp.Imported || strings.HasPrefix(p, imp.Imported+".") {
+			floor = segments(imp.Imported)
+		}
+	case py: // import a.b as c
+		floor = segments(imp.Imported)
+	}
+	return join(denoted, rest), floor
+}
+
+// objectTargets are the member-mode targets of a Python receiver bound by
+// an import one segment past the certain module m: "m:*" and "m.x:*" for
+// the object x that m may bind (`from shop_lib import main_db`). A path
+// the project defines is its own business.
+func (l *linker) objectTargets(c refCtx, q string) []string {
+	first, rest, _ := strings.Cut(q, ".")
+	var out []string
+	for _, imp := range l.imports(c) {
+		if imp.Name == "" || imp.Name == "*" || imp.Name != first || imp.Imported == "" {
+			continue
+		}
+		p, floor := l.boundPath(c, imp, rest)
+		m, _ := splitLastPrefix(p)
+		if segments(p) != floor+1 || l.pyDefined(c, p) || l.pyDefined(c, m) {
+			continue
+		}
+		out = append(out, m+":*", p+":*")
+	}
+	return out
 }
 
 // pathTargets splits a dotted path into "module:receiver" targets, the
@@ -569,7 +622,7 @@ func (l *linker) inProjectPath(c refCtx, q string) bool {
 // own local, never the module-level name.
 func (l *linker) assignment(fi, sym, line int, name string) (a syntax.Assign, module, ok bool) {
 	var best syntax.Assign
-	found, local := false, false
+	found, local := false, sym >= 0 && l.locals[fi][sym][name]
 	for _, a := range l.assigns[fi][sym] {
 		if a.Target != name {
 			continue
@@ -635,12 +688,37 @@ func (l *linker) memberVariable(c refCtx, name string) bool {
 }
 
 // variable reports whether name is a local (an assignment in the function or
-// file) or a member variable of the enclosing type.
+// file, a parameter, a loop, with or catch target) or a member variable of
+// the enclosing type.
 func (l *linker) variable(c refCtx, ref syntax.Reference, name string) bool {
+	if l.isLocal(c.file, ref.FromSymbol, name) {
+		return true
+	}
 	if _, _, ok := l.assignment(c.file, ref.FromSymbol, ref.Line, name); ok {
 		return true
 	}
 	return l.memberVariable(c, name)
+}
+
+// isLocal reports whether name is bound inside function sym: a parameter, a
+// loop, with or catch target, a C# local declaration, or a name a Python
+// function assigns anywhere (a C# assignment may set a field).
+func (l *linker) isLocal(fi, sym int, name string) bool {
+	if sym < 0 {
+		return false
+	}
+	if l.locals[fi][sym][name] {
+		return true
+	}
+	if l.r.files[fi].Language != "python" {
+		return false
+	}
+	for _, a := range l.assigns[fi][sym] {
+		if a.Target == name {
+			return true
+		}
+	}
+	return false
 }
 
 var variableKinds = set("field", "property", "event", "const", "var")

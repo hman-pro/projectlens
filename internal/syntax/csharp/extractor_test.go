@@ -1163,3 +1163,45 @@ class Reader {
 		t.Errorf("object creation recorded as call facts: %+v", res.Calls)
 	}
 }
+
+// Parameters, foreach, catch, pattern, out-var, LINQ and local
+// declarations bind function-local names (T026 I-2): they shadow fields. An
+// assignment (`users = ...`) may set a field: no local.
+func TestFacts_Locals(t *testing.T) {
+	src := `namespace N;
+class C {
+  UserStore users;
+  void M(UserStore users, ref int n, int d = 1) {
+    foreach (var u in all) {}
+    foreach (var (k, v) in pairs) {}
+    try {} catch (Exception ex) {}
+    if (o is UserStore s) {}
+    Try(out var r);
+    UserStore decl;
+    Action<int> g = y => {};
+    Func<int, int> f = (x) => x;
+    var (a, b) = pair;
+    var q = from qi in xs select qi;
+    var set = 1;
+    users = null;
+  }
+}`
+	res := extractFacts(t, "C.cs", src)
+	var got []string
+	for _, l := range res.Locals {
+		got = append(got, fmt.Sprintf("%d %s %s", l.Line, res.Symbols[l.FromSymbol].Name, l.Name))
+	}
+	want := []string{
+		"4 M users", "4 M n", "4 M d",
+		"5 M u", "6 M k", "6 M v", "7 M ex", "8 M s", "9 M r", "10 M decl",
+		"11 M g", "11 M y", "12 M f", "12 M x", "13 M a", "13 M b", "14 M q", "14 M qi", "15 M set",
+	}
+	sort.Strings(got)
+	sort.Strings(want)
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("locals:\n got  %v\n want %v", got, want)
+	}
+	if plain := extract(t, "C.cs", src); plain.Locals != nil {
+		t.Errorf("Facts false: got %d locals, want none", len(plain.Locals))
+	}
+}

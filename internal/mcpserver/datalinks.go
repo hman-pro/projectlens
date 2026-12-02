@@ -160,6 +160,48 @@ func (j *joiner) facts(in *datalink.Input, names map[string][]string, consumers 
 	}
 }
 
+// pinFacts adds to in.Members the definitions of the types that the
+// consumers' qualified calls with a member-mode fallback name
+// (datalink.PinNames), so Link can tell a module or type a member defines
+// from an object it binds. One more fan-out, only when such a call exists.
+func (j *joiner) pinFacts(in *datalink.Input, tool string) {
+	var calls []storage.OutboundCallRow
+	for _, m := range j.ready {
+		calls = append(calls, in.Members[m.slug].Outbound...)
+	}
+	names := datalink.PinNames(calls, in.Reexports)
+	if len(names) == 0 {
+		return
+	}
+	defs := make([]map[string][]storage.DefinitionRow, len(j.ready))
+	j.asked(nil, func(ctx context.Context, m *member) error {
+		got := map[string][]storage.DefinitionRow{}
+		for _, lang := range slices.Sorted(maps.Keys(names)) {
+			d, err := m.db.DefinitionsByNames(ctx, lang, names[lang])
+			if err != nil {
+				return fmt.Errorf("%s: type definitions: %w", tool, err)
+			}
+			got[lang] = d
+		}
+		defs[j.index[m.slug]] = got
+		return nil
+	})
+	for i, m := range j.ready {
+		f, ok := in.Members[m.slug]
+		if !ok || !j.ok(m) {
+			delete(in.Members, m.slug) // skipped now: it contributes nothing
+			continue
+		}
+		if f.Definitions == nil {
+			f.Definitions = map[string][]storage.DefinitionRow{}
+		}
+		for lang, d := range defs[i] {
+			f.Definitions[lang] = append(f.Definitions[lang], d...)
+		}
+		in.Members[m.slug] = f
+	}
+}
+
 // accessOf reads the data-access lines of the given symbols (repo -> ids)
 // as helpers.
 func (j *joiner) accessOf(ids map[string][]int64, what string) []datalink.Helper {
@@ -215,6 +257,7 @@ func (j *joiner) link(helpers []datalink.Helper, rx []storage.PythonReexport, co
 	// Re-exports first: their renames add names to fetch.
 	in := datalink.Input{Helpers: helpers, Reexports: rx}
 	j.facts(&in, datalink.Names(helpers, in.Reexports), consumers)
+	j.pinFacts(&in, tool)
 
 	// FR-005: overloads compare every container they reach, not only those
 	// in scope.
@@ -331,6 +374,7 @@ func (w *Workspace) symbolLinks(ctx context.Context, m *member, symbolID int64, 
 	mine := in.Members[m.slug]
 	mine.Outbound = outbound
 	in.Members[m.slug] = mine
+	j.pinFacts(&in, "get_symbol_context")
 
 	// Every container is in scope: the helpers are all the lines of the
 	// definitions the calls land on, and overloads compare those same lines.

@@ -280,12 +280,17 @@ func (ix *index) consistent(defs []definition) bool {
 // local_candidates) number exactly one is linked to that group's helpers;
 // more, with one reaching a container in scope, is unresolved; none counts
 // as unmatched for a qualified call whose module or type the workspace
-// defines (research R7).
+// defines (research R7). A member-mode fallback at a call site its
+// qualified call pins is skipped (pinned).
 func Link(in Input) Result {
 	ix := newIndex(in)
+	pinned := ix.pinned(in)
 	var res Result
 	for _, repo := range sortedRepos(in.Members) {
 		for _, c := range in.Members[repo].Outbound {
+			if c.Mode == modeMember && pinned[repo][siteOf(c)] {
+				continue
+			}
 			m := ix.matchCall(c)
 			candidates := 0
 			if c.Mode == modeMember {
@@ -317,6 +322,28 @@ func Link(in Input) Result {
 	sortLinked(res.Lines)
 	sortUnresolved(res.Unresolved)
 	return res
+}
+
+// pinned returns, per repo, the call sites whose qualified call matches a
+// definition or names a module or type some member defines: a Python
+// member-mode fallback recorded at such a site (`from m import x`, x maybe
+// an object m binds, T026 I-1) is not used, since x is that module or type.
+func (ix *index) pinned(in Input) map[string]map[site]bool {
+	out := map[string]map[site]bool{}
+	for _, repo := range sortedRepos(in.Members) {
+		for _, c := range in.Members[repo].Outbound {
+			if c.Mode != modeQualified {
+				continue
+			}
+			if m := ix.matchCall(c); len(m.groups) > 0 || ix.targetDefined(c.Language, m.refs) {
+				if out[repo] == nil {
+					out[repo] = map[site]bool{}
+				}
+				out[repo][siteOf(c)] = true
+			}
+		}
+	}
+	return out
 }
 
 // targetDefined reports whether a member defines what one of the refs
@@ -388,9 +415,13 @@ type Matches struct {
 // It needs no helpers.
 func Match(in Input) Matches {
 	ix := newIndex(in)
+	pinned := ix.pinned(in)
 	all, over := map[defKey]bool{}, map[defKey]bool{}
 	for _, repo := range sortedRepos(in.Members) {
 		for _, c := range in.Members[repo].Outbound {
+			if c.Mode == modeMember && pinned[repo][siteOf(c)] {
+				continue
+			}
 			for _, defs := range ix.matchCall(c).groups {
 				for _, d := range defs {
 					k := defKey{d.repo, d.row.ID}

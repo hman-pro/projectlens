@@ -213,3 +213,26 @@ def invoices_of():
 # neither linked nor counted.
 def missing_type():
     return shop_db.Missing.run()  # expect: none
+
+
+# An object a library module binds, imported by name (T026 I-1): neither a
+# module nor a type, so the call is matched against the methods of that
+# module's types; find_user is MainDb's alone.
+from shop_lib import default_db  # noqa: E402
+from shop_lib.groups import default_groups  # noqa: E402
+
+
+def user_from_default(user_id):
+    return default_db.find_user(user_id)  # expect: read inferred main users repo=shop-lib via=MainDb.find_user hops=1
+
+
+# Two classes of shop_lib.groups define group_count: unresolved.
+def group_total_from_default():
+    return default_groups.group_count()  # expect: unresolved 2 containers=main/groups,archive/groups
+
+
+# A parameter named like a module-level name shadows it (T026 I-2): no type
+# until spec 005, so not linked, although save_user is the one method of
+# that name.
+def store_shared_param(shared_store, user):
+    shared_store.save_user(user)  # expect: none

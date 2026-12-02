@@ -46,6 +46,13 @@ func (b *fb) assign(from, line int, target string, v syntax.Expr) *fb {
 	return b
 }
 
+// local records a binding that is no `name = expr` assignment: a
+// parameter, a loop, with, catch or pattern variable.
+func (b *fb) local(from, line int, name string) *fb {
+	b.r.Locals = append(b.r.Locals, syntax.Local{FromSymbol: from, Name: name, Line: line})
+	return b
+}
+
 func (b *fb) typedAssign(from, line int, target, typ string, v syntax.Expr) *fb {
 	b.r.Assigns = append(b.r.Assigns, syntax.Assign{FromSymbol: from, Line: line, Target: target, Type: typ, Value: v})
 	return b
@@ -180,12 +187,88 @@ func TestOutboundPythonQualifiers(t *testing.T) {
 		callAt(a, 24, "Store", "find_user") // static method of an imported class
 
 	_, out, _ := links(t, f)
+	// A name one segment past the bound module may be an object the
+	// module binds: a member-mode row over that module goes with the
+	// qualified one, used only when the qualified targets name nothing the
+	// workspace defines (T026 I-1).
 	wantOutbound(t, out,
 		ob(f, a, "find_user_by_email", 20, Q, 0, "shop_lib.db:"),
+		ob(f, a, "find_user", 21, M, 0, "shop_lib.db.MainDb:*", "shop_lib.db:*"),
 		ob(f, a, "find_user", 21, Q, 0, "shop_lib.db.MainDb:", "shop_lib.db:MainDb"),
+		ob(f, a, "find_user_by_email", 22, M, 0, "shop_lib.db:*", "shop_lib:*"),
 		ob(f, a, "find_user_by_email", 22, Q, 0, "shop_lib.db:", "shop_lib:db"),
 		ob(f, a, "dumps", 23, Q, 0, "json:"),
+		ob(f, a, "find_user", 24, M, 0, "shop_lib.db.MainDb:*", "shop_lib.db:*"),
 		ob(f, a, "find_user", 24, Q, 0, "shop_lib.db.MainDb:", "shop_lib.db:MainDb"),
+	)
+}
+
+// (T026 I-1) A name imported from another project (`from shop_lib import
+// main_db`) may be an object: its call is recorded qualified and, as the
+// fallback, in member mode over the module that binds the name, counting
+// the project's same-named methods (FR-003). An attribute of it is no way in.
+func TestOutboundPythonImportedObject(t *testing.T) {
+	cache := py("orders_svc/cache.py", "orders_svc.cache", "orders")
+	cache.def("class", "", "InvoiceCache")
+	cache.def("method", "InvoiceCache", "list_invoices")
+	f := py("orders_svc/consumers.py", "orders_svc.consumers", "orders")
+	f.imp("main_db", "shop_lib", "main_db")
+	fn := f.def("func", "", "a")
+	f.callAt(fn, 10, "main_db", "find_user").
+		callAt(fn, 11, "main_db", "list_invoices").
+		callAt(fn, 12, "main_db.inner", "find_user")
+
+	_, out, _ := links(t, cache, f)
+	wantOutbound(t, out,
+		ob(f, fn, "find_user", 10, M, 0, "shop_lib.main_db:*", "shop_lib:*"),
+		ob(f, fn, "find_user", 10, Q, 0, "shop_lib.main_db:", "shop_lib:main_db"),
+		ob(f, fn, "list_invoices", 11, M, 1, "shop_lib.main_db:*", "shop_lib:*"),
+		ob(f, fn, "list_invoices", 11, Q, 0, "shop_lib.main_db:", "shop_lib:main_db"),
+		ob(f, fn, "find_user", 12, Q, 0, "shop_lib.main_db.inner:", "shop_lib.main_db:inner", "shop_lib:main_db.inner"),
+	)
+}
+
+// (T026 I-2) A parameter, loop, with or catch variable is the function's
+// own name: it shadows a module-level name, a field or an import, so the
+// call is no way in (spec 005 types it).
+func TestOutboundLocalBindingsShadow(t *testing.T) {
+	f := py("orders_svc/consumers.py", "orders_svc.consumers", "orders")
+	f.imp("MainDb", "shop_lib.db", "MainDb")
+	f.imp("shop_db", "shop_lib.db", "")
+	f.assign(-1, 2, "shared", callE("", "connect"))
+	fn := f.def("func", "", "a")
+	f.local(fn, 9, "shared"). // def a(shared): ...
+					local(fn, 9, "shop_db").
+					callAt(fn, 10, "shared", "find_user").
+					callAt(fn, 11, "shop_db", "find_user_by_email").
+					callAt(fn, 12, "shared.inner", "find_user")
+	g := f.def("func", "", "b")
+	f.local(g, 20, "shared"). // for shared in stores: ...
+					callAt(g, 21, "shared", "find_user").
+					callAt(g, 22, "MainDb", "find_user") // still the import
+
+	c := cs("Svc.cs", "Billing", "billing")
+	c.imp("", "Records.Users", "")
+	c.def("class", "", "Svc")
+	c.def("field", "Svc", "users")
+	m := c.def("method", "Svc", "Set")
+	c.local(m, 5, "users"). // Set(UserStore users)
+				callAt(m, 6, "users", "SaveUser")
+	n := c.def("method", "Svc", "Each")
+	c.local(n, 9, "users"). // foreach (var users in all)
+				callAt(n, 10, "users", "SaveUser")
+	o := c.def("method", "Svc", "Field")
+	c.callAt(o, 13, "users", "SaveUser") // the field
+	r := c.def("method", "Svc", "Reset")
+	c.callAt(r, 16, "users", "SaveUser"). // the field, which the method then sets:
+						assign(r, 17, "users", callE("", "Make")) // `users = Make();` is no declaration
+
+	_, out, _ := links(t, f, c)
+	wantOutbound(t, out,
+		ob(c, o, "SaveUser", 13, M, 0, "Records.Users:*"),
+		ob(c, r, "SaveUser", 16, M, 0, "Records.Users:*"),
+		ob(f, g, "find_user", 22, M, 0, "shop_lib.db.MainDb:*", "shop_lib.db:*"),
+		ob(f, g, "find_user", 22, Q, 0, "shop_lib.db.MainDb:", "shop_lib.db:MainDb"),
 	)
 }
 

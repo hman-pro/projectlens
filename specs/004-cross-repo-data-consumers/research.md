@@ -48,9 +48,17 @@ hops).
      a name imported from one of the project's own modules that is no module itself
      (`from .deps import db; db.m()`: a module-level name of `deps`, not a call into a
      submodule `deps.db`; its `local_candidates` counts the project's same-named methods). A
-     name imported from another project is pinned by its import (qualified above).
+     name imported from another project one segment past its module (`from shop_lib import
+     main_db`, `from shop_lib.db import MainDb`) may be a submodule, a type or an object the
+     module binds, which the consumer cannot tell: the resolver records the qualified row above
+     and, at the same call site, a member-mode fallback over the binding module (`shop_lib:*`,
+     `shop_lib.main_db:*`, with `local_candidates`). The link side uses the fallback only when
+     the qualified row is not pinned: it matches no definition and names no module or type a
+     member defines (an object). The fallback is never counted as unmatched (R7).
      Parameters and function-local names without a constructor are neither linked nor counted
-     as unresolved: spec 005 types them. A run on a real workspace found that an untyped local
+     as unresolved: spec 005 types them. Parameters, loop, `with` / `using` and `catch`
+     targets and assigned names are function-local: they shadow a module-level name, an
+     import or a field of the same name. A run on a real workspace found that an untyped local
      (`form = make_form(); form.add_error(...)`) in a file importing any library name made an
      unindexed third-party method look like the library's only method of that name, a link on a
      guess.

@@ -1022,3 +1022,48 @@ func TestFactsConstantInProjectRootInit(t *testing.T) {
 		t.Errorf("constants = %+v, want %+v", res.Constants, want)
 	}
 }
+
+// Parameters and loop, with, except, walrus, tuple and annotation-only
+// targets are function-local names (T026 I-2): they shadow module-level
+// names and imports. A module-level loop target is no local.
+func TestFactsLocals(t *testing.T) {
+	src := `for top in items: pass
+def f(a, b: int, c=1, d: str = "", *args, e, **kw):
+    for x, (y, z) in items: pass
+    with open(p) as fh, g() as (h1, h2): pass
+    try: pass
+    except Exception as err: pass
+    if (w := 3): pass
+    t1, t2 = 1, 2
+    [l1, *l2] = 3
+    ann: int
+    q = lambda la, lb=1: la
+    [cx for cx in ys]
+    self.attr = 1
+`
+	res := extractFacts(t, "svc/pkg/m.py", "pkg.m", src)
+	var got []string
+	for _, l := range res.Locals {
+		got = append(got, fmt.Sprintf("%d %s %s", l.Line, res.Symbols[l.FromSymbol].Name, l.Name))
+	}
+	want := []string{
+		"2 f a", "2 f b", "2 f c", "2 f d", "2 f args", "2 f e", "2 f kw",
+		"3 f x", "3 f y", "3 f z",
+		"4 f fh", "4 f h1", "4 f h2",
+		"6 f err",
+		"7 f w",
+		"8 f t1", "8 f t2",
+		"9 f l1", "9 f l2",
+		"10 f ann",
+		"11 f la", "11 f lb",
+		"12 f cx",
+	}
+	sort.Strings(got)
+	sort.Strings(want)
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("locals:\n got  %v\n want %v", got, want)
+	}
+	if plain := extract(t, "svc/pkg/m.py", "pkg.m", src); plain.Locals != nil {
+		t.Errorf("Facts false: got %d locals, want none", len(plain.Locals))
+	}
+}

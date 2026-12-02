@@ -95,6 +95,7 @@ Rules (FR references):
 | Rule | Where |
 |---|---|
 | exactly one definition group across members + `local_candidates` = 0 (member mode only) → link | FR-002, FR-003, R5.5 |
+| a member-mode fallback is skipped when the qualified call at its call site matches a definition or names a defined module or type | FR-003, R2 |
 | overload group links only with identical (node, direction) sets | FR-005, R4 |
 | re-export expansion, visited set, depth ≤ 8 | FR-004, R3 |
 | helper class extracted/inferred only, never references or ambiguous | FR-007, FR-008 |

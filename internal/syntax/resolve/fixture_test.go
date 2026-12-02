@@ -123,11 +123,19 @@ func checkWays(t *testing.T, member, rel string, ways []wayIn) {
 			}
 			continue
 		}
-		if len(at) != 1 {
-			t.Errorf("%s:%d %q: got %d outbound calls %+v, want 1", rel, line, w.line, len(at), at)
+		// A Python receiver bound by an import may give a qualified row and
+		// its member-mode fallback (T026 I-1): check the row of w.mode.
+		var of []resolve.Outbound
+		for _, o := range at {
+			if o.Mode == w.mode {
+				of = append(of, o)
+			}
+		}
+		if len(of) != 1 || len(at) > 2 {
+			t.Errorf("%s:%d %q: got outbound calls %+v, want one %s row", rel, line, w.line, at, w.mode)
 			continue
 		}
-		o := at[0]
+		o := of[0]
 		if o.Name != w.name || o.Mode != w.mode || o.LocalCandidates != w.local || !slices.Contains(o.Targets, w.target) {
 			t.Errorf("%s:%d %q: got %s %s local=%d %v, want %s %s local=%d with %s",
 				rel, line, w.line, o.Name, o.Mode, o.LocalCandidates, o.Targets, w.name, w.mode, w.local, w.target)
@@ -164,13 +172,18 @@ func TestFixturePythonWaysIn(t *testing.T) {
 		{"shop.save_user(profile)", "save_user", q, "shop_lib.db:MainDb", 0},                         // ... and a write
 		{"return shop.list_groups()", "list_groups", q, "shop_lib.db:MainDb", 0},                     // story 3: link-only container
 		{"self.store.save_user(user)", "save_user", m, "shop_lib.db:*", 0},                           // way 5: self.x
-		{"shared_store.save_user(user)", "save_user", m, "shop_lib.db:*", 0},                         // way 5: a module-level name
+		{"shared_store.save_user(user)  # expect: write", "save_user", m, "shop_lib.db:*", 0},        // way 5: a module-level name
 		{"built.save_user(user)", "", "", "", 0},                                                     // a function-local name: spec 005
 		{"return self.store.group_count()", "group_count", m, "shop_lib.groups:*", 0},
 		{"return main_db.find_user(user_id)", "find_user", m, "shop_lib.db:*", 0},  // T026 a: a name of the project's own module
 		{"return main_db.list_invoices()", "list_invoices", m, "shop_lib.db:*", 1}, // ... counting orders_svc.cache's own (FR-003)
 		{"return db.list_invoices()", "list_invoices", q, "shop_lib.db:MainDb", 0}, // T026 b: qualified, no local candidate
 		{"return shop_db.Missing.run()", "run", q, "shop_lib.db:Missing", 0},       // T026 e: recorded, not counted
+		{"return shop_db.Missing.run()", "run", m, "shop_lib.db.Missing:*", 0},     // ... with its object fallback (I-1)
+		{"return default_db.find_user(user_id)", "find_user", m, "shop_lib:*", 0},  // T026 I-1: a library object
+		{"return default_db.find_user(user_id)", "find_user", q, "shop_lib:default_db", 0},
+		{"return default_groups.group_count()", "group_count", m, "shop_lib.groups:*", 0},
+		{"shared_store.save_user(user)  # expect: none", "", "", "", 0}, // T026 I-2: a parameter shadows the module-level name
 	})
 }
 
@@ -194,10 +207,11 @@ func TestFixtureCSharpWaysIn(t *testing.T) {
 		{"store.SaveUser(user);", "SaveUser", q, "Records.Users:UserStore", 0},
 		{"return store.FindUser(email);", "FindUser", q, "Records.Users:UserStore", 0}, // target-typed new()
 		{"return store.FindRecord(id);", "FindRecord", q, "Records.Users:UserStore", 0},
-		{"users.SaveUser(user);", "SaveUser", m, "Records.Users:*", 0},
+		{"users.SaveUser(user); // expect: write", "SaveUser", m, "Records.Users:*", 0},
 		{"store.SaveCopy(user);", "", "", "", 0},                       // a parameter: spec 005 (T026 c)
 		{"users.SaveCopy(user);", "SaveCopy", m, "Records.Users:*", 0}, // extension method on a field
 		{"found.SaveUser(user);", "", "", "", 0},                       // a local without a constructor
+		{"users.SaveUser(user); // expect: none", "", "", "", 0},       // T026 I-2: a parameter shadows the field
 		{"Console.WriteLine(email);", "WriteLine", q, "Records.Users:Console", 0},
 	})
 }
