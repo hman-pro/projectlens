@@ -14,13 +14,13 @@ workspaces:
       - slug: projectlens
         path: ..                      # the ProjectLens checkout
 
-  - slug: mvision
-    root: /Users/me/src/mvision       # discover git repositories below it
+  - slug: acme
+    root: /Users/me/src/acme          # discover git repositories below it
     discover:
       max_depth: 3                    # default 3
       include: ["**"]                 # doublestar, relative to root
       exclude: ["archive/**"]
-    config_path: /Users/me/src/mvision-lens.yaml
+    config_path: /Users/me/src/acme-lens.yaml
     repos:                            # optional: extra members or overrides
       - path: /Users/me/src/legacy-billing
         slug: billing                 # defaults to the sanitized directory name

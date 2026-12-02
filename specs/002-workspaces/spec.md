@@ -11,10 +11,10 @@
 ## Context
 
 ProjectLens scopes everything to one repository today. It indexes one directory, and an agent
-wired into that repository can see nothing else. At MVision, the primary user's company, the code
-that shapes a change is spread across many small repositories (about 15, each with 100–500 C# and
-Python files). Those repositories provide REST services to one another and depend heavily on each
-other, so an agent working in one of them needs context from the others.
+wired into that repository can see nothing else. In a typical multi-repository codebase, the code
+that shapes a change is spread across many small repositories (often a dozen or more, each with a
+few hundred C# and Python files). Those repositories provide REST services to one another and
+depend heavily on each other, so an agent working in one of them needs context from the others.
 
 A **workspace** groups those repositories so they can be indexed together and queried together.
 This spec builds the workspace itself. Dependency edges between repositories (REST endpoints and
@@ -39,7 +39,7 @@ single-repository configuration, endpoints and flags are replaced, not kept alon
 ### User Story 1 - Declare and index a workspace (Priority: P1)
 
 A developer declares a workspace once, for example "every git repository under
-`~/src/mvision`". One command then indexes every member repository. Each repository is indexed
+`~/src/acme`". One command then indexes every member repository. Each repository is indexed
 independently: one failing repository does not stop the rest, and the run summary shows each
 repository's outcome. The developer can also index a single member repository on its own.
 
@@ -74,8 +74,8 @@ An agent working in repository A is connected to A's workspace, with A as its ho
 gets answers from A, as it does today. When it needs another repository, it asks for that
 repository by name, or for all members. Every result says which repository it came from.
 
-**Why this priority**: This is the reason for the feature. MVision's agents need to see the
-services their repository depends on.
+**Why this priority**: This is the reason for the feature. An agent working in one repository needs
+to see the services that repository depends on.
 
 **Independent Test**: With the fixture workspace indexed, connect an agent with A as home. Search
 for a name that exists in all three repositories with the default scope, with B named, and with
