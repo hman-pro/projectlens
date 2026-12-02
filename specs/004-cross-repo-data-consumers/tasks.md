@@ -100,17 +100,17 @@ exactly once in the container answers, every `expect: unresolved` line under
   module that only imported it records its accesses. Add the case to the fixture
   (`shop-lib/src/shop_lib/reports_db.py` importing `Containers` via `shop_lib.db`, with
   `expect:` lines) and keep every existing expectation.
-- [ ] T009 [P] [US1] Test-first: `internal/datalink/link_test.go` — pure tests of the join on
+- [X] T009 [P] [US1] Test-first: `internal/datalink/link_test.go` — pure tests of the join on
   hand-built inputs: one-candidate link; two members define one name → unresolved; excluded
   definition ignored (vendored copy); overload group same/different sets (FR-005); re-export
   chain, wildcard with `__all__`, cycle, depth cap (FR-004); `local_candidates` > 0 → unresolved;
   member-mode zero match not counted; qualified zero match counted for the overview only;
   ambiguous helper and reference never pass (FR-008); hop arithmetic and budget (FR-010);
   `via`/`calls` naming (R6).
-- [ ] T010 [US1] Implement `internal/datalink/` (`helpers.go`, `link.go`, `reexport.go`,
+- [X] T010 [US1] Implement `internal/datalink/` (`helpers.go`, `link.go`, `reexport.go`,
   `hops.go`, `unresolved.go`) per data-model.md § The join (`Helper`, `Linked`,
   `UnresolvedCall`) and research R5–R7. No import of extractor packages.
-- [ ] T011 [US1] Test-first: `internal/datalink/merge_test.go` — merging linked lines with stored
+- [X] T011 [US1] Test-first: `internal/datalink/merge_test.go` — merging linked lines with stored
   lines per (repo, source, direction) by spec 003's `dataaccess.Preferred` (FR-011); then
   implement `merge.go`.
 - [ ] T012 [US1] Add the contract fields to `internal/mcpserver/types.go`
