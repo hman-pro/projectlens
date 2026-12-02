@@ -154,7 +154,7 @@ hops).
 
 - **Decision:** only when the workspace has a data declaration (the data step runs). Without one,
   no outbound rows or re-exports are written and earlier ones are cleared, as spec 003 clears
-  data access. The rows are replaced on every code run, in the same transaction as the data
+  data access. The rows are replaced on every code run, right after the data
   access rows. `metrics.data` gains `outbound_calls` and `reexports`.
 - **Rationale:** no cost for workspaces that ask no data questions; SC-004 is measured on a
   declared workspace.
