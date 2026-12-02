@@ -66,6 +66,7 @@ type Result struct {
 
 type recogniser struct {
 	decl     *Compiled
+	rx       *pyReexports
 	matched  map[string]bool
 	accesses []Access
 }
@@ -74,7 +75,7 @@ type recogniser struct {
 // run's C#/Python call edges; only `calls` edges of class inferred are used,
 // for helper hops (the caller filters SCIPs declared by more than one file).
 func Recognise(files []syntax.FileResult, calls []resolve.Edge, decl *Compiled) Result {
-	r := &recogniser{decl: decl, matched: map[string]bool{}}
+	r := &recogniser{decl: decl, rx: newPyReexports(files), matched: map[string]bool{}}
 	var values []CatalogValue
 	ctxs := make([]*fileCtx, len(files))
 	for i := range files {

@@ -166,6 +166,14 @@ func TestFixturePythonWaysIn(t *testing.T) {
 	})
 }
 
+// A library helper reached through a plain module's re-export
+// (shop_lib.reporting imported it from shop_lib.reports_db).
+func TestFixturePythonPlainModuleReexport(t *testing.T) {
+	checkWays(t, "orders-svc", "src/orders_svc/reports_consumer.py", []wayIn{
+		{"return group_report()", "group_report", resolve.ModeQualified, "shop_lib.reporting:", 0},
+	})
+}
+
 func TestFixtureCSharpWaysIn(t *testing.T) {
 	const q, m = resolve.ModeQualified, resolve.ModeMember
 	checkWays(t, "billing-svc", "Users/StoreConsumer.cs", []wayIn{
@@ -190,6 +198,8 @@ func TestFixtureReexports(t *testing.T) {
 		{"shop_lib", "MainDb", "shop_lib.db", "MainDb"},
 		{"shop_lib.api", "*", "shop_lib.db", "*"},
 		{"shop_lib.admin", "MainDb", "shop_lib.db", "MainDb"}, // a plain module
+		{"shop_lib.reporting", "group_report", "shop_lib.reports_db", "group_report"},
+		{"shop_lib.db", "Containers", "shop_lib.catalog", "Containers"}, // what reports_db reads Containers through
 	} {
 		if !slices.ContainsFunc(re, func(r resolve.Reexport) bool {
 			return [4]string{r.Module, r.Name, r.TargetModule, r.TargetName} == want

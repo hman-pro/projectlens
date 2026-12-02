@@ -608,20 +608,29 @@ func (l *linker) outbound() []Outbound {
 	return out
 }
 
-// reexports returns every module-level `from … import …` of the Python files
+// reexports returns the re-exports of the resolved files (Reexports).
+func (l *linker) reexports() []Reexport { return Reexports(l.r.files) }
+
+// Reexports returns every module-level `from … import …` of the Python files
 // (research R3), one row per (module, name, target module, target name),
-// the first occurrence kept, sorted by that key. `__future__` imports are
-// compiler directives, not names.
-func (l *linker) reexports() []Reexport {
+// the first occurrence in path order kept, sorted by that key. `__future__`
+// imports are compiler directives, not names. It reads only the files'
+// import references, so spec 003's recogniser follows the same rows.
+func Reexports(files []syntax.FileResult) []Reexport {
+	order := make([]int, len(files))
+	for i := range files {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(a, b int) bool { return files[order[a]].Path < files[order[b]].Path })
 	seen := map[[4]string]bool{}
 	var out []Reexport
-	for _, fi := range l.order {
-		f := &l.r.files[fi]
+	for _, fi := range order {
+		f := &files[fi]
 		if f.Language != "python" || f.Package == "" {
 			continue
 		}
-		for _, imp := range l.r.imports[fi] {
-			if imp.Nested || imp.Imported == "" || imp.Imported == "__future__" {
+		for _, imp := range f.Refs {
+			if imp.Kind != syntax.RefImport || imp.Nested || imp.Imported == "" || imp.Imported == "__future__" {
 				continue
 			}
 			var re Reexport

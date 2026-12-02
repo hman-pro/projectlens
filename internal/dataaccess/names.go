@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/hman-pro/projectlens/internal/syntax"
+	"github.com/hman-pro/projectlens/internal/syntax/resolve"
 )
 
 // typeKinds are the symbol kinds that declare a type (C# and Python).
@@ -147,6 +148,110 @@ func parentOf(q string) string {
 	return ""
 }
 
+// names lists the qualified names a dotted path may denote in sym's scope
+// (qualifiedCandidates), in Python each followed through the project's
+// re-export chains: a catalog or access class imported from a module that
+// only imported it is that catalog or class (research R3, in-project too).
+func (r *recogniser) names(fc *fileCtx, sym int, parts []string) []string {
+	qs := fc.qualifiedCandidates(sym, parts)
+	if fc.f.Language != "python" || r.rx == nil || len(r.rx.rows) == 0 {
+		return qs
+	}
+	var out []string
+	for _, q := range qs {
+		out = append(out, r.rx.expand(fc.f.Project, q)...)
+	}
+	return out
+}
+
+// maxReexportDepth caps how many re-exports one name is followed through
+// (research R3, as the query-time join does).
+const maxReexportDepth = 8
+
+// pyReexports are a member's Python re-exports (resolve.Reexports), followed
+// only inside the project that holds them.
+type pyReexports struct {
+	rows map[[2]string][]resolve.Reexport // (project, module) -> its re-exports
+	// hidden holds (project, qualified name) of each type its module does
+	// not export (a literal __all__ leaves it out): no wildcard carries it.
+	hidden map[[2]string]bool
+	memo   map[[2]string][]string // (project, name) -> expand's answer
+}
+
+func newPyReexports(files []syntax.FileResult) *pyReexports {
+	rx := &pyReexports{rows: map[[2]string][]resolve.Reexport{}, hidden: map[[2]string]bool{}, memo: map[[2]string][]string{}}
+	project := map[string]string{} // Python file path -> project
+	for i := range files {
+		f := &files[i]
+		if f.Language != "python" {
+			continue
+		}
+		project[f.Path] = f.Project
+		for _, s := range f.Symbols {
+			if typeKinds[s.Kind] && !s.Exported {
+				rx.hidden[[2]string{f.Project, joinDot(s.Package, s.Receiver, s.Name)}] = true
+			}
+		}
+	}
+	for _, re := range resolve.Reexports(files) {
+		k := [2]string{project[re.File], re.Module}
+		rx.rows[k] = append(rx.rows[k], re)
+	}
+	return rx
+}
+
+// expand returns q and every qualified name q denotes through the project's
+// re-exports, breadth first, with a visited set (a cycle stops) and at most
+// maxReexportDepth re-exports followed.
+func (rx *pyReexports) expand(project, q string) []string {
+	key := [2]string{project, q}
+	if out, ok := rx.memo[key]; ok {
+		return out
+	}
+	seen := map[string]bool{q: true}
+	out := []string{q}
+	frontier := []string{q}
+	for depth := 1; depth <= maxReexportDepth && len(frontier) > 0; depth++ {
+		var next []string
+		for _, n := range frontier {
+			for _, t := range rx.rewrite(project, n) {
+				if !seen[t] {
+					seen[t] = true
+					out = append(out, t)
+					next = append(next, t)
+				}
+			}
+		}
+		frontier = next
+	}
+	rx.memo[key] = out
+	return out
+}
+
+// rewrite follows one re-export: for each split of q into a module, a name
+// and the rest, the module's import of that name (`from tm import tn as
+// name` -> tm.tn.rest) or its wildcard imports (`from tm import *` ->
+// tm.name.rest, never a private or unexported name).
+func (rx *pyReexports) rewrite(project, q string) []string {
+	segs := strings.Split(q, ".")
+	var out []string
+	for k := 1; k < len(segs); k++ {
+		mod, name, rest := strings.Join(segs[:k], "."), segs[k], strings.Join(segs[k+1:], ".")
+		for _, re := range rx.rows[[2]string{project, mod}] {
+			switch {
+			case re.Name == "*":
+				if strings.HasPrefix(name, "_") || rx.hidden[[2]string{project, joinDot(re.TargetModule, name)}] {
+					continue
+				}
+				out = append(out, joinDot(re.TargetModule, name, rest))
+			case re.Name == name:
+				out = append(out, joinDot(re.TargetModule, re.TargetName, rest))
+			}
+		}
+	}
+	return out
+}
+
 // resolveCatalog returns the declared catalog a dotted expression names, or
 // nil when none or more than one match.
 func (r *recogniser) resolveCatalog(fc *fileCtx, sym int, e *syntax.Expr) *catalog {
@@ -155,7 +260,7 @@ func (r *recogniser) resolveCatalog(fc *fileCtx, sym int, e *syntax.Expr) *catal
 		return nil
 	}
 	var found *catalog
-	for _, q := range fc.qualifiedCandidates(sym, parts) {
+	for _, q := range r.names(fc, sym, parts) {
 		if ct := r.decl.catalogs[langKey(fc.f.Language, q)]; ct != nil {
 			if found != nil && found != ct {
 				return nil
@@ -170,7 +275,7 @@ func (r *recogniser) resolveCatalog(fc *fileCtx, sym int, e *syntax.Expr) *catal
 // or nil when none or more than one match.
 func (r *recogniser) resolveClass(fc *fileCtx, sym int, parts []string) *accessClass {
 	var found *accessClass
-	for _, q := range fc.qualifiedCandidates(sym, parts) {
+	for _, q := range r.names(fc, sym, parts) {
 		if ac := r.decl.classes[langKey(fc.f.Language, q)]; ac != nil {
 			if found != nil && found != ac {
 				return nil

@@ -94,7 +94,7 @@ class, container or database name.
 exactly once in the container answers, every `expect: unresolved` line under
 `unresolved_calls`, nothing else.
 
-- [ ] T025 [US1] Test-first then implement in `internal/dataaccess/` (`names.go` and its
+- [X] T025 [US1] Test-first then implement in `internal/dataaccess/` (`names.go` and its
   tests): resolve catalog and access-class names through in-project Python re-export chains
   (research R3 § In-project too), so a helper that imports a declared catalog from a sibling
   module that only imported it records its accesses. Add the case to the fixture

@@ -461,6 +461,11 @@ func TestReexports(t *testing.T) {
 	if !reflect.DeepEqual(re, want) {
 		t.Fatalf("re-exports:\n got  %+v\n want %+v", re, want)
 	}
+	// The same rows without a resolution (spec 003's recogniser reads them),
+	// whatever the order of the files.
+	if got := Reexports(files(c, plain, api, initF)); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Reexports:\n got  %+v\n want %+v", got, want)
+	}
 }
 
 // ---- Edge.Line -------------------------------------------------------------------
