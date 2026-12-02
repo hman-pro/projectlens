@@ -117,20 +117,6 @@ func ownLines(lines []DataLine) []DataLine {
 	return out
 }
 
-// ownCounts counts an answer repo's readers, writers and references from
-// its lines with no link across projects (the answer is not truncated).
-func ownCounts(r RepoDataAccess) (readers, writers, refs int) {
-	for _, l := range ownLines(r.Lines) {
-		if l.Direction == "read" || l.Direction == "both" {
-			readers++
-		}
-		if l.Direction == "write" || l.Direction == "both" {
-			writers++
-		}
-	}
-	return readers, writers, len(ownLines(r.ReferenceLines))
-}
-
 func checkRepos(t *testing.T, got []RepoDataAccess, want []repoWant) {
 	t.Helper()
 	if len(got) != len(want) {
@@ -716,23 +702,15 @@ func TestIntegration_ListDataContainers(t *testing.T) {
 			{"users", "main"}, {"users", "archive"}, {"groups", "main"}, {"groups", "archive"}, {"invoices", "main"},
 		} {
 			p, _ := wsCall[DataContextPayload](t, all, "", "get_data_context", map[string]any{"name": c.name, "database": c.database})
-			// Linked consumers (spec 004) are left out until
-			// list_data_containers counts them too (spec 004 US3).
-			var r, w, refs int
-			var repos []string
-			for _, ra := range p.Repos {
-				rr, rw, rf := ownCounts(ra)
-				r, w, refs = r+rr, w+rw, refs+rf
-				if rr+rw+rf > 0 {
-					repos = append(repos, ra.Repo)
-				}
-			}
-			want := listRow{"cosmos", c.database, c.name, r, w, refs, strings.Join(repos, ",")}
+			// Full counts: linked consumers (spec 004) included on both sides.
+			want := contextRow(p)
 			if got := byKey["cosmos/"+c.database+"/"+c.name]; got != want {
 				t.Errorf("%s/%s: list %+v, get_data_context %+v", c.database, c.name, got, want)
 			}
 		}
-		if u := byKey["cosmos/main/users"]; u.readers != 15 || u.writers != 4 || u.repos != "billing-svc,orders-svc,shop-lib" {
+		// 15 readers and 4 writers of spec 003, plus orders-svc's consumers of
+		// shop-lib's helpers (spec 004).
+		if u := byKey["cosmos/main/users"]; u.readers != 24 || u.writers != 8 || u.repos != "billing-svc,orders-svc,shop-lib" {
 			t.Errorf("users/main = %+v", u)
 		}
 	})
@@ -780,7 +758,7 @@ func TestIntegration_ListDataContainers(t *testing.T) {
 	})
 
 	t.Run("text", func(t *testing.T) {
-		for _, want := range []string{"cosmos / main\n", "  users  readers 15  writers 4  references 0  [billing-svc, orders-svc, shop-lib]"} {
+		for _, want := range []string{"cosmos / main\n", "  users  readers 24  writers 8  references 0  [billing-svc, orders-svc, shop-lib]"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("text lacks %q:\n%s", want, text)
 			}
@@ -905,6 +883,9 @@ var allDataMembers = []string{"billing-svc", "orders-svc", "records-lib", "shop-
 type linkWants struct {
 	links, unresolved, own map[dataexpect.Container][]string
 	parsed                 []parsedLink
+	// calls counts each repo's `unresolved` entries, `unresolved 0` included:
+	// list_data_containers' unresolved_call_count is their total.
+	calls map[string]int
 }
 
 // parsedLink is one `repo=` entry with where it sits.
@@ -941,7 +922,7 @@ func fixtureLinkWants(t *testing.T, root string) linkWants {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := linkWants{links: map[dataexpect.Container][]string{}, unresolved: map[dataexpect.Container][]string{}, own: dataexpect.Rows(accesses)}
+	w := linkWants{links: map[dataexpect.Container][]string{}, unresolved: map[dataexpect.Container][]string{}, own: dataexpect.Rows(accesses), calls: map[string]int{}}
 	for _, c := range comments {
 		for _, f := range c.Entries {
 			if !dataexpect.IsLink(f) {
@@ -952,6 +933,7 @@ func fixtureLinkWants(t *testing.T, root string) linkWants {
 				if err != nil {
 					t.Fatalf("%s/%s:%d: %v", c.Repo, c.File, c.Line, err)
 				}
+				w.calls[c.Repo]++
 				for _, k := range u.Containers {
 					w.unresolved[k] = append(w.unresolved[k], unresolvedRow(c.Repo, c.File, c.Line, u.Candidates))
 				}
@@ -1136,6 +1118,126 @@ func TestIntegration_GetDataContext_Links(t *testing.T) {
 			if strings.HasPrefix(r, "billing-svc ") {
 				t.Errorf("records-lib absent, yet billing-svc has %s", r)
 			}
+		}
+	})
+}
+
+// contextRow is a get_data_context answer's counts as list_data_containers
+// reports them: every repo's lines (only repo's when set), linked ones
+// included.
+func contextRow(p DataContextPayload, repo ...string) listRow {
+	r := listRow{kind: p.Kind, database: p.Database, name: p.Name}
+	var repos []string
+	for _, ra := range p.Repos {
+		if len(repo) > 0 && !slices.Contains(repo, ra.Repo) {
+			continue
+		}
+		r.readers, r.writers, r.refs = r.readers+ra.Readers, r.writers+ra.Writers, r.refs+ra.References
+		repos = append(repos, ra.Repo)
+	}
+	r.repos = strings.Join(repos, ",")
+	return r
+}
+
+// TestIntegration_ListDataContainers_Links (spec 004 US3, FR-014, FR-015):
+// every container's counts and repos equal its get_data_context answer,
+// linked consumers included; a container a service reaches only through a
+// library lists the service; the overview counts every unresolved call the
+// fixture names, the one that matches no definition included.
+func TestIntegration_ListDataContainers_Links(t *testing.T) {
+	want := fixtureLinkWants(t, dataFixture)
+	dbs := indexDataMembers(t, allDataMembers...)
+	all := dataWorkspace(dbs, allDataMembers...)
+	list, text := wsCall[DataListPayload](t, all, "", "list_data_containers", map[string]any{})
+
+	// checkCounts compares every listed container with its full
+	// get_data_context answer (only repo's part of it when set).
+	checkCounts := func(t *testing.T, list DataListPayload, repo ...string) {
+		t.Helper()
+		rows := listRows(list)
+		if len(rows) == 0 {
+			t.Fatal("nothing listed")
+		}
+		for _, row := range rows {
+			args := map[string]any{"name": row.name, "kind": row.kind, "database": row.database}
+			p, _ := wsCall[DataContextPayload](t, all, "", "get_data_context", args)
+			if p.NotFound || p.Ambiguous {
+				t.Errorf("get_data_context %v: not found %v ambiguous %v", args, p.NotFound, p.Ambiguous)
+				continue
+			}
+			got := contextRow(p, repo...)
+			got.kind, got.database, got.name = row.kind, row.database, row.name
+			if row != got {
+				t.Errorf("%s/%s/%s: list %+v, get_data_context %+v", row.kind, row.database, row.name, row, got)
+			}
+		}
+	}
+
+	t.Run("counts equal get_data_context for every container", func(t *testing.T) {
+		checkCounts(t, list)
+	})
+
+	t.Run("a container reached only through the library lists the service", func(t *testing.T) {
+		var groups listRow
+		for _, r := range listRows(list) {
+			if r.kind == "cosmos" && r.database == "main" && r.name == "groups" {
+				groups = r
+			}
+		}
+		if !slices.Contains(strings.Split(groups.repos, ","), "orders-svc") {
+			t.Errorf("main/groups = %+v, want orders-svc among its repos (main_groups through MainDb.list_groups)", groups)
+		}
+	})
+
+	t.Run("unresolved calls", func(t *testing.T) {
+		total := 0
+		for _, n := range want.calls {
+			total += n
+		}
+		if total == 0 || list.UnresolvedCallCount != total {
+			t.Errorf("unresolved_call_count = %d, want the fixture's %d `unresolved` entries (%v)", list.UnresolvedCallCount, total, want.calls)
+		}
+		if w := fmt.Sprintf("\n%d unresolved call(s): several helpers or no definition match; none is attributed.\n", total); !strings.Contains(text, w) {
+			t.Errorf("text lacks %q:\n%s", w, text)
+		}
+	})
+
+	t.Run("repo limits the consumers counted, not the helpers linked through", func(t *testing.T) {
+		// orders-svc names nothing in main/groups: its readers there are its
+		// links through shop-lib, which is outside the scope.
+		groupLinks := 0
+		for _, r := range want.links[dataexpect.Container{Database: "main", Name: "groups"}] {
+			if strings.HasPrefix(r, "orders-svc ") {
+				groupLinks++
+			}
+		}
+		p, _ := wsCall[DataListPayload](t, all, "", "list_data_containers", map[string]any{"repo": "orders-svc"})
+		found := false
+		for _, r := range listRows(p) {
+			if r.repos != "" && r.repos != "orders-svc" {
+				t.Errorf("repo filter leaked %+v", r)
+			}
+			if r.database == "main" && r.name == "groups" {
+				found = true
+				if groupLinks == 0 || r.readers != groupLinks || r.repos != "orders-svc" {
+					t.Errorf("main/groups for orders-svc = %+v, want its %d readers through shop-lib", r, groupLinks)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("main/groups missing for orders-svc: %+v", listRows(p))
+		}
+		checkCounts(t, p, "orders-svc")
+		if p.UnresolvedCallCount != want.calls["orders-svc"] {
+			t.Errorf("orders-svc unresolved_call_count = %d, want %d", p.UnresolvedCallCount, want.calls["orders-svc"])
+		}
+	})
+
+	t.Run("without the library, calls into it are not counted", func(t *testing.T) {
+		w := dataWorkspace(dbs, "billing-svc", "orders-svc", "shop-lib")
+		p, _ := wsCall[DataListPayload](t, w, "", "list_data_containers", map[string]any{})
+		if n := want.calls["orders-svc"]; p.UnresolvedCallCount != n {
+			t.Errorf("unresolved_call_count without records-lib = %d, want orders-svc's %d", p.UnresolvedCallCount, n)
 		}
 	})
 }

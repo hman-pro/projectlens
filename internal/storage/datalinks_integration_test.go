@@ -165,6 +165,44 @@ func TestOutboundCallsByNames(t *testing.T) {
 	}
 }
 
+// The workspace overview counts qualified calls that match no definition
+// over every qualified call, not only those named like helpers (spec 004
+// research R7).
+func TestQualifiedOutboundCalls(t *testing.T) {
+	f := newLinksFixture(t)
+	outbound := []storage.OutboundCall{
+		{SourceType: "symbol", SourceID: f.save, Language: "python", Name: "helper", Line: 5, Mode: "qualified", Targets: []string{"lib.util:"}},
+		{SourceType: "file", SourceID: f.fileA, Language: "python", Name: "flush", Line: 9, Mode: "qualified", Targets: []string{"lib.util:Db"}, LocalCandidates: 1},
+		{SourceType: "symbol", SourceID: f.load, Language: "python", Name: "unrelated", Line: 2, Mode: "member", Targets: []string{"lib.util:*"}},
+		{SourceType: "symbol", SourceID: f.load, Language: "csharp", Name: "Find", Line: 2, Mode: "qualified", Targets: []string{"Lib:Store"}},
+	}
+	if err := f.db.ReplaceDataLinks(f.ctx, outbound, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := f.db.QualifiedOutboundCalls(f.ctx, "python")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Qualified calls of the language only, whatever their name, ordered by
+	// file path and line, with the caller's display data.
+	if len(rows) != 2 {
+		t.Fatalf("rows = %+v", rows)
+	}
+	r := rows[0]
+	if r.SourceType != "symbol" || r.SourceID != f.save || r.Name != "helper" || r.SymbolName != "save" || r.Receiver != "Repo" ||
+		r.Scip != "scip save" || r.FilePath != "svc/repo.py" || r.Package != "svc.repo" || r.Line != 5 ||
+		r.Mode != "qualified" || !reflect.DeepEqual(r.Targets, []string{"lib.util:"}) {
+		t.Fatalf("symbol row = %+v", r)
+	}
+	r = rows[1]
+	if r.SourceType != "file" || r.Name != "flush" || r.FilePath != "svc/repo.py" || r.SymbolName != "" || r.LocalCandidates != 1 || r.Line != 9 {
+		t.Fatalf("file row = %+v", r)
+	}
+	if rows, err := f.db.QualifiedOutboundCalls(f.ctx, "go"); err != nil || len(rows) != 0 {
+		t.Fatalf("other language = %+v, %v", rows, err)
+	}
+}
+
 func TestOutboundCallsBySources(t *testing.T) {
 	f := newLinksFixture(t)
 	outbound := []storage.OutboundCall{

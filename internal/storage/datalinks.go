@@ -171,6 +171,20 @@ func (db *DB) OutboundCallsByNames(ctx context.Context, lang string, names []str
 	if len(names) == 0 {
 		return nil, nil
 	}
+	return db.outboundCalls(ctx, "outbound calls by names", `o.language = $1 AND o.name = ANY($2)`, lang, names)
+}
+
+// QualifiedOutboundCalls returns every stored outbound call of the language
+// in qualified mode, whatever its name, ordered by file path, line and id:
+// the workspace overview counts those that match no definition (spec 004
+// research R7).
+func (db *DB) QualifiedOutboundCalls(ctx context.Context, lang string) ([]OutboundCallRow, error) {
+	return db.outboundCalls(ctx, "qualified outbound calls", `o.language = $1 AND o.mode = 'qualified'`, lang)
+}
+
+// outboundCalls reads the outbound calls the condition selects, symbol and
+// file sources alike, with the caller's display data.
+func (db *DB) outboundCalls(ctx context.Context, what, where string, args ...any) ([]OutboundCallRow, error) {
 	rows, err := db.Pool.Query(ctx, `
 		SELECT o.source_type, o.source_id, o.language, o.name, o.line, o.mode, o.targets, o.local_candidates,
 		       COALESCE(s.name, ''), COALESCE(s.kind, ''), COALESCE(s.receiver, ''),
@@ -178,10 +192,10 @@ func (db *DB) OutboundCallsByNames(ctx context.Context, lang string, names []str
 		FROM outbound_calls o
 		LEFT JOIN symbols s ON o.source_type = 'symbol' AND s.id = o.source_id
 		JOIN files f ON f.id = CASE o.source_type WHEN 'symbol' THEN s.file_id WHEN 'file' THEN o.source_id END
-		WHERE o.language = $1 AND o.name = ANY($2)
-		ORDER BY f.path COLLATE "C", o.line, o.id`, lang, names)
+		WHERE `+where+`
+		ORDER BY f.path COLLATE "C", o.line, o.id`, args...)
 	if err != nil {
-		return nil, fmt.Errorf("storage: outbound calls by names: %w", err)
+		return nil, fmt.Errorf("storage: %s: %w", what, err)
 	}
 	defer rows.Close()
 	var out []OutboundCallRow
@@ -189,12 +203,12 @@ func (db *DB) OutboundCallsByNames(ctx context.Context, lang string, names []str
 		var r OutboundCallRow
 		if err := rows.Scan(&r.SourceType, &r.SourceID, &r.Language, &r.Name, &r.Line, &r.Mode, &r.Targets, &r.LocalCandidates,
 			&r.SymbolName, &r.SymbolKind, &r.Receiver, &r.Scip, &r.Package, &r.FilePath); err != nil {
-			return nil, fmt.Errorf("storage: outbound calls by names: scan: %w", err)
+			return nil, fmt.Errorf("storage: %s: scan: %w", what, err)
 		}
 		out = append(out, r)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("storage: outbound calls by names: %w", err)
+		return nil, fmt.Errorf("storage: %s: %w", what, err)
 	}
 	return out, nil
 }

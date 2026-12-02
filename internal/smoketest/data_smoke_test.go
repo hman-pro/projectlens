@@ -93,28 +93,6 @@ func answerRows(p mcpserver.DataContextPayload, repo string) []string {
 	return rows
 }
 
-// ownCounts counts a repo's readers, writers and references from its lines
-// with no link across projects (the answer is not truncated).
-func ownCounts(r mcpserver.RepoDataAccess) (readers, writers, refs int) {
-	for _, l := range r.Lines {
-		if l.ViaRepo != "" {
-			continue
-		}
-		if l.Direction == "read" || l.Direction == "both" {
-			readers++
-		}
-		if l.Direction == "write" || l.Direction == "both" {
-			writers++
-		}
-	}
-	for _, l := range r.ReferenceLines {
-		if l.ViaRepo == "" {
-			refs++
-		}
-	}
-	return readers, writers, refs
-}
-
 // dataContext asks get_data_context for key; an unknown database is asked
 // by name alone.
 func dataContext(t *testing.T, c *client.Client, key dataKey) mcpserver.DataContextPayload {
@@ -266,16 +244,13 @@ func TestSmoke_DataContainers(t *testing.T) {
 	}
 	for key := range want {
 		p := dataContext(t, ws, key)
-		// Linked consumers (spec 004) are left out until
-		// list_data_containers counts them too (spec 004 US3).
+		// Full counts: consumers linked through a library (spec 004) count
+		// on both sides (FR-014).
 		var readers, writers, refs int
 		var repos []string
 		for _, r := range p.Repos {
-			rr, rw, rf := ownCounts(r)
-			readers, writers, refs = readers+rr, writers+rw, refs+rf
-			if rr+rw+rf > 0 {
-				repos = append(repos, r.Repo)
-			}
+			readers, writers, refs = readers+r.Readers, writers+r.Writers, refs+r.References
+			repos = append(repos, r.Repo)
 		}
 		c := listed[key]
 		if c.Readers != readers || c.Writers != writers || c.References != refs || !reflect.DeepEqual(c.Repos, repos) {

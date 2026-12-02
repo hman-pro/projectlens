@@ -273,7 +273,7 @@ func TestDataAccessPayloadJSONKeys(t *testing.T) {
 		SymbolContextPayload{Repo: "alpha", DataAccess: []DataAccessHit{{}}},
 		"repo", "target", "data_access")
 	assertKeys(t, "DataListPayload", DataListPayload{Databases: []DataDatabase{{Containers: []DataContainer{{}}}}, Scope: fullScope()},
-		"databases", "unresolved_count", "scope")
+		"databases", "unresolved_count", "unresolved_call_count", "scope")
 	assertKeys(t, "DataDatabase", DataDatabase{}, "kind", "database", "containers")
 	assertKeys(t, "DataContainer", DataContainer{}, "name", "readers", "writers", "references", "repos")
 	assertKeys(t, "migration DataContainer", DataContainer{Repo: "alpha"}, "name", "repo", "readers", "writers", "references", "repos")

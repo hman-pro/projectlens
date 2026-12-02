@@ -159,9 +159,9 @@ keeps the direct hit.
 service consumers and lists their repositories; `unresolved_call_count` equals the fixture's
 expected total.
 
-- [ ] T018 [US3] Test-first: extend the `list_data_containers` integration test; add
+- [X] T018 [US3] Test-first: extend the `list_data_containers` integration test; add
   `DataListPayload.UnresolvedCallCount`.
-- [ ] T019 [US3] Implement in `internal/mcpserver/workspace.go` / `data.go` (`buildDataList`):
+- [X] T019 [US3] Implement in `internal/mcpserver/workspace.go` / `data.go` (`buildDataList`):
   run the join for every helper in scope, fold linked lines through `repoAccess` so counts match
   `get_data_context`, and render the count in `renderDataList`.
 

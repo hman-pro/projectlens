@@ -161,3 +161,70 @@ func TestBuildDataContext_UnresolvedCalls(t *testing.T) {
 		t.Errorf("ambiguous text lacks the unresolved calls:\n%s", text)
 	}
 }
+
+// Spec 004 US3 (FR-014, FR-015): the overview counts the consumers linked
+// through helpers among each container's readers and writers, one line per
+// (repo, source, direction) as get_data_context folds them, places a linked
+// line by its helper's node (in the helper's member, in scope or not), and
+// reports the unresolved calls.
+func TestBuildDataList_LinkedLines(t *testing.T) {
+	values := catalogValues{{"cat", "users"}: {"users"}}
+	node := func(id int64, name, cat, mem string) storage.DataNodeRow {
+		return storage.DataNodeRow{ID: id, Origin: "code", DataNode: storage.DataNode{Kind: "cosmos", Database: "main", Name: name, Catalog: cat, Member: mem}}
+	}
+	read := func(n storage.DataNodeRow, src int64, line int) storage.DataAccessLine {
+		return storage.DataAccessLine{NodeID: n.ID, Node: n.DataNode, EdgeType: "reads_table", SourceType: "symbol", SourceID: src,
+			ConfidenceClass: "extracted", Provenance: "data_access", Line: line}
+	}
+	usersCat, groups := node(41, "", "cat", "users"), node(42, "groups", "", "")
+	usersOwn := node(7, "users", "", "")
+	invoices, gone := node(9, "invoices", "", ""), node(10, "", "cat", "gone")
+	shop := memberContainers{repo: "shop-lib", nodes: []storage.DataNodeRow{usersCat, groups},
+		lines: []storage.DataAccessLine{read(usersCat, 100, 3), read(groups, 101, 8)}}
+	orders := memberContainers{repo: "orders-svc", nodes: []storage.DataNodeRow{usersOwn},
+		lines: []storage.DataAccessLine{read(usersOwn, 1, 10)}}
+	records := memberContainers{repo: "records-lib", nodes: []storage.DataNodeRow{invoices, gone}} // outside the scope
+
+	link := func(src int64, dir string, line int, viaRepo string, n storage.DataNodeRow) datalink.Linked {
+		return datalink.Linked{Repo: "orders-svc", SourceType: "symbol", SourceID: src, SymbolName: fmt.Sprintf("c%d", src),
+			FilePath: "c.py", Line: line, NodeID: n.ID, Node: n.DataNode, Direction: dir, Hops: 1, Via: "Db.h", ViaRepo: viaRepo}
+	}
+	links := listLinks{
+		lines: []datalink.Linked{
+			link(1, "read", 5, "shop-lib", usersCat),    // the stored extracted read of c1 wins (FR-011)
+			link(1, "write", 6, "shop-lib", usersCat),   // c1 also writes users: one "both" line
+			link(2, "read", 7, "shop-lib", groups),      // orders-svc names nothing in groups
+			link(3, "read", 8, "records-lib", invoices), // the helper's member is outside the scope
+			link(4, "read", 9, "records-lib", gone),     // a catalog member with no value: not listed
+		},
+		others:          []memberContainers{records},
+		unresolvedCalls: 4,
+	}
+	p, counts := buildDataList([]memberContainers{shop, orders}, values, links)
+	want := []DataDatabase{{Kind: "cosmos", Database: "main", Containers: []DataContainer{
+		{Name: "groups", Readers: 2, Repos: []string{"orders-svc", "shop-lib"}},
+		{Name: "invoices", Readers: 1, Repos: []string{"orders-svc"}},
+		{Name: "users", Readers: 2, Writers: 1, Repos: []string{"orders-svc", "shop-lib"}},
+	}}}
+	if !reflect.DeepEqual(p.Databases, want) {
+		t.Errorf("databases =\n  %+v\nwant\n  %+v", p.Databases, want)
+	}
+	if p.UnresolvedCount != 0 || p.UnresolvedCallCount != 4 {
+		t.Errorf("unresolved %d, unresolved calls %d; want 0 and 4", p.UnresolvedCount, p.UnresolvedCallCount)
+	}
+	if !reflect.DeepEqual(counts, map[string]int{"orders-svc": 3, "shop-lib": 2}) {
+		t.Errorf("scope counts = %v", counts)
+	}
+	text := renderDataList(p)
+	for _, w := range []string{
+		"  groups  readers 2  writers 0  references 0  [orders-svc, shop-lib]\n",
+		"\n4 unresolved call(s): several helpers or no definition match; none is attributed.\n",
+	} {
+		if !strings.Contains(text, w) {
+			t.Errorf("text lacks %q:\n%s", w, text)
+		}
+	}
+	if p, _ := buildDataList([]memberContainers{shop}, values, listLinks{}); strings.Contains(renderDataList(p), "unresolved call") {
+		t.Errorf("text names unresolved calls when there are none:\n%s", renderDataList(p))
+	}
+}

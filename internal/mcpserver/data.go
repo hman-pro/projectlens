@@ -947,52 +947,110 @@ type containerAgg struct {
 	repos                        []string
 }
 
+// listLinks is what the join across projects found for the overview
+// (spec 004 US3): the consumer lines linked through helpers into every
+// container in scope, the helper members outside the call's scope (their
+// nodes place the lines linked through them, nothing more), and the
+// unresolved calls.
+type listLinks struct {
+	lines           []datalink.Linked
+	others          []memberContainers
+	unresolvedCalls int
+}
+
+// containerKeysOf maps a member's nodes to the containers they are listed
+// as (a catalog node as each of its member's values), and returns the
+// catalog members with no value, which are not listed.
+func containerKeysOf(m memberContainers, values catalogValues) (map[int64][]containerKey, []catalogKey) {
+	keys := map[int64][]containerKey{}
+	var unresolved []catalogKey
+	for _, n := range m.nodes {
+		ns := []string{n.Name}
+		if n.Catalog != "" {
+			ns = values[catalogKey{n.Catalog, n.Member}]
+			if len(ns) == 0 {
+				unresolved = append(unresolved, catalogKey{n.Catalog, n.Member})
+				continue
+			}
+		}
+		repo := ""
+		if n.Origin == "migration" {
+			repo = m.repo
+		}
+		for _, name := range ns {
+			keys[n.ID] = append(keys[n.ID], containerKey{n.Kind, n.Database, name, repo})
+		}
+	}
+	return keys, unresolved
+}
+
 // buildDataList merges the members' nodes and lines into containers grouped
-// by (kind, database); each member's migration tables stay apart. Counts per container and repo come from repoAccess,
-// the same fold get_data_context uses, so the two always agree. counts holds
-// each member's number of containers it accesses, for the scope.
-func buildDataList(members []memberContainers, values catalogValues) (DataListPayload, map[string]int) {
+// by (kind, database); each member's migration tables stay apart. The lines
+// linked through helpers (spec 004) join each container's lines through
+// datalink.Merge, one line per (repo, source, direction), and every repo's
+// lines fold through repoAccess: the same steps get_data_context takes, so
+// the two always agree (FR-014). A linked line is placed by its helper's
+// node, in the helper's member. counts holds each member's number of
+// containers it accesses, for the scope.
+func buildDataList(members []memberContainers, values catalogValues, links listLinks) (DataListPayload, map[string]int) {
 	aggs := map[containerKey]*containerAgg{}
 	counts := map[string]int{}
 	unresolved := map[catalogKey]bool{}
+	nodeKeys := map[string]map[int64][]containerKey{}
+	stored := map[containerKey]map[string][]storage.DataAccessLine{}
 	for _, m := range members {
 		counts[m.repo] = 0
-		names := map[int64][]containerKey{}
-		for _, n := range m.nodes {
-			ns := []string{n.Name}
-			if n.Catalog != "" {
-				ns = values[catalogKey{n.Catalog, n.Member}]
-				if len(ns) == 0 {
-					unresolved[catalogKey{n.Catalog, n.Member}] = true
-					continue
-				}
-			}
-			repo := ""
-			if n.Origin == "migration" {
-				repo = m.repo
-			}
-			for _, name := range ns {
-				k := containerKey{n.Kind, n.Database, name, repo}
+		keys, lost := containerKeysOf(m, values)
+		nodeKeys[m.repo] = keys
+		for _, k := range lost {
+			unresolved[k] = true
+		}
+		for _, ks := range keys {
+			for _, k := range ks {
 				if aggs[k] == nil {
 					aggs[k] = &containerAgg{}
 				}
-				names[n.ID] = append(names[n.ID], k)
 			}
 		}
-		byContainer := map[containerKey][]storage.DataAccessLine{}
 		for _, l := range m.lines {
-			for _, k := range names[l.NodeID] {
-				byContainer[k] = append(byContainer[k], l)
+			for _, k := range keys[l.NodeID] {
+				if stored[k] == nil {
+					stored[k] = map[string][]storage.DataAccessLine{}
+				}
+				stored[k][m.repo] = append(stored[k][m.repo], l)
 			}
 		}
-		for k, ls := range byContainer {
-			r := repoAccess(m.repo, ls)
-			a := aggs[k]
+	}
+	for _, m := range links.others {
+		nodeKeys[m.repo], _ = containerKeysOf(m, values)
+	}
+	linked := map[containerKey][]datalink.Linked{}
+	for _, l := range links.lines {
+		for _, k := range nodeKeys[l.ViaRepo][l.NodeID] {
+			linked[k] = append(linked[k], l)
+		}
+	}
+
+	for k := range linked {
+		if aggs[k] == nil {
+			aggs[k] = &containerAgg{} // reached only through a helper outside the scope
+		}
+	}
+	for k, a := range aggs {
+		lines := stored[k]
+		if len(linked[k]) > 0 {
+			lines = datalink.Merge(lines, linked[k])
+		}
+		for repo, ls := range lines {
+			if len(ls) == 0 {
+				continue
+			}
+			r := repoAccess(repo, ls)
 			a.readers += r.Readers
 			a.writers += r.Writers
 			a.references += r.References
-			a.repos = append(a.repos, m.repo)
-			counts[m.repo]++
+			a.repos = append(a.repos, repo)
+			counts[repo]++
 		}
 	}
 
@@ -1013,7 +1071,7 @@ func buildDataList(members []memberContainers, values catalogValues) (DataListPa
 		}
 		return a.repo < b.repo
 	})
-	p := DataListPayload{Databases: []DataDatabase{}, UnresolvedCount: len(unresolved)}
+	p := DataListPayload{Databases: []DataDatabase{}, UnresolvedCount: len(unresolved), UnresolvedCallCount: links.unresolvedCalls}
 	for _, k := range keys {
 		if n := len(p.Databases); n == 0 || p.Databases[n-1].Kind != k.kind || p.Databases[n-1].Database != k.database {
 			p.Databases = append(p.Databases, DataDatabase{Kind: k.kind, Database: k.database, Containers: []DataContainer{}})
@@ -1051,6 +1109,9 @@ func renderDataList(p DataListPayload) string {
 	}
 	if p.UnresolvedCount > 0 {
 		fmt.Fprintf(&b, "\n%d catalog member(s) have no value in any indexed member; their accesses are not listed.\n", p.UnresolvedCount)
+	}
+	if p.UnresolvedCallCount > 0 {
+		fmt.Fprintf(&b, "\n%d unresolved call(s): several helpers or no definition match; none is attributed.\n", p.UnresolvedCallCount)
 	}
 	return b.String()
 }

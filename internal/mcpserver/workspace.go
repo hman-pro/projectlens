@@ -640,7 +640,8 @@ func (w *Workspace) loadCatalogValues(ctx context.Context, res resolution, tool 
 
 // handleListDataContainers answers list_data_containers: every container
 // and SQL table in scope (default every member) with reader, writer and
-// reference counts.
+// reference counts, consumers linked through a library's helpers included
+// (spec 004 US3), and the number of unresolved calls.
 func (w *Workspace) handleListDataContainers(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
 	kind, database := req.GetString("kind", ""), req.GetString("database", "")
 	repo := req.GetString("repo", "")
@@ -677,9 +678,19 @@ func (w *Workspace) handleListDataContainers(ctx context.Context, req mcp.CallTo
 		}
 		answers = append(answers, o.val)
 	}
+	links, linkSkipped, err := w.listDataLinks(ctx, res, kind, database, values, answers)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	for _, s := range linkSkipped {
+		if !skippedRepos[s.Repo] {
+			skipped = append(skipped, s)
+			skippedRepos[s.Repo] = true
+		}
+	}
 	sort.SliceStable(skipped, func(i, j int) bool { return skipped[i].Repo < skipped[j].Repo })
 
-	payload, counts := buildDataList(answers, values)
+	payload, counts := buildDataList(answers, values, links)
 	payload.Scope = scopeFor(res, counts, skipped, false)
 	return mcp.NewToolResultStructured(payload, renderDataList(payload)+scopeNote(payload.Scope)), nil
 }

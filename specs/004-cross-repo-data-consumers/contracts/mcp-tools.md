@@ -46,7 +46,13 @@ apply to them (FR-016).
 |---|---|---|
 | `unresolved_call_count` | int | Unresolved calls across the workspace (research R7). |
 
-Container `readers` / `writers` and `repos` include linked consumers (FR-014).
+Container `readers` / `writers` and `repos` include linked consumers (FR-014). A container a
+consumer reaches only through a library is listed for that consumer, also on a repo-limited call.
+When `unresolved_call_count` is not 0, the text ends with:
+
+```text
+4 unresolved call(s): several helpers or no definition match; none is attributed.
+```
 
 ## `get_symbol_context` `data_access` hits
 

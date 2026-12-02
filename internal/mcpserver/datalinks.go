@@ -190,34 +190,48 @@ func (j *joiner) accessOf(ids map[string][]int64, what string) []datalink.Helper
 // ready member, so a name another member also defines is never linked on a
 // guess.
 func joinDataLinks(ctx context.Context, ready []*member, consumers map[string]bool, lines map[string][]storage.DataAccessLine) (dataLinks, []SkippedMember, error) {
-	var helpers []datalink.Helper
-	for _, repo := range slices.Sorted(maps.Keys(lines)) {
-		helpers = append(helpers, datalink.Helpers(repo, lines[repo])...)
-	}
+	helpers := helpersOf(lines)
 	if len(helpers) == 0 {
 		return dataLinks{}, nil, nil
 	}
 	j := newJoiner(ctx, ready)
+	links, err := j.link(helpers, j.reexports(), consumers, "get_data_context")
+	return links, j.skip.list, err
+}
 
+// helpersOf returns the lines that may pass across (datalink.Helpers), in
+// repo order.
+func helpersOf(lines map[string][]storage.DataAccessLine) []datalink.Helper {
+	var helpers []datalink.Helper
+	for _, repo := range slices.Sorted(maps.Keys(lines)) {
+		helpers = append(helpers, datalink.Helpers(repo, lines[repo])...)
+	}
+	return helpers
+}
+
+// link joins the consumers' outbound calls to the helpers (rx are every
+// ready member's re-exports) and walks the consumers' callers.
+func (j *joiner) link(helpers []datalink.Helper, rx []storage.PythonReexport, consumers map[string]bool, tool string) (dataLinks, error) {
 	// Re-exports first: their renames add names to fetch.
-	in := datalink.Input{Helpers: helpers, Reexports: j.reexports()}
+	in := datalink.Input{Helpers: helpers, Reexports: rx}
 	j.facts(&in, datalink.Names(helpers, in.Reexports), consumers)
 
-	// FR-005: overloads compare every container they reach, not only this one.
+	// FR-005: overloads compare every container they reach, not only those
+	// in scope.
 	if over := datalink.Match(in).Overloaded; len(over) > 0 {
-		in.Reach = j.accessOf(over, "get_data_context")
+		in.Reach = j.accessOf(over, tool)
 	}
 
 	res := datalink.Link(in)
 	linked, err := datalink.Callers(res.Lines, func(ids map[string][]int64) (map[string][]storage.CallEdgeRow, error) {
-		rows := make([][]storage.CallEdgeRow, len(ready))
+		rows := make([][]storage.CallEdgeRow, len(j.ready))
 		j.asked(slices.Sorted(maps.Keys(ids)), func(ctx context.Context, m *member) error {
 			r, err := m.db.CallersOf(ctx, ids[m.slug])
 			rows[j.index[m.slug]] = r
 			return err
 		})
 		out := map[string][]storage.CallEdgeRow{}
-		for i, m := range ready {
+		for i, m := range j.ready {
 			if len(ids[m.slug]) > 0 && j.ok(m) {
 				out[m.slug] = rows[i]
 			}
@@ -225,9 +239,52 @@ func joinDataLinks(ctx context.Context, ready []*member, consumers map[string]bo
 		return out, nil
 	})
 	if err != nil {
-		return dataLinks{}, j.skip.list, fmt.Errorf("get_data_context: %w", err)
+		return dataLinks{}, fmt.Errorf("%s: %w", tool, err)
 	}
-	return dataLinks{lines: linked, unresolved: res.Unresolved}, j.skip.list, nil
+	return dataLinks{lines: linked, unresolved: res.Unresolved}, nil
+}
+
+// unmatched counts the consumers' qualified calls into a module or
+// namespace some member defines that match no definition (research R7):
+// every qualified call, whatever its name, linked against the definitions
+// of those names in every ready member. Member-mode calls are never
+// counted (datalink.Link).
+func (j *joiner) unmatched(rx []storage.PythonReexport, consumers map[string]bool) int {
+	if len(consumers) == 0 {
+		return 0
+	}
+	calls := make([][]storage.OutboundCallRow, len(j.ready))
+	j.asked(slices.Sorted(maps.Keys(consumers)), func(ctx context.Context, m *member) error {
+		for _, lang := range []string{"csharp", "python"} { // the languages datalink links
+			rows, err := m.db.QualifiedOutboundCalls(ctx, lang)
+			if err != nil {
+				return fmt.Errorf("list_data_containers: %w", err)
+			}
+			calls[j.index[m.slug]] = append(calls[j.index[m.slug]], rows...)
+		}
+		return nil
+	})
+	names := map[string][]string{}
+	for i, m := range j.ready {
+		if consumers[m.slug] && j.ok(m) {
+			for _, c := range calls[i] {
+				names[c.Language] = append(names[c.Language], c.Name)
+			}
+		}
+	}
+	if len(names) == 0 {
+		return 0
+	}
+	in := datalink.Input{Reexports: rx}
+	j.facts(&in, datalink.ExpandNames(names, rx), nil)
+	for i, m := range j.ready {
+		if consumers[m.slug] && j.ok(m) {
+			f := in.Members[m.slug]
+			f.Outbound = calls[i]
+			in.Members[m.slug] = f
+		}
+	}
+	return datalink.Link(in).Unmatched
 }
 
 // symbolLinks is get_symbol_context's forward join (research R8): the
@@ -298,19 +355,76 @@ func (m *member) linkFacts(ctx context.Context, names map[string][]string, consu
 	for _, lang := range slices.Sorted(maps.Keys(names)) {
 		defs, err := m.db.DefinitionsByNames(ctx, lang, names[lang])
 		if err != nil {
-			return f, fmt.Errorf("get_data_context: %w", err)
+			return f, fmt.Errorf("data links: %w", err)
 		}
 		f.Definitions[lang] = defs
 		if f.Packages[lang], err = m.db.DefinedPackages(ctx, lang); err != nil {
-			return f, fmt.Errorf("get_data_context: %w", err)
+			return f, fmt.Errorf("data links: %w", err)
 		}
 		if consumer {
 			calls, err := m.db.OutboundCallsByNames(ctx, lang, names[lang])
 			if err != nil {
-				return f, fmt.Errorf("get_data_context: %w", err)
+				return f, fmt.Errorf("data links: %w", err)
 			}
 			f.Outbound = append(f.Outbound, calls...)
 		}
 	}
 	return f, nil
+}
+
+// listDataLinks is list_data_containers' join (spec 004 US3, research R5
+// and R7): the helpers are every member's lines into the containers in
+// scope (a member outside the call's scope included, so a repo-limited
+// overview still counts the repo's consumers of a library outside it), the
+// consumers the members that answered. Lines into a catalog member with no value pass
+// nothing on: they are listed nowhere. The unresolved calls are those
+// several helpers match, each call once however many containers its
+// candidates reach, plus the qualified calls that match no definition.
+func (w *Workspace) listDataLinks(ctx context.Context, res resolution, kind, database string, values catalogValues, answers []memberContainers) (listLinks, []SkippedMember, error) {
+	if len(answers) == 0 {
+		return listLinks{}, nil, nil
+	}
+	ready, skipped := w.linkMembers(ctx, res)
+	consumers := map[string]bool{}
+	for _, a := range answers {
+		consumers[a.repo] = true
+	}
+	var others []*member
+	for _, m := range ready {
+		if !consumers[m.slug] && !slices.Contains(res.targets, m) {
+			others = append(others, m)
+		}
+	}
+	var out listLinks
+	for _, o := range fanOutAll(ctx, others, func(ctx context.Context, m *member) (memberContainers, error) {
+		return m.listData(ctx, kind, database)
+	}) {
+		if o.reason != "" {
+			skipped = append(skipped, SkippedMember{Repo: o.repo, Reason: o.reason})
+			continue
+		}
+		out.others = append(out.others, o.val)
+	}
+	lines := map[string][]storage.DataAccessLine{}
+	for _, m := range append(append([]memberContainers{}, answers...), out.others...) {
+		keys, _ := containerKeysOf(m, values)
+		for _, l := range m.lines {
+			if len(keys[l.NodeID]) > 0 {
+				lines[m.repo] = append(lines[m.repo], l)
+			}
+		}
+	}
+
+	j := newJoiner(ctx, ready)
+	rx := j.reexports()
+	var links dataLinks
+	if helpers := helpersOf(lines); len(helpers) > 0 {
+		var err error
+		if links, err = j.link(helpers, rx, consumers, "list_data_containers"); err != nil {
+			return listLinks{}, append(skipped, j.skip.list...), err
+		}
+	}
+	out.lines = links.lines
+	out.unresolvedCalls = len(links.unresolved) + j.unmatched(rx, consumers)
+	return out, append(skipped, j.skip.list...), nil
 }

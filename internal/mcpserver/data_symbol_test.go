@@ -58,7 +58,7 @@ func TestBuildDataList(t *testing.T) {
 		}},
 		{repo: "a", nodes: []storage.DataNodeRow{u, lost}, lines: []storage.DataAccessLine{line(1, u, "writes_table", 7)}},
 	}
-	p, counts := buildDataList(members, values)
+	p, counts := buildDataList(members, values, listLinks{})
 	want := []DataDatabase{{Kind: "cosmos", Database: "main", Containers: []DataContainer{
 		{Name: "groups", References: 1, Repos: []string{"b"}},
 		{Name: "users", Readers: 2, Writers: 2, Repos: []string{"a", "b"}},
@@ -80,7 +80,7 @@ func TestBuildDataListMigrationTablesPerRepo(t *testing.T) {
 		{repo: "b", nodes: []storage.DataNodeRow{tbl}, lines: []storage.DataAccessLine{read}},
 		{repo: "a", nodes: []storage.DataNodeRow{tbl}},
 	}
-	p, counts := buildDataList(members, catalogValues{})
+	p, counts := buildDataList(members, catalogValues{}, listLinks{})
 	want := []DataDatabase{{Kind: "postgres", Database: "", Containers: []DataContainer{
 		{Name: "public.users", Repo: "a", Repos: []string{}},
 		{Name: "public.users", Repo: "b", Readers: 1, Repos: []string{"b"}},

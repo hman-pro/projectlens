@@ -367,7 +367,11 @@ type DataAccessHit struct {
 type DataListPayload struct {
 	Databases       []DataDatabase `json:"databases"`
 	UnresolvedCount int            `json:"unresolved_count"`
-	Scope           *ScopeReport   `json:"scope"`
+	// UnresolvedCallCount is the number of consumer calls into a module
+	// the workspace defines that several helpers match, or that match no
+	// definition (spec 004 FR-015, research R7). Never readers or writers.
+	UnresolvedCallCount int          `json:"unresolved_call_count"`
+	Scope               *ScopeReport `json:"scope"`
 }
 
 // DataDatabase groups the containers of one (kind, database).
