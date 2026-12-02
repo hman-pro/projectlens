@@ -103,8 +103,15 @@ const (
 	ExprString    = "string"    // a plain string literal: Text is the unquoted value
 	ExprCond      = "cond"      // c ? a : b, a if c else b: Args [a, b] (the condition is not kept)
 	ExprNull      = "null"      // C# null, Python None
+	ExprLiteral   = "literal"   // another builtin value (see below)
 	ExprOther     = "other"     // anything else, or deeper than MaxExprDepth
 )
+
+// An ExprLiteral is a value of a builtin type other than a plain string or
+// null: a number, a boolean, a character, an f-string or interpolated
+// string, a Python dict/list/set/tuple display or comprehension, a C#
+// collection expression, array creation or array initializer. A receiver
+// bound to one holds no library's type (spec 004 way 5).
 
 // MaxExprDepth bounds an expression tree: a node nested deeper than this
 // (the root is depth 1) is recorded as ExprOther. Six keeps the root of
@@ -161,6 +168,8 @@ func (e Expr) write(b *strings.Builder) {
 		writeArgs(b, "<", e.Args, ">", " | ")
 	case ExprNull:
 		b.WriteString("null")
+	case ExprLiteral:
+		b.WriteString("{lit}")
 	default:
 		b.WriteString("?")
 	}
@@ -253,6 +262,10 @@ type Field struct {
 	// as written: the field is T's, and FromSymbol only places the
 	// binding (its file and namespace) for resolving T.
 	Owner string
+	// Type is the declared type of a C# field or property (`T x = v;`, `T
+	// P { get; set; } = v;`), dotted, generic arguments dropped: the type a
+	// target-typed `new()` builds. "" for Python and other bindings.
+	Type string
 	// Outside marks a binding through another object (`x.f = v`,
 	// `self.a.f = v`, `this.a.f = v`) whose type is unknown: any field of
 	// that name in the project may hold a value nobody typed. Value and

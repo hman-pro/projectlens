@@ -167,7 +167,7 @@ func TestIntegration_GetDataContext(t *testing.T) {
 				"read extracted UserReader.Fresh Users/UserReader.cs:25",
 				"read ambiguous UserReader.Raw Users/UserReader.cs:29 candidates=archive,main",
 			}},
-			{repo: "orders-svc", readers: 16, writers: 7, lines: []string{ // 11 readers and 7 writers through shop-lib
+			{repo: "orders-svc", readers: 16, writers: 8, lines: []string{ // 11 readers and 8 writers through shop-lib
 				"read extracted user_with_direct_read src/orders_svc/consumers.py:125",
 				"read extracted get_user src/orders_svc/users_api.py:9",
 				"read extracted read_user src/orders_svc/users_api.py:15",
@@ -280,7 +280,7 @@ func TestIntegration_GetDataContext(t *testing.T) {
 		if p.Scope == nil || p.Scope.Requested != "orders-svc" {
 			t.Fatalf("scope = %+v", p.Scope)
 		}
-		checkRepos(t, p.Repos, []repoWant{{repo: "orders-svc", readers: 16, writers: 7, lines: []string{
+		checkRepos(t, p.Repos, []repoWant{{repo: "orders-svc", readers: 16, writers: 8, lines: []string{
 			"read extracted user_with_direct_read src/orders_svc/consumers.py:125",
 			"read extracted get_user src/orders_svc/users_api.py:9",
 			"read extracted read_user src/orders_svc/users_api.py:15",
@@ -710,7 +710,7 @@ func TestIntegration_ListDataContainers(t *testing.T) {
 		}
 		// 15 readers and 4 writers of spec 003, plus orders-svc's consumers of
 		// shop-lib's helpers (spec 004).
-		if u := byKey["cosmos/main/users"]; u.readers != 26 || u.writers != 11 || u.repos != "billing-svc,orders-svc,shop-lib" {
+		if u := byKey["cosmos/main/users"]; u.readers != 26 || u.writers != 12 || u.repos != "billing-svc,orders-svc,shop-lib" {
 			t.Errorf("users/main = %+v", u)
 		}
 	})
@@ -758,7 +758,7 @@ func TestIntegration_ListDataContainers(t *testing.T) {
 	})
 
 	t.Run("text", func(t *testing.T) {
-		for _, want := range []string{"cosmos / main\n", "  users  readers 26  writers 11  references 0  [billing-svc, orders-svc, shop-lib]"} {
+		for _, want := range []string{"cosmos / main\n", "  users  readers 26  writers 12  references 0  [billing-svc, orders-svc, shop-lib]"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("text lacks %q:\n%s", want, text)
 			}

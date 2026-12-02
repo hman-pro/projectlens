@@ -947,7 +947,7 @@ func TestFacts_Calls(t *testing.T) {
 		`25 Save repo.QueryAsync(ContainerNames.Users, q, partitionKey="pk")`,
 		`26 Save GetContainer(ContainerNames.Users)`,
 		`27 Save this._db.GetContainer("main", "groups")`,
-		`30 Save c.GetItemQueryIterator(?)`, // ?. is transparent; generic args dropped; $"" is other
+		`30 Save c.GetItemQueryIterator({lit})`, // ?. is transparent; generic args dropped; $"" is a literal
 	})
 
 	// The receiver chain, structurally (research R2).
@@ -1161,7 +1161,7 @@ class Reader {
 		`4 Read a = Records(db)`,
 		`5 Read b = Shop.Data.Records(db, "main")`,
 		`6 Read c = (db)`, // target-typed new(): a nameless New call, the type is Assign.Type
-		`7 Read d = ?`,
+		`7 Read d = {lit}`,
 	})
 	if len(res.Calls) != 0 {
 		t.Errorf("object creation recorded as call facts: %+v", res.Calls)
@@ -1308,5 +1308,57 @@ class C {
 		`15 Make q = Repo.Holder()`,
 		`16 Make t = ()`,
 		`8 Reset counter = UserStore()`,
+	})
+}
+
+// (I-1 shape 2) A C# field or property records its declared type, which a
+// target-typed `new()` builds (a predefined or array type is not recorded);
+// a numeric, boolean, character or
+// interpolated literal and a collection or array value are literals.
+func TestFacts_FieldTypesAndLiterals(t *testing.T) {
+	src := `namespace N;
+class C {
+  private Dictionary<string, int> cache = new Dictionary<string, int>();
+  private List<string> items = new();
+  private System.Collections.Generic.HashSet<int> seen = new();
+  private int count = 0;
+  private double ratio = 0.5;
+  private bool on = true;
+  private char sep = ',';
+  private string label = $"x{count}";
+  private int[] ids = { 1, 2 };
+  private List<int> more = [];
+  private int[] arr = new int[3];
+  private string name = "users";
+  public List<string> Names { get; set; } = new();
+  void M() {
+    var n = 3;
+    List<int> xs = [];
+  }
+}`
+	res := extractFacts(t, "C.cs", src)
+	var got []string
+	for _, f := range res.Fields {
+		got = append(got, fmt.Sprintf("%d %s = %s type=%s", f.Line, f.Name, f.Value, f.Type))
+	}
+	sort.Strings(got)
+	compareFacts(t, "fields", got, []string{
+		"3 cache = Dictionary() type=Dictionary",
+		"4 items = () type=List",
+		"5 seen = () type=System.Collections.Generic.HashSet",
+		"6 count = {lit} type=",
+		"7 ratio = {lit} type=",
+		"8 on = {lit} type=",
+		"9 sep = {lit} type=",
+		"10 label = {lit} type=",
+		"11 ids = {lit} type=",
+		"12 more = {lit} type=List",
+		"13 arr = {lit} type=",
+		`14 name = "users" type=`,
+		"15 Names = () type=List",
+	})
+	compareFacts(t, "assigns", assignFacts(t, res), []string{
+		`17 M n = {lit}`,
+		`18 M xs = {lit}`,
 	})
 }

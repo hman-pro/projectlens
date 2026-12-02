@@ -246,7 +246,8 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 		if v := n.ChildByFieldName("value"); v != nil && len(sc.types) > 0 {
 			// `T P { get; set; } = v;` binds the property (T027).
 			e := w.expr(v, 1)
-			w.fields = append(w.fields, syntax.Field{FromSymbol: idx, Name: name.Utf8Text(w.src), Value: &e, Line: int(v.StartPosition().Row) + 1})
+			w.fields = append(w.fields, syntax.Field{FromSymbol: idx, Name: name.Utf8Text(w.src), Value: &e,
+				Type: w.declaredType(n.ChildByFieldId(w.g.typ)), Line: int(v.StartPosition().Row) + 1})
 		}
 		sc.from = idx
 		w.walkChildren(n, sc)
@@ -397,7 +398,7 @@ func (w *walker) fieldDecl(n *sitter.Node, sc scope) {
 		}
 		if v := w.declaratorValue(d); v != nil && len(sc.types) > 0 {
 			e := w.expr(v, 1)
-			w.fields = append(w.fields, syntax.Field{FromSymbol: idx, Name: simple, Value: &e, Line: int(d.StartPosition().Row) + 1})
+			w.fields = append(w.fields, syntax.Field{FromSymbol: idx, Name: simple, Value: &e, Type: w.declaredType(typ), Line: int(d.StartPosition().Row) + 1})
 		}
 		dsc := sc
 		dsc.from = idx
@@ -668,6 +669,23 @@ func (w *walker) addBases(list *sitter.Node, from int) {
 	}
 }
 
+// declaredType is a declaration's type t as Assign.Type and Field.Type
+// record it: dotted, generic arguments dropped; "" for a predefined, array,
+// nullable or tuple type and for `var`.
+func (w *walker) declaredType(t *sitter.Node) string {
+	if t == nil || t.HasError() {
+		return ""
+	}
+	name, qual, ok := w.typeName(t)
+	if !ok {
+		return ""
+	}
+	if qual != "" {
+		return qual + "." + name
+	}
+	return name
+}
+
 // typeName splits a named type into its simple name (generic arguments
 // stripped) and qualifier: `A.B.Base<T>` gives ("Base", "A.B").
 func (w *walker) typeName(n *sitter.Node) (name, qualifier string, ok bool) {
@@ -801,7 +819,9 @@ type grammar struct {
 	kMemberAccess, kConditionalAccess, kMemberBinding, kElementBinding, kInvocation,
 	kElementAccess, kStringLiteral, kVerbatimString, kAwait, kParenthesized, kArgument,
 	kVariableDeclarator, kEquals, kObjectCreation, kImplicitObjectCreation, kQualifiedName,
-	kConditional, kNull uint16
+	kConditional, kNull, kInitializer, kAssignment uint16
+	// literals: the kinds of a literal value (syntax.ExprLiteral)
+	literals map[uint16]bool
 }
 
 // grammarIDs are constants of the C# grammar, looked up once.
@@ -826,8 +846,24 @@ var grammarIDs = sync.OnceValue(func() grammar {
 		kObjectCreation: k("object_creation_expression"), kQualifiedName: k("qualified_name"),
 		kImplicitObjectCreation: k("implicit_object_creation_expression"),
 		kConditional:            k("conditional_expression"), kNull: k("null_literal"),
+		literals: kindSet(k, "integer_literal", "real_literal", "boolean_literal", "character_literal",
+			"interpolated_string_expression", "raw_string_literal",
+			"collection_expression", "array_creation_expression", "implicit_array_creation_expression",
+			"stackalloc_expression", "implicit_stackalloc_expression"),
+		kInitializer: k("initializer_expression"), kAssignment: k("assignment_expression"),
 	}
 })
+
+// kindSet maps node kinds to their ids.
+func kindSet(k func(string) uint16, kinds ...string) map[uint16]bool {
+	out := make(map[uint16]bool, len(kinds))
+	for _, kind := range kinds {
+		out[k(kind)] = true
+	}
+	return out
+}
+
+var literalExpr = syntax.Expr{Kind: syntax.ExprLiteral}
 
 var otherExpr = syntax.Expr{Kind: syntax.ExprOther}
 
@@ -847,15 +883,7 @@ func (w *walker) addCallFact(n *sitter.Node, sc scope) {
 // localAssigns records each `x = <expr>` declarator of a local declaration,
 // with the declared type of a typed declaration (`T x = ...`).
 func (w *walker) localAssigns(n *sitter.Node, sc scope) {
-	var typ string
-	if t := n.ChildByFieldId(w.g.typ); t != nil && !t.HasError() {
-		if name, qual, ok := w.typeName(t); ok {
-			typ = name
-			if qual != "" {
-				typ = qual + "." + name
-			}
-		}
-	}
+	typ := w.declaredType(n.ChildByFieldId(w.g.typ))
 	for i := uint(0); i < n.NamedChildCount(); i++ {
 		d := n.NamedChild(i)
 		if d.KindId() != w.g.kVariableDeclarator || d.HasError() {
@@ -1085,6 +1113,16 @@ func (w *walker) expr(n *sitter.Node, depth int) syntax.Expr {
 			e.Args = w.args(args, depth+1)
 		}
 		return e
+	case w.g.kInitializer:
+		// `T[] x = { 1, 2 }` is an array; `X = { Y = v }` in an object
+		// initializer sets members of the existing X, no value.
+		if p := n.Parent(); p == nil || p.KindId() != w.g.kAssignment {
+			return literalExpr
+		}
+	default:
+		if w.g.literals[n.KindId()] {
+			return literalExpr
+		}
 	}
 	return otherExpr
 }

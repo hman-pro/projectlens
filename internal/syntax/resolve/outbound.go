@@ -279,6 +279,12 @@ func (l *linker) classify(c refCtx, ref syntax.Reference) []row {
 			// the project without a type (no module <module>.v exists).
 			r := row{name: ref.Name, mode: ModeMember, targets: l.memberTargets(c), local: l.ownMethods(c, ref.Name)}
 			if s, ok := l.b.moduleName(c.project, mod, name); ok {
+				if s.typed() {
+					// Built by constructors (or a literal) in its module:
+					// the types that module binds, never this file's
+					// imports (I-1).
+					return l.typed(c, ref.Name, s)
+				}
 				r.bound = l.boundCount(c, s)
 			}
 			return []row{r}
@@ -630,12 +636,13 @@ func (l *linker) inProjectPath(c refCtx, q string) bool {
 
 // typed is the way-3 row of a receiver whose bindings all have a known
 // type: a qualified call over the targets of every bound type, with
-// BoundTypes when there are two or more. The project's own type is a
-// candidate that no target names; a name that no import and no project
-// type binds, or one that is no type name, leaves the receiver without a
-// type (nil), as does an unknown value (spec 005).
+// BoundTypes when there are two or more. The project's own type and a
+// literal are candidates that no target names (a receiver bound to
+// literals only has no row); a name that no import and no project type
+// binds, or one that is no type name, leaves the receiver without a type
+// (nil), as does an unknown value (spec 005).
 func (l *linker) typed(c refCtx, name string, s bound) []row {
-	if !s.typed() {
+	if !s.typed() || len(s.types) == 0 {
 		return nil
 	}
 	var targets []string
@@ -652,20 +659,26 @@ func (l *linker) typed(c refCtx, name string, s bound) []row {
 	return []row{{name: name, mode: ModeQualified, targets: targets, bound: l.boundCount(c, s)}}
 }
 
-// fieldMember is the way-5 row of field name of the enclosing type, with
-// the BoundTypes its bindings across the type give it.
+// fieldMember is the row of field name of the enclosing type: way 3 (typed)
+// when every binding across the type has a known type, as for a local or a
+// module-level name (I-1), else way 5 with the BoundTypes its bindings
+// give it.
 func (l *linker) fieldMember(c refCtx, name, field string) []row {
 	r := row{name: name, mode: ModeMember, targets: l.memberTargets(c)}
 	if k, ok := enclosing(c); ok {
-		r.bound = l.boundCount(c, l.b.field(k, field))
+		s := l.b.field(k, field)
+		if s.typed() {
+			return l.typed(c, name, s)
+		}
+		r.bound = l.boundCount(c, s)
 	}
 	return []row{r}
 }
 
 // boundCount is a receiver's BoundTypes: its distinct bound types (the
 // project's type a name resolves to, else the targets it gives, else the
-// name as written), one more for an unknown value beside known types that
-// no union annotation bounds; 0 below two.
+// name as written), one for its literals, one more for an unknown value
+// beside known types that no union annotation bounds; 0 below two.
 func (l *linker) boundCount(c refCtx, s bound) int {
 	keys := map[string]bool{}
 	for _, t := range s.types {
@@ -676,6 +689,9 @@ func (l *linker) boundCount(c refCtx, s bound) int {
 			}
 		}
 		keys[k] = true
+	}
+	if s.literal {
+		keys["literal"] = true
 	}
 	n := len(keys)
 	if n > 0 && s.unknown && !s.union {

@@ -688,6 +688,9 @@ type grammar struct {
 	// node kinds
 	kIdentifier, kAttribute, kCall, kSubscript, kString, kStringStart, kStringEnd, kInterpolation,
 	kAwait, kParenthesized, kArgumentList, kKeywordArgument, kComment, kConditional, kNone uint16
+	// literals: the kinds of a literal value (syntax.ExprLiteral) other
+	// than a string
+	literals map[uint16]bool
 }
 
 // grammarIDs are constants of the Python grammar, looked up once.
@@ -703,8 +706,22 @@ var grammarIDs = sync.OnceValue(func() grammar {
 		kInterpolation: k("interpolation"), kAwait: k("await"), kParenthesized: k("parenthesized_expression"),
 		kArgumentList: k("argument_list"), kKeywordArgument: k("keyword_argument"), kComment: k("comment"),
 		kConditional: k("conditional_expression"), kNone: k("none"),
+		literals: kindSet(k, "integer", "float", "true", "false", "concatenated_string",
+			"dictionary", "list", "set", "tuple",
+			"list_comprehension", "dictionary_comprehension", "set_comprehension", "generator_expression"),
 	}
 })
+
+// kindSet maps node kinds to their ids.
+func kindSet(k func(string) uint16, kinds ...string) map[uint16]bool {
+	out := make(map[uint16]bool, len(kinds))
+	for _, kind := range kinds {
+		out[k(kind)] = true
+	}
+	return out
+}
+
+var literalExpr = syntax.Expr{Kind: syntax.ExprLiteral}
 
 var otherExpr = syntax.Expr{Kind: syntax.ExprOther}
 
@@ -1007,6 +1024,9 @@ func (w *walker) expr(n *sitter.Node, depth int) syntax.Expr {
 		if value, ok := w.literal(n); ok {
 			return syntax.Expr{Kind: syntax.ExprString, Text: value}
 		}
+		if !n.HasError() {
+			return literalExpr // an f-string, t-string or bytes
+		}
 	case w.g.kAwait, w.g.kParenthesized:
 		return w.expr(w.soleChild(n), depth) // transparent
 	case w.g.kConditional: // a if c else b
@@ -1017,6 +1037,10 @@ func (w *walker) expr(n *sitter.Node, depth int) syntax.Expr {
 		}
 	case w.g.kNone:
 		return syntax.Expr{Kind: syntax.ExprNull}
+	default:
+		if w.g.literals[n.KindId()] {
+			return literalExpr
+		}
 	}
 	return otherExpr
 }

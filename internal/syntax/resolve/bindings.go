@@ -33,6 +33,7 @@ type fieldBinding struct {
 	name  string
 	value *syntax.Expr
 	union []string
+	typ   string // a C# declarator's declared type (Field.Type)
 }
 
 // outsideKey names a field by language, project and name: an assignment
@@ -76,7 +77,7 @@ func newBinder(r *resolver, order []int) *binder {
 			b.locals[fi][v.FromSymbol][v.Name] = append(b.locals[fi][v.FromSymbol][v.Name], v)
 		}
 		for _, fd := range f.Fields {
-			fb := fieldBinding{file: fi, sym: fd.FromSymbol, name: fd.Name, value: fd.Value, union: fd.Union}
+			fb := fieldBinding{file: fi, sym: fd.FromSymbol, name: fd.Name, value: fd.Value, union: fd.Union, typ: fd.Type}
 			switch {
 			case fd.Outside:
 				b.outside[outsideKey{f.Language, b.fileProject(fi), fd.Name}] = true
@@ -179,15 +180,26 @@ type bound struct {
 	// union: a union annotation bounds the name's values, the unknown ones
 	// included.
 	union bool
+	// literal: a binding to a literal or a builtin collection (a number, a
+	// string, a dict or list display, dict(), a C# array): a known type that
+	// is no library's and no project's (I-1).
+	literal bool
 }
 
 // typed reports whether every value the receiver may hold has a known
-// type: at least one type, and no unknown value outside a union annotation.
-func (s bound) typed() bool { return len(s.types) > 0 && (!s.unknown || s.union) }
+// type: at least one type or literal, and no unknown value outside a union
+// annotation.
+func (s bound) typed() bool { return (len(s.types) > 0 || s.literal) && (!s.unknown || s.union) }
 
-// addValue adds the types value v builds (decl: a C# typed local's declared
-// type, for a target-typed `new()`): one per constructor, both branches of
-// a conditional, none for None or null. Any other value is unknown.
+// pyBuiltinValues are the Python builtins whose call builds a builtin
+// value (I-1): `dict()`, `list()`, `str(x)` hold no library's type.
+var pyBuiltinValues = set("dict", "list", "set", "frozenset", "tuple", "str", "bytes", "bytearray",
+	"int", "float", "complex", "bool")
+
+// addValue adds the types value v builds (decl: a C# typed local's or
+// field's declared type, for a target-typed `new()`): one per constructor,
+// both branches of a conditional, none for None or null, a literal for a
+// literal, a string or a Python builtin value. Any other value is unknown.
 func (s *bound) addValue(lang string, fi int, v syntax.Expr, decl string) {
 	switch v.Kind {
 	case syntax.ExprNull:
@@ -200,6 +212,14 @@ func (s *bound) addValue(lang string, fi int, v syntax.Expr, decl string) {
 			s.addValue(lang, fi, br, decl)
 		}
 		return
+	case syntax.ExprLiteral, syntax.ExprString:
+		s.literal = true
+		return
+	case syntax.ExprCall:
+		if lang == "python" && v.Recv == nil && pyBuiltinValues[v.Text] {
+			s.literal = true
+			return
+		}
 	}
 	t, ctor := ctorType(lang, v, decl)
 	if !ctor || t == "" {
@@ -307,13 +327,14 @@ func (b *binder) addFieldValue(s *bound, lang string, fb fieldBinding, v syntax.
 		if v.Recv == nil && fb.sym >= 0 && b.isLocal(fb.file, fb.sym, v.Text) {
 			ls := b.local(fb.file, fb.sym, v.Text)
 			s.types = append(s.types, ls.types...)
+			s.literal = s.literal || ls.literal
 			if !ls.typed() {
 				s.unknown = true
 			}
 			return
 		}
 	}
-	s.addValue(lang, fb.file, v, "")
+	s.addValue(lang, fb.file, v, fb.typ)
 }
 
 // moduleName returns the module-level bindings of name in Python module

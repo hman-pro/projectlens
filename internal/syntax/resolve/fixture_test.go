@@ -288,24 +288,53 @@ func TestFixtureBoundTypes(t *testing.T) {
 		{"return own_or_lib.find_user(user_id)", q, 2},
 		{"return module_db.find_user(user_id)", q, 2},
 		{"return mixed_db.find_user(user_id)", m, 2},
-		{"return self.db.find_user(user_id)", m, 2},
-		{"return self.store.find_user(user_id)", m, 2},
+		{"return self.db.find_user(user_id)", q, 2}, // a union annotation: typed (I-1)
+		{"return self.store.find_user(user_id)", q, 2},
 		{"fresh_db.save_user(user)", q, 0},
 		{"self.store.save_user(user)", m, 0}, // a field holding a parameter
-		{"return self.param_db.find_user(user_id)", m, 2},
+		{"return self.param_db.find_user(user_id)", q, 2},
 		{"self.db.save_user(user)", m, 0}, // a single-type parameter annotation types nothing
-		{"return self.reader_db.find_user(user_id)", m, 2},
+		{"return self.reader_db.find_user(user_id)", q, 2},
 		{"return self.held_db.find_user(user_id)", m, 2},
 	})
 	checkBound(t, "billing-svc", "Users/StoreConsumer.cs", []boundAt{
 		{"return either.CountAll();", q, 2},
 		{"return reassigned.CountAll();", q, 2},
-		{"recordStore.SaveUser(user);", m, 2},
+		{"recordStore.SaveUser(user);", q, 2},
 		{"fresh.SaveUser(user);", q, 0},
 		{"users.SaveUser(user); // expect: write", m, 0},
-		{"heldStore.SaveUser(user);", m, 2},
+		{"heldStore.SaveUser(user);", q, 2},
 		{"keptStore.SaveUser(user);", m, 2},
-		{"writerStore.SaveUser(user);", m, 2},
-		{"slotStore.SaveUser(user);", m, 2},
+		{"writerStore.SaveUser(user);", q, 2},
+		{"slotStore.SaveUser(user);", q, 2},
+	})
+}
+
+// I-1 and I-4: a receiver whose bindings give it a known type that is not
+// the library helper's type has no member-mode row (it is pinned to that
+// type, or has no row at all), and a parameter shadows an imported name on
+// a bare call.
+func TestFixtureKnownTypesArePinned(t *testing.T) {
+	const q = resolve.ModeQualified
+	checkWays(t, "orders-svc", "src/orders_svc/holders.py", []wayIn{
+		{"self.by_id.save_user(user)", "", "", "", 0},
+		{"self.queue.save_user(user)", "", "", "", 0},
+		{"self.counts.save_user(user)", "", "", "", 0},
+		{"self.cache.save_user(user)", "", "", "", 0}, // the service's own class
+		{"self.http.save_user(user)", "save_user", q, "requests:Session", 0},
+		{"PENDING.save_user(user)", "", "", "", 0},
+		{"invoice_cache.save_user(user)", "", "", "", 0},
+		{"self.db.save_user(user)", "save_user", q, "shop_lib.db:MainDb", 0},
+		{"archive_db.save_user(user)", "save_user", q, "shop_lib.db:ArchiveDb", 0}, // typed in deps.py
+		{"return find_user_by_email(email)", "", "", "", 0},                        // a parameter
+	})
+	checkWays(t, "billing-svc", "Users/PendingRecords.cs", []wayIn{
+		{"byId.SaveUser(user);", "SaveUser", q, "System.Collections.Generic:Dictionary", 0},
+		{"queue.SaveUser(user);", "SaveUser", q, "System.Collections.Generic:List", 0}, // target-typed new()
+		{"slots.SaveUser(user);", "", "", "", 0},
+		{"http.SaveUser(user);", "SaveUser", q, "System.Net.Http:HttpClient", 0},
+		{"drafts.SaveUser(user);", "", "", "", 0}, // the service's own class
+		{"store.SaveUser(user); // expect: write", "SaveUser", q, "Records.Users:UserStore", 0},
+		{"FindByEmail(email); // expect: none", "", "", "", 0}, // a parameter
 	})
 }

@@ -538,8 +538,9 @@ func TestOutboundPythonBindingTypes(t *testing.T) {
 
 // (T027) C#: a conditional `c ? new A() : new B()` and a reassignment give
 // one target per type; null binds no type; the declared type of `IX x = new
-// A()` is not what x holds. A parameter keeps its unknown value, and a
-// field the method sets holds other values too (way 5).
+// A()` is not what x holds. A parameter keeps its unknown value; a field
+// whose every binding across the type is a constructor is pinned to it as
+// a local is (I-1).
 func TestOutboundCSharpBindingTypes(t *testing.T) {
 	f := cs("Svc.cs", "Billing", "billing")
 	f.imp("", "Records.Users", "")
@@ -560,16 +561,17 @@ func TestOutboundCSharpBindingTypes(t *testing.T) {
 		bounded(ob(f, m, "CountAll", 14, Q, 0, "Records.Users:InvoiceArchive", "Records.Users:UserStore"), 2),
 		ob(f, m, "SaveUser", 16, Q, 0, "Records.Users:UserStore"),
 		ob(f, m, "SaveUser", 21, Q, 0, "Records.Users:UserStore"),
-		ob(f, m, "SaveUser", 23, M, 0, "Records.Users:*"),
+		ob(f, m, "SaveUser", 23, Q, 0, "Records.Users:UserStore"),
 	)
 }
 
-// (T027 fix round 1) Way 5 receivers keep member mode, but the types their
-// bindings give them block a link (BoundTypes): a module-level name bound
-// in branches, a `self.x` field with a union annotation or assigned
-// different types across the class (its bases included), a name imported
-// from the project's own module that binds two types. One known type plus
-// an unknown value counts two; an unknown value alone counts nothing.
+// (T027 fix round 1) The types a receiver's bindings give it block a link
+// (BoundTypes): a module-level name bound in branches, a `self.x` field
+// with a union annotation or assigned different types across the class
+// (its bases included), a name imported from the project's own module that
+// binds two types. Bindings that all have a known type make a qualified
+// row over every type (I-1); one known type plus an unknown value keeps
+// member mode and counts two; an unknown value alone counts nothing.
 func TestOutboundWay5BoundTypes(t *testing.T) {
 	deps := py("orders_svc/deps.py", "orders_svc.deps", "orders")
 	deps.imp("GroupStore", "shop_lib.groups", "GroupStore")
@@ -620,12 +622,12 @@ func TestOutboundWay5BoundTypes(t *testing.T) {
 	wantOutbound(t, out,
 		bounded(ob(f, run, "group_count", 30, Q, 0, both...), 2),
 		bounded(ob(f, run, "group_count", 31, M, 0, member...), 2),
-		bounded(ob(f, run, "group_count", 32, M, 0, member...), 2),
-		bounded(ob(f, run, "group_count", 33, M, 0, member...), 2),
+		bounded(ob(f, run, "group_count", 32, Q, 0, both...), 2),
+		bounded(ob(f, run, "group_count", 33, Q, 0, both...), 2),
 		ob(f, run, "group_count", 34, M, 0, member...),
-		bounded(ob(f, run, "group_count", 35, M, 0, member...), 2),
+		bounded(ob(f, run, "group_count", 35, Q, 0, both...), 2),
 		bounded(ob(f, run, "group_count", 36, M, 0, member...), 2),
-		bounded(ob(f, run, "group_count", 37, M, 0, member...), 2),
+		bounded(ob(f, run, "group_count", 37, Q, 0, both...), 2),
 		ob(f, run, "group_count", 38, M, 0, member...),
 	)
 }
@@ -651,9 +653,10 @@ func TestOutboundCSharpFieldBoundTypes(t *testing.T) {
 		callAt(m, 9, "stray", "SaveUser").assign(m, 10, "stray", newE("", "UserStore")) // neither a local nor a field
 
 	_, out, _ := links(t, f)
+	both := []string{"Records.Users:InvoiceArchive", "Records.Users:UserStore"}
 	wantOutbound(t, out,
-		bounded(ob(f, m, "CountAll", 6, M, 0, "Records.Users:*"), 2),
-		bounded(ob(f, m, "CountAll", 7, M, 0, "Records.Users:*"), 2),
+		bounded(ob(f, m, "CountAll", 6, Q, 0, both...), 2),
+		bounded(ob(f, m, "CountAll", 7, Q, 0, both...), 2),
 		ob(f, m, "SaveUser", 8, M, 0, "Records.Users:*"),
 	)
 }
@@ -906,11 +909,10 @@ func TestReceiverBoundToSeveralTypesInProject(t *testing.T) {
 	wantNone(t, edges, lic.scip(bare), "calls")
 	wantNone(t, edges, lic.scip(out), "calls")
 	wantInferred(t, edges, lic.scip(one), "calls", lic.scip(localAdd), StepFile)
-	member := []string{"other_lib.Outside:*", "other_lib:*"}
-	wantOutbound(t, rows,
-		bounded(ob(lic, bare, "add_license", 11, M, 0, member...), 2),
-		bounded(ob(lic, out, "add_license", 12, M, 0, member...), 2),
-	)
+	// Every binding has a known type (I-1): the project's own types name no
+	// target, so grant_bare has no row; grant_out is a qualified call over
+	// the outside type, still bound to two.
+	wantOutbound(t, rows, bounded(ob(lic, out, "add_license", 12, Q, 0, "other_lib:Outside"), 2))
 }
 
 // paramUnion records a parameter annotated with a union (`def f(x: A |
@@ -990,8 +992,7 @@ func TestFieldFromParameterAndSubclassBindings(t *testing.T) {
 	wantInferred(t, edges, lic.scip(plain), "calls", lic.scip(localAdd), StepFile)
 	wantAmbiguous(t, edges, lic.scip(useH), "calls", []string{lic.scip(localAdd), db.scip(baseAdd)}, StepClass)
 	wantAmbiguous(t, edges, lic.scip(initM), "calls", []string{lic.scip(localAdd), db.scip(baseAdd)}, StepClass)
-	member := []string{"other_lib.Outside:*", "other_lib:*"}
-	wantOutbound(t, rows, bounded(ob(lic, out, "add_license", 11, M, 0, member...), 2))
+	wantOutbound(t, rows, bounded(ob(lic, out, "add_license", 11, Q, 0, "other_lib:Outside"), 2))
 }
 
 // The consumer side of A4 and the other field bindings (way 5 c): a field
@@ -1043,11 +1044,12 @@ func TestOutboundFieldBindingsRound2(t *testing.T) {
 
 	_, out, _ := links(t, f, c)
 	member := []string{"shop_lib.groups.ArchivedGroupStore:*", "shop_lib.groups.GroupStore:*", "shop_lib.groups:*"}
+	both := []string{"shop_lib.groups:ArchivedGroupStore", "shop_lib.groups:GroupStore"}
 	wantOutbound(t, out,
-		bounded(ob(c, save, "SaveUser", 4, M, 0, "Records.Users:*"), 2),
-		bounded(ob(f, cur, "group_count", 5, M, 0, member...), 2),
+		bounded(ob(c, save, "SaveUser", 4, Q, 0, "Records.Users:InvoiceArchive", "Records.Users:UserStore"), 2),
+		bounded(ob(f, cur, "group_count", 5, Q, 0, both...), 2),
 		ob(f, cur, "group_count", 6, M, 0, member...),
-		bounded(ob(f, tot, "group_count", 11, M, 0, member...), 2),
+		bounded(ob(f, tot, "group_count", 11, Q, 0, both...), 2),
 		bounded(ob(f, useH, "group_count", 21, M, 0, member...), 2),
 	)
 }
@@ -1077,5 +1079,130 @@ func TestOutboundBareCallShadowedByParameter(t *testing.T) {
 	wantOutbound(t, out,
 		ob(c, n, "FindByEmail", 9, Q, 0, "Records.Users:UserStore", "Records:Users.UserStore"),
 		ob(f, other, "find_user", 8, Q, 0, "shop_lib.db:"),
+	)
+}
+
+var litE = syntax.Expr{Kind: syntax.ExprLiteral}
+
+// typedField records a C# field declarator `T name = v;` (Field.Type T).
+func (b *fb) typedField(from, line int, name, typ string, v syntax.Expr) *fb {
+	b.r.Fields = append(b.r.Fields, syntax.Field{FromSymbol: from, Name: name, Line: line, Value: &v, Type: typ})
+	return b
+}
+
+// (I-1 shape 1) A field whose every binding is a known constructor is
+// pinned to that type, as the same binding on a local or a module-level
+// name is: the library's type is a qualified (way 3) call, a third-party or
+// the project's own type is never matched by method name.
+func TestOutboundTypedFieldIsPinned(t *testing.T) {
+	own := py("orders_svc/cache.py", "orders_svc.cache", "orders")
+	own.def("class", "", "LocalCache")
+	f := py("orders_svc/svc.py", "orders_svc.svc", "orders")
+	f.imp("MainDb", "shop_lib.db", "MainDb").imp("requests", "requests", "").imp("LocalCache", "orders_svc.cache", "LocalCache")
+	f.def("class", "", "Svc")
+	initS := f.def("method", "Svc", "__init__")
+	f.field(initS, 3, "own", ptr(callE("", "LocalCache"))).
+		field(initS, 4, "http", ptr(callE("requests", "Session"))).
+		field(initS, 5, "store", ptr(callE("", "MainDb")))
+	run := f.def("method", "Svc", "run")
+	f.callAt(run, 7, "self.own", "save_user").
+		callAt(run, 8, "self.http", "save_user").
+		callAt(run, 9, "self.store", "save_user")
+
+	c := cs("Svc.cs", "Billing", "billing")
+	c.imp("", "Records.Users", "").imp("", "System.Net.Http", "")
+	c.def("class", "", "InvoiceDrafts")
+	c.def("class", "", "Svc")
+	http := c.def("field", "Svc", "http")
+	c.typedField(http, 3, "http", "HttpClient", newE("", "HttpClient"))
+	drafts := c.def("field", "Svc", "drafts")
+	c.typedField(drafts, 4, "drafts", "InvoiceDrafts", newE("", "InvoiceDrafts"))
+	store := c.def("field", "Svc", "store")
+	c.typedField(store, 5, "store", "UserStore", newE("", "UserStore"))
+	save := c.def("method", "Svc", "Save")
+	c.callAt(save, 7, "http", "SaveUser").
+		callAt(save, 8, "drafts", "SaveUser").
+		callAt(save, 9, "this.store", "SaveUser")
+
+	_, out, _ := links(t, own, f, c)
+	wantOutbound(t, out,
+		ob(c, save, "SaveUser", 7, Q, 0, "Records.Users:HttpClient", "System.Net.Http:HttpClient"),
+		ob(c, save, "SaveUser", 9, Q, 0, "Records.Users:UserStore", "System.Net.Http:UserStore"),
+		ob(f, run, "save_user", 8, Q, 0, "requests:Session"),
+		ob(f, run, "save_user", 9, Q, 0, "shop_lib.db:MainDb"),
+	)
+}
+
+// (I-1 shape 3) A name imported from the project's own module that the
+// module builds with a constructor takes its type from that module's
+// imports, not from the calling file's: a library type is a qualified call,
+// a literal is no library's type. A name the module binds without a type
+// stays way 5 over the calling file's imports.
+func TestOutboundOwnModuleNameTypedInItsModule(t *testing.T) {
+	deps := py("orders_svc/deps.py", "orders_svc.deps", "orders")
+	deps.imp("MainDb", "shop_lib.db", "MainDb")
+	deps.assign(-1, 3, "db", callE("", "MainDb")).
+		assign(-1, 4, "settings", litE).
+		assign(-1, 5, "conn", callE("", "connect"))
+	f := py("orders_svc/svc.py", "orders_svc.svc", "orders")
+	f.imp("GroupStore", "shop_lib.groups", "GroupStore").
+		imp("db", "orders_svc.deps", "db").
+		imp("settings", "orders_svc.deps", "settings").
+		imp("conn", "orders_svc.deps", "conn")
+	run := f.def("func", "", "run")
+	f.callAt(run, 7, "db", "group_count").
+		callAt(run, 8, "settings", "group_count").
+		callAt(run, 9, "conn", "group_count")
+
+	_, out, _ := links(t, deps, f)
+	wantOutbound(t, out,
+		ob(f, run, "group_count", 7, Q, 0, "shop_lib.db:MainDb"),
+		ob(f, run, "group_count", 9, M, 0, "shop_lib.groups.GroupStore:*", "shop_lib.groups:*"),
+	)
+}
+
+// (I-1 shape 2) A field or module-level name bound to a literal or a
+// builtin collection (a dict, list or set display, dict(), a number; C#
+// `new Dictionary<K, V>()`, `List<T> x = new()`, an array) holds a builtin
+// type: no library method is matched by name. Beside a constructor it is
+// one more bound type.
+func TestOutboundLiteralBoundReceiverIsNoWayIn(t *testing.T) {
+	f := py("orders_svc/svc.py", "orders_svc.svc", "orders")
+	f.imp("MainDb", "shop_lib.db", "MainDb")
+	f.assign(-1, 2, "SETTINGS", litE).
+		assign(-1, 3, "COUNTS", callE("", "dict"))
+	f.def("class", "", "Svc")
+	initS := f.def("method", "Svc", "__init__")
+	f.field(initS, 5, "cache", ptr(litE)).
+		field(initS, 6, "names", ptr(callE("", "list"))).
+		field(initS, 7, "pending", ptr(litE))
+	reset := f.def("method", "Svc", "reset")
+	f.field(reset, 8, "pending", ptr(callE("", "MainDb")))
+	run := f.def("method", "Svc", "run")
+	f.callAt(run, 10, "self.cache", "get").
+		callAt(run, 11, "self.names", "append").
+		callAt(run, 12, "SETTINGS", "get").
+		callAt(run, 13, "COUNTS", "get").
+		callAt(run, 14, "self.pending", "save_user")
+
+	c := cs("Svc.cs", "Billing", "billing")
+	c.imp("", "Records.Users", "").imp("", "System.Collections.Generic", "")
+	c.def("class", "", "Svc")
+	cache := c.def("field", "Svc", "cache")
+	c.typedField(cache, 3, "cache", "Dictionary", newE("", "Dictionary"))
+	items := c.def("field", "Svc", "items")
+	c.typedField(items, 4, "items", "List", newE("", ""))
+	ids := c.def("field", "Svc", "ids")
+	c.typedField(ids, 5, "ids", "", litE)
+	save := c.def("method", "Svc", "Save")
+	c.callAt(save, 7, "cache", "Remove").
+		callAt(save, 8, "items", "Add").
+		callAt(save, 9, "ids", "Contains")
+
+	_, out, _ := links(t, f, c)
+	wantOutbound(t, out,
+		ob(c, save, "Remove", 7, Q, 0, "Records.Users:Dictionary", "System.Collections.Generic:Dictionary"),
+		ob(c, save, "Add", 8, Q, 0, "Records.Users:List", "System.Collections.Generic:List"),
+		bounded(ob(f, run, "save_user", 14, Q, 0, "shop_lib.db:MainDb"), 2),
 	)
 }

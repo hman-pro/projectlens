@@ -1097,7 +1097,7 @@ y: A = A()
 		`3 f b = null`,
 		`4 f s = A()`,
 		`8 f w = <A() | <B() | null>>`,
-		`9 f k = ?`,
+		`9 f k = {lit}`,
 	})
 	var got []string
 	for _, l := range res.Locals {
@@ -1201,4 +1201,49 @@ func TestFactsParameterUnions(t *testing.T) {
 		"kw declared=false []",
 		"self declared=false []",
 	})
+}
+
+// (I-1 shape 2) A literal or a builtin collection display is recorded as a
+// literal value, so a receiver bound to one has a known type that is no
+// library's; a plain string stays a string, a call to dict() a call.
+func TestFactsLiteralValues(t *testing.T) {
+	src := `SETTINGS = {}
+NAMES = ["a"]
+COUNT = 3
+RATIO = 0.5
+FLAG = True
+PAIR = (1, 2)
+SEEN = {1}
+SQUARES = [x * x for x in range(3)]
+INDEX = {k: v for k, v in PAIRS}
+LABEL = f"v{COUNT}"
+JOINED = "a" "b"
+PLAIN = "users"
+EMPTY = dict()
+class Svc:
+    def __init__(self):
+        self.cache = {}
+        self.items = []
+`
+	res := extractFacts(t, "svc/pkg/m.py", "pkg.m", src)
+	compareFacts(t, "assigns", assignFacts(t, res), []string{
+		`1 - SETTINGS = {lit}`,
+		`2 - NAMES = {lit}`,
+		`3 - COUNT = {lit}`,
+		`4 - RATIO = {lit}`,
+		`5 - FLAG = {lit}`,
+		`6 - PAIR = {lit}`,
+		`7 - SEEN = {lit}`,
+		`8 - SQUARES = {lit}`,
+		`9 - INDEX = {lit}`,
+		`10 - LABEL = {lit}`,
+		`11 - JOINED = {lit}`,
+		`12 - PLAIN = "users"`,
+		`13 - EMPTY = dict()`,
+	})
+	var fields []string
+	for _, f := range res.Fields {
+		fields = append(fields, fmt.Sprintf("%d %s = %s", f.Line, f.Name, f.Value))
+	}
+	compareFacts(t, "fields", fields, []string{"16 cache = {lit}", "17 items = {lit}"})
 }
