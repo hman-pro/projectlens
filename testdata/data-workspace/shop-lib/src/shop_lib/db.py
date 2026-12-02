@@ -77,3 +77,10 @@ class MainDb:
 
     def describe(self, name):
         return self.client.describe(Containers.invoices, name)  # expect: reference extracted main invoices
+
+
+# A module-level helper (not a declared access method): consumers in other
+# repositories call it by import, by module qualifier and through re-exports.
+def find_user_by_email(email):
+    db = MainDb(None)
+    return db.query(Containers.users, email)  # expect: read extracted main users

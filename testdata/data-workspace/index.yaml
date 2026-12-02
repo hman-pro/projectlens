@@ -1,8 +1,31 @@
-# Workspace index config for the spec 003 fixture (three members: shop-lib,
-# orders-svc, billing-svc). The data declaration applies to every member.
+# Workspace index config for the data fixture: shop-lib, orders-svc and
+# billing-svc (spec 003) and records-lib (a C# library, spec 004). The data
+# declaration applies to every member.
 # Each seeded access line in the members ends with an `expect:` comment:
 #   expect: <direction> <class> <database> <container>[; ...]   ("-" = unknown database)
 #   expect: none                                                 (nothing recorded)
+#
+# Spec 004: a consumer call that reaches a container through a helper in
+# another project (another member here) says, on the line of the call:
+#   expect: <direction> inferred <database> <container> repo=<helper repo> via=<Class.method|func> [calls=<Class.method|func>] hops=<n>
+#     via    the helper that touches the container (the method of the hops-0 line);
+#     calls  the library function the consumer calls, only when it differs from via;
+#     hops   counted from the method that touches the container: its own line 0,
+#            each hop inside the library, +1 for the call across, +1 per caller
+#            inside the consumer; nothing passes beyond 3 (FR-010).
+#   A caller inside the consumer carries its own line at its call site, with the
+#   via, calls and repo of the call it reaches.
+#   expect: unresolved <n> [containers=<database>/<container>,...]
+#     a call into a module or namespace the workspace defines that no single
+#     definition matches: n candidates (n = 0: none matches, counted only in the
+#     overview; a library definition group plus a same-named method of the
+#     consumer's own project counts 2; overloads of one type that reach different
+#     containers count one each). containers lists every container one of its
+#     candidates reaches: those answers list the call among unresolved calls.
+#   expect: none on a consumer call: no line from spec 003 or spec 004, and the
+#     call is not counted as unresolved.
+# Spec 003 recognition records nothing on a line whose entries are all spec 004
+# entries (repo=, unresolved).
 resolution:
   ambiguity_cap: 5
 
@@ -49,6 +72,15 @@ datastore:
         database: main
         methods:
           - { name: QueryAsync, container_arg: 0, direction: read }
+        container_getters:
+          - { call: containers, arg: 0 }
+      - language: csharp
+        class: Records.Data.RecordsDb
+        kind: cosmos
+        database: main
+        methods:
+          - { name: Fetch, container_arg: 0, direction: read }
+          - { name: Put,   container_arg: 0, direction: write }
         container_getters:
           - { call: containers, arg: 0 }
 

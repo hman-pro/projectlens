@@ -29,7 +29,7 @@ class, container or database name.
   § Migration 013 (`outbound_calls` with its CHECKs and indexes, `python_reexports` with its
   unique key, `symbols.data_excluded`); add an up/down round-trip case to
   `internal/storage/db_migrate_integration_test.go` (test first).
-- [ ] T002 [P] Extend the fixture `testdata/data-workspace` per research R11, with `expect:`
+- [X] T002 [P] Extend the fixture `testdata/data-workspace` per research R11, with `expect:`
   lines (`via=… calls=… hops=… repo=…`, `expect: unresolved <n>`): shop-lib helpers not declared
   as access methods (`MainDb.find_user` chain exists; add a module-level `find_user_by_email`
   helper), `shop_lib/__init__.py` re-exporting `MainDb` and a nested package re-export

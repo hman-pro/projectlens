@@ -1,0 +1,70 @@
+using Records.Users;
+using static Records.Users.UserStore;
+using Ledger = Records.Invoices.InvoiceLedger;
+
+namespace Billing.Users;
+
+// Billing code that reaches shared containers only through records-lib's
+// helpers (spec 004). Records.Invoices comes from GlobalUsings.cs alone.
+public class StoreConsumer
+{
+    private readonly UserStore users;
+
+    public StoreConsumer(UserStore users)
+    {
+        this.users = users;
+    }
+
+    // Way 1: a static method of a type imported with `using`.
+    public object LookupByEmail(string email) =>
+        UserStore.FindByEmail(email); // expect: read inferred main users repo=records-lib via=UserStore.FindByEmail hops=1
+
+    // Its caller in the same class: one more hop.
+    public object HandleEmailLookup(string email) =>
+        LookupByEmail(email); // expect: read inferred main users repo=records-lib via=UserStore.FindByEmail hops=2
+
+    // Way 1: a static method brought in by `using static`.
+    public object LookupByEmailStatic(string email) =>
+        FindByEmail(email); // expect: read inferred main users repo=records-lib via=UserStore.FindByEmail hops=1
+
+    // Way 1: a type imported only by `global using`.
+    public object LookupInvoice(string id) =>
+        InvoiceLedger.FindInvoice(id); // expect: read inferred main invoices repo=records-lib via=InvoiceLedger.FindInvoice hops=1
+
+    // Way 2: a fully qualified call.
+    public object LookupInvoiceQualified(string id) =>
+        Records.Invoices.InvoiceLedger.FindInvoice(id); // expect: read inferred main invoices repo=records-lib via=InvoiceLedger.FindInvoice hops=1
+
+    // Way 2: a `using` alias.
+    public void ArchiveThroughAlias(object invoice) =>
+        Ledger.ArchiveInvoice(invoice); // expect: write inferred main invoices repo=records-lib via=InvoiceLedger.ArchiveInvoice hops=1
+
+    // Way 3: a local built with `new`; the helper writes.
+    public void RegisterUser(object user)
+    {
+        var store = new UserStore();
+        store.SaveUser(user); // expect: write inferred main users repo=records-lib via=UserStore.SaveUser hops=1
+    }
+
+    // Way 3, target-typed `new()`: FindUser's overloads all read users, so they are one helper.
+    public object LookupUser(string email)
+    {
+        UserStore store = new();
+        return store.FindUser(email); // expect: read inferred main users repo=records-lib via=UserStore.FindUser hops=1
+    }
+
+    // FindRecord's overloads read different containers: unresolved.
+    public object LookupRecord(string id)
+    {
+        var store = new UserStore();
+        return store.FindRecord(id); // expect: unresolved 2 containers=main/users,main/invoices
+    }
+
+    // Way 5: a field (its declared type is spec 005's): SaveUser is the one method of that name.
+    public void SaveForAccount(object user) =>
+        users.SaveUser(user); // expect: write inferred main users repo=records-lib via=UserStore.SaveUser hops=1
+
+    // Way 5: an extension method on a parameter, one hop from the helper that writes.
+    public void SaveCopyOf(UserStore store, object user) =>
+        store.SaveCopy(user); // expect: write inferred main users repo=records-lib via=UserStore.SaveUser calls=UserStoreExtensions.SaveCopy hops=2
+}

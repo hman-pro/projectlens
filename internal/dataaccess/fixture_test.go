@@ -21,7 +21,7 @@ import (
 
 const fixtureRoot = "../../testdata/data-workspace"
 
-var fixtureMembers = []string{"shop-lib", "orders-svc", "billing-svc"}
+var fixtureMembers = []string{"shop-lib", "orders-svc", "billing-svc", "records-lib"}
 
 // member is one parsed fixture repository: the facts and inferred call edges
 // the indexer would hand to Recognise.
@@ -130,7 +130,9 @@ func loadDecl(t testing.TB) (*dataaccess.Compiled, *config.DataDeclaration, int)
 }
 
 // expectations reads every `expect:` comment of a member, keyed by
-// "relpath:line"; `expect: none` yields an empty, present entry.
+// "relpath:line"; `expect: none` yields an empty, present entry. Spec 004
+// entries (a linked line with `repo=`, `unresolved`) are links across
+// projects, which spec 003 never records: they add nothing.
 func expectations(t *testing.T, name string) map[string][]string {
 	t.Helper()
 	out := map[string][]string{}
@@ -159,7 +161,11 @@ func expectations(t *testing.T, name string) map[string][]string {
 				continue
 			}
 			for _, e := range strings.Split(spec, ";") {
-				out[key] = append(out[key], strings.Join(strings.Fields(e), " "))
+				f := strings.Fields(e)
+				if isLinkExpect(f) {
+					continue
+				}
+				out[key] = append(out[key], strings.Join(f, " "))
 			}
 		}
 		return sc.Err()
@@ -168,6 +174,20 @@ func expectations(t *testing.T, name string) map[string][]string {
 		t.Fatal(err)
 	}
 	return out
+}
+
+// isLinkExpect reports whether an `expect:` entry is spec 004's (a line
+// linked across projects, or an unresolved call).
+func isLinkExpect(fields []string) bool {
+	if len(fields) > 0 && fields[0] == "unresolved" {
+		return true
+	}
+	for _, f := range fields {
+		if strings.HasPrefix(f, "repo=") {
+			return true
+		}
+	}
+	return false
 }
 
 // describe renders an access as "<direction> <class> <database> <container>",

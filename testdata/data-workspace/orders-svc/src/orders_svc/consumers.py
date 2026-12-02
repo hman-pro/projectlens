@@ -1,0 +1,136 @@
+"""Order service code that reaches shared containers only through shop-lib's
+helpers (spec 004): one call per way in, the hop chains, and the calls that
+must not be attributed."""
+
+import json
+
+import shop_lib.db as shop_db
+from shop_lib import MainDb as PackageDb
+from shop_lib import find_user_by_email as lookup_by_email
+from shop_lib.admin import read_user_raw
+from shop_lib.catalog import Containers
+from shop_lib.db import MainDb, find_user_by_email
+from shop_lib.groups import ArchivedGroupStore, GroupStore
+
+
+# Way 1: an imported function.
+def email_lookup(email):
+    return find_user_by_email(email)  # expect: read inferred main users repo=shop-lib via=find_user_by_email hops=1
+
+
+# A route handler calling the function above: one more hop.
+def handle_email_request(request):
+    return email_lookup(request)  # expect: read inferred main users repo=shop-lib via=find_user_by_email hops=2
+
+
+# Way 2: a module qualifier bound by `import ... as`.
+def email_lookup_qualified(email):
+    return shop_db.find_user_by_email(email)  # expect: read inferred main users repo=shop-lib via=find_user_by_email hops=1
+
+
+# Way 3: a local built with a constructor; the helper writes.
+def store_user(user):
+    db = MainDb(None)
+    db.save_user(user)  # expect: write inferred main users repo=shop-lib via=MainDb.save_user hops=1
+
+
+# Way 4: a class imported through the package's re-export (shop_lib/__init__.py).
+def merge_profile(user):
+    db = PackageDb(None)
+    return db.merge_user(user)  # expect: readwrite inferred main users repo=shop-lib via=MainDb.merge_user hops=1
+
+
+# Way 4: a function re-exported through two packages and a wildcard
+# (shop_lib -> shop_lib.api -> shop_lib.db).
+def email_lookup_reexported(email):
+    return lookup_by_email(email)  # expect: read inferred main users repo=shop-lib via=find_user_by_email hops=1
+
+
+# Way 5: a receiver with no type; save_user is the one method of that name
+# among the imported modules.
+def store_user_with(repo, user):
+    repo.save_user(user)  # expect: write inferred main users repo=shop-lib via=MainDb.save_user hops=1
+
+
+# A library function one hop from the helper that reads (scenario 1.4), and
+# its callers here: 2, 3, then nothing at what would be 4.
+def profile_for(user_id):
+    db = MainDb(None)
+    return db.load_profile(user_id)  # expect: read inferred main users repo=shop-lib via=MainDb.find_user calls=MainDb.load_profile hops=2
+
+
+def profile_page(user_id):
+    return profile_for(user_id)  # expect: read inferred main users repo=shop-lib via=MainDb.find_user calls=MainDb.load_profile hops=3
+
+
+def profile_route(request):
+    return profile_page(request)  # expect: none
+
+
+# A library function two hops from the helper: 3 at the call, nothing beyond.
+def account_for(user_id):
+    db = MainDb(None)
+    return db.load_account(user_id)  # expect: read inferred main users repo=shop-lib via=MainDb.find_user calls=MainDb.load_account hops=3
+
+
+def account_route(request):
+    return account_for(request)  # expect: none
+
+
+# load_summary already sits 3 hops from find_user: nothing passes across.
+def summary_for(user_id):
+    db = MainDb(None)
+    return db.load_summary(user_id)  # expect: none
+
+
+# The vendored copy (excluded) also defines shop_lib.db.MainDb.find_user: the
+# call reaches shop-lib's definition only, once.
+def vendored_user(user_id):
+    db = MainDb(None)
+    return db.find_user(user_id)  # expect: read inferred main users repo=shop-lib via=MainDb.find_user hops=1
+
+
+# A helper whose own access is ambiguous passes nothing (FR-008).
+def raw_user(client, user_id):
+    return read_user_raw(client, user_id)  # expect: none
+
+
+# A helper that only references its container passes nothing (FR-008).
+def describe_invoices(name):
+    db = MainDb(None)
+    return db.describe(name)  # expect: none
+
+
+# Two imported classes define group_count, over two databases: unresolved.
+def total_groups(store):
+    return store.group_count()  # expect: unresolved 2 containers=main/groups,archive/groups
+
+
+# Its caller gets nothing either.
+def group_totals():
+    return [total_groups(s) for s in (GroupStore(), ArchivedGroupStore())]  # expect: none
+
+
+# list_invoices is shop-lib's MainDb method and also orders_svc.cache's
+# InvoiceCache method, which only the project-wide fallback finds (FR-003).
+def invoices_from(source):
+    return source.list_invoices()  # expect: unresolved 2 containers=main/invoices
+
+
+# A consumer that names the container itself keeps its direct line only
+# (FR-011), although the helper call comes first.
+def user_with_direct_read(user_id):
+    db = MainDb(None)
+    db.find_user(user_id)  # expect: none
+    return db.query(Containers.users, user_id)  # expect: read extracted main users
+
+
+# shop_lib.db defines MainDb but no flush: counted in the overview only.
+def flush_users():
+    db = MainDb(None)
+    return db.flush()  # expect: unresolved 0
+
+
+# json is no project of the workspace: not linked, not counted.
+def encode_user(user):
+    return json.dumps(user)  # expect: none

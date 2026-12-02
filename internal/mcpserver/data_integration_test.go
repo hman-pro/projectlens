@@ -137,13 +137,14 @@ func TestIntegration_GetDataContext(t *testing.T) {
 				"read extracted UserReader.Fresh Users/UserReader.cs:25",
 				"read ambiguous UserReader.Raw Users/UserReader.cs:29 candidates=archive,main",
 			}},
-			{repo: "orders-svc", readers: 4, lines: []string{
+			{repo: "orders-svc", readers: 5, lines: []string{
+				"read extracted user_with_direct_read src/orders_svc/consumers.py:125",
 				"read extracted get_user src/orders_svc/users_api.py:9",
 				"read extracted read_user src/orders_svc/users_api.py:15",
 				"read ambiguous search_users src/orders_svc/users_api.py:20 candidates=archive,main",
 				"read extracted get_user_by_value src/orders_svc/users_api.py:30",
 			}},
-			{repo: "shop-lib", readers: 6, writers: 3, lines: []string{
+			{repo: "shop-lib", readers: 7, writers: 3, lines: []string{
 				"read ambiguous read_user_raw src/shop_lib/admin.py:9 candidates=archive,main",
 				"write extracted  src/shop_lib/admin.py:28",
 				"read extracted MainDb.find_user src/shop_lib/db.py:46",
@@ -152,6 +153,7 @@ func TestIntegration_GetDataContext(t *testing.T) {
 				"read inferred MainDb.load_summary src/shop_lib/db.py:55 via=MainDb.find_user hops=3",
 				"write extracted MainDb.save_user src/shop_lib/db.py:61",
 				"both extracted MainDb.merge_user src/shop_lib/db.py:64",
+				"read extracted find_user_by_email src/shop_lib/db.py:86",
 			}},
 		})
 		for _, r := range p.Repos {
@@ -222,10 +224,11 @@ func TestIntegration_GetDataContext(t *testing.T) {
 		}
 		checkRepos(t, p.Repos, []repoWant{
 			{repo: "orders-svc", readers: 1, lines: []string{"read extracted archived_group_count src/orders_svc/reports.py:9"}},
-			{repo: "shop-lib", readers: 2, refs: 1,
+			{repo: "shop-lib", readers: 3, refs: 1,
 				lines: []string{
 					"read extracted ArchiveDb.count_groups src/shop_lib/db.py:17",
 					"read extracted MainDb.list_archived_groups src/shop_lib/db.py:76",
+					"read extracted ArchivedGroupStore.group_count src/shop_lib/groups.py:16",
 				},
 				refLines: []string{"reference ambiguous reset_group_keys src/shop_lib/admin.py:18 candidates=archive,main"}},
 		})
@@ -247,7 +250,8 @@ func TestIntegration_GetDataContext(t *testing.T) {
 		if p.Scope == nil || p.Scope.Requested != "orders-svc" {
 			t.Fatalf("scope = %+v", p.Scope)
 		}
-		checkRepos(t, p.Repos, []repoWant{{repo: "orders-svc", readers: 4, lines: []string{
+		checkRepos(t, p.Repos, []repoWant{{repo: "orders-svc", readers: 5, lines: []string{
+			"read extracted user_with_direct_read src/orders_svc/consumers.py:125",
 			"read extracted get_user src/orders_svc/users_api.py:9",
 			"read extracted read_user src/orders_svc/users_api.py:15",
 			"read ambiguous search_users src/orders_svc/users_api.py:20 candidates=archive,main",
@@ -271,6 +275,7 @@ func TestIntegration_GetDataContext(t *testing.T) {
 		}
 		const cat = "shop_lib.catalog.Containers"
 		want := []UnresolvedAccess{
+			{Repo: "orders-svc", Catalog: cat, Member: "users", FilePath: "src/orders_svc/consumers.py", Line: 125},
 			{Repo: "orders-svc", Catalog: cat, Member: "groups", FilePath: "src/orders_svc/reports.py", Line: 9},
 			{Repo: "orders-svc", Catalog: cat, Member: "users", FilePath: "src/orders_svc/users_api.py", Line: 9},
 			{Repo: "orders-svc", Catalog: cat, Member: "users", FilePath: "src/orders_svc/users_api.py", Line: 15},
@@ -404,7 +409,7 @@ func TestIntegration_GetDataContext_SQLTable(t *testing.T) {
 // metrics and match the stored edges; a declared catalog no member defines is
 // listed as unmatched; nothing else is.
 func TestIntegration_IndexStatusData(t *testing.T) {
-	slugs := []string{"billing-svc", "orders-svc", "shop-lib"}
+	slugs := []string{"billing-svc", "orders-svc", "records-lib", "shop-lib"}
 	statusOf := func(extra bool) (IndexStatusPayload, map[string]*storage.DB, *Workspace) {
 		dbs := map[string]*storage.DB{}
 		var decl *config.DataDeclaration
@@ -437,7 +442,7 @@ func TestIntegration_IndexStatusData(t *testing.T) {
 		t.Errorf("member scope: %d members, unmatched %v; want 1 and %v", len(scoped.Members), scoped.DataDeclarationsUnmatched, p.DataDeclarationsUnmatched)
 	}
 
-	if len(p.Members) != 3 {
+	if len(p.Members) != len(slugs) {
 		t.Fatalf("members = %+v", p.Members)
 	}
 	total := 0
@@ -680,7 +685,7 @@ func TestIntegration_ListDataContainers(t *testing.T) {
 				t.Errorf("%s/%s: list %+v, get_data_context %+v", c.database, c.name, got, want)
 			}
 		}
-		if u := byKey["cosmos/main/users"]; u.readers != 13 || u.writers != 4 || u.repos != "billing-svc,orders-svc,shop-lib" {
+		if u := byKey["cosmos/main/users"]; u.readers != 15 || u.writers != 4 || u.repos != "billing-svc,orders-svc,shop-lib" {
 			t.Errorf("users/main = %+v", u)
 		}
 	})
@@ -728,7 +733,7 @@ func TestIntegration_ListDataContainers(t *testing.T) {
 	})
 
 	t.Run("text", func(t *testing.T) {
-		for _, want := range []string{"cosmos / main\n", "  users  readers 13  writers 4  references 0  [billing-svc, orders-svc, shop-lib]"} {
+		for _, want := range []string{"cosmos / main\n", "  users  readers 15  writers 4  references 0  [billing-svc, orders-svc, shop-lib]"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("text lacks %q:\n%s", want, text)
 			}

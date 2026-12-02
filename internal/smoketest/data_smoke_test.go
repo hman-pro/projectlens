@@ -20,8 +20,8 @@ import (
 	"github.com/hman-pro/projectlens/internal/workspace"
 )
 
-// dataMembers are the members of testdata/data-workspace (spec 003).
-var dataMembers = []string{"billing-svc", "orders-svc", "shop-lib"}
+// dataMembers are the members of testdata/data-workspace (specs 003 and 004).
+var dataMembers = []string{"billing-svc", "orders-svc", "records-lib", "shop-lib"}
 
 // dataKey is one container answer: a database ("" when unknown) and a name.
 type dataKey struct{ database, name string }
@@ -73,7 +73,8 @@ func readTree(t *testing.T, dir string) map[string]string {
 // dataExpectations parses every `# expect:` / `// expect:` comment of the
 // fixture: `<direction> <class> <database> <container>` entries separated by
 // `;` ("-" = unknown database, readwrite = both), or `none`. It returns the
-// entries and the "repo file:line" of every `none` comment.
+// entries and the "repo file:line" of every `none` comment. Spec 004 entries
+// (`repo=` links across projects, `unresolved` calls) are skipped here.
 func dataExpectations(t *testing.T, fixture string) ([]dataExpect, []string) {
 	t.Helper()
 	var entries []dataExpect
@@ -97,6 +98,9 @@ func dataExpectations(t *testing.T, fixture string) ([]dataExpect, []string) {
 				}
 				for _, e := range strings.Split(spec, ";") {
 					f := strings.Fields(e)
+					if isLinkExpect(f) {
+						continue
+					}
 					if len(f) != 4 {
 						t.Fatalf("%s/%s:%d: expect entry %q does not have 4 tokens", repo, rel, line, e)
 					}
@@ -114,6 +118,20 @@ func dataExpectations(t *testing.T, fixture string) ([]dataExpect, []string) {
 		}
 	}
 	return entries, none
+}
+
+// isLinkExpect reports whether an `expect:` entry is spec 004's (a line
+// linked across projects, or an unresolved call).
+func isLinkExpect(fields []string) bool {
+	if len(fields) > 0 && fields[0] == "unresolved" {
+		return true
+	}
+	for _, f := range fields {
+		if strings.HasPrefix(f, "repo=") {
+			return true
+		}
+	}
+	return false
 }
 
 // wantRows groups the expected rows by container. An ambiguous entry's
