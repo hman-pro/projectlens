@@ -54,7 +54,7 @@ class, container or database name.
   alias, C# `Type.Method` with several usings, fully qualified call, constructor local in
   function and file scope, C# `new T()` and target-typed `T x = new()`, member mode with
   `local_candidates`, builtin types skipped, in-project calls never outbound) and R3 re-exports
-  (`from .x import Y`, wildcard, alias, only `__init__.py`). Assert `ResolveLinks` returns the
+  (`from .x import Y`, wildcard, alias, in `__init__.py` and in plain modules, research R3). Assert `ResolveLinks` returns the
   same edges as `Resolve` on the existing resolver test corpus.
 - [ ] T004 Implement `ResolveLinks` in `internal/syntax/resolve/resolve.go` and the rules in
   `internal/syntax/resolve/outbound.go` per data-model.md § In-memory facts (`Outbound.Targets`,
@@ -94,6 +94,12 @@ class, container or database name.
 exactly once in the container answers, every `expect: unresolved` line under
 `unresolved_calls`, nothing else.
 
+- [ ] T025 [US1] Test-first then implement in `internal/dataaccess/` (`names.go` and its
+  tests): resolve catalog and access-class names through in-project Python re-export chains
+  (research R3 § In-project too), so a helper that imports a declared catalog from a sibling
+  module that only imported it records its accesses. Add the case to the fixture
+  (`shop-lib/src/shop_lib/reports_db.py` importing `Containers` via `shop_lib.db`, with
+  `expect:` lines) and keep every existing expectation.
 - [ ] T009 [P] [US1] Test-first: `internal/datalink/link_test.go` — pure tests of the join on
   hand-built inputs: one-candidate link; two members define one name → unresolved; excluded
   definition ignored (vendored copy); overload group same/different sets (FR-005); re-export

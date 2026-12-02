@@ -54,16 +54,23 @@ hops).
 
 ## R3. Python re-exports
 
-- **Decision:** for each package `__init__.py`, the library member stores its imports as
-  re-exports: `from .store import UserStore` → (`pkg`, `UserStore`) → (`pkg.store`,
-  `UserStore`); `from .store import *` → (`pkg`, `*`) → (`pkg.store`, `*`). A literal `__all__`
-  limits which wildcard names count (the extractor already tracks it). At query time a target
-  `pkg:UserStore` is rewritten through the re-export table, recursively, with a visited set
-  (FR-004) and a depth cap of 8.
-- Only `__init__.py` files: that is how packages publish names; recording every module's imports
-  would turn each module into a re-exporter and inflate the table.
+- **Decision:** every Python module's module-level `from … import …` is a re-export of the
+  module: `from .store import UserStore` in `pkg/__init__.py` → (`pkg`, `UserStore`) →
+  (`pkg.store`, `UserStore`); the same line in `pkg/ai_db.py` → (`pkg.ai_db`, `UserStore`) →
+  (`pkg.store`, `UserStore`); `from .store import *` → (`pkg`, `*`) → (`pkg.store`, `*`). A literal
+  `__all__` limits which wildcard names count (the extractor already tracks it). At query time a
+  target is rewritten through the re-export table, recursively, with a visited set (FR-004) and a
+  depth cap of 8. Member-mode targets `m:*` also match the names `m` re-exports.
+- **In-project too:** spec 003's recogniser resolves catalog and access-class names through the
+  same re-export chains inside a project (a catalog imported from a module that only imported it
+  is the declared catalog). Without this, helpers that import their catalog through a sibling
+  module record no access at all, and nothing downstream can link to them.
+- Python makes every imported name importable from the importing module, and real libraries
+  re-export through plain modules as well as packages, so `__init__.py` alone is too narrow. The
+  table is one row per module-level from-import of the library: small next to `symbols`.
 - **Alternatives:** resolving re-exports in the consumer while indexing (stale after the library
-  changes, violates R1).
+  changes, violates R1); `__init__.py` only (misses module-level re-exports, which a private
+  acceptance run showed are common).
 
 ## R4. Definitions and exclusions at query time
 

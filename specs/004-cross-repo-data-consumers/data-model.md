@@ -19,7 +19,7 @@ outbound_calls                                     -- new, replaced each code ru
   INDEX (source_type, source_id)
 
 python_reexports                                   -- new, replaced each code run (R3)
-  module         TEXT NOT NULL                     -- the package, e.g. shop_lib
+  module         TEXT NOT NULL                     -- the importing module or package, e.g. shop_lib
   name           TEXT NOT NULL                     -- exported name or '*'
   target_module  TEXT NOT NULL                     -- e.g. shop_lib.db
   target_name    TEXT NOT NULL                     -- e.g. MainDb, or '*'
