@@ -112,7 +112,7 @@ hops).
 
 - **Decision:** every Python module's module-level `from … import …` is a re-export of the
   module: `from .store import UserStore` in `pkg/__init__.py` → (`pkg`, `UserStore`) →
-  (`pkg.store`, `UserStore`); the same line in `pkg/ai_db.py` → (`pkg.ai_db`, `UserStore`) →
+  (`pkg.store`, `UserStore`); the same line in `pkg/main_db.py` → (`pkg.main_db`, `UserStore`) →
   (`pkg.store`, `UserStore`); `from .store import *` → (`pkg`, `*`) → (`pkg.store`, `*`). A literal
   `__all__` limits which wildcard names count (the extractor already tracks it). At query time a
   target is rewritten through the re-export table, recursively, with a visited set (FR-004) and a

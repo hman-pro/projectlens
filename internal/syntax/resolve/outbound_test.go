@@ -815,7 +815,7 @@ func TestReexports(t *testing.T) {
 	api := py("shop_lib/api/__init__.py", "shop_lib.api", "shop")
 	api.impAt(3, "*", "shop_lib.db", "") // from ..db import *
 
-	plain := py("shop_lib/ai_db.py", "shop_lib.ai_db", "shop")
+	plain := py("shop_lib/main_db.py", "shop_lib.main_db", "shop")
 	plain.impAt(1, "UserStore", "shop_lib.store", "UserStore") // a plain module re-exports too
 	plain.impAt(2, "json", "json", "")                         // `import json`: not a from-import
 	fn := plain.def("func", "", "f")
@@ -829,8 +829,8 @@ func TestReexports(t *testing.T) {
 	want := []Reexport{
 		{Module: "shop_lib", Name: "MainDb", TargetModule: "shop_lib.db", TargetName: "MainDb", File: "shop_lib/__init__.py", Line: 3},
 		{Module: "shop_lib", Name: "lookup", TargetModule: "shop_lib.api", TargetName: "find_user_by_email", File: "shop_lib/__init__.py", Line: 4},
-		{Module: "shop_lib.ai_db", Name: "UserStore", TargetModule: "shop_lib.store", TargetName: "UserStore", File: "shop_lib/ai_db.py", Line: 1},
 		{Module: "shop_lib.api", Name: "*", TargetModule: "shop_lib.db", TargetName: "*", File: "shop_lib/api/__init__.py", Line: 3},
+		{Module: "shop_lib.main_db", Name: "UserStore", TargetModule: "shop_lib.store", TargetName: "UserStore", File: "shop_lib/main_db.py", Line: 1},
 	}
 	if !reflect.DeepEqual(re, want) {
 		t.Fatalf("re-exports:\n got  %+v\n want %+v", re, want)
@@ -883,38 +883,38 @@ func TestEdgeLineIsFirstCallSite(t *testing.T) {
 func TestReceiverBoundToSeveralTypesInProject(t *testing.T) {
 	db := py("shop_lib/db.py", "shop_lib.db", "shop")
 	db.def("class", "", "Base")
-	baseAdd := db.def("method", "Base", "add_license")
+	baseAdd := db.def("method", "Base", "add_grant")
 	arch := db.def("class", "", "ArchiveDb")
 	db.base(arch, "", "Base")
 	db.def("class", "", "Bare")
 
-	lic := py("shop_lib/licenses.py", "shop_lib.licenses", "shop")
-	lic.imp("ArchiveDb", "shop_lib.db", "ArchiveDb").imp("Bare", "shop_lib.db", "Bare").imp("Outside", "other_lib", "Outside")
-	lic.def("class", "", "LocalDb")
-	localAdd := lic.def("method", "LocalDb", "add_license")
-	lm := lic.def("class", "", "LicenseManager")
-	lic.field(lm, 3, "db", nil, "LocalDb", "ArchiveDb").
-		field(lm, 4, "bare", nil, "LocalDb", "Bare").
-		field(lm, 5, "out", nil, "LocalDb", "Outside").
-		field(lm, 6, "one", ptr(callE("", "LocalDb")))
-	grant := lic.def("method", "LicenseManager", "grant")
-	bare := lic.def("method", "LicenseManager", "grant_bare")
-	out := lic.def("method", "LicenseManager", "grant_out")
-	one := lic.def("method", "LicenseManager", "grant_one")
-	lic.callAt(grant, 10, "self.db", "add_license").
-		callAt(bare, 11, "self.bare", "add_license").
-		callAt(out, 12, "self.out", "add_license").
-		callAt(one, 13, "self.one", "add_license")
+	grants := py("shop_lib/grants.py", "shop_lib.grants", "shop")
+	grants.imp("ArchiveDb", "shop_lib.db", "ArchiveDb").imp("Bare", "shop_lib.db", "Bare").imp("Outside", "other_lib", "Outside")
+	grants.def("class", "", "LocalDb")
+	localAdd := grants.def("method", "LocalDb", "add_grant")
+	keeper := grants.def("class", "", "GrantKeeper")
+	grants.field(keeper, 3, "db", nil, "LocalDb", "ArchiveDb").
+		field(keeper, 4, "bare", nil, "LocalDb", "Bare").
+		field(keeper, 5, "out", nil, "LocalDb", "Outside").
+		field(keeper, 6, "one", ptr(callE("", "LocalDb")))
+	grant := grants.def("method", "GrantKeeper", "grant")
+	bare := grants.def("method", "GrantKeeper", "grant_bare")
+	out := grants.def("method", "GrantKeeper", "grant_out")
+	one := grants.def("method", "GrantKeeper", "grant_one")
+	grants.callAt(grant, 10, "self.db", "add_grant").
+		callAt(bare, 11, "self.bare", "add_grant").
+		callAt(out, 12, "self.out", "add_grant").
+		callAt(one, 13, "self.one", "add_grant")
 
-	edges, rows, _ := links(t, db, lic)
-	wantAmbiguous(t, edges, lic.scip(grant), "calls", []string{lic.scip(localAdd), db.scip(baseAdd)}, StepClass)
-	wantNone(t, edges, lic.scip(bare), "calls")
-	wantNone(t, edges, lic.scip(out), "calls")
-	wantInferred(t, edges, lic.scip(one), "calls", lic.scip(localAdd), StepFile)
+	edges, rows, _ := links(t, db, grants)
+	wantAmbiguous(t, edges, grants.scip(grant), "calls", []string{grants.scip(localAdd), db.scip(baseAdd)}, StepClass)
+	wantNone(t, edges, grants.scip(bare), "calls")
+	wantNone(t, edges, grants.scip(out), "calls")
+	wantInferred(t, edges, grants.scip(one), "calls", grants.scip(localAdd), StepFile)
 	// Every binding has a known type (I-1): the project's own types name no
 	// target, so grant_bare has no row; grant_out is a qualified call over
 	// the outside type, still bound to two.
-	wantOutbound(t, rows, bounded(ob(lic, out, "add_license", 12, Q, 0, "other_lib:Outside"), 2))
+	wantOutbound(t, rows, bounded(ob(grants, out, "add_grant", 12, Q, 0, "other_lib:Outside"), 2))
 }
 
 // paramUnion records a parameter annotated with a union (`def f(x: A |
@@ -946,17 +946,17 @@ func (b *fb) outsideField(from, line int, name string) *fb {
 func TestFieldFromParameterAndSubclassBindings(t *testing.T) {
 	db := py("shop_lib/db.py", "shop_lib.db", "shop")
 	db.def("class", "", "Base")
-	baseAdd := db.def("method", "Base", "add_license")
+	baseAdd := db.def("method", "Base", "add_grant")
 	arch := db.def("class", "", "ArchiveDb")
 	db.base(arch, "", "Base")
 
-	lic := py("shop_lib/licenses.py", "shop_lib.licenses", "shop")
-	lic.imp("ArchiveDb", "shop_lib.db", "ArchiveDb").imp("Outside", "other_lib", "Outside")
-	lic.def("class", "", "LocalDb")
-	localAdd := lic.def("method", "LocalDb", "add_license")
-	lm := lic.def("class", "", "LicenseManager")
-	initM := lic.def("method", "LicenseManager", "__init__")
-	lic.paramUnion(initM, 3, "db", "LocalDb", "ArchiveDb").
+	grants := py("shop_lib/grants.py", "shop_lib.grants", "shop")
+	grants.imp("ArchiveDb", "shop_lib.db", "ArchiveDb").imp("Outside", "other_lib", "Outside")
+	grants.def("class", "", "LocalDb")
+	localAdd := grants.def("method", "LocalDb", "add_grant")
+	keeper := grants.def("class", "", "GrantKeeper")
+	initM := grants.def("method", "GrantKeeper", "__init__")
+	grants.paramUnion(initM, 3, "db", "LocalDb", "ArchiveDb").
 		paramUnion(initM, 3, "out", "LocalDb", "Outside").
 		local(initM, 3, "single"). // single: LocalDb, as written: no union
 		local(initM, 3, "plain").
@@ -964,37 +964,37 @@ func TestFieldFromParameterAndSubclassBindings(t *testing.T) {
 		field(initM, 5, "out", chainE("out")).
 		field(initM, 6, "single", chainE("single")).
 		field(initM, 7, "plain", chainE("plain"))
-	grant := lic.def("method", "LicenseManager", "grant")
-	out := lic.def("method", "LicenseManager", "grant_out")
-	single := lic.def("method", "LicenseManager", "grant_single")
-	plain := lic.def("method", "LicenseManager", "grant_plain")
-	lic.callAt(grant, 10, "self.db", "add_license").
-		callAt(out, 11, "self.out", "add_license").
-		callAt(single, 12, "self.single", "add_license").
-		callAt(plain, 13, "self.plain", "add_license").
-		callAt(initM, 8, "db", "add_license") // the parameter itself: one of the union's types
+	grant := grants.def("method", "GrantKeeper", "grant")
+	out := grants.def("method", "GrantKeeper", "grant_out")
+	single := grants.def("method", "GrantKeeper", "grant_single")
+	plain := grants.def("method", "GrantKeeper", "grant_plain")
+	grants.callAt(grant, 10, "self.db", "add_grant").
+		callAt(out, 11, "self.out", "add_grant").
+		callAt(single, 12, "self.single", "add_grant").
+		callAt(plain, 13, "self.plain", "add_grant").
+		callAt(initM, 8, "db", "add_grant") // the parameter itself: one of the union's types
 
 	// A subclass reassigning the base's field.
-	holder := lic.def("class", "", "Holder")
-	initH := lic.def("method", "Holder", "__init__")
-	lic.field(initH, 20, "kept", ptr(callE("", "LocalDb")))
-	useH := lic.def("method", "Holder", "use")
-	lic.callAt(useH, 21, "self.kept", "add_license")
-	sub := lic.def("class", "", "ArchiveHolder")
-	lic.base(sub, "", "Holder")
-	initS := lic.def("method", "ArchiveHolder", "__init__")
-	lic.field(initS, 23, "kept", ptr(callE("", "ArchiveDb")))
-	_ = lm
+	holder := grants.def("class", "", "Holder")
+	initH := grants.def("method", "Holder", "__init__")
+	grants.field(initH, 20, "kept", ptr(callE("", "LocalDb")))
+	useH := grants.def("method", "Holder", "use")
+	grants.callAt(useH, 21, "self.kept", "add_grant")
+	sub := grants.def("class", "", "ArchiveHolder")
+	grants.base(sub, "", "Holder")
+	initS := grants.def("method", "ArchiveHolder", "__init__")
+	grants.field(initS, 23, "kept", ptr(callE("", "ArchiveDb")))
+	_ = keeper
 	_ = holder
 
-	edges, rows, _ := links(t, db, lic)
-	wantAmbiguous(t, edges, lic.scip(grant), "calls", []string{lic.scip(localAdd), db.scip(baseAdd)}, StepClass)
-	wantNone(t, edges, lic.scip(out), "calls")
-	wantInferred(t, edges, lic.scip(single), "calls", lic.scip(localAdd), StepFile)
-	wantInferred(t, edges, lic.scip(plain), "calls", lic.scip(localAdd), StepFile)
-	wantAmbiguous(t, edges, lic.scip(useH), "calls", []string{lic.scip(localAdd), db.scip(baseAdd)}, StepClass)
-	wantAmbiguous(t, edges, lic.scip(initM), "calls", []string{lic.scip(localAdd), db.scip(baseAdd)}, StepClass)
-	wantOutbound(t, rows, bounded(ob(lic, out, "add_license", 11, Q, 0, "other_lib:Outside"), 2))
+	edges, rows, _ := links(t, db, grants)
+	wantAmbiguous(t, edges, grants.scip(grant), "calls", []string{grants.scip(localAdd), db.scip(baseAdd)}, StepClass)
+	wantNone(t, edges, grants.scip(out), "calls")
+	wantInferred(t, edges, grants.scip(single), "calls", grants.scip(localAdd), StepFile)
+	wantInferred(t, edges, grants.scip(plain), "calls", grants.scip(localAdd), StepFile)
+	wantAmbiguous(t, edges, grants.scip(useH), "calls", []string{grants.scip(localAdd), db.scip(baseAdd)}, StepClass)
+	wantAmbiguous(t, edges, grants.scip(initM), "calls", []string{grants.scip(localAdd), db.scip(baseAdd)}, StepClass)
+	wantOutbound(t, rows, bounded(ob(grants, out, "add_grant", 11, Q, 0, "other_lib:Outside"), 2))
 }
 
 // The consumer side of A4 and the other field bindings (way 5 c): a field
