@@ -3,12 +3,10 @@
 package smoketest
 
 import (
-	"bufio"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -16,6 +14,7 @@ import (
 	"github.com/mark3labs/mcp-go/client"
 	"gopkg.in/yaml.v3"
 
+	"github.com/hman-pro/projectlens/internal/dataexpect"
 	"github.com/hman-pro/projectlens/internal/mcpserver"
 	"github.com/hman-pro/projectlens/internal/workspace"
 )
@@ -24,25 +23,7 @@ import (
 var dataMembers = []string{"billing-svc", "orders-svc", "records-lib", "shop-lib"}
 
 // dataKey is one container answer: a database ("" when unknown) and a name.
-type dataKey struct{ database, name string }
-
-// dataExpect is one seeded `expect:` entry of the fixture.
-type dataExpect struct {
-	repo, file string
-	line       int
-	direction  string // read | write | both | reference
-	class      string
-	key        dataKey
-}
-
-// row renders an expected or answered access as a comparable string.
-func dataRow(repo, file string, line int, direction, class string, candidates []string) string {
-	s := fmt.Sprintf("%s %s:%d %s %s", repo, file, line, direction, class)
-	if len(candidates) > 0 {
-		s += " candidates=" + strings.Join(candidates, ",")
-	}
-	return s
-}
+type dataKey = dataexpect.Container
 
 // readTree returns every file under dir keyed by its slash-separated
 // relative path.
@@ -70,91 +51,26 @@ func readTree(t *testing.T, dir string) map[string]string {
 	return files
 }
 
-// dataExpectations parses every `# expect:` / `// expect:` comment of the
-// fixture: `<direction> <class> <database> <container>` entries separated by
-// `;` ("-" = unknown database, readwrite = both), or `none`. It returns the
-// entries and the "repo file:line" of every `none` comment. Spec 004 entries
-// (`repo=` links across projects, `unresolved` calls) are skipped here.
-func dataExpectations(t *testing.T, fixture string) ([]dataExpect, []string) {
+// dataExpectations returns the fixture's spec 003 rows per container and
+// the "repo file:line" of every `expect: none` comment (dataexpect has the
+// grammar). Spec 004 entries (`repo=`, `unresolved`) are skipped here.
+func dataExpectations(t *testing.T, fixture string) (map[dataKey][]string, []string) {
 	t.Helper()
-	var entries []dataExpect
+	comments, err := dataexpect.Members(fixture, dataMembers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accesses, err := dataexpect.Accesses(comments)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var none []string
-	for _, repo := range dataMembers {
-		for rel, body := range readTree(t, filepath.Join(fixture, repo)) {
-			if !strings.HasSuffix(rel, ".py") && !strings.HasSuffix(rel, ".cs") {
-				continue
-			}
-			sc := bufio.NewScanner(strings.NewReader(body))
-			for line := 1; sc.Scan(); line++ {
-				text := sc.Text()
-				i := strings.Index(text, "expect: ")
-				if i < 0 || !(strings.Contains(text[:i], "# ") || strings.Contains(text[:i], "// ")) {
-					continue
-				}
-				spec := strings.TrimSpace(text[i+len("expect: "):])
-				if spec == "none" {
-					none = append(none, fmt.Sprintf("%s %s:%d", repo, rel, line))
-					continue
-				}
-				for _, e := range strings.Split(spec, ";") {
-					f := strings.Fields(e)
-					if isLinkExpect(f) {
-						continue
-					}
-					if len(f) != 4 {
-						t.Fatalf("%s/%s:%d: expect entry %q does not have 4 tokens", repo, rel, line, e)
-					}
-					dir, database := f[0], f[2]
-					if dir == "readwrite" {
-						dir = "both"
-					}
-					if database == "-" {
-						database = ""
-					}
-					entries = append(entries, dataExpect{repo: repo, file: rel, line: line, direction: dir,
-						class: f[1], key: dataKey{database: database, name: f[3]}})
-				}
-			}
+	for _, c := range comments {
+		if c.None {
+			none = append(none, fmt.Sprintf("%s %s:%d", c.Repo, c.File, c.Line))
 		}
 	}
-	return entries, none
-}
-
-// isLinkExpect reports whether an `expect:` entry is spec 004's (a line
-// linked across projects, or an unresolved call).
-func isLinkExpect(fields []string) bool {
-	if len(fields) > 0 && fields[0] == "unresolved" {
-		return true
-	}
-	for _, f := range fields {
-		if strings.HasPrefix(f, "repo=") {
-			return true
-		}
-	}
-	return false
-}
-
-// wantRows groups the expected rows by container. An ambiguous entry's
-// candidates are the known databases its comment names for that container.
-func wantRows(entries []dataExpect) map[dataKey][]string {
-	out := map[dataKey][]string{}
-	for _, e := range entries {
-		var candidates []string
-		if e.class == "ambiguous" {
-			for _, o := range entries {
-				if o.repo == e.repo && o.file == e.file && o.line == e.line && o.key.name == e.key.name &&
-					o.key.database != "" && !slices.Contains(candidates, o.key.database) {
-					candidates = append(candidates, o.key.database)
-				}
-			}
-			sort.Strings(candidates)
-		}
-		out[e.key] = append(out[e.key], dataRow(e.repo, e.file, e.line, e.direction, e.class, candidates))
-	}
-	for k := range out {
-		sort.Strings(out[k])
-	}
-	return out
+	return dataexpect.Rows(accesses), none
 }
 
 // answerRows renders every line and reference line of a get_data_context
@@ -166,7 +82,7 @@ func answerRows(p mcpserver.DataContextPayload, repo string) []string {
 			continue
 		}
 		for _, l := range append(append([]mcpserver.DataLine{}, r.Lines...), r.ReferenceLines...) {
-			rows = append(rows, dataRow(r.Repo, l.FilePath, l.Line, l.Direction, l.ConfidenceClass, l.CandidateDatabases))
+			rows = append(rows, dataexpect.Row(r.Repo, l.FilePath, l.Line, l.Direction, l.ConfidenceClass, l.CandidateDatabases))
 		}
 	}
 	sort.Strings(rows)
@@ -177,14 +93,14 @@ func answerRows(p mcpserver.DataContextPayload, repo string) []string {
 // by name alone.
 func dataContext(t *testing.T, c *client.Client, key dataKey) mcpserver.DataContextPayload {
 	t.Helper()
-	args := map[string]any{"name": key.name}
-	if key.database != "" {
-		args["database"] = key.database
+	args := map[string]any{"name": key.Name}
+	if key.Database != "" {
+		args["database"] = key.Database
 	}
 	p := callTool[mcpserver.DataContextPayload](t, c, "get_data_context", args)
-	if p.NotFound || p.Ambiguous || p.Database != key.database || p.Truncated {
+	if p.NotFound || p.Ambiguous || p.Database != key.Database || p.Truncated {
 		t.Fatalf("get_data_context %+v = not_found %v ambiguous %v database %q truncated %v, want an answer for database %q",
-			key, p.NotFound, p.Ambiguous, p.Database, p.Truncated, key.database)
+			key, p.NotFound, p.Ambiguous, p.Database, p.Truncated, key.Database)
 	}
 	return p
 }
@@ -255,8 +171,7 @@ func TestSmoke_DataContainers(t *testing.T) {
 
 	base := startMCP(t, reg, env)
 	ws := mcpClient(t, base+"/data/mcp")
-	entries, none := dataExpectations(t, fixture)
-	want := wantRows(entries)
+	want, none := dataExpectations(t, fixture)
 
 	// SC-001, SC-002, SC-007: each container's answer holds exactly the
 	// seeded accesses, once each, with their direction and trust.
@@ -269,15 +184,15 @@ func TestSmoke_DataContainers(t *testing.T) {
 				strings.Join(got[key], "\n        "), strings.Join(rows, "\n        "))
 		}
 		wantKind := "cosmos"
-		if key.name == "orders" {
+		if key.Name == "orders" {
 			wantKind = "docstore" // SC-007: an SDK method only the declaration names
 		}
 		if p.Kind != wantKind {
 			t.Errorf("get_data_context %+v kind = %q, want %q", key, p.Kind, wantKind)
 		}
 	}
-	users := dataKey{database: "main", name: "users"}
-	if len(want[users]) == 0 || len(want[dataKey{name: "orders"}]) == 0 {
+	users := dataKey{Database: "main", Name: "users"}
+	if len(want[users]) == 0 || len(want[dataKey{Name: "orders"}]) == 0 {
 		t.Fatalf("fixture expectations lack users/main or the docstore orders: %v", want)
 	}
 
@@ -308,15 +223,15 @@ func TestSmoke_DataContainers(t *testing.T) {
 	listed := map[dataKey]mcpserver.DataContainer{}
 	for _, d := range lp.Databases {
 		for _, c := range d.Containers {
-			listed[dataKey{database: d.Database, name: c.Name}] = c
+			listed[dataKey{Database: d.Database, Name: c.Name}] = c
 		}
 	}
 	var listedKeys, wantKeys []string
 	for k := range listed {
-		listedKeys = append(listedKeys, fmt.Sprintf("%s/%s", k.database, k.name))
+		listedKeys = append(listedKeys, fmt.Sprintf("%s/%s", k.Database, k.Name))
 	}
 	for k := range want {
-		wantKeys = append(wantKeys, fmt.Sprintf("%s/%s", k.database, k.name))
+		wantKeys = append(wantKeys, fmt.Sprintf("%s/%s", k.Database, k.Name))
 	}
 	sort.Strings(listedKeys)
 	sort.Strings(wantKeys)
@@ -375,7 +290,7 @@ func TestSmoke_DataContainers(t *testing.T) {
 			t.Errorf("re-indexing shop-lib changed %s:\nbefore %v\nafter  %v", slug, before, after)
 		}
 	}
-	people := dataContext(t, ws, dataKey{database: "main", name: "people"})
+	people := dataContext(t, ws, dataKey{Database: "main", Name: "people"})
 	wantOrders := []string{}
 	for _, r := range want[users] {
 		if strings.HasPrefix(r, "orders-svc ") {
