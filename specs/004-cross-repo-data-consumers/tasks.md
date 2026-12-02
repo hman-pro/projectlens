@@ -184,6 +184,13 @@ expected total.
   type or module itself is defined in the workspace, not merely its namespace (R7 wording); the
   kind/database filter applies to these calls as it does to calls with several matching helpers.
 
+- [ ] T027 [US1] Test-first then fix in `internal/syntax/resolve/outbound.go` (and the extractors
+  if a binding is not recorded): a receiver bound to more than one type, through a conditional
+  constructor (`x = A() if c else B()`), a union annotation (`x: A | B`), or reassignment to
+  another type, gets one candidate per type. When more than one definition group matches, the
+  call is unresolved with candidates = the group count, never linked to one (FR-002). Fixture
+  cases in `testdata/data-workspace/` with expect lines; update the report totals.
+
 ---
 
 ## Phase 6: End to end, speed, docs and polish
