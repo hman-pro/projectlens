@@ -198,7 +198,7 @@ expected total.
 - [x] T020 Add the cross-repository scenario to `internal/smoketest/` (register `records-lib`,
   index all, assert one linked line per language with `via_repo` and `hops`) and run
   `make smoke`.
-- [ ] T021 [P] Speed check per research R10: `internal/indexer/datalinks_perf_integration_test.go`
+- [x] T021 [P] Speed check per research R10: `internal/indexer/datalinks_perf_integration_test.go`
   (`//go:build integration && perf`) generating 5 × 500 functions, asserting ≤10% index-time
   growth (outbound step on vs off, the proxy for "before this feature") and `get_data_context` < 1 s (SC-004, SC-005);
   also time `list_data_containers` on the same set and assert < 1 s (it reads every qualified call).

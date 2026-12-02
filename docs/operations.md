@@ -296,6 +296,12 @@ make clean
 
 `make test-int` runs the `//go:build integration` tests with `-count=1`. Each test creates its own scratch schema through `internal/testdb` and drops it at the end, so a run leaves nothing behind. Leftovers come only from a killed run: `it_*` schemas, or `ws_it*` workspace schemas from the workspace tests; `DROP SCHEMA it_… CASCADE` removes them. `make test-int-clean` runs the suite twice on a fresh database and fails if any non-system schema, or any table in `public`, is left over. CI runs it as the `integration` job.
 
+The spec 004 speed check is behind its own `perf` tag, so neither `make test-int` nor CI runs it. It generates a workspace of 5 Python repositories × 500 functions (one library, four consumers), checks that `get_data_context` and `list_data_containers` answer within 1 s, and compares full index times, with and without a data declaration, against the commit before spec 004 (extracted with `git archive`; `PROJECTLENS_PERF_BASE` picks another): at most 10% longer. It takes a few minutes:
+
+```bash
+go test -tags 'integration perf' -count=1 -timeout 30m -run TestDataLinksPerf -v ./internal/indexer/
+```
+
 **C compiler prerequisite.** `lens` links the tree-sitter C# and Python grammars through cgo, so building it (`make build`, `make build-lens`, `make install`, or `go install ./cmd/lens`) needs a C compiler: Xcode Command Line Tools on macOS (`xcode-select --install`), `build-essential` or `gcc` on Debian/Ubuntu, `gcc musl-dev` on Alpine. `make build-lens` checks for one first and prints this hint if it is missing. `lens-mcp` and `lens-tui` stay pure Go (`CGO_ENABLED=0`) and need no compiler; the reason is in [`architecture.md`](architecture.md#parser-seam-and-cgo-boundary). Indexing a C#/Python repository needs no .NET or Python toolchain, and the target is never built or restored.
 
 `make smoke` is the end-to-end check: it builds `bin/lens` and `bin/lens-mcp`,
