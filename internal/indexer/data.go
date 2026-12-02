@@ -41,12 +41,21 @@ func hopCalls(edges []resolve.Edge, shared map[string]map[string]bool) []resolve
 	return out
 }
 
+// dataLinks are the resolver's inputs to the data step: the hop edges the
+// recogniser follows, and the member's outbound calls and Python re-exports.
+type dataLinks struct {
+	hops      []resolve.Edge
+	outbound  []resolve.Outbound
+	reexports []resolve.Reexport
+}
+
 // dataStep recognises data access in the C#/Python parse and replaces the
 // member's data_access rows (data-model.md § Lifecycle per code run, steps
-// 3–5). calls are this run's hop edges (hopCalls). It returns the run's
+// 3–5) and its outbound calls, re-exports and data_excluded flags (spec 004
+// R9). It returns the run's
 // metrics.data, or nil when the workspace declares no data: then rows left by
 // an earlier declaration are cleared instead.
-func (idx *Indexer) dataStep(ctx context.Context, files []syntax.FileResult, calls []resolve.Edge) (map[string]any, error) {
+func (idx *Indexer) dataStep(ctx context.Context, files []syntax.FileResult, links dataLinks) (map[string]any, error) {
 	if idx.data == nil {
 		had, err := idx.db.ClearDataAccess(ctx)
 		if err != nil {
@@ -55,12 +64,19 @@ func (idx *Indexer) dataStep(ctx context.Context, files []syntax.FileResult, cal
 		if had {
 			logger.Info("data access: cleared rows of an earlier declaration")
 		}
+		hadLinks, err := idx.db.ClearDataLinks(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("indexer: clear data links: %w", err)
+		}
+		if hadLinks {
+			logger.Info("data links: cleared rows of an earlier declaration")
+		}
 		logger.Info("data access: no declaration, skipped")
 		return nil, nil
 	}
 
 	start := time.Now()
-	res := dataaccess.Recognise(files, calls, idx.data)
+	res := dataaccess.Recognise(files, links.hops, idx.data)
 	edges, err := idx.dataEdges(ctx, files, res.Accesses)
 	if err != nil {
 		return nil, err
@@ -77,7 +93,17 @@ func (idx *Indexer) dataStep(ctx context.Context, files []syntax.FileResult, cal
 		return nil, fmt.Errorf("indexer: store data access: %w", err)
 	}
 
+	outbound, reexports, excluded, err := idx.dataLinkRows(ctx, files, links)
+	if err != nil {
+		return nil, err
+	}
+	if err := idx.db.ReplaceDataLinks(ctx, outbound, reexports, excluded); err != nil {
+		return nil, fmt.Errorf("indexer: store data links: %w", err)
+	}
+
 	m := dataMetrics(edges, res.MatchedDecls)
+	m["outbound_calls"] = len(outbound)
+	m["reexports"] = len(reexports)
 	logger.Info("data access", append(flatten(m), "elapsed", time.Since(start).Round(time.Millisecond))...)
 	return m, nil
 }
@@ -274,4 +300,105 @@ func dataProperties(a dataaccess.Access) map[string]any {
 		p["candidate_databases"] = a.CandidateDatabases
 	}
 	return p
+}
+
+// dataLinkRows maps the resolver's outbound calls and re-exports to storage
+// rows and the excluded definitions to symbol ids. A call from a data-excluded
+// definition or file, and a re-export in an excluded file, is dropped: an
+// excluded copy (a vendored library) must not stand in for the real one
+// (research R4). A symbol source maps by SCIP id among the stored rows of its
+// language; one whose id several files declare, or without a row, is skipped
+// and counted. Module-level code (no SCIP id) maps to its file row.
+func (idx *Indexer) dataLinkRows(ctx context.Context, files []syntax.FileResult, links dataLinks) ([]storage.OutboundCall, []storage.PythonReexport, []int64, error) {
+	exclSyms := dataaccess.Excluded(files, idx.data)
+	exclFiles := dataaccess.ExcludedFiles(files, idx.data)
+	shared := sharedScips(files)
+
+	symIDs := map[string]map[string]int64{}
+	symbolIDs := func(lang string) (map[string]int64, error) {
+		if m, ok := symIDs[lang]; ok {
+			return m, nil
+		}
+		m, err := idx.db.GetSymbolIDsByLanguage(ctx, lang)
+		if err != nil {
+			return nil, fmt.Errorf("indexer: symbol ids for %s: %w", lang, err)
+		}
+		symIDs[lang] = m
+		return m, nil
+	}
+	var filePaths []string
+	for _, o := range links.outbound {
+		if o.SourceScip == "" && !exclFiles[o.File] {
+			filePaths = append(filePaths, filepath.FromSlash(o.File))
+		}
+	}
+	fileIDs, err := idx.db.FileIDsByPaths(ctx, filePaths)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("indexer: file ids: %w", err)
+	}
+
+	var outbound []storage.OutboundCall
+	noRow, sharedID := 0, 0
+	for _, o := range links.outbound {
+		row := storage.OutboundCall{Language: o.Language, Name: o.Name, Line: o.Line, Mode: o.Mode,
+			Targets: o.Targets, LocalCandidates: o.LocalCandidates}
+		if o.SourceScip == "" {
+			if exclFiles[o.File] {
+				continue
+			}
+			id, ok := fileIDs[filepath.FromSlash(o.File)]
+			if !ok {
+				noRow++
+				continue
+			}
+			row.SourceType, row.SourceID = "file", id
+		} else {
+			if exclSyms[o.SourceScip] || exclFiles[o.File] {
+				continue
+			}
+			if shared[o.Language][o.SourceScip] {
+				sharedID++
+				continue
+			}
+			ids, err := symbolIDs(o.Language)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			id, ok := ids[o.SourceScip]
+			if !ok {
+				noRow++
+				continue
+			}
+			row.SourceType, row.SourceID = "symbol", id
+		}
+		outbound = append(outbound, row)
+	}
+	if noRow > 0 || sharedID > 0 {
+		logger.Info("data links: skipped outbound calls", "no_source_row", noRow, "shared_scip", sharedID)
+	}
+
+	var reexports []storage.PythonReexport
+	for _, r := range links.reexports {
+		if exclFiles[r.File] {
+			continue
+		}
+		reexports = append(reexports, storage.PythonReexport{Module: r.Module, Name: r.Name,
+			TargetModule: r.TargetModule, TargetName: r.TargetName, FilePath: r.File, Line: r.Line})
+	}
+
+	// Excluded SCIP ids to symbol rows; an id several files declare has no
+	// single row, so it is not flagged.
+	var excluded []int64
+	for _, lang := range []string{"csharp", "python"} {
+		ids, err := symbolIDs(lang)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		for scip := range exclSyms {
+			if id, ok := ids[scip]; ok && !shared[lang][scip] {
+				excluded = append(excluded, id)
+			}
+		}
+	}
+	return outbound, reexports, excluded, nil
 }

@@ -41,3 +41,22 @@ func TestExcluded(t *testing.T) {
 		t.Errorf("got %d excluded, want 6: %v", len(got), got)
 	}
 }
+
+func TestExcludedFiles(t *testing.T) {
+	decl := compileT(t, testDecl(), 0)
+	vend := pyFile(t, "orders-svc/vendored/pkg/db.py", "pkg.db")
+	mig := pyFile(t, "pkg/migrations/seed.py", "pkg.migrations.seed")
+	cat := pyFile(t, "pkg/catalog.py", "pkg.catalog")
+	cat.class("C", "")
+	live := pyFile(t, "pkg/live.py", "pkg.live")
+	live.fn("handle")
+	got := ExcludedFiles([]syntax.FileResult{vend.fr, mig.fr, cat.fr, live.fr}, decl)
+	for _, p := range []string{vend.fr.Path, mig.fr.Path, cat.fr.Path} {
+		if !got[p] {
+			t.Errorf("want file %q excluded", p)
+		}
+	}
+	if got[live.fr.Path] || len(got) != 3 {
+		t.Errorf("ExcludedFiles = %v, want exactly the vendored, migrations and catalog files", got)
+	}
+}

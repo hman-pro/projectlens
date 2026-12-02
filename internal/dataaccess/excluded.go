@@ -29,3 +29,25 @@ func Excluded(files []syntax.FileResult, decl *Compiled) map[string]bool {
 	}
 	return out
 }
+
+// ExcludedFiles lists, keyed by path, the files whose module-level code is
+// excluded from recognition: a file matching exclude.paths, a declared
+// catalog's file, or a file in an exclude.modules module. Outbound calls and
+// re-exports found in such a file are dropped like the symbols Excluded lists.
+func ExcludedFiles(files []syntax.FileResult, decl *Compiled) map[string]bool {
+	r := &recogniser{decl: decl, matched: map[string]bool{}}
+	out := map[string]bool{}
+	for i := range files {
+		f := &files[i]
+		if r.pathExcluded(f.Path) {
+			out[f.Path] = true
+			continue
+		}
+		fc := newFileCtx(f)
+		fc.catalogFile = r.definesCatalog(fc)
+		if r.skip(fc, -1) {
+			out[f.Path] = true
+		}
+	}
+	return out
+}

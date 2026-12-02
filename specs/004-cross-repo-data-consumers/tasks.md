@@ -73,10 +73,10 @@ class, container or database name.
   add `Package`/`Language` of the source symbol to `DataAccessLine` reads. Fields per
   data-model.md § Migration 013 (`outbound_calls.*`, `python_reexports.*`,
   `symbols.data_excluded`).
-- [ ] T007 Store the `line` property on syntax `calls` edges in `internal/indexer/indexer.go`
+- [x] T007 Store the `line` property on syntax `calls` edges in `internal/indexer/indexer.go`
   (properties map next to `candidates`/`narrowed_by`), with a test in the existing indexer
   integration test.
-- [ ] T008 Wire the data step in `internal/indexer/data.go` (+ `indexer.go` call site): use
+- [x] T008 Wire the data step in `internal/indexer/data.go` (+ `indexer.go` call site): use
   `ResolveLinks`, map `Outbound.SourceScip` to symbol rows (skip shared SCIP ids, file rows for
   module-level calls), call `ReplaceDataLinks`, clear links when there is no declaration (R9),
   and add `outbound_calls`/`reexports` to `metrics.data`. Integration test in
