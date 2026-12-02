@@ -28,7 +28,9 @@ hops).
        bound by an import alias or C# `using` alias (`boundPaths`), where the bound module is not
        defined in the caller's project: target `m:x` (function) or `m:T` + name (method of `T`);
      - a C# `Type.Method(...)` whose `Type` is not found in the project: one target per `using`
-       namespace of the file (`global using` and `using static` included), `N:Type`;
+       namespace of the file (`global using` included), `N:Type`;
+     - a bare C# call `Method(...)` not found in the project, in a file with `using static
+       N.Type;`: target `N:Type` per such directive;
      - a fully qualified `A.B.Type.Method(...)` that matches nothing in the project: target
        `A.B:Type` (and `A.B.Type:` for a module-level function, Python);
      - **constructor local** (way 3): the qualifier is a local (or module-level name) whose
@@ -45,6 +47,8 @@ hops).
   is spec 005.
 - Calls into the C# builtin types, and Python calls with no import binding and no qualifier, are
   never outbound.
+- C# overloads that reach different (container, direction) sets count as one candidate per
+  overload (FR-005), so such a call is unresolved with `candidates` = the number of overloads.
 - **Rationale:** the five ways in of the spec. Recording targets rather than a resolved symbol
   keeps the row valid when the library changes (R1).
 - **Known limitation:** in member mode, when the project step finds one local candidate, the
