@@ -73,6 +73,49 @@ func dataExpectations(t *testing.T, fixture string) (map[dataKey][]string, []str
 	return dataexpect.Rows(accesses), none
 }
 
+// crossRepoWants is what the fixture's spec 004 entries promise: each linked
+// consumer line (`repo=`) and the number of `unresolved` entries, which is
+// list_data_containers' unresolved_call_count.
+type crossRepoWants struct {
+	links      []crossRepoLink
+	unresolved int
+}
+
+type crossRepoLink struct {
+	repo, file string
+	line       int
+	link       dataexpect.Link
+}
+
+func crossRepoExpectations(t *testing.T, fixture string) crossRepoWants {
+	t.Helper()
+	comments, err := dataexpect.Members(fixture, dataMembers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w crossRepoWants
+	for _, c := range comments {
+		for _, f := range c.Entries {
+			if !dataexpect.IsLink(f) {
+				continue
+			}
+			if f[0] == "unresolved" {
+				if _, err := dataexpect.ParseUnresolved(f); err != nil {
+					t.Fatalf("%s/%s:%d: %v", c.Repo, c.File, c.Line, err)
+				}
+				w.unresolved++
+				continue
+			}
+			l, err := dataexpect.ParseLink(f)
+			if err != nil {
+				t.Fatalf("%s/%s:%d: %v", c.Repo, c.File, c.Line, err)
+			}
+			w.links = append(w.links, crossRepoLink{c.Repo, c.File, c.Line, l})
+		}
+	}
+	return w
+}
+
 // answerRows renders every line and reference line of a get_data_context
 // answer, optionally only those of one repo. Lines consumers get through a
 // helper in another project (spec 004, via_repo set) are left out: they
@@ -257,6 +300,36 @@ func TestSmoke_DataContainers(t *testing.T) {
 			t.Errorf("list_data_containers %+v = %+v, get_data_context counts readers %d writers %d references %d repos %v",
 				key, c, readers, writers, refs, repos)
 		}
+	}
+
+	// Spec 004: consumers that reach a container only through a helper in
+	// another repository are linked, with via_repo and hops as the fixture
+	// says, and the overview counts the calls it could not attribute.
+	cross := crossRepoExpectations(t, fixture)
+	if lp.UnresolvedCallCount != cross.unresolved || cross.unresolved == 0 {
+		t.Errorf("list_data_containers unresolved_call_count = %d, want %d (the fixture's `unresolved` entries)", lp.UnresolvedCallCount, cross.unresolved)
+	}
+	linkedByLang := map[string]int{}
+	for _, w := range cross.links {
+		p := dataContext(t, ws, dataKey(w.link.Container))
+		found := false
+		for _, r := range p.Repos {
+			for _, l := range r.Lines {
+				if r.Repo == w.repo && l.FilePath == w.file && l.Line == w.line && l.ViaRepo == w.link.ViaRepo &&
+					l.Hops == w.link.Hops && l.Direction == w.link.Direction && l.ConfidenceClass == "inferred" {
+					found = true
+				}
+			}
+		}
+		if !found {
+			t.Errorf("get_data_context %+v lacks the linked line %s %s:%d (%s, via_repo %s, hops %d)",
+				w.link.Container, w.repo, w.file, w.line, w.link.Direction, w.link.ViaRepo, w.link.Hops)
+			continue
+		}
+		linkedByLang[filepath.Ext(w.file)]++
+	}
+	if linkedByLang[".py"] == 0 || linkedByLang[".cs"] == 0 {
+		t.Errorf("linked cross-repository lines by extension = %v, want at least one .py and one .cs", linkedByLang)
 	}
 
 	// index_status reports each member's data and no unmatched declaration.

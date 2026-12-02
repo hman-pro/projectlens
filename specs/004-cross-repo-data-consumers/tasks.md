@@ -195,7 +195,7 @@ expected total.
 
 ## Phase 6: End to end, speed, docs and polish
 
-- [ ] T020 Add the cross-repository scenario to `internal/smoketest/` (register `records-lib`,
+- [x] T020 Add the cross-repository scenario to `internal/smoketest/` (register `records-lib`,
   index all, assert one linked line per language with `via_repo` and `hops`) and run
   `make smoke`.
 - [ ] T021 [P] Speed check per research R10: `internal/indexer/datalinks_perf_integration_test.go`
