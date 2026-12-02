@@ -1205,3 +1205,41 @@ class C {
 		t.Errorf("Facts false: got %d locals, want none", len(plain.Locals))
 	}
 }
+
+// A conditional value keeps both branches and null is a null value; a
+// local declaration binds no value of its own (its value, if any, is an
+// Assign), unlike a parameter, loop, catch, pattern or deconstruction
+// variable (T027).
+func TestFacts_BindingTypes(t *testing.T) {
+	src := `namespace N;
+class C {
+  void M(UserStore p) {
+    var a = c ? new UserStore() : new InvoiceArchive();
+    UserStore b = null;
+    UserStore d;
+    d = c ? new() : null;
+    foreach (var u in all) {}
+    var (k, v) = pair;
+  }
+}`
+	res := extractFacts(t, "C.cs", src)
+	compareFacts(t, "assigns", assignFacts(t, res), []string{
+		`4 M a = <UserStore() | InvoiceArchive()>`,
+		`5 M b = null`,
+		`7 M d = <() | null>`,
+	})
+	var got []string
+	for _, l := range res.Locals {
+		got = append(got, fmt.Sprintf("%d %s declared=%v", l.Line, l.Name, l.Declared))
+	}
+	sort.Strings(got)
+	compareFacts(t, "locals", got, []string{
+		"3 p declared=false",
+		"4 a declared=true",
+		"5 b declared=true",
+		"6 d declared=true",
+		"8 u declared=false",
+		"9 k declared=false",
+		"9 v declared=false",
+	})
+}

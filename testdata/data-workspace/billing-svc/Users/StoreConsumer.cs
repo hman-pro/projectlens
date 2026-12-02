@@ -90,4 +90,28 @@ public class StoreConsumer
     // spec 005, so not linked, although SaveUser is the one method of that name.
     public void SaveWith(UserStore users, object user) =>
         users.SaveUser(user); // expect: none
+
+    // A receiver bound to more than one type gets one candidate per type
+    // that defines the method (T027, FR-002): UserStore and InvoiceArchive
+    // both define CountAll, so a conditional or a reassignment is unresolved.
+    public object CountEither(bool invoices)
+    {
+        IRecordCounter either = invoices ? new InvoiceArchive() : new UserStore();
+        return either.CountAll(); // expect: unresolved 2 containers=main/users,main/invoices
+    }
+
+    public object CountReassigned(bool invoices)
+    {
+        IRecordCounter reassigned = new UserStore();
+        if (invoices)
+            reassigned = new InvoiceArchive();
+        return reassigned.CountAll(); // expect: unresolved 2 containers=main/users,main/invoices
+    }
+
+    // null binds no type: the local holds a UserStore or nothing.
+    public void SaveIfFresh(object user, bool isNew)
+    {
+        UserStore fresh = isNew ? new() : null;
+        fresh.SaveUser(user); // expect: write inferred main users repo=records-lib via=UserStore.SaveUser hops=1
+    }
 }

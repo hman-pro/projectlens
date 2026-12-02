@@ -62,17 +62,17 @@ type callKey struct {
 type linker struct {
 	r           *resolver
 	order       []int
-	fileProject []string                      // by file index
-	pyModules   map[string]map[string]bool    // project -> its modules and their package prefixes
-	pyFiles     map[string]map[string]bool    // project -> its modules that are files (a module or __init__.py)
-	csSpaces    map[string]map[string]bool    // project -> namespaces that declare symbols
-	csSuffixes  map[string]map[string]bool    // project -> every dotted suffix of those namespaces
-	globals     map[string][]syntax.Reference // C# project -> its `global using` directives
-	calls       []map[callKey][]*syntax.Expr  // by file: receivers of the Call facts
-	assigns     []map[int][]syntax.Assign     // by file, then FromSymbol
-	locals      []map[int]map[string]bool     // by file, then FromSymbol: parameters, loop, with and catch targets, C# declarations
-	members     map[int][]string              // by file: member-mode targets
-	fileImps    map[int][]syntax.Reference    // by file: imports plus the project's global usings
+	fileProject []string                            // by file index
+	pyModules   map[string]map[string]bool          // project -> its modules and their package prefixes
+	pyFiles     map[string]map[string]bool          // project -> its modules that are files (a module or __init__.py)
+	csSpaces    map[string]map[string]bool          // project -> namespaces that declare symbols
+	csSuffixes  map[string]map[string]bool          // project -> every dotted suffix of those namespaces
+	globals     map[string][]syntax.Reference       // C# project -> its `global using` directives
+	calls       []map[callKey][]*syntax.Expr        // by file: receivers of the Call facts
+	assigns     []map[int][]syntax.Assign           // by file, then FromSymbol
+	locals      []map[int]map[string][]syntax.Local // by file, FromSymbol, then name: parameters, loop, with and catch targets, declarations
+	members     map[int][]string                    // by file: member-mode targets
+	fileImps    map[int][]syntax.Reference          // by file: imports plus the project's global usings
 	out         []Outbound
 }
 
@@ -88,7 +88,7 @@ func newLinker(r *resolver, order []int) *linker {
 		globals:     map[string][]syntax.Reference{},
 		calls:       make([]map[callKey][]*syntax.Expr, len(r.files)),
 		assigns:     make([]map[int][]syntax.Assign, len(r.files)),
-		locals:      make([]map[int]map[string]bool, len(r.files)),
+		locals:      make([]map[int]map[string][]syntax.Local, len(r.files)),
 		members:     map[int][]string{},
 		fileImps:    map[int][]syntax.Reference{},
 	}
@@ -148,12 +148,12 @@ func newLinker(r *resolver, order []int) *linker {
 		for _, a := range f.Assigns {
 			l.assigns[fi][a.FromSymbol] = append(l.assigns[fi][a.FromSymbol], a)
 		}
-		l.locals[fi] = map[int]map[string]bool{}
+		l.locals[fi] = map[int]map[string][]syntax.Local{}
 		for _, v := range f.Locals {
 			if l.locals[fi][v.FromSymbol] == nil {
-				l.locals[fi][v.FromSymbol] = map[string]bool{}
+				l.locals[fi][v.FromSymbol] = map[string][]syntax.Local{}
 			}
-			l.locals[fi][v.FromSymbol][v.Name] = true
+			l.locals[fi][v.FromSymbol][v.Name] = append(l.locals[fi][v.FromSymbol][v.Name], v)
 		}
 	}
 	return l
@@ -264,10 +264,8 @@ func (l *linker) classify(c refCtx, ref syntax.Reference) []row {
 		if dotted {
 			return nil // an attribute of a local
 		}
-		if a, _, ok := l.assignment(c.file, ref.FromSymbol, ref.Line, q); ok {
-			if t, ctor := l.ctorType(c, a); ctor {
-				return qualified(l.typeTargets(c, t)) // way 3: a constructor local
-			}
+		if types, ok := l.bindingTypes(c, ref.FromSymbol, q); ok {
+			return qualified(l.typesTargets(c, types)) // way 3: a constructor local
 		}
 		return nil // a local without a type (spec 005)
 	}
@@ -300,14 +298,20 @@ func (l *linker) classify(c refCtx, ref syntax.Reference) []row {
 		return nil // an in-project type or namespace
 	}
 	if !dotted {
-		if a, module, ok := l.assignment(c.file, ref.FromSymbol, ref.Line, q); ok {
-			if t, ctor := l.ctorType(c, a); ctor {
-				return qualified(l.typeTargets(c, t)) // way 3: a constructor local
+		if ref.FromSymbol >= 0 && l.assigned(c.file, ref.FromSymbol, q) {
+			// A C# field or property the function sets (a Python name
+			// the function assigns is its local): it also holds the
+			// values set elsewhere, so it has no type (T027).
+			if l.memberVariable(c, q) {
+				return member() // way 5: a field
 			}
-			if module {
-				return member() // way 5: a module-level name
+			return nil
+		}
+		if l.assigned(c.file, -1, q) {
+			if types, ok := l.bindingTypes(c, -1, q); ok {
+				return qualified(l.typesTargets(c, types)) // way 3: a module-level name built by constructors
 			}
-			return nil // a function-local name without a type (spec 005)
+			return member() // way 5: a module-level name
 		}
 		if l.memberVariable(c, q) {
 			return member() // way 5: a C# field or property (this.x)
@@ -615,43 +619,107 @@ func (l *linker) inProjectPath(c refCtx, q string) bool {
 	return c.lang != "python" && l.csSuffixes[c.project][q]
 }
 
-// assignment finds the assignment that gives name its value at line in sym:
-// the last one at or before line in the same function, else the last
-// module-level one (as spec 003's recogniser does). module reports a
-// module-level one; a name the function also assigns after line is its
-// own local, never the module-level name.
-func (l *linker) assignment(fi, sym, line int, name string) (a syntax.Assign, module, ok bool) {
-	var best syntax.Assign
-	found, local := false, sym >= 0 && l.locals[fi][sym][name]
+// assigned reports whether name is assigned in scope sym (a function, or
+// -1 for module level).
+func (l *linker) assigned(fi, sym int, name string) bool {
 	for _, a := range l.assigns[fi][sym] {
-		if a.Target != name {
-			continue
-		}
-		local = true
-		if a.Line <= line && (!found || a.Line >= best.Line) {
-			best, found = a, true
-		}
-	}
-	if found || sym < 0 {
-		return best, sym < 0, found
-	}
-	if local {
-		return best, false, false
-	}
-	for _, a := range l.assigns[fi][-1] {
 		if a.Target == name {
-			best, found = a, true
+			return true
 		}
 	}
-	return best, true, found
+	return false
 }
 
-// ctorType returns the type path a constructor assignment builds: C# `new
-// T(...)` or target-typed `T x = new(...)`, Python `T(...)` with a
+// bindingTypes returns the types name may hold in scope sym (a function,
+// or -1 for module level), flow-insensitively (T027): the type each
+// constructor that a binding of the name builds, wherever the binding sits
+// (a loop carries a later one back to the call), each branch of a
+// conditional, and each member of a union annotation. None and null bind
+// no type. ok is false when a binding has no constructor type (a
+// parameter, a loop or with target, a factory call) or when no binding
+// builds one (an annotation alone): the receiver has no type until spec
+// 005, and a link on part of its types would be a guess (FR-002).
+func (l *linker) bindingTypes(c refCtx, sym int, name string) (types []string, ok bool) {
+	for _, a := range l.assigns[c.file][sym] {
+		if a.Target == name && !l.valueTypes(c, a.Value, a.Type, &types) {
+			return nil, false
+		}
+	}
+	if len(types) == 0 {
+		return nil, false
+	}
+	for _, v := range l.locals[c.file][sym][name] {
+		if !v.Declared {
+			return nil, false
+		}
+		types = append(types, v.Union...)
+	}
+	return sortedUnique(types), true
+}
+
+// valueTypes appends the types value v builds (decl: the declared type of
+// a C# typed local, for a target-typed `new()`): one per constructor, both
+// branches of a conditional, none for None or null. It reports false for
+// any other value.
+func (l *linker) valueTypes(c refCtx, v syntax.Expr, decl string, out *[]string) bool {
+	switch v.Kind {
+	case syntax.ExprNull:
+		return true
+	case syntax.ExprCond:
+		for _, b := range v.Args {
+			if !l.valueTypes(c, b, decl, out) {
+				return false
+			}
+		}
+		return len(v.Args) > 0
+	}
+	t, ctor := l.ctorType(c, v, decl)
+	if !ctor || t == "" {
+		return false
+	}
+	*out = append(*out, t)
+	return true
+}
+
+// typesTargets are the targets of the members of each type. A type the
+// targets cannot reach (the project's own, a name no import binds, no type
+// name at all) gives nil for the whole set: its methods would be
+// candidates no target names.
+func (l *linker) typesTargets(c refCtx, types []string) []string {
+	var out []string
+	for _, t := range types {
+		if !dottedName(t) {
+			return nil
+		}
+		ts := l.typeTargets(c, t)
+		if len(ts) == 0 {
+			return nil
+		}
+		out = append(out, ts...)
+	}
+	return out
+}
+
+// dottedName reports whether s is a dotted chain of identifiers.
+func dottedName(s string) bool {
+	for _, seg := range strings.Split(s, ".") {
+		if seg == "" {
+			return false
+		}
+		for i, r := range seg {
+			if r != '_' && !unicode.IsLetter(r) && (i == 0 || !unicode.IsDigit(r)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// ctorType returns the type path a constructor value builds: C# `new
+// T(...)` or target-typed `T x = new(...)` (decl T), Python `T(...)` with a
 // capitalised T (the extractor's constructor hint). ctor is false for any
 // other value.
-func (l *linker) ctorType(c refCtx, a syntax.Assign) (string, bool) {
-	v := a.Value
+func (l *linker) ctorType(c refCtx, v syntax.Expr, decl string) (string, bool) {
 	if v.Kind != syntax.ExprCall {
 		return "", false
 	}
@@ -664,7 +732,7 @@ func (l *linker) ctorType(c refCtx, a syntax.Assign) (string, bool) {
 			return "", false
 		}
 		if v.Text == "" {
-			return a.Type, true
+			return decl, true
 		}
 	}
 	if v.Recv == nil {
@@ -694,7 +762,7 @@ func (l *linker) variable(c refCtx, ref syntax.Reference, name string) bool {
 	if l.isLocal(c.file, ref.FromSymbol, name) {
 		return true
 	}
-	if _, _, ok := l.assignment(c.file, ref.FromSymbol, ref.Line, name); ok {
+	if (ref.FromSymbol >= 0 && l.assigned(c.file, ref.FromSymbol, name)) || l.assigned(c.file, -1, name) {
 		return true
 	}
 	return l.memberVariable(c, name)
@@ -707,7 +775,7 @@ func (l *linker) isLocal(fi, sym int, name string) bool {
 	if sym < 0 {
 		return false
 	}
-	if l.locals[fi][sym][name] {
+	if len(l.locals[fi][sym][name]) > 0 {
 		return true
 	}
 	if l.r.files[fi].Language != "python" {

@@ -781,12 +781,14 @@ func (w *walker) addConstruction(n *sitter.Node, sc scope) {
 // allocates on every call, which matter on a walk over every call site.
 type grammar struct {
 	// fields
-	function, arguments, expression, name, condition, subscript, left, right, operator, typ, qualifier uint16
+	function, arguments, expression, name, condition, subscript, left, right, operator, typ, qualifier,
+	consequence, alternative uint16
 	// node kinds
 	kIdentifier, kPredefinedType, kThis, kThisNamed, kBase, kBaseNamed, kGenericName,
 	kMemberAccess, kConditionalAccess, kMemberBinding, kElementBinding, kInvocation,
 	kElementAccess, kStringLiteral, kVerbatimString, kAwait, kParenthesized, kArgument,
-	kVariableDeclarator, kEquals, kObjectCreation, kImplicitObjectCreation, kQualifiedName uint16
+	kVariableDeclarator, kEquals, kObjectCreation, kImplicitObjectCreation, kQualifiedName,
+	kConditional, kNull uint16
 }
 
 // grammarIDs are constants of the C# grammar, looked up once.
@@ -797,7 +799,7 @@ var grammarIDs = sync.OnceValue(func() grammar {
 	return grammar{
 		function: f("function"), arguments: f("arguments"), expression: f("expression"), name: f("name"),
 		condition: f("condition"), subscript: f("subscript"), left: f("left"), right: f("right"), operator: f("operator"),
-		typ: f("type"), qualifier: f("qualifier"),
+		typ: f("type"), qualifier: f("qualifier"), consequence: f("consequence"), alternative: f("alternative"),
 		kIdentifier: k("identifier"), kPredefinedType: k("predefined_type"),
 		kThis: l.IdForNodeKind("this", false), kThisNamed: k("this"),
 		kBase: l.IdForNodeKind("base", false), kBaseNamed: k("base"),
@@ -810,6 +812,7 @@ var grammarIDs = sync.OnceValue(func() grammar {
 		kVariableDeclarator: k("variable_declarator"), kEquals: l.IdForNodeKind("=", false),
 		kObjectCreation: k("object_creation_expression"), kQualifiedName: k("qualified_name"),
 		kImplicitObjectCreation: k("implicit_object_creation_expression"),
+		kConditional:            k("conditional_expression"), kNull: k("null_literal"),
 	}
 })
 
@@ -847,7 +850,7 @@ func (w *walker) localAssigns(n *sitter.Node, sc scope) {
 		}
 		name := w.ident(d.ChildByFieldId(w.g.name))
 		if name != "" {
-			w.local(d.ChildByFieldId(w.g.name), sc) // T x; var x = ...;
+			w.declare(d.ChildByFieldId(w.g.name), sc) // T x; var x = ...;
 		} else if d.NamedChildCount() > 0 {
 			w.local(d.NamedChild(0), sc) // var (a, b) = ...;
 		}
@@ -881,6 +884,15 @@ func (w *walker) local(n *sitter.Node, sc scope) {
 			w.local(n.NamedChild(i), sc)
 		}
 	}
+}
+
+// declare records the name a local declarator binds as a declared Local:
+// its value, if any, is the declarator's Assign (T027).
+func (w *walker) declare(n *sitter.Node, sc scope) {
+	if !w.fc.Facts || sc.from < 0 || n == nil || n.IsMissing() {
+		return
+	}
+	w.locals = append(w.locals, syntax.Local{FromSymbol: sc.from, Name: n.Utf8Text(w.src), Line: int(n.StartPosition().Row) + 1, Declared: true})
 }
 
 // assignFact records a simple `x = <expr>` assignment; compound operators
@@ -971,6 +983,13 @@ func (w *walker) expr(n *sitter.Node, depth int) syntax.Expr {
 		if n.NamedChildCount() == 1 {
 			return w.expr(n.NamedChild(0), depth) // transparent
 		}
+	case w.g.kConditional: // c ? a : b
+		a, b := n.ChildByFieldId(w.g.consequence), n.ChildByFieldId(w.g.alternative)
+		if a != nil && b != nil {
+			return syntax.Expr{Kind: syntax.ExprCond, Args: []syntax.Expr{w.expr(a, depth+1), w.expr(b, depth+1)}}
+		}
+	case w.g.kNull:
+		return syntax.Expr{Kind: syntax.ExprNull}
 	case w.g.kObjectCreation:
 		// `new T(a)` is a call named T (`new A.B.T(a)`: Recv A.B), so a
 		// local assigned one can be bound to a declared class (research R7).

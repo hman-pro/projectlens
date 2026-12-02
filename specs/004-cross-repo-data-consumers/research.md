@@ -36,7 +36,16 @@ hops).
      - **constructor local** (way 3): the qualifier is a local (or module-level name) whose
        `Assign` in the same function or file is a constructor call (`T(...)`, `new T(...)`,
        target-typed `T x = new(...)`), and `T` resolves through the file's imports outside the
-       project: target `m:T`.
+       project: target `m:T`. Every binding of the name in that function (or, for a
+       module-level name, at module level) counts, wherever it sits, so a receiver bound to
+       several types gets one target per type (T027): each constructor assigned, each branch of
+       a conditional (`A() if c else B()`, `c ? new A() : new B()`) and each member of a Python
+       union annotation (`x: A | B`, `Union[A, B]`); None and null bind no type. A single
+       declared type (`x: Base = A()`, `IStore s = new A()`) is not what the name holds. One
+       binding of unknown type (a parameter, a loop or with target, a factory call), a type
+       that resolves to no library target, or an annotation alone leaves the receiver without
+       a type: neither linked nor counted. A C# field the function assigns keeps the values set
+       elsewhere: way 5.
   2. **member** (way 5) — an untyped receiver whose in-project file, module and import steps
      found nothing, in a file that imports at least one module/namespace the project does not
      define: targets are those external imported modules (`m:*`; Python also `m.x:*` for

@@ -1067,3 +1067,46 @@ def f(a, b: int, c=1, d: str = "", *args, e, **kw):
 		t.Errorf("Facts false: got %d locals, want none", len(plain.Locals))
 	}
 }
+
+// A conditional value keeps both branches and None is a null value; an
+// annotation is a declared local that binds no value of its own, and a
+// union annotation lists its members (T027: a receiver bound to more than
+// one type gets one candidate per type).
+func TestFactsBindingTypes(t *testing.T) {
+	src := `def f(c, d):
+    a = A() if c else B()
+    b = None
+    s: A | B = A()
+    t: "Optional[A]"
+    u: Union[A, mod.B, None]
+    v: int
+    w = (A() if c else (B() if d else None))
+    k: int = 3
+x: "A | B" = A()
+y: A = A()
+`
+	res := extractFacts(t, "svc/pkg/m.py", "pkg.m", src)
+	compareFacts(t, "assigns", assignFacts(t, res), []string{
+		`10 - x = A()`,
+		`11 - y = A()`,
+		`2 f a = <A() | B()>`,
+		`3 f b = null`,
+		`4 f s = A()`,
+		`8 f w = <A() | <B() | null>>`,
+		`9 f k = ?`,
+	})
+	var got []string
+	for _, l := range res.Locals {
+		if l.Declared || l.Union != nil {
+			got = append(got, fmt.Sprintf("%d %s %s declared=%v %v", l.Line, fromName(t, res, l.FromSymbol), l.Name, l.Declared, l.Union))
+		}
+	}
+	sort.Strings(got)
+	compareFacts(t, "declared locals", got, []string{
+		"10 - x declared=true [A B]",
+		"4 f s declared=true [A B]",
+		"5 f t declared=true []",
+		"6 f u declared=true [A mod.B]",
+		"7 f v declared=true []",
+	})
+}

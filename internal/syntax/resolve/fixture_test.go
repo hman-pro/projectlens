@@ -184,6 +184,17 @@ func TestFixturePythonWaysIn(t *testing.T) {
 		{"return default_db.find_user(user_id)", "find_user", q, "shop_lib:default_db", 0},
 		{"return default_groups.group_count()", "group_count", m, "shop_lib.groups:*", 0},
 		{"shared_store.save_user(user)  # expect: none", "", "", "", 0}, // T026 I-2: a parameter shadows the module-level name
+		// T027: one target per type the receiver is bound to.
+		{"return either.group_count()", "group_count", q, "shop_lib.groups:ArchivedGroupStore", 0},
+		{"return either.group_count()", "group_count", q, "shop_lib.groups:GroupStore", 0},
+		{"return reassigned.group_count()", "group_count", q, "shop_lib.groups:ArchivedGroupStore", 0},
+		{"return reassigned.group_count()", "group_count", q, "shop_lib.groups:GroupStore", 0},
+		{"return annotated.group_count()", "group_count", q, "shop_lib.groups:ArchivedGroupStore", 0},
+		{"return annotated.group_count()", "group_count", q, "shop_lib.groups:GroupStore", 0},
+		{"return either_db.find_user(user_id)", "find_user", q, "shop_lib.db:ArchiveDb", 0},
+		{"return either_db.find_user(user_id)", "find_user", q, "shop_lib.db:MainDb", 0},
+		{"fresh_db.save_user(user)", "save_user", q, "shop_lib.db:MainDb", 0}, // None binds no type
+		{"given_db.save_user(user)", "", "", "", 0},                           // a parameter: spec 005
 	})
 }
 
@@ -213,6 +224,12 @@ func TestFixtureCSharpWaysIn(t *testing.T) {
 		{"found.SaveUser(user);", "", "", "", 0},                       // a local without a constructor
 		{"users.SaveUser(user); // expect: none", "", "", "", 0},       // T026 I-2: a parameter shadows the field
 		{"Console.WriteLine(email);", "WriteLine", q, "Records.Users:Console", 0},
+		// T027: one target per type the receiver is bound to.
+		{"return either.CountAll();", "CountAll", q, "Records.Invoices:InvoiceArchive", 0},
+		{"return either.CountAll();", "CountAll", q, "Records.Users:UserStore", 0},
+		{"return reassigned.CountAll();", "CountAll", q, "Records.Invoices:InvoiceArchive", 0},
+		{"return reassigned.CountAll();", "CountAll", q, "Records.Users:UserStore", 0},
+		{"fresh.SaveUser(user);", "SaveUser", q, "Records.Users:UserStore", 0}, // null binds no type
 	})
 }
 

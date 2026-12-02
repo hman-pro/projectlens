@@ -166,8 +166,10 @@ func (w *walker) walk(n *sitter.Node) {
 		}
 		if w.fc.Facts {
 			w.assignmentFact(n)
-			if left := n.ChildByFieldId(w.g.left); w.ident(left) == "" || n.ChildByFieldId(w.g.right) == nil {
-				w.locals(left, w.fromSymbol()) // a, b = ...; [a, *b] = ...; x: int
+			if left := n.ChildByFieldId(w.g.left); w.ident(left) == "" {
+				w.locals(left, w.fromSymbol()) // a, b = ...; [a, *b] = ...
+			} else {
+				w.declaration(n, left) // x: T; x: T = v
 			}
 		}
 	case "for_statement", "for_in_clause":
@@ -684,7 +686,7 @@ type grammar struct {
 	attribute, object, function, arguments, value, subscript, name, left, right uint16
 	// node kinds
 	kIdentifier, kAttribute, kCall, kSubscript, kString, kStringStart, kStringEnd, kInterpolation,
-	kAwait, kParenthesized, kArgumentList, kKeywordArgument, kComment uint16
+	kAwait, kParenthesized, kArgumentList, kKeywordArgument, kComment, kConditional, kNone uint16
 }
 
 // grammarIDs are constants of the Python grammar, looked up once.
@@ -699,6 +701,7 @@ var grammarIDs = sync.OnceValue(func() grammar {
 		kString: k("string"), kStringStart: k("string_start"), kStringEnd: k("string_end"),
 		kInterpolation: k("interpolation"), kAwait: k("await"), kParenthesized: k("parenthesized_expression"),
 		kArgumentList: k("argument_list"), kKeywordArgument: k("keyword_argument"), kComment: k("comment"),
+		kConditional: k("conditional_expression"), kNone: k("none"),
 	}
 })
 
@@ -773,6 +776,91 @@ func (w *walker) locals(n *sitter.Node, sym int) {
 	}
 }
 
+// declaration records the annotation of a simple-name target (`x: T`, `x:
+// T = v`) as a declared Local: it binds no value of its own (T027). In a
+// function an annotation without a value is recorded as such (it makes x
+// local); a union annotation (two or more members) is recorded with its
+// members wherever the name is bound, module level included, since each
+// member is a type the name may hold.
+func (w *walker) declaration(n, left *sitter.Node) {
+	typ := n.ChildByFieldName("type")
+	if typ == nil {
+		return // x = v
+	}
+	sym, valued := w.fromSymbol(), n.ChildByFieldId(w.g.right) != nil
+	if top := w.top(); top != nil && top.isClass {
+		if !valued {
+			w.locals(left, sym) // a class-body annotation, as before
+		}
+		return
+	}
+	union := unionMembers(typ.Utf8Text(w.src))
+	if union == nil && (sym < 0 || valued) {
+		return // a single declared type: the value, if any, is what the name holds
+	}
+	w.res.Locals = append(w.res.Locals, syntax.Local{
+		FromSymbol: sym, Name: w.ident(left), Line: int(left.StartPosition().Row) + 1,
+		Declared: true, Union: union,
+	})
+}
+
+// unionMembers returns the members of a union annotation as written
+// (`A | B`, `Union[A, B]`, `Optional[A | B]`, a quoted forward reference),
+// None dropped, or nil when fewer than two remain.
+func unionMembers(annotation string) []string {
+	var out []string
+	var add func(t string)
+	add = func(t string) {
+		t = strings.TrimSpace(collapse(t))
+		if len(t) >= 2 && (t[0] == '"' || t[0] == '\'') && t[len(t)-1] == t[0] {
+			add(t[1 : len(t)-1])
+			return
+		}
+		if parts := splitTop(t, '|'); len(parts) > 1 {
+			for _, p := range parts {
+				add(p)
+			}
+			return
+		}
+		for _, wrap := range []string{"Union[", "typing.Union[", "Optional[", "typing.Optional["} {
+			if strings.HasPrefix(t, wrap) && strings.HasSuffix(t, "]") {
+				for _, p := range splitTop(t[len(wrap):len(t)-1], ',') {
+					add(p)
+				}
+				return
+			}
+		}
+		if t != "" && t != "None" {
+			out = append(out, t)
+		}
+	}
+	add(annotation)
+	if len(out) < 2 {
+		return nil
+	}
+	return out
+}
+
+// splitTop splits s at sep outside brackets.
+func splitTop(s string, sep byte) []string {
+	var out []string
+	depth, start := 0, 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '[', '(':
+			depth++
+		case ']', ')':
+			depth--
+		case sep:
+			if depth == 0 {
+				out = append(out, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	return append(out, s[start:])
+}
+
 // constantClass is `<module>.<Class>[.<Nested>]` for a class body nested only
 // in classes, or "" when a function encloses it.
 func (w *walker) constantClass() string {
@@ -820,6 +908,14 @@ func (w *walker) expr(n *sitter.Node, depth int) syntax.Expr {
 		}
 	case w.g.kAwait, w.g.kParenthesized:
 		return w.expr(w.soleChild(n), depth) // transparent
+	case w.g.kConditional: // a if c else b
+		if n.NamedChildCount() == 3 {
+			return syntax.Expr{Kind: syntax.ExprCond, Args: []syntax.Expr{
+				w.expr(n.NamedChild(0), depth+1), w.expr(n.NamedChild(2), depth+1),
+			}}
+		}
+	case w.g.kNone:
+		return syntax.Expr{Kind: syntax.ExprNull}
 	}
 	return otherExpr
 }

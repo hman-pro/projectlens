@@ -2,8 +2,14 @@ using Records.Data;
 
 namespace Records.Users;
 
+// A store that counts its records; UserStore and InvoiceArchive implement it.
+public interface IRecordCounter
+{
+    object CountAll();
+}
+
 // Helpers over the declared access class; none is a declared access method.
-public class UserStore
+public class UserStore : IRecordCounter
 {
     // Overloads reaching the same container in the same direction: one helper.
     public object FindUser(string email)
@@ -35,6 +41,12 @@ public class UserStore
     {
         var records = new RecordsDb(null);
         records.Put("users", user); // expect: write extracted main users
+    }
+
+    public object CountAll()
+    {
+        var records = new RecordsDb(null);
+        return records.Fetch("users", "count"); // expect: read extracted main users
     }
 
     // A static helper: callers need no instance.

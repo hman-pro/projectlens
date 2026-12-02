@@ -9,7 +9,7 @@ from shop_lib import MainDb as PackageDb
 from shop_lib import find_user_by_email as lookup_by_email
 from shop_lib.admin import read_user_raw
 from shop_lib.catalog import Containers
-from shop_lib.db import MainDb, find_user_by_email
+from shop_lib.db import ArchiveDb, MainDb, find_user_by_email
 from shop_lib.groups import ArchivedGroupStore, GroupStore
 
 
@@ -236,3 +236,46 @@ def group_total_from_default():
 # that name.
 def store_shared_param(shared_store, user):
     shared_store.save_user(user)  # expect: none
+
+
+# A receiver bound to more than one type gets one candidate per type that
+# defines the method (T027, FR-002). Both group stores define group_count:
+# through a conditional constructor, a reassignment or a union annotation,
+# the call is unresolved.
+def group_total_either(archived):
+    either = ArchivedGroupStore() if archived else GroupStore()
+    return either.group_count()  # expect: unresolved 2 containers=main/groups,archive/groups
+
+
+def group_total_reassigned(archived):
+    reassigned = GroupStore()
+    if archived:
+        reassigned = ArchivedGroupStore()
+    return reassigned.group_count()  # expect: unresolved 2 containers=main/groups,archive/groups
+
+
+def group_total_annotated():
+    annotated: GroupStore | ArchivedGroupStore = GroupStore()
+    return annotated.group_count()  # expect: unresolved 2 containers=main/groups,archive/groups
+
+
+# Of the two types only MainDb defines find_user: one candidate, linked.
+def user_from_either(archived, user_id):
+    either_db = ArchiveDb(None) if archived else MainDb(None)
+    return either_db.find_user(user_id)  # expect: read inferred main users repo=shop-lib via=MainDb.find_user hops=1
+
+
+# None binds no type: the local holds a MainDb or nothing.
+def store_user_if_fresh(user, fresh):
+    fresh_db = None
+    if fresh:
+        fresh_db = MainDb(None)
+    fresh_db.save_user(user)  # expect: write inferred main users repo=shop-lib via=MainDb.save_user hops=1
+
+
+# A parameter keeps whatever its caller passes: no type until spec 005,
+# although its default is replaced by a MainDb.
+def store_user_or_default(user, given_db=None):
+    if given_db is None:
+        given_db = MainDb(None)
+    given_db.save_user(user)  # expect: none

@@ -85,7 +85,7 @@ type FileResult struct {
 	// the same walk as Symbols and Refs when FileContext.Facts is set.
 	Calls     []Call     // every call expression, nested ones included
 	Assigns   []Assign   // simple-name assignments
-	Locals    []Local    // other function-local bindings (parameters, loop, with, catch, pattern targets)
+	Locals    []Local    // other bindings: parameters, loop, with, catch, pattern targets, declarations
 	Constants []Constant // class-body string constants
 }
 
@@ -96,6 +96,8 @@ const (
 	ExprCall      = "call"      // a.f(x): Text "f", Recv a (nil for f(x)), Args [x]
 	ExprSubscript = "subscript" // a[i]: Recv a, Args [i]
 	ExprString    = "string"    // a plain string literal: Text is the unquoted value
+	ExprCond      = "cond"      // c ? a : b, a if c else b: Args [a, b] (the condition is not kept)
+	ExprNull      = "null"      // C# null, Python None
 	ExprOther     = "other"     // anything else, or deeper than MaxExprDepth
 )
 
@@ -116,7 +118,7 @@ type Expr struct {
 	Text string
 	Key  string // keyword-argument name (Python `k=v`, C# `k: v`); "" if positional
 	Recv *Expr  // attr: object; call: object the method is called on (nil for a bare name); subscript: object
-	Args []Expr // call: arguments in order; subscript: index expressions
+	Args []Expr // call: arguments in order; subscript: index expressions; cond: the two branches
 	// New marks a C# object creation: `new T(a)` is a call named T, and a
 	// target-typed `new(a)` a call with Text "" (the declared type is then
 	// Assign.Type). Python constructor calls are plain calls.
@@ -144,12 +146,16 @@ func (e Expr) write(b *strings.Builder) {
 	case ExprCall:
 		e.writeRecv(b, e.Text != "")
 		b.WriteString(e.Text)
-		writeArgs(b, "(", e.Args, ")")
+		writeArgs(b, "(", e.Args, ")", ", ")
 	case ExprSubscript:
 		e.writeRecv(b, false)
-		writeArgs(b, "[", e.Args, "]")
+		writeArgs(b, "[", e.Args, "]", ", ")
 	case ExprString:
 		b.WriteString(strconv.Quote(e.Text))
+	case ExprCond:
+		writeArgs(b, "<", e.Args, ">", " | ")
+	case ExprNull:
+		b.WriteString("null")
 	default:
 		b.WriteString("?")
 	}
@@ -167,11 +173,11 @@ func (e Expr) writeRecv(b *strings.Builder, dot bool) {
 	}
 }
 
-func writeArgs(b *strings.Builder, open string, args []Expr, end string) {
+func writeArgs(b *strings.Builder, open string, args []Expr, end, sep string) {
 	b.WriteString(open)
 	for i, a := range args {
 		if i > 0 {
-			b.WriteString(", ")
+			b.WriteString(sep)
 		}
 		a.write(b)
 	}
@@ -202,13 +208,23 @@ type Assign struct {
 // Local is a name a function binds other than by `name = <expr>`: a
 // parameter (of the function or a lambda in it), a loop, with/using, catch
 // or except target, a pattern or `out var` designation, a tuple or walrus
-// target, or a C# local declared without a value. The value is unknown;
-// the name shadows a module-level name, a field or an import inside that
-// function (spec 004 way 5).
+// target, or a declaration. The value is unknown; the name shadows a
+// module-level name, a field or an import inside that function (spec 004
+// way 5).
 type Local struct {
 	FromSymbol int // the enclosing symbol, as Assign.FromSymbol
 	Name       string
 	Line       int
+	// Declared marks a declaration that binds no value of its own (T027): a
+	// C# local declaration (`T x;`, `var x = v;`: the value is an Assign)
+	// and a Python annotation (`x: T`, `x: T = v`). Any other Local binds a
+	// value nobody recorded.
+	Declared bool
+	// Union lists the members of a Python union annotation (`x: A | B`,
+	// `Union[A, B]`, `Optional[A | B]`; None dropped) as written, when there
+	// are two or more. Such an annotation is also recorded at module level
+	// (FromSymbol -1), where no other Local is.
+	Union []string
 }
 
 // Constant is a class-body string constant: Python `NAME = "v"` in a class

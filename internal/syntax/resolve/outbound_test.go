@@ -53,6 +53,14 @@ func (b *fb) local(from, line int, name string) *fb {
 	return b
 }
 
+// declared records a declaration that binds no value of its own (C# `T
+// x;` or `var x = v;`, Python `x: T`), with a Python union annotation's
+// members.
+func (b *fb) declared(from, line int, name string, union ...string) *fb {
+	b.r.Locals = append(b.r.Locals, syntax.Local{FromSymbol: from, Name: name, Line: line, Declared: true, Union: union})
+	return b
+}
+
 func (b *fb) typedAssign(from, line int, target, typ string, v syntax.Expr) *fb {
 	b.r.Assigns = append(b.r.Assigns, syntax.Assign{FromSymbol: from, Line: line, Target: target, Type: typ, Value: v})
 	return b
@@ -76,6 +84,13 @@ func callE(recv, text string) syntax.Expr {
 	}
 	return e
 }
+
+// condE is a conditional value `a if c else b` / `c ? a : b`.
+func condE(a, b syntax.Expr) syntax.Expr {
+	return syntax.Expr{Kind: syntax.ExprCond, Args: []syntax.Expr{a, b}}
+}
+
+var nullE = syntax.Expr{Kind: syntax.ExprNull}
 
 // newE is a C# object creation `new recv.text(...)`; text "" is a
 // target-typed `new(...)`.
@@ -412,7 +427,7 @@ func TestOutboundPythonConstructorLocals(t *testing.T) {
 		assign(fn, 34, "r", callE("", "make_db")).callAt(fn, 35, "r", "find_user").      // a factory: a local without a type (spec 005)
 		assign(fn, 36, "l", callE("", "Local")).callAt(fn, 37, "l", "flush").            // an in-project class
 		callAt(fn, 38, "DB", "find_user").                                               // file scope
-		callAt(fn, 39, "late", "find_user").assign(fn, 40, "late", callE("", "MainDb")). // assigned after the call: a local
+		callAt(fn, 39, "late", "find_user").assign(fn, 40, "late", callE("", "MainDb")). // assigned after the call (a loop): its one type (T027)
 		callAt(fn, 41, "SHARED", "find_user").                                           // a module-level name: way 5
 		callAt(fn, 42, "OTHER", "find_user").assign(fn, 43, "OTHER", callE("", "x"))     // a local shadows the module-level name
 	f.assign(-1, 3, "SHARED", callE("", "connect")).assign(-1, 4, "OTHER", callE("", "connect"))
@@ -423,6 +438,7 @@ func TestOutboundPythonConstructorLocals(t *testing.T) {
 		ob(f, fn, "save_user", 31, Q, 0, "shop_lib.db:MainDb"),
 		ob(f, fn, "find_user", 33, Q, 0, "shop_lib.db:MainDb"),
 		ob(f, fn, "find_user", 38, Q, 0, "shop_lib.db:MainDb"),
+		ob(f, fn, "find_user", 39, Q, 0, "shop_lib.db:MainDb"),
 		ob(f, fn, "find_user", 41, M, 0, member...),
 	)
 }
@@ -433,6 +449,13 @@ func TestOutboundCSharpConstructorLocals(t *testing.T) {
 	f.def("class", "", "Local")
 	f.def("class", "", "Svc")
 	m := f.def("method", "Svc", "M")
+	// Each `var x = ...;` is a declaration (a declared Local) and its Assign.
+	for _, d := range []struct {
+		line int
+		name string
+	}{{20, "store"}, {22, "s2"}, {24, "s3"}, {26, "s4"}, {28, "l"}} {
+		f.declared(m, d.line, d.name)
+	}
 	f.assign(m, 20, "store", newE("", "UserStore")).callAt(m, 21, "store", "SaveUser").
 		typedAssign(m, 22, "s2", "UserStore", newE("", "")).callAt(m, 23, "s2", "FindUser"). // UserStore s2 = new();
 		assign(m, 24, "s3", newE("Records.Users", "UserStore")).callAt(m, 25, "s3", "FindUser").
@@ -444,6 +467,83 @@ func TestOutboundCSharpConstructorLocals(t *testing.T) {
 		ob(f, m, "SaveUser", 21, Q, 0, "Records.Users:UserStore"),
 		ob(f, m, "FindUser", 23, Q, 0, "Records.Users:UserStore"),
 		ob(f, m, "FindUser", 25, Q, 0, "Records.Users:UserStore", "Records:Users.UserStore"),
+	)
+}
+
+// (T027) A receiver bound to more than one type gets one target per type:
+// every binding of the name in the function (or, for a module-level name,
+// at module level) counts, wherever it sits, and None binds no type. Any
+// binding without a constructor type (a parameter, a factory call), a type
+// that names no library type, or an annotation alone leaves the receiver
+// without a type (spec 005): never a link on part of its types (FR-002).
+func TestOutboundPythonBindingTypes(t *testing.T) {
+	f := py("orders_svc/consumers.py", "orders_svc.consumers", "orders")
+	f.imp("GroupStore", "shop_lib.groups", "GroupStore")
+	f.imp("ArchivedGroupStore", "shop_lib.groups", "ArchivedGroupStore")
+	f.imp("MainDb", "shop_lib.db", "MainDb")
+	f.def("class", "", "Local")
+	group, archived, main := callE("", "GroupStore"), callE("", "ArchivedGroupStore"), callE("", "MainDb")
+	f.assign(-1, 2, "DB", condE(group, archived)).
+		assign(-1, 3, "ONE", group).declared(-1, 3, "ONE", "GroupStore", "ArchivedGroupStore").
+		assign(-1, 4, "MIXED", group).assign(-1, 5, "MIXED", callE("", "connect"))
+	fn := f.def("func", "", "totals")
+	f.local(fn, 9, "p").
+		assign(fn, 10, "a", condE(group, archived)).callAt(fn, 11, "a", "group_count").                                          // a conditional constructor
+		assign(fn, 12, "b", group).assign(fn, 13, "b", archived).callAt(fn, 14, "b", "group_count").                             // reassigned
+		assign(fn, 15, "c", group).callAt(fn, 16, "c", "group_count").assign(fn, 17, "c", archived).                             // reassigned after the call (a loop)
+		declared(fn, 18, "d", "GroupStore", "ArchivedGroupStore").assign(fn, 18, "d", group).callAt(fn, 19, "d", "group_count"). // a union annotation
+		assign(fn, 20, "e", nullE).assign(fn, 21, "e", main).callAt(fn, 22, "e", "find_user").                                   // None binds no type
+		assign(fn, 23, "p", main).callAt(fn, 24, "p", "find_user").                                                              // a parameter keeps its unknown value
+		assign(fn, 25, "g", main).assign(fn, 26, "g", callE("", "make")).callAt(fn, 27, "g", "find_user").                       // a factory
+		assign(fn, 28, "h", condE(main, callE("", "Local"))).callAt(fn, 29, "h", "find_user").                                   // the project's own type
+		declared(fn, 30, "u", "GroupStore", "list[GroupStore]").assign(fn, 30, "u", group).callAt(fn, 31, "u", "group_count").   // no type name
+		declared(fn, 32, "v", "GroupStore", "ArchivedGroupStore").callAt(fn, 33, "v", "group_count").                            // an annotation alone
+		assign(fn, 34, "w", condE(main, condE(main, nullE))).callAt(fn, 35, "w", "find_user").                                   // one type
+		callAt(fn, 36, "DB", "group_count").
+		callAt(fn, 37, "ONE", "group_count").
+		callAt(fn, 38, "MIXED", "group_count") // way 5: a module-level name without a type
+
+	_, out, _ := links(t, f)
+	both := []string{"shop_lib.groups:ArchivedGroupStore", "shop_lib.groups:GroupStore"}
+	member := []string{"shop_lib.db.MainDb:*", "shop_lib.db:*", "shop_lib.groups.ArchivedGroupStore:*", "shop_lib.groups.GroupStore:*", "shop_lib.groups:*"}
+	wantOutbound(t, out,
+		ob(f, fn, "group_count", 11, Q, 0, both...),
+		ob(f, fn, "group_count", 14, Q, 0, both...),
+		ob(f, fn, "group_count", 16, Q, 0, both...),
+		ob(f, fn, "group_count", 19, Q, 0, both...),
+		ob(f, fn, "find_user", 22, Q, 0, "shop_lib.db:MainDb"),
+		ob(f, fn, "find_user", 35, Q, 0, "shop_lib.db:MainDb"),
+		ob(f, fn, "group_count", 36, Q, 0, both...),
+		ob(f, fn, "group_count", 37, Q, 0, both...),
+		ob(f, fn, "group_count", 38, M, 0, member...),
+	)
+}
+
+// (T027) C#: a conditional `c ? new A() : new B()` and a reassignment give
+// one target per type; null binds no type; the declared type of `IX x = new
+// A()` is not what x holds. A parameter keeps its unknown value, and a
+// field the method sets holds other values too (way 5).
+func TestOutboundCSharpBindingTypes(t *testing.T) {
+	f := cs("Svc.cs", "Billing", "billing")
+	f.imp("", "Records.Users", "")
+	f.def("class", "", "Svc")
+	f.def("field", "Svc", "cache")
+	m := f.def("method", "Svc", "M")
+	f.local(m, 9, "p").
+		declared(m, 10, "a").assign(m, 10, "a", condE(newE("", "UserStore"), newE("", "InvoiceArchive"))).callAt(m, 11, "a", "CountAll").
+		declared(m, 12, "b").typedAssign(m, 12, "b", "IRecordCounter", newE("", "UserStore")).assign(m, 13, "b", newE("", "InvoiceArchive")).callAt(m, 14, "b", "CountAll").
+		declared(m, 15, "c").typedAssign(m, 15, "c", "UserStore", condE(newE("", ""), nullE)).callAt(m, 16, "c", "SaveUser").
+		assign(m, 17, "p", newE("", "UserStore")).callAt(m, 18, "p", "SaveUser").
+		declared(m, 19, "d").assign(m, 20, "d", newE("", "UserStore")).callAt(m, 21, "d", "SaveUser").
+		assign(m, 22, "cache", newE("", "UserStore")).callAt(m, 23, "cache", "SaveUser")
+
+	_, out, _ := links(t, f)
+	wantOutbound(t, out,
+		ob(f, m, "CountAll", 11, Q, 0, "Records.Users:InvoiceArchive", "Records.Users:UserStore"),
+		ob(f, m, "CountAll", 14, Q, 0, "Records.Users:InvoiceArchive", "Records.Users:UserStore"),
+		ob(f, m, "SaveUser", 16, Q, 0, "Records.Users:UserStore"),
+		ob(f, m, "SaveUser", 21, Q, 0, "Records.Users:UserStore"),
+		ob(f, m, "SaveUser", 23, M, 0, "Records.Users:*"),
 	)
 }
 

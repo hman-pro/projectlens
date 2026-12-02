@@ -56,7 +56,7 @@ consumer reaches only through a library is listed for that consumer, also on a r
 When `unresolved_call_count` is not 0, the text ends with:
 
 ```text
-4 unresolved call(s): several helpers or no definition match; none is attributed.
+10 unresolved call(s): several helpers or no definition match; none is attributed.
 ```
 
 ## `get_symbol_context` `data_access` hits
@@ -77,9 +77,10 @@ An answer with unresolved calls ends with (shown of total; the called name only,
 call's qualifier is not stored):
 
 ```text
-Unresolved calls (2 of 2): several helpers match; none is attributed
+Unresolved calls (3 of 3): several helpers match; none is attributed
   billing-svc  StoreConsumer.LookupRecord  Users/StoreConsumer.cs:60  FindRecord → 2 candidates
-  orders-svc  invoices_from  src/orders_svc/consumers.py:117  list_invoices → 2 candidates
+  billing-svc  StoreConsumer.CountEither  Users/StoreConsumer.cs:100  CountAll → 2 candidates
+  billing-svc  StoreConsumer.CountReassigned  Users/StoreConsumer.cs:108  CountAll → 2 candidates
 ```
 
 ## Index metrics
