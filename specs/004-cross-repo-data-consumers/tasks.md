@@ -165,6 +165,25 @@ expected total.
   run the join for every helper in scope, fold linked lines through `repoAccess` so counts match
   `get_data_context`, and render the count in `renderDataList`.
 
+### Acceptance fixes (found by a real-workspace run)
+
+- [ ] T026 [US1] Test-first then fix in `internal/syntax/resolve/outbound.go` and
+  `internal/datalink/link.go`, with fixture cases in `testdata/data-workspace/`:
+  (a) `from <own package> import v; v.m()` where `<own package>.v` is not a module records a
+  member-mode call over the bound module (counting the project's same-named methods per FR-003),
+  not a qualified call into a nonexistent submodule; (b) `local_candidates` is recorded and
+  counted for member-mode calls only, never for qualified calls; (c) way 5 (research R2) accepts
+  only receivers that are a name imported from another project, a module-level name, or a
+  `self.x` / `this.x` attribute — parameters and function-local untyped names are neither linked
+  nor counted as unresolved (spec 005 types them). Update spec.md (FR-003 / way 5 wording),
+  research.md R2 and the fixture's expect lines and report totals.
+  (d) A repo-limited `get_data_context` finds a container that the scope reaches only through
+  linked lines (helper outside the scope), so it agrees with `list_data_containers` (FR-014);
+  spec 003's not_found stays when the scope has neither stored nor linked lines.
+  (e) A call that matches no definition counts toward `unresolved_call_count` only when its target
+  type or module itself is defined in the workspace, not merely its namespace (R7 wording); the
+  kind/database filter applies to these calls as it does to calls with several matching helpers.
+
 ---
 
 ## Phase 6: End to end, speed, docs and polish
@@ -174,7 +193,8 @@ expected total.
   `make smoke`.
 - [ ] T021 [P] Speed check per research R10: `internal/indexer/datalinks_perf_integration_test.go`
   (`//go:build integration && perf`) generating 5 × 500 functions, asserting ≤10% index-time
-  growth (outbound step on vs off, the proxy for "before this feature") and `get_data_context` < 1 s (SC-004, SC-005).
+  growth (outbound step on vs off, the proxy for "before this feature") and `get_data_context` < 1 s (SC-004, SC-005);
+  also time `list_data_containers` on the same set and assert < 1 s (it reads every qualified call).
 - [ ] T022 [P] Docs: `docs/operations.md` (§ data containers: linked consumers, new payload
   fields, `unresolved_calls`, metrics), `docs/internals.md` (tables `outbound_calls`,
   `python_reexports`, `symbols.data_excluded`; the link step; `calls` edge `line`),
