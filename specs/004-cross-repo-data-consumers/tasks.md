@@ -126,7 +126,7 @@ exactly once in the container answers, every `expect: unresolved` line under
   `PythonReexports`, `DefinitionsByNames`, `DefinedPackages`, run `datalink`, fan out
   `CallersOf` to consumer members for the hop walk, merge into `repoAccess`, fill
   `unresolved_calls`; render the text per contracts (§ Text output) in `renderDataContext`.
-- [ ] T015 [US1] Integration tests `TestDataLinks_ReindexLibraryOnly` (SC-002) and
+- [X] T015 [US1] Integration tests `TestDataLinks_ReindexLibraryOnly` (SC-002) and
   `TestDataLinks_IndexOrder` (SC-003) in `internal/mcpserver/data_integration_test.go`, using a
   temp copy of the fixture.
 

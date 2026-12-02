@@ -6,8 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -1143,4 +1145,115 @@ func orEmpty(xs []string) []string {
 		return []string{}
 	}
 	return xs
+}
+
+// TestDataLinks_ReindexLibraryOnly (SC-002, FR-017): a library helper moves
+// to another container and only the library is re-indexed; its consumers'
+// lines move with it.
+func TestDataLinks_ReindexLibraryOnly(t *testing.T) {
+	opts, _ := dataIndexOptions(t, nil)
+	dbs, repos := map[string]*storage.DB{}, map[string]string{}
+	for _, slug := range allDataMembers {
+		dbs[slug] = testdb.Scratch(t, "dlr_"+strings.ReplaceAll(slug, "-", "_"))
+		repos[slug] = copyFixtureRepo(t, filepath.Join(dataFixture, slug))
+		indexDataRepo(t, dbs[slug], repos[slug], opts)
+	}
+	w := dataWorkspace(dbs, allDataMembers...)
+	users := dataexpect.Container{Database: "main", Name: "users"}
+	invoices := dataexpect.Container{Database: "main", Name: "invoices"}
+
+	// The consumers of shop-lib's find_user_by_email, which reads users.
+	var moved []string
+	for _, pl := range fixtureLinkWants(t, dataFixture).parsed {
+		if pl.link.Via == "find_user_by_email" && pl.link.Container == users {
+			moved = append(moved, pl.row())
+		}
+	}
+	if len(moved) < 3 {
+		t.Fatalf("fixture has %d consumers of find_user_by_email, want several: %v", len(moved), moved)
+	}
+	linkedOf := func(k dataexpect.Container) map[string]bool {
+		p, _ := containerAnswer(t, w, k, nil)
+		linked, _, _ := answerRows(p)
+		out := map[string]bool{}
+		for _, r := range linked {
+			out[r] = true
+		}
+		return out
+	}
+	before, beforeInv := linkedOf(users), linkedOf(invoices)
+	for _, r := range moved {
+		if !before[r] || beforeInv[r] {
+			t.Fatalf("before the change %s: in users %v, in invoices %v; want users only", r, before[r], beforeInv[r])
+		}
+	}
+
+	db := filepath.Join(repos["shop-lib"], "src", "shop_lib", "db.py")
+	src, err := os.ReadFile(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const from, to = "return db.query(Containers.users, email)", "return db.query(Containers.invoices, email)"
+	if strings.Count(string(src), from) != 1 {
+		t.Fatalf("db.py has %d lines %q, want 1", strings.Count(string(src), from), from)
+	}
+	if err := os.WriteFile(db, []byte(strings.Replace(string(src), from, to, 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fixtureGit(t, repos["shop-lib"], "commit", "-q", "-am", "find_user_by_email reads invoices")
+	indexDataRepo(t, dbs["shop-lib"], repos["shop-lib"], opts) // shop-lib only
+
+	after, afterInv := linkedOf(users), linkedOf(invoices)
+	for _, r := range moved {
+		if after[r] || !afterInv[r] {
+			t.Errorf("after re-indexing shop-lib %s: in users %v, in invoices %v; want invoices only", r, after[r], afterInv[r])
+		}
+	}
+	// Every other link into users stays.
+	for r := range before {
+		if !slices.Contains(moved, r) && !after[r] {
+			t.Errorf("re-indexing shop-lib dropped %s from users", r)
+		}
+	}
+}
+
+// TestDataLinks_IndexOrder (SC-003, FR-018): indexing the members in two
+// orders gives identical answers.
+func TestDataLinks_IndexOrder(t *testing.T) {
+	opts, _ := dataIndexOptions(t, nil)
+	containers := fixtureLinkWants(t, dataFixture).containers()
+	answers := func(prefix string, order []string) map[dataexpect.Container]string {
+		dbs := map[string]*storage.DB{}
+		for _, slug := range order {
+			dbs[slug] = testdb.Scratch(t, prefix+strings.ReplaceAll(slug, "-", "_"))
+			indexDataRepo(t, dbs[slug], copyFixtureRepo(t, filepath.Join(dataFixture, slug)), opts)
+		}
+		w := dataWorkspace(dbs, allDataMembers...)
+		out := map[dataexpect.Container]string{}
+		for _, k := range append(containers, dataexpect.Container{Name: "groups"}) {
+			args := map[string]any{"name": k.Name}
+			if k.Database != "" {
+				args["database"] = k.Database
+			}
+			res := wsRaw(t, w, "", "get_data_context", args)
+			raw, err := json.Marshal(res.StructuredContent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out[k] = string(raw) + "\n" + resultText(res)
+		}
+		return out
+	}
+	forward := answers("dlo_a_", allDataMembers)
+	reversed := append([]string(nil), allDataMembers...)
+	slices.Reverse(reversed)
+	backward := answers("dlo_b_", reversed)
+	for k, a := range forward {
+		if b := backward[k]; a != b {
+			t.Errorf("%s/%s differs by index order:\n  %s\n  %s", k.Database, k.Name, a, b)
+		}
+	}
+	if !strings.Contains(forward[dataexpect.Container{Database: "main", Name: "users"}], `"via_repo":"records-lib"`) {
+		t.Error("users/main has no linked line: the comparison proves nothing")
+	}
 }
