@@ -74,7 +74,9 @@ func dataExpectations(t *testing.T, fixture string) (map[dataKey][]string, []str
 }
 
 // answerRows renders every line and reference line of a get_data_context
-// answer, optionally only those of one repo.
+// answer, optionally only those of one repo. Lines consumers get through a
+// helper in another project (spec 004, via_repo set) are left out: they
+// have their own scenario.
 func answerRows(p mcpserver.DataContextPayload, repo string) []string {
 	rows := []string{}
 	for _, r := range p.Repos {
@@ -82,11 +84,35 @@ func answerRows(p mcpserver.DataContextPayload, repo string) []string {
 			continue
 		}
 		for _, l := range append(append([]mcpserver.DataLine{}, r.Lines...), r.ReferenceLines...) {
-			rows = append(rows, dataexpect.Row(r.Repo, l.FilePath, l.Line, l.Direction, l.ConfidenceClass, l.CandidateDatabases))
+			if l.ViaRepo == "" {
+				rows = append(rows, dataexpect.Row(r.Repo, l.FilePath, l.Line, l.Direction, l.ConfidenceClass, l.CandidateDatabases))
+			}
 		}
 	}
 	sort.Strings(rows)
 	return rows
+}
+
+// ownCounts counts a repo's readers, writers and references from its lines
+// with no link across projects (the answer is not truncated).
+func ownCounts(r mcpserver.RepoDataAccess) (readers, writers, refs int) {
+	for _, l := range r.Lines {
+		if l.ViaRepo != "" {
+			continue
+		}
+		if l.Direction == "read" || l.Direction == "both" {
+			readers++
+		}
+		if l.Direction == "write" || l.Direction == "both" {
+			writers++
+		}
+	}
+	for _, l := range r.ReferenceLines {
+		if l.ViaRepo == "" {
+			refs++
+		}
+	}
+	return readers, writers, refs
 }
 
 // dataContext asks get_data_context for key; an unknown database is asked
@@ -240,11 +266,16 @@ func TestSmoke_DataContainers(t *testing.T) {
 	}
 	for key := range want {
 		p := dataContext(t, ws, key)
+		// Linked consumers (spec 004) are left out until
+		// list_data_containers counts them too (spec 004 US3).
 		var readers, writers, refs int
 		var repos []string
 		for _, r := range p.Repos {
-			readers, writers, refs = readers+r.Readers, writers+r.Writers, refs+r.References
-			repos = append(repos, r.Repo)
+			rr, rw, rf := ownCounts(r)
+			readers, writers, refs = readers+rr, writers+rw, refs+rf
+			if rr+rw+rf > 0 {
+				repos = append(repos, r.Repo)
+			}
 		}
 		c := listed[key]
 		if c.Readers != readers || c.Writers != writers || c.References != refs || !reflect.DeepEqual(c.Repos, repos) {

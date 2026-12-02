@@ -55,18 +55,20 @@ container the symbol reaches directly keeps its direct hit.
 
 ## Text output
 
-A linked line reads, after spec 003's line text:
+A linked line is spec 003's line (direction, class, symbol, file and line) followed by the
+helper, its repository, the function called (when it is not the helper) and the hops:
 
 ```text
-  read  OrdersApi.get_customer  src/orders_svc/api.py:41  inferred via MainDb.find_user (shop-lib), calls MainDb.load_profile, 2 hops
+  read  inferred  OrdersApi.get_customer  src/orders_svc/api.py:41  via MainDb.find_user (shop-lib), calls MainDb.load_profile, 2 hops
 ```
 
-An answer with unresolved calls ends with:
+An answer with unresolved calls ends with (shown of total; the called name only, since the
+call's qualifier is not stored):
 
 ```text
 Unresolved calls (2 of 2): several helpers match; none is attributed
-  billing-svc  StoreConsumer.LookupRecord  Users/StoreConsumer.cs:60  store.FindRecord → 2 candidates
-  orders-svc  invoices_from  src/orders_svc/consumers.py:117  source.list_invoices → 2 candidates
+  billing-svc  StoreConsumer.LookupRecord  Users/StoreConsumer.cs:60  FindRecord → 2 candidates
+  orders-svc  invoices_from  src/orders_svc/consumers.py:117  list_invoices → 2 candidates
 ```
 
 ## Index metrics

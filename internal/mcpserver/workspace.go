@@ -556,11 +556,57 @@ func (w *Workspace) handleGetDataContext(ctx context.Context, req mcp.CallToolRe
 		}
 		answers = append(answers, o.val)
 	}
+
+	links, linkSkipped, err := w.dataLinksFor(ctx, res, q, values, answers)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	for _, s := range linkSkipped {
+		if !skippedRepos[s.Repo] {
+			skipped = append(skipped, s)
+			skippedRepos[s.Repo] = true
+		}
+	}
 	sort.SliceStable(skipped, func(i, j int) bool { return skipped[i].Repo < skipped[j].Repo })
 
-	payload, counts := buildDataContext(q, answers)
+	payload, counts := buildDataContext(q, answers, links)
 	payload.Scope = scopeFor(res, counts, skipped, payload.Truncated)
 	return mcp.NewToolResultStructured(payload, renderDataContext(payload, payload.Scope.Members)+scopeNote(payload.Scope)), nil
+}
+
+// dataLinksFor joins consumers in the call's scope to helpers in other
+// projects (spec 004): the helpers are the lines into the answer's
+// container (into every candidate of an ambiguous answer) of every member,
+// in scope or not, so a repo-limited answer lists the same lines for its
+// repo as the full one. Nothing is asked when nothing matched.
+func (w *Workspace) dataLinksFor(ctx context.Context, res resolution, q dataQuery, values catalogValues, answers []memberDataAccess) (dataLinks, []SkippedMember, error) {
+	groups := answerGroups(q, answers)
+	if len(groups) == 0 {
+		return dataLinks{}, nil, nil
+	}
+	ready, skipped := w.linkMembers(ctx, res)
+	helperMembers := answers
+	consumers := map[string]bool{}
+	for _, a := range answers {
+		consumers[a.repo] = true
+	}
+	var others []*member
+	for _, m := range ready {
+		if !consumers[m.slug] && !slices.Contains(res.targets, m) {
+			others = append(others, m)
+		}
+	}
+	for _, o := range fanOutAll(ctx, others, func(ctx context.Context, m *member) (memberDataAccess, error) {
+		return m.dataAccess(ctx, q, values)
+	}) {
+		if o.reason != "" {
+			skipped = append(skipped, SkippedMember{Repo: o.repo, Reason: o.reason})
+			continue
+		}
+		helperMembers = append(helperMembers, o.val)
+	}
+	links, more, err := joinDataLinks(ctx, ready, consumers, linkScopeLines(helperMembers, groups))
+	return links, append(skipped, more...), err
 }
 
 // loadCatalogValues reads the catalog values of every member, whatever the

@@ -117,11 +117,11 @@ exactly once in the container answers, every `expect: unresolved` line under
   (`DataLine.ViaScip`, `.Calls`, `.ViaRepo`; `DataContextPayload.UnresolvedCalls`,
   `.UnresolvedCallCount`; `UnresolvedCall`) per contracts/mcp-tools.md, with a JSON shape test in
   `types_test.go`; fill `via_scip` on spec 003 inferred lines in `dataLine`.
-- [ ] T013 [US1] Test-first: extend `internal/mcpserver/data_integration_test.go` with the fixture
+- [X] T013 [US1] Test-first: extend `internal/mcpserver/data_integration_test.go` with the fixture
   workspace's cross-repository expectations (parse `expect:` lines with `repo=`), the 200-line
   cap and truncation over linked lines (FR-016), and spec 003 answers unchanged for lines with
   no link (FR-019, SC-006).
-- [ ] T014 [US1] Implement the `get_data_context` join in `internal/mcpserver/workspace.go` and
+- [X] T014 [US1] Implement the `get_data_context` join in `internal/mcpserver/workspace.go` and
   `data.go`: after the existing fan-out, collect helpers, fan out `OutboundCallsByNames`,
   `PythonReexports`, `DefinitionsByNames`, `DefinedPackages`, run `datalink`, fan out
   `CallersOf` to consumer members for the hop walk, merge into `repoAccess`, fill

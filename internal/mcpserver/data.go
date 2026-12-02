@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/hman-pro/projectlens/internal/datalink"
 	"github.com/hman-pro/projectlens/internal/storage"
 )
 
@@ -134,15 +137,34 @@ func (m *member) dataAccess(ctx context.Context, q dataQuery, values catalogValu
 	return out, nil
 }
 
+// dataLinks is what the join across projects found for one answer
+// (spec 004, research R5): consumer lines into the answer's container and
+// calls several helpers match. Empty when no helper passes across.
+type dataLinks struct {
+	lines      []datalink.Linked
+	unresolved []datalink.UnresolvedCall
+}
+
+// answerGroups returns the groups (see groupOf) the members' matches could
+// answer for: none is not found, several ambiguous.
+func answerGroups(q dataQuery, members []memberDataAccess) []DataCandidate {
+	return candidateGroups(q, preferExactTables(members))
+}
+
 // buildDataContext merges the members' matches into one answer: not found,
 // ambiguous over several groups (a code container's (kind, database), or one
 // member's migration table), or the container's lines grouped by repo. Not
 // found and ambiguous answers still list the unresolved catalog accesses (of
-// q.kind, else any kind): the container may be among them (FR-018). It sets
-// no scope; counts holds each answering member's number of lines before the
-// cap, for the scope.
-func buildDataContext(q dataQuery, members []memberDataAccess) (DataContextPayload, map[string]int) {
+// q.kind, else any kind): the container may be among them (FR-018). The
+// linked lines (spec 004) join the answer's lines per repo after the group
+// is chosen, one line per (repo, source, direction) as datalink.Merge
+// ranks them (FR-011), so counts, the cap and truncation cover them
+// (FR-016); unresolved calls are listed on every answer. It sets no scope;
+// counts holds each answering repo's number of lines before the cap, for
+// the scope.
+func buildDataContext(q dataQuery, members []memberDataAccess, links dataLinks) (DataContextPayload, map[string]int) {
 	p := DataContextPayload{Name: q.name, Kind: q.kind, Database: q.database}
+	p.UnresolvedCalls, p.UnresolvedCallCount = unresolvedCallsOf(links.unresolved)
 	counts := map[string]int{}
 	for _, m := range members {
 		counts[m.repo] = 0
@@ -168,7 +190,7 @@ func buildDataContext(q dataQuery, members []memberDataAccess) (DataContextPaylo
 
 	sorted := append([]memberDataAccess(nil), members...)
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].repo < sorted[j].repo })
-	var classes []string
+	stored := map[string][]storage.DataAccessLine{}
 	for _, m := range sorted {
 		for _, n := range m.nodes {
 			if n.row.Origin == "migration" {
@@ -181,12 +203,24 @@ func buildDataContext(q dataQuery, members []memberDataAccess) (DataContextPaylo
 				}
 			}
 		}
-		if len(m.lines) == 0 {
+		if len(m.lines) > 0 {
+			stored[m.repo] = m.lines
+		}
+	}
+	// Linked lines carry no node id here (the node is the helper's), so
+	// they join after inGroup; every one of them is into this container.
+	if len(links.lines) > 0 {
+		stored = datalink.Merge(stored, links.lines)
+	}
+	var classes []string
+	for _, repo := range slices.Sorted(maps.Keys(stored)) {
+		lines := stored[repo]
+		if len(lines) == 0 {
 			continue
 		}
-		r := repoAccess(m.repo, m.lines)
-		counts[m.repo] = len(r.Lines) + len(r.ReferenceLines)
-		for _, l := range m.lines {
+		r := repoAccess(repo, lines)
+		counts[repo] = len(r.Lines) + len(r.ReferenceLines)
+		for _, l := range lines {
 			classes = append(classes, l.ConfidenceClass)
 		}
 		p.Repos = append(p.Repos, r)
@@ -197,6 +231,20 @@ func buildDataContext(q dataQuery, members []memberDataAccess) (DataContextPaylo
 	}
 	p.Unresolved, p.UnresolvedCount = unresolvedOf(sorted, p.Kind)
 	return p, counts
+}
+
+// unresolvedCallsOf lists the unresolved calls (already ordered by repo,
+// file and line), capped; it returns the full count too.
+func unresolvedCallsOf(calls []datalink.UnresolvedCall) ([]UnresolvedCall, int) {
+	if len(calls) == 0 {
+		return nil, 0
+	}
+	n := min(len(calls), dataUnresolvedCap)
+	out := make([]UnresolvedCall, 0, n)
+	for _, c := range calls[:n] {
+		out = append(out, UnresolvedCall{Repo: c.Repo, Symbol: c.Symbol, FilePath: c.FilePath, Line: c.Line, Name: c.Name, Candidates: c.Candidates})
+	}
+	return out, len(calls)
 }
 
 // groupOf is the answer group of a matched node: its (kind, database), and
@@ -498,6 +546,7 @@ func renderDataContext(p DataContextPayload, members []string) string {
 		fmt.Fprintf(&b, "No data container or table named %q in %s.\n", p.Name, strings.Join(members, ", "))
 		b.WriteString("SQL tables come from 'lens index-datastore'; data containers from the workspace's data declaration and 'lens reindex'.\n")
 		writeUnresolved(&b, p)
+		writeUnresolvedCalls(&b, p)
 		return b.String()
 	case p.Ambiguous:
 		fmt.Fprintf(&b, "%q exists in several databases; call again with database (and kind), or repo for a SQL table, set to one of:\n", p.Name)
@@ -509,6 +558,7 @@ func renderDataContext(p DataContextPayload, members []string) string {
 			}
 		}
 		writeUnresolved(&b, p)
+		writeUnresolvedCalls(&b, p)
 		return b.String()
 	}
 	if p.Database == "" {
@@ -539,6 +589,7 @@ func renderDataContext(p DataContextPayload, members []string) string {
 		fmt.Fprintf(&b, "  readers %d, writers %d, references %d\n", r.Readers, r.Writers, r.References)
 	}
 	writeUnresolved(&b, p)
+	writeUnresolvedCalls(&b, p)
 	if p.Trust != nil {
 		fmt.Fprintf(&b, "\nTrust: worst edge class is %q.\n", p.Trust.WorstClass)
 	}
@@ -556,6 +607,21 @@ func writeUnresolved(b *strings.Builder, p DataContextPayload) {
 	}
 }
 
+// writeUnresolvedCalls lists the calls several helpers match (spec 004).
+func writeUnresolvedCalls(b *strings.Builder, p DataContextPayload) {
+	if p.UnresolvedCallCount == 0 {
+		return
+	}
+	fmt.Fprintf(b, "\nUnresolved calls (%d of %d): several helpers match; none is attributed\n", len(p.UnresolvedCalls), p.UnresolvedCallCount)
+	for _, u := range p.UnresolvedCalls {
+		sym := u.Symbol
+		if sym == "" {
+			sym = "(module level)"
+		}
+		fmt.Fprintf(b, "  %s  %s  %s:%d  %s → %d candidates\n", u.Repo, sym, u.FilePath, u.Line, u.Name, u.Candidates)
+	}
+}
+
 // dataLineText is one access line, e.g.
 // "  read  extracted  OrdersRepo.GetUser  src/Orders/OrdersRepo.cs:42".
 func dataLineText(l DataLine) string {
@@ -569,7 +635,15 @@ func dataLineText(l DataLine) string {
 		if l.Hops == 1 {
 			hops = "hop"
 		}
-		s += fmt.Sprintf("  via %s (%d %s)", l.Via, l.Hops, hops)
+		if l.ViaRepo == "" {
+			s += fmt.Sprintf("  via %s (%d %s)", l.Via, l.Hops, hops)
+		} else { // through a helper in another project (spec 004)
+			s += fmt.Sprintf("  via %s (%s)", l.Via, l.ViaRepo)
+			if l.Calls != "" {
+				s += ", calls " + l.Calls
+			}
+			s += fmt.Sprintf(", %d %s", l.Hops, hops)
+		}
 	}
 	if len(l.CandidateDatabases) > 0 {
 		s += "  databases " + strings.Join(l.CandidateDatabases, ", ")

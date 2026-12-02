@@ -40,7 +40,7 @@ func TestBuildDataContext_Cap(t *testing.T) {
 		beta.lines = append(beta.lines, accessLine(7, "writes_table", int64(i+1), "b.py", i+1))
 	}
 
-	p, counts := buildDataContext(dataQuery{name: "users", database: "main"}, []memberDataAccess{beta, alpha})
+	p, counts := buildDataContext(dataQuery{name: "users", database: "main"}, []memberDataAccess{beta, alpha}, dataLinks{})
 	if counts["alpha"] != 160 || counts["beta"] != 100 {
 		t.Errorf("counts = %v, want lines before the cap: alpha 160, beta 100", counts)
 	}
@@ -70,7 +70,7 @@ func TestBuildDataContext_Cap(t *testing.T) {
 
 	// Under the cap, references fit and truncated stays false.
 	small := memberDataAccess{repo: "alpha", nodes: []dataMatch{usersMain(1)}, lines: alpha.lines[140:]}
-	p, _ = buildDataContext(dataQuery{name: "users"}, []memberDataAccess{small})
+	p, _ = buildDataContext(dataQuery{name: "users"}, []memberDataAccess{small}, dataLinks{})
 	if p.Truncated || len(p.Repos) != 1 || len(p.Repos[0].Lines) != 10 || len(p.Repos[0].ReferenceLines) != 10 {
 		t.Errorf("small payload = %+v", p)
 	}
@@ -93,7 +93,7 @@ func TestBuildDataContext_Merge(t *testing.T) {
 	file.SourceType, file.SymbolName, file.SymbolKind, file.Scip = "file", "", "", ""
 
 	m := memberDataAccess{repo: "alpha", nodes: []dataMatch{usersMain(1)}, lines: []storage.DataAccessLine{read, write, ref, inferred, amb, file}}
-	p, _ := buildDataContext(dataQuery{name: "users"}, []memberDataAccess{m})
+	p, _ := buildDataContext(dataQuery{name: "users"}, []memberDataAccess{m}, dataLinks{})
 	got := p.Repos[0]
 	want := RepoDataAccess{
 		Repo: "alpha", Readers: 3, Writers: 2, References: 0,
@@ -123,13 +123,13 @@ func TestBuildDataContext_AmbiguousAndNotFound(t *testing.T) {
 	archiveRead.Node.Database = "archive"
 	m := memberDataAccess{repo: "alpha", nodes: []dataMatch{usersMain(1), archive},
 		lines: []storage.DataAccessLine{accessLine(1, "reads_table", 1, "a.py", 1), archiveRead}}
-	p, _ := buildDataContext(dataQuery{name: "users"}, []memberDataAccess{m})
+	p, _ := buildDataContext(dataQuery{name: "users"}, []memberDataAccess{m}, dataLinks{})
 	want := []DataCandidate{{Kind: "cosmos", Database: "archive"}, {Kind: "cosmos", Database: "main"}}
 	if !p.Ambiguous || !reflect.DeepEqual(p.Candidates, want) || p.Repos != nil || p.Kind != "" || p.Trust != nil {
 		t.Errorf("ambiguous payload = %+v", p)
 	}
 
-	p, _ = buildDataContext(dataQuery{name: "nope", kind: "cosmos"}, []memberDataAccess{{repo: "alpha"}})
+	p, _ = buildDataContext(dataQuery{name: "nope", kind: "cosmos"}, []memberDataAccess{{repo: "alpha"}}, dataLinks{})
 	if !p.NotFound || p.Ambiguous || p.Repos != nil || p.Candidates != nil || p.Kind != "cosmos" || p.Name != "nope" {
 		t.Errorf("not-found payload = %+v", p)
 	}
@@ -153,7 +153,7 @@ func TestBuildDataContext_Unresolved(t *testing.T) {
 	other.Node = storage.DataNode{Kind: "docstore", Catalog: "lib.Names", Member: "orders"}
 	m.unresolved = append(m.unresolved, other)
 
-	p, _ := buildDataContext(dataQuery{name: "users"}, []memberDataAccess{m})
+	p, _ := buildDataContext(dataQuery{name: "users"}, []memberDataAccess{m}, dataLinks{})
 	if p.UnresolvedCount != 25 || len(p.Unresolved) != 20 {
 		t.Fatalf("unresolved %d listed, count %d; want 20 of 25", len(p.Unresolved), p.UnresolvedCount)
 	}
@@ -178,7 +178,7 @@ func TestBuildDataContext_MergedLineKeepsWorstClass(t *testing.T) {
 	amb.NodeID = 3
 	main3 := usersMain(3)
 	m := memberDataAccess{repo: "alpha", nodes: []dataMatch{usersMain(1), main3}, lines: []storage.DataAccessLine{read, write, again, amb}}
-	p, _ := buildDataContext(dataQuery{name: "users"}, []memberDataAccess{m})
+	p, _ := buildDataContext(dataQuery{name: "users"}, []memberDataAccess{m}, dataLinks{})
 	got := lineRowsOf(p.Repos[0].Lines)
 	want := []string{
 		"both inferred f1 a.py:10 via=Db.save hops=1",
@@ -205,7 +205,7 @@ func TestBuildDataContext_DefiniteDatabases(t *testing.T) {
 
 	m := memberDataAccess{repo: "alpha", nodes: []dataMatch{usersMain(1), archive},
 		lines: []storage.DataAccessLine{direct, ambMain, ambArchive}}
-	p, counts := buildDataContext(dataQuery{name: "users"}, []memberDataAccess{m})
+	p, counts := buildDataContext(dataQuery{name: "users"}, []memberDataAccess{m}, dataLinks{})
 	if p.Ambiguous || p.Database != "main" {
 		t.Fatalf("payload = %+v, want an answer for main", p)
 	}
@@ -219,7 +219,7 @@ func TestBuildDataContext_DefiniteDatabases(t *testing.T) {
 
 	// Only ambiguous lines: every database they name is a candidate.
 	m.lines = []storage.DataAccessLine{ambMain, ambArchive}
-	p, _ = buildDataContext(dataQuery{name: "users"}, []memberDataAccess{m})
+	p, _ = buildDataContext(dataQuery{name: "users"}, []memberDataAccess{m}, dataLinks{})
 	if !p.Ambiguous || len(p.Candidates) != 2 {
 		t.Errorf("all-ambiguous payload = %+v, want ambiguous over archive and main", p)
 	}
@@ -228,14 +228,14 @@ func TestBuildDataContext_DefiniteDatabases(t *testing.T) {
 	table := dataMatch{row: storage.DataNodeRow{DataNode: storage.DataNode{Kind: "postgres", Name: "users"}, ID: 9, Origin: "migration"}, name: "users"}
 	m.nodes = append(m.nodes, table)
 	m.lines = []storage.DataAccessLine{direct, ambMain, ambArchive}
-	p, _ = buildDataContext(dataQuery{name: "users"}, []memberDataAccess{m})
+	p, _ = buildDataContext(dataQuery{name: "users"}, []memberDataAccess{m}, dataLinks{})
 	want := []DataCandidate{{Kind: "cosmos", Database: "main"}, {Kind: "postgres", Database: "", Repo: "alpha"}}
 	if !p.Ambiguous || !reflect.DeepEqual(p.Candidates, want) {
 		t.Errorf("payload = %+v, want ambiguous over %v", p, want)
 	}
 
 	// A found answer without accesses still has repos: [].
-	p, _ = buildDataContext(dataQuery{name: "users", kind: "postgres"}, []memberDataAccess{{repo: "alpha", nodes: []dataMatch{table}}})
+	p, _ = buildDataContext(dataQuery{name: "users", kind: "postgres"}, []memberDataAccess{{repo: "alpha", nodes: []dataMatch{table}}}, dataLinks{})
 	if p.NotFound || p.Ambiguous || p.Repos == nil || len(p.Repos) != 0 {
 		t.Errorf("table without accesses = %+v, want repos []", p)
 	}
@@ -284,7 +284,7 @@ func TestBuildDataContext_MigrationTablesPerMember(t *testing.T) {
 	beta := memberDataAccess{repo: "beta", nodes: []dataMatch{table(4, "public.users", "email")},
 		lines: []storage.DataAccessLine{sqlLine(4, "public.users", 2, "b.go")}}
 
-	p, _ := buildDataContext(dataQuery{name: "public.users"}, []memberDataAccess{beta, alpha})
+	p, _ := buildDataContext(dataQuery{name: "public.users"}, []memberDataAccess{beta, alpha}, dataLinks{})
 	want := []DataCandidate{{Kind: "postgres", Repo: "alpha"}, {Kind: "postgres", Repo: "beta"}}
 	if !p.Ambiguous || !reflect.DeepEqual(p.Candidates, want) || p.Repos != nil || p.Columns != nil {
 		t.Fatalf("two members' tables = %+v, want ambiguous over %+v", p, want)
@@ -294,7 +294,7 @@ func TestBuildDataContext_MigrationTablesPerMember(t *testing.T) {
 	}
 
 	// With repo given, only that member is asked: its table, columns and lines.
-	p, _ = buildDataContext(dataQuery{name: "public.users"}, []memberDataAccess{beta})
+	p, _ = buildDataContext(dataQuery{name: "public.users"}, []memberDataAccess{beta}, dataLinks{})
 	if p.Ambiguous || p.NotFound || len(p.Columns) != 1 || p.Columns[0].Name != "email" ||
 		len(p.Repos) != 1 || p.Repos[0].Repo != "beta" {
 		t.Errorf("repo beta = %+v, want beta's table only", p)
@@ -306,12 +306,12 @@ func TestBuildDataContext_MigrationTablesPerMember(t *testing.T) {
 	suffixA, suffixB := alpha, beta
 	suffixA.nodes = []dataMatch{{row: alpha.nodes[0].row, name: "public.users", suffix: true}}
 	suffixB.nodes = []dataMatch{{row: beta.nodes[0].row, name: "public.users", suffix: true}}
-	p, _ = buildDataContext(dataQuery{name: "users"}, []memberDataAccess{suffixA, suffixB, gamma})
+	p, _ = buildDataContext(dataQuery{name: "users"}, []memberDataAccess{suffixA, suffixB, gamma}, dataLinks{})
 	if p.Ambiguous || p.Name != "users" || len(p.Repos) != 1 || p.Repos[0].Repo != "gamma" || p.Columns[0].Name != "name" {
 		t.Errorf("exact over suffix = %+v, want gamma's users only", p)
 	}
 	// Suffix matches only: each member's table is a candidate.
-	p, _ = buildDataContext(dataQuery{name: "users"}, []memberDataAccess{suffixA, suffixB})
+	p, _ = buildDataContext(dataQuery{name: "users"}, []memberDataAccess{suffixA, suffixB}, dataLinks{})
 	if !p.Ambiguous || !reflect.DeepEqual(p.Candidates, want) {
 		t.Errorf("suffix matches in two members = %+v, want ambiguous over %+v", p, want)
 	}
@@ -327,14 +327,14 @@ func TestBuildDataContext_UnresolvedOnNotFoundAndAmbiguous(t *testing.T) {
 	d.Node = storage.DataNode{Kind: "docstore", Catalog: "lib.Names", Member: "orders"}
 	m := memberDataAccess{repo: "beta", unresolved: []storage.DataAccessLine{u, d}}
 
-	p, _ := buildDataContext(dataQuery{name: "users"}, []memberDataAccess{m})
+	p, _ := buildDataContext(dataQuery{name: "users"}, []memberDataAccess{m}, dataLinks{})
 	if !p.NotFound || p.UnresolvedCount != 2 || len(p.Unresolved) != 2 {
 		t.Fatalf("not found = %+v, want 2 unresolved", p)
 	}
 	if text := renderDataContext(p, []string{"beta"}); !strings.Contains(text, "lib.Containers.users") {
 		t.Errorf("not-found text lists no unresolved access:\n%s", text)
 	}
-	p, _ = buildDataContext(dataQuery{name: "users", kind: "cosmos"}, []memberDataAccess{m})
+	p, _ = buildDataContext(dataQuery{name: "users", kind: "cosmos"}, []memberDataAccess{m}, dataLinks{})
 	if !p.NotFound || p.UnresolvedCount != 1 || p.Unresolved[0].Member != "users" {
 		t.Errorf("not found, kind cosmos = %+v, want the cosmos access only", p)
 	}
@@ -345,7 +345,7 @@ func TestBuildDataContext_UnresolvedOnNotFoundAndAmbiguous(t *testing.T) {
 	archiveRead.Node.Database = "archive"
 	m.nodes = []dataMatch{usersMain(1), archive}
 	m.lines = []storage.DataAccessLine{accessLine(1, "reads_table", 1, "a.py", 1), archiveRead}
-	p, _ = buildDataContext(dataQuery{name: "users"}, []memberDataAccess{m})
+	p, _ = buildDataContext(dataQuery{name: "users"}, []memberDataAccess{m}, dataLinks{})
 	if !p.Ambiguous || p.UnresolvedCount != 2 {
 		t.Errorf("ambiguous = %+v, want 2 unresolved", p)
 	}
