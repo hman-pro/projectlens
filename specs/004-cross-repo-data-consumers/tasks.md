@@ -215,7 +215,7 @@ expected total.
   `agent/skills/use-projectlens/SKILL.md` (how to read `via_repo`/`calls`/`unresolved_calls`).
 - [x] T023 [P] `docs/tasks.md`: move spec 004 to Recently Done with evidence; keep the 005/006
   and second-library rows.
-- [ ] T024 Run `make fmt vet test test-int smoke`, `CGO_ENABLED=0 go build ./cmd/lens-mcp
+- [X] T024 Run `make fmt vet test test-int smoke`, `CGO_ENABLED=0 go build ./cmd/lens-mcp
   ./cmd/lens-tui`, and the quickstart scenarios; fix anything red.
 
 ---
