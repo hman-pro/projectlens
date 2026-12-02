@@ -25,19 +25,21 @@ backlogs should be folded here instead of creating another competing list.
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
-| — | None. The next P1 is spec 004, consumers that reach a container through another repository's library helper (Planned, below). | — | — | — |
+| `P1` | Consumers that reach a data container through a library helper in another repository or project — spec 004 | Active | Spec in [`specs/004-cross-repo-data-consumers/`](../specs/004-cross-repo-data-consumers/) awaiting confirmation; then plan, tasks, implement. Scope: imports, module qualifiers, re-exports, constructor locals and single-name matches; typed receivers and interfaces are specs 005/006. | `get_data_context` lists a consumer in one member that reaches a container only through a helper defined in another member, as `inferred` with `via` naming the helper. |
 
 ## Next Tasks
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
-| — | None. The next P1 is spec 004, consumers that reach a container through another repository's library helper (Planned, below). | — | — | — |
+| — | None. After spec 004: receiver types from declarations (spec 005), then interface dispatch (spec 006). | — | — | — |
 
 ## Planned Tasks
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
-| `P1` | Consumers that reach a data container through a shared library's helper in another repository — spec 004 | Planned | Write the Spec Kit spec; depends on 003. Today helper hops follow resolved calls inside one repository, so a service that calls a library helper that reads a container is not listed. Needs Python receiver typing from source (annotations, constructor assignments), declared Python source roots in a monorepo, and multi-hop chains through library repositories. | `get_data_context` lists a consumer in one member that reaches a container only through a helper defined in another member, as `inferred` with `via` naming the helper. |
+| `P1` | Receiver types from declarations — spec 005 | Planned | Write the Spec Kit spec after 004. Type a call's receiver from source: Python parameter annotations, class-level annotations, `self.x` set in `__init__`; C# parameter, field and property types (dependency injection). Improves in-member call edges and spec 004's cross-repository links. | A call on an annotated parameter or typed field resolves to that type's method, inside a member and across members. |
+| `P1` | Interface and abstract-base dispatch, and inherited library helpers — spec 006 | Planned | Write the Spec Kit spec after 005. A call on an interface or abstract method reaches its single implementation in the workspace (several: unresolved); `self`/`this` in a subclass of a library class reaches the inherited helper. C# consumers that inject interfaces mostly link only after this. | A C# service calling an injected `IStore` method is listed as a consumer of the container its single implementation reaches. |
+| `P2` | Data-access chains through a second library (consumer → library A helper → library B helper) | Planned | Follow-on of spec 004, which crosses one project boundary only. | A consumer reaching a container through two libraries is listed, `inferred`, within the hop budget. |
 | `P1` | SQL and ORM data access from C#/Python onto the same data nodes | Planned | Write the Spec Kit spec. Raised from P2 because relational stores are the common case: recognise SQL strings and ORM entity mappings in C#/Python and attach `reads_table`/`writes_table` edges to the existing `datastore_tables` nodes, with trust labels, as spec 003 did for document containers. | `get_data_context` on a migration table lists C#/Python readers and writers beside the Go SQL scanner's. |
 | `P1` | Cross-service dependency edges (HTTP/REST first; then gRPC/`.proto`, queues, generated clients) | Planned | Write the Spec Kit spec. It builds on 001 (C#/Python symbols) and 002 (workspaces: the services are members of one workspace, so an edge can link a caller in one member schema to an endpoint in another); it may split by transport. | Agents can see which service calls which endpoint, RPC, or queue across the members of a workspace, in C#, Python, and Go, with trust labels. |
 | `P2` | TypeScript/JavaScript indexing | Planned | Add a tree-sitter extractor and resolver rules for TS/JS following spec 001 (symbols, calls, data-access facts), keeping cgo inside `lens`. | TS/JS symbols and calls index with `syntax` provenance and trust labels, and work in every MCP tool. |
@@ -98,8 +100,8 @@ Additional future-spec inputs:
 
 ## Suggested Sequence
 
-1. Next: consumers through another repository's library helper (spec 004),
-   then SQL/ORM data access from C#/Python and cross-service dependency
+1. Now: consumers through another repository's library helper (spec 004),
+   then receiver typing (005), interface dispatch (006), SQL/ORM data access from C#/Python and cross-service dependency
    edges (REST first), which link members of one workspace.
 2. Revisit Confluence only if external document/context ingestion becomes
    a product priority again.

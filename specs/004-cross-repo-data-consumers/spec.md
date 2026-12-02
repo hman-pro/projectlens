@@ -41,6 +41,14 @@ feature recognises (both languages unless noted):
    method of that name exists among the modules or namespaces the file imports, the consumer's
    own and the library's together, the call reaches it. C# extension methods are found this way.
 
+## Clarifications
+
+### Session 2026-12-02
+
+- Q: Which container answer shows an unresolved call, given the call's target is unknown? → A: A call with several candidate helpers appears in the answer of every container that one of its candidates reaches, in the existing unresolved group (listed with its candidate count, capped like spec 003's unresolved accesses), never as a reader or writer. A call that matches no definition appears only in the workspace overview's unresolved count.
+- Q: Where are the speed targets measured, given the fixture is too small for a 10% change to mean anything? → A: On a generated workspace of 5 repositories with 500 functions each (one library, four consumers), built by the benchmark rather than committed. The fixture proves correctness; the generated workspace proves speed.
+- Q: Does the answer for a library helper itself list the consumers in other repositories that call it? → A: No. The container answer lists them, and the helper's symbol answer keeps its spec 003 content. Cross-repository callers of any symbol belong to the cross-service dependency work.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Which services depend on this container through a library? (Priority: P1)
@@ -202,10 +210,13 @@ services' repositories.
   with the same fields.
 - **FR-014**: The workspace container overview MUST count linked consumers among a container's
   readers and writers, and list their repositories among those involved.
-- **FR-015**: Container answers and the overview MUST report the number of unresolved calls into
-  the workspace's own code that could reach a container: calls whose import names a module or
-  namespace an indexed project of the workspace defines, but that no single definition matches.
-  Calls into modules or namespaces no project of the workspace defines MUST NOT be counted.
+- **FR-015**: An unresolved call is a call whose import names a module or namespace that an
+  indexed project of the workspace defines, but that no single definition matches. Calls into
+  modules or namespaces no project of the workspace defines MUST NOT be counted as unresolved.
+  A container answer MUST list, in its unresolved group and never as readers or writers, each
+  unresolved call one of whose candidate helpers reaches that container, with its candidate
+  count, under the existing unresolved cap. The workspace overview MUST report the total number
+  of unresolved calls, including those that match no definition.
 - **FR-016**: The existing ordering, line cap (200) and truncation report of a container answer
   MUST apply to the new lines.
 
@@ -243,9 +254,9 @@ services' repositories.
 - **SC-002**: After one helper in the library is changed to reach a different container, and only
   the library is re-indexed, every consumer of that helper reflects the new container.
 - **SC-003**: Indexing the same repositories in two different orders gives identical answers.
-- **SC-004**: Indexing a repository that has a data declaration takes at most 10% longer than
-  before this feature on the synthetic workspace.
-- **SC-005**: A container answer on the synthetic workspace returns within 1 second.
+- **SC-004**: On a generated workspace of 5 repositories with 500 functions each (one library,
+  four consumers), indexing a repository takes at most 10% longer than before this feature.
+- **SC-005**: On that generated workspace, a container answer returns within 1 second.
 - **SC-006**: Every container and symbol answer on the spec 003 fixture that involves no link
   across projects is unchanged.
 
@@ -271,3 +282,4 @@ services' repositories.
 - Declared Python source roots inside a monorepo.
 - Go consumers, and calls across services over the network (REST, gRPC, queues).
 - Passing references (`references_table`) across projects.
+- Listing a helper's callers in other repositories in that helper's own symbol answer.
