@@ -912,3 +912,142 @@ func TestReceiverBoundToSeveralTypesInProject(t *testing.T) {
 		bounded(ob(lic, out, "add_license", 12, M, 0, member...), 2),
 	)
 }
+
+// paramUnion records a parameter annotated with a union (`def f(x: A |
+// B)`): no Declared local, its value bounded by the annotation.
+func (b *fb) paramUnion(from, line int, name string, union ...string) *fb {
+	b.r.Locals = append(b.r.Locals, syntax.Local{FromSymbol: from, Name: name, Line: line, Union: union})
+	return b
+}
+
+// ownedField records a C# object initializer's `X = v` in symbol from,
+// binding field X of type owner (`new owner { X = v }`).
+func (b *fb) ownedField(from, line int, owner, name string, v syntax.Expr) *fb {
+	b.r.Fields = append(b.r.Fields, syntax.Field{FromSymbol: from, Name: name, Line: line, Value: &v, Owner: owner})
+	return b
+}
+
+// outsideField records `x.name = v` through another object.
+func (b *fb) outsideField(from, line int, name string) *fb {
+	b.r.Fields = append(b.r.Fields, syntax.Field{FromSymbol: from, Name: name, Line: line, Outside: true})
+	return b
+}
+
+// A field assigned from a parameter takes the parameter's annotation (T027
+// fix round 2, A4): every member of a union, so `self.db = db` with `db:
+// LocalDb | ArchiveDb` follows both types in the project, and no type
+// without an annotation. A single-type annotation does not type the field
+// (spec 005): the name-based steps decide, as before. A subclass that
+// reassigns an inherited field adds its type to the field's bindings.
+func TestFieldFromParameterAndSubclassBindings(t *testing.T) {
+	db := py("shop_lib/db.py", "shop_lib.db", "shop")
+	db.def("class", "", "Base")
+	baseAdd := db.def("method", "Base", "add_license")
+	arch := db.def("class", "", "ArchiveDb")
+	db.base(arch, "", "Base")
+
+	lic := py("shop_lib/licenses.py", "shop_lib.licenses", "shop")
+	lic.imp("ArchiveDb", "shop_lib.db", "ArchiveDb").imp("Outside", "other_lib", "Outside")
+	lic.def("class", "", "LocalDb")
+	localAdd := lic.def("method", "LocalDb", "add_license")
+	lm := lic.def("class", "", "LicenseManager")
+	initM := lic.def("method", "LicenseManager", "__init__")
+	lic.paramUnion(initM, 3, "db", "LocalDb", "ArchiveDb").
+		paramUnion(initM, 3, "out", "LocalDb", "Outside").
+		local(initM, 3, "single"). // single: LocalDb, as written: no union
+		local(initM, 3, "plain").
+		field(initM, 4, "db", chainE("db")).
+		field(initM, 5, "out", chainE("out")).
+		field(initM, 6, "single", chainE("single")).
+		field(initM, 7, "plain", chainE("plain"))
+	grant := lic.def("method", "LicenseManager", "grant")
+	out := lic.def("method", "LicenseManager", "grant_out")
+	single := lic.def("method", "LicenseManager", "grant_single")
+	plain := lic.def("method", "LicenseManager", "grant_plain")
+	lic.callAt(grant, 10, "self.db", "add_license").
+		callAt(out, 11, "self.out", "add_license").
+		callAt(single, 12, "self.single", "add_license").
+		callAt(plain, 13, "self.plain", "add_license").
+		callAt(initM, 8, "db", "add_license") // the parameter itself: one of the union's types
+
+	// A subclass reassigning the base's field.
+	holder := lic.def("class", "", "Holder")
+	initH := lic.def("method", "Holder", "__init__")
+	lic.field(initH, 20, "kept", ptr(callE("", "LocalDb")))
+	useH := lic.def("method", "Holder", "use")
+	lic.callAt(useH, 21, "self.kept", "add_license")
+	sub := lic.def("class", "", "ArchiveHolder")
+	lic.base(sub, "", "Holder")
+	initS := lic.def("method", "ArchiveHolder", "__init__")
+	lic.field(initS, 23, "kept", ptr(callE("", "ArchiveDb")))
+	_ = lm
+	_ = holder
+
+	edges, rows, _ := links(t, db, lic)
+	wantAmbiguous(t, edges, lic.scip(grant), "calls", []string{lic.scip(localAdd), db.scip(baseAdd)}, StepClass)
+	wantNone(t, edges, lic.scip(out), "calls")
+	wantInferred(t, edges, lic.scip(single), "calls", lic.scip(localAdd), StepFile)
+	wantInferred(t, edges, lic.scip(plain), "calls", lic.scip(localAdd), StepFile)
+	wantAmbiguous(t, edges, lic.scip(useH), "calls", []string{lic.scip(localAdd), db.scip(baseAdd)}, StepClass)
+	wantAmbiguous(t, edges, lic.scip(initM), "calls", []string{lic.scip(localAdd), db.scip(baseAdd)}, StepClass)
+	member := []string{"other_lib.Outside:*", "other_lib:*"}
+	wantOutbound(t, rows, bounded(ob(lic, out, "add_license", 11, M, 0, member...), 2))
+}
+
+// The consumer side of A4 and the other field bindings (way 5 c): a field
+// from a union-annotated parameter, a subclass's reassignment, a C# object
+// initializer's binding and an assignment through another object all count
+// as bindings of the field.
+func TestOutboundFieldBindingsRound2(t *testing.T) {
+	f := py("orders_svc/svc.py", "orders_svc.svc", "orders")
+	f.imp("GroupStore", "shop_lib.groups", "GroupStore")
+	f.imp("ArchivedGroupStore", "shop_lib.groups", "ArchivedGroupStore")
+	group, archived := callE("", "GroupStore"), callE("", "ArchivedGroupStore")
+	f.def("class", "", "Repo")
+	initR := f.def("method", "Repo", "__init__")
+	f.paramUnion(initR, 2, "store", "GroupStore", "ArchivedGroupStore").
+		local(initR, 2, "single").
+		field(initR, 3, "store", chainE("store")).
+		field(initR, 4, "single", chainE("single"))
+	cur := f.def("method", "Repo", "current")
+	f.callAt(cur, 5, "self.store", "group_count").
+		callAt(cur, 6, "self.single", "group_count")
+	base := f.def("class", "", "BaseTotals")
+	initB := f.def("method", "BaseTotals", "__init__")
+	f.field(initB, 10, "kept", ptr(group))
+	tot := f.def("method", "BaseTotals", "total")
+	f.callAt(tot, 11, "self.kept", "group_count")
+	sub := f.def("class", "", "ArchivedTotals")
+	f.base(sub, "", "BaseTotals")
+	initS := f.def("method", "ArchivedTotals", "__init__")
+	f.field(initS, 13, "kept", ptr(archived))
+	held := f.def("class", "", "Held")
+	initH := f.def("method", "Held", "__init__")
+	f.field(initH, 20, "held_store", ptr(group))
+	useH := f.def("method", "Held", "use")
+	f.callAt(useH, 21, "self.held_store", "group_count")
+	swap := f.def("func", "", "swap")
+	f.outsideField(swap, 23, "held_store") // holder.held_store = ArchivedGroupStore()
+	_, _ = base, held
+
+	c := cs("Svc.cs", "Billing", "billing")
+	c.imp("", "Records.Users", "")
+	c.def("class", "", "RecordHolder")
+	st := c.def("field", "RecordHolder", "Store")
+	c.field(st, 3, "Store", ptr(newE("", "UserStore")))
+	save := c.def("method", "RecordHolder", "Save")
+	c.callAt(save, 4, "Store", "SaveUser")
+	c.def("class", "", "Maker")
+	mk := c.def("method", "Maker", "Make")
+	c.ownedField(mk, 8, "RecordHolder", "Store", newE("", "InvoiceArchive"))
+
+	_, out, _ := links(t, f, c)
+	member := []string{"shop_lib.groups.ArchivedGroupStore:*", "shop_lib.groups.GroupStore:*", "shop_lib.groups:*"}
+	wantOutbound(t, out,
+		bounded(ob(c, save, "SaveUser", 4, M, 0, "Records.Users:*"), 2),
+		bounded(ob(f, cur, "group_count", 5, M, 0, member...), 2),
+		ob(f, cur, "group_count", 6, M, 0, member...),
+		bounded(ob(f, tot, "group_count", 11, M, 0, member...), 2),
+		bounded(ob(f, useH, "group_count", 21, M, 0, member...), 2),
+	)
+}

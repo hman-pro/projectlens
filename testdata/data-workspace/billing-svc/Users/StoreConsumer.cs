@@ -124,3 +124,60 @@ public class StoreConsumer
         fresh.SaveUser(user); // expect: write inferred main users repo=records-lib via=UserStore.SaveUser hops=1
     }
 }
+
+// A field an object initializer binds elsewhere (T027 fix round 2): two
+// candidates although only UserStore defines SaveUser.
+public class RecordHolder
+{
+    public dynamic heldStore = new UserStore();
+
+    public void Save(object user) =>
+        heldStore.SaveUser(user); // expect: unresolved 2 containers=main/users
+}
+
+public class RecordHolderFactory
+{
+    public RecordHolder ForInvoices() => new RecordHolder { heldStore = new InvoiceArchive() };
+}
+
+// A field set through another object: a value of a type nobody wrote.
+public class RecordKeeper
+{
+    public dynamic keptStore = new UserStore();
+
+    public void Save(object user) =>
+        keptStore.SaveUser(user); // expect: unresolved 2 containers=main/users
+}
+
+public class RecordKeeperSwitch
+{
+    public void ToInvoices(RecordKeeper keeper) => keeper.keptStore = new InvoiceArchive();
+}
+
+// A subclass reassigns the field its base reads.
+public class BaseRecordWriter
+{
+    protected dynamic writerStore = new UserStore();
+
+    public void Save(object user) =>
+        writerStore.SaveUser(user); // expect: unresolved 2 containers=main/users
+}
+
+public class InvoiceRecordWriter : BaseRecordWriter
+{
+    public InvoiceRecordWriter()
+    {
+        writerStore = new InvoiceArchive();
+    }
+}
+
+// A property's initializer and an assignment through `this`.
+public class RecordSlot
+{
+    public dynamic slotStore { get; set; } = new UserStore();
+
+    public void UseInvoices() => this.slotStore = new InvoiceArchive();
+
+    public void Save(object user) =>
+        slotStore.SaveUser(user); // expect: unresolved 2 containers=main/users
+}

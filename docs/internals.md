@@ -79,7 +79,7 @@ For each reference, candidates narrow in this order. The **first** step that yie
 | 4 | `import` | Symbols in modules or namespaces the file imports (Python `alias.name` and `from m import name` resolve directly). |
 | 5 | `project` | Symbols with that name anywhere in the same project. |
 
-A receiver whose bindings give it two or more types in the project (`self.x = A() if c else B()`, `x: A | B`, a field assigned different types across the class) skips the steps: its candidates are each bound type's member, found through that type's bases (`narrowed_by = class`), and a bound type outside the project or without the member stores nothing. The extractors collect these binding facts (`Assigns`, `Locals`, `Fields`) in every run, so the edges do not depend on a data declaration (spec 004 T027).
+A receiver whose bindings give it two or more types in the project (`self.x = A() if c else B()`, `x: A | B`, a parameter `db: A | B` or a field assigned one, a field assigned different types across its class, bases and subtypes) skips the steps: its candidates are each bound type's member, found through that type's bases (`narrowed_by = class`), and a bound type outside the project or without the member stores nothing. The extractors collect these binding facts (`Assigns`, `Locals`, `Fields`) in every run, so the edges do not depend on a data declaration (spec 004 T027).
 
 Every step is filtered to the same language **and** the same project; there is no step beyond the project, so a syntax edge never crosses a language or project boundary. A qualifier naming a type (`Foo.Bar()`) first narrows to members of `Foo`. Call references match callable kinds (method, func, constructor, delegate); base references match type kinds.
 

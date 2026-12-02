@@ -1133,6 +1133,11 @@ class Svc:
         other.x = A()
     def reset(self):
         self.store = None
+        self.inner.kept = A()
+        self.pair, holder.pair = make()
+def swap(holder):
+    holder.store = B()
+holder.db = None
 `
 	res := extractFacts(t, "svc/pkg/m.py", "pkg.m", src)
 	var got []string
@@ -1141,12 +1146,26 @@ class Svc:
 		if f.Value != nil {
 			v = f.Value.String()
 		}
-		got = append(got, fmt.Sprintf("%d %s %s = %s %v", f.Line, fromName(t, res, f.FromSymbol), f.Name, v, f.Union))
+		from := "-"
+		if f.FromSymbol >= 0 {
+			from = fromName(t, res, f.FromSymbol)
+		}
+		out := ""
+		if f.Outside {
+			out = " outside"
+		}
+		got = append(got, fmt.Sprintf("%d %s %s = %s %v%s", f.Line, from, f.Name, v, f.Union, out))
 	}
 	sort.Strings(got)
 	compareFacts(t, "fields", got, []string{
 		"10 __init__ either = - [A B]",
+		"11 __init__ x = - [] outside", // another object's attribute
 		"13 reset store = null []",
+		"14 reset kept = - [] outside", // self.inner.kept
+		"15 reset pair = - [] outside",
+		"15 reset pair = ? []", // self.pair in a tuple target: a value nobody recorded
+		"17 swap store = - [] outside",
+		"18 - db = - [] outside",
 		"3 Svc db = - [A B]",
 		"4 Svc plain = A() []",
 		"6 __init__ store = store []",
@@ -1157,4 +1176,29 @@ class Svc:
 	if plain := extract(t, "svc/pkg/m.py", "pkg.m", src); !reflect.DeepEqual(plain.Fields, res.Fields) {
 		t.Errorf("Facts false: got %d fields, want the %d of a Facts run (bindings in every run, T027)", len(plain.Fields), len(res.Fields))
 	}
+}
+
+// A parameter's union annotation bounds the caller's value (T027 fix round
+// 2, A4): the Local lists the members; a single type or no annotation
+// lists none.
+func TestFactsParameterUnions(t *testing.T) {
+	src := `def f(self, a: A | B, b: Union[A, mod.B] = None, c: Optional[A] = None, d: A, e, *args: A | B, **kw):
+    pass
+`
+	res := extractFacts(t, "svc/pkg/m.py", "pkg.m", src)
+	var got []string
+	for _, l := range res.Locals {
+		got = append(got, fmt.Sprintf("%s declared=%v %v", l.Name, l.Declared, l.Union))
+	}
+	sort.Strings(got)
+	compareFacts(t, "parameters", got, []string{
+		"a declared=false [A B]",
+		"args declared=false []",
+		"b declared=false [A mod.B]",
+		"c declared=false []",
+		"d declared=false []",
+		"e declared=false []",
+		"kw declared=false []",
+		"self declared=false []",
+	})
 }

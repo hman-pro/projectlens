@@ -243,6 +243,11 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 		}
 		partial := hasModifier(n, w.src, "partial") // C# 13 partial property
 		idx := w.addSymbol(n, sc, name.Utf8Text(w.src), symKind, sc.scipPrefix()+name.Utf8Text(w.src)+".", partial)
+		if v := n.ChildByFieldName("value"); v != nil && len(sc.types) > 0 {
+			// `T P { get; set; } = v;` binds the property (T027).
+			e := w.expr(v, 1)
+			w.fields = append(w.fields, syntax.Field{FromSymbol: idx, Name: name.Utf8Text(w.src), Value: &e, Line: int(v.StartPosition().Row) + 1})
+		}
 		sc.from = idx
 		w.walkChildren(n, sc)
 	case "field_declaration", "event_field_declaration":
@@ -260,6 +265,12 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 		w.walkChildren(n, sc)
 	case "assignment_expression":
 		w.assignFact(n, sc)
+		w.walkChildren(n, sc)
+	case "with_initializer":
+		// `r with { X = v }` sets X of r's type, which is not written.
+		if id := n.NamedChild(0); id != nil && id.Kind() == "identifier" {
+			w.fields = append(w.fields, syntax.Field{FromSymbol: sc.from, Name: id.Utf8Text(w.src), Line: int(id.StartPosition().Row) + 1, Outside: true})
+		}
 		w.walkChildren(n, sc)
 	case "object_creation_expression":
 		w.addConstruction(n, sc)
@@ -888,20 +899,49 @@ func (w *walker) local(n *sitter.Node, sc scope) {
 	}
 }
 
-// thisFieldFact records `this.x = v` in a member as a Field (T027).
+// thisFieldFact records `this.x = v` in a member as a Field (T027), and an
+// assignment through another object (`x.f = v`, `this.a.f = v`) as an
+// Outside field.
 func (w *walker) thisFieldFact(left, right *sitter.Node, sc scope) {
-	if sc.from < 0 || left == nil || left.KindId() != w.g.kMemberAccess {
-		return
-	}
-	if obj := left.ChildByFieldId(w.g.expression); obj == nil || (obj.KindId() != w.g.kThis && obj.KindId() != w.g.kThisNamed) {
+	if left == nil || left.KindId() != w.g.kMemberAccess {
 		return
 	}
 	name := w.simpleName(left.ChildByFieldId(w.g.name))
 	if name == "" {
 		return
 	}
+	line := int(left.StartPosition().Row) + 1
+	if obj := left.ChildByFieldId(w.g.expression); sc.from < 0 || obj == nil || (obj.KindId() != w.g.kThis && obj.KindId() != w.g.kThisNamed) {
+		w.fields = append(w.fields, syntax.Field{FromSymbol: sc.from, Name: name, Line: line, Outside: true})
+		return
+	}
 	v := w.expr(right, 1)
-	w.fields = append(w.fields, syntax.Field{FromSymbol: sc.from, Name: name, Value: &v, Line: int(left.StartPosition().Row) + 1})
+	w.fields = append(w.fields, syntax.Field{FromSymbol: sc.from, Name: name, Value: &v, Line: line})
+}
+
+// initializerFact records `X = v` in an object initializer: a binding of
+// field X of the type `new T { ... }` builds (Owner T), or, in a nested or
+// any other initializer whose type is not written, an Outside field. It is
+// no assignment of the enclosing member.
+func (w *walker) initializerFact(init, left *sitter.Node, name string, right *sitter.Node, sc scope) {
+	if name == "" {
+		return // `[key] = v`: an element, no field
+	}
+	line := int(left.StartPosition().Row) + 1
+	if ctor := init.Parent(); ctor != nil && ctor.KindId() == w.g.kObjectCreation {
+		if t := ctor.ChildByFieldName("type"); t != nil {
+			if tname, qual, ok := w.typeName(t); ok {
+				owner := tname
+				if qual != "" {
+					owner = qual + "." + tname
+				}
+				v := w.expr(right, 1)
+				w.fields = append(w.fields, syntax.Field{FromSymbol: sc.from, Name: name, Value: &v, Line: line, Owner: owner})
+				return
+			}
+		}
+	}
+	w.fields = append(w.fields, syntax.Field{FromSymbol: sc.from, Name: name, Line: line, Outside: true})
 }
 
 // declare records the name a local declarator binds as a declared Local:
@@ -920,6 +960,10 @@ func (w *walker) assignFact(n *sitter.Node, sc scope) {
 	name := w.ident(left)
 	op, right := n.ChildByFieldId(w.g.operator), n.ChildByFieldId(w.g.right)
 	if op == nil || op.KindId() != w.g.kEquals || right == nil {
+		return
+	}
+	if init := n.Parent(); init != nil && init.Kind() == "initializer_expression" {
+		w.initializerFact(init, left, name, right, sc)
 		return
 	}
 	if name == "" {

@@ -186,7 +186,8 @@ services' repositories.
   assigned different types) has one candidate per bound type, and MUST NOT be linked even when
   only one of the types defines the method; it is unresolved when any candidate reaches a
   container. A local binding whose type is unknown (a parameter, a factory call) leaves the
-  receiver without a type.
+  receiver without a type; a parameter annotated with a union (`db: A | B`) holds one of its
+  members, and a field assigned it is bound to each of them.
 - **FR-003**: The consumer's own definitions MUST keep their current resolution order (same file,
   same module, imports). Definitions in other projects MUST join at the import step only. A call
   on a receiver without a type that matches a library method and also a same-named method of

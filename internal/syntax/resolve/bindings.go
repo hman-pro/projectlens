@@ -15,29 +15,52 @@ import (
 // reaches each type's method, never one picked by name) and the linker for
 // outbound calls (one candidate per bound type).
 type binder struct {
-	r       *resolver
-	assigns []map[int][]syntax.Assign           // by file, then FromSymbol
-	locals  []map[int]map[string][]syntax.Local // by file, FromSymbol, then name
-	fields  map[classKey][]fieldBinding         // by the type whose field is bound
-	pyFiles map[string]map[string]int           // project -> Python module -> file
+	r        *resolver
+	assigns  []map[int][]syntax.Assign           // by file, then FromSymbol
+	locals   []map[int]map[string][]syntax.Local // by file, FromSymbol, then name
+	fields   map[classKey][]fieldBinding         // by the type whose field is bound
+	outside  map[outsideKey]bool                 // fields assigned through another object
+	children map[classKey][]classKey             // the project's subtypes of a type
+	pyFiles  map[string]map[string]int           // project -> Python module -> file
 }
 
 // fieldBinding is one binding of a field: a Field fact, or (C#) an Assign
-// of a member to a name it does not declare.
+// of a member to a name it does not declare. sym is the symbol that binds
+// it, whose parameters a value may name.
 type fieldBinding struct {
 	file  int
+	sym   int
 	name  string
 	value *syntax.Expr
 	union []string
 }
 
+// outsideKey names a field by language, project and name: an assignment
+// through another object (`x.f = v`) may bind any field so named.
+type outsideKey struct{ lang, project, name string }
+
 func newBinder(r *resolver, order []int) *binder {
 	b := &binder{
-		r:       r,
-		assigns: make([]map[int][]syntax.Assign, len(r.files)),
-		locals:  make([]map[int]map[string][]syntax.Local, len(r.files)),
-		fields:  map[classKey][]fieldBinding{},
-		pyFiles: map[string]map[string]int{},
+		r:        r,
+		assigns:  make([]map[int][]syntax.Assign, len(r.files)),
+		locals:   make([]map[int]map[string][]syntax.Local, len(r.files)),
+		fields:   map[classKey][]fieldBinding{},
+		outside:  map[outsideKey]bool{},
+		children: map[classKey][]classKey{},
+		pyFiles:  map[string]map[string]int{},
+	}
+	subs := make([]classKey, 0, len(r.bases))
+	for k := range r.bases {
+		subs = append(subs, k)
+	}
+	sort.Slice(subs, func(i, j int) bool {
+		x, y := subs[i], subs[j]
+		return strings.Join([]string{x.lang, x.project, x.pkg, x.chain}, "\x00") < strings.Join([]string{y.lang, y.project, y.pkg, y.chain}, "\x00")
+	})
+	for _, k := range subs {
+		for _, base := range r.bases[k] {
+			b.children[base] = appendKey(b.children[base], k)
+		}
 	}
 	for _, fi := range order {
 		f := &r.files[fi]
@@ -53,8 +76,22 @@ func newBinder(r *resolver, order []int) *binder {
 			b.locals[fi][v.FromSymbol][v.Name] = append(b.locals[fi][v.FromSymbol][v.Name], v)
 		}
 		for _, fd := range f.Fields {
-			if k, ok := b.owner(fi, fd.FromSymbol); ok {
-				b.fields[k] = append(b.fields[k], fieldBinding{file: fi, name: fd.Name, value: fd.Value, union: fd.Union})
+			fb := fieldBinding{file: fi, sym: fd.FromSymbol, name: fd.Name, value: fd.Value, union: fd.Union}
+			switch {
+			case fd.Outside:
+				b.outside[outsideKey{f.Language, b.fileProject(fi), fd.Name}] = true
+			case fd.Owner != "":
+				// `new T { X = v }`: the field is T's; the binding names no
+				// parameter of T's members.
+				fb.sym = -1
+				for _, e := range b.projectTypes(b.fileCtx(fi, fd.FromSymbol), boundType{fi, fd.Owner}) {
+					k := typeKey(e.lang, e.sym)
+					b.fields[k] = append(b.fields[k], fb)
+				}
+			default:
+				if k, ok := b.owner(fi, fd.FromSymbol); ok {
+					b.fields[k] = append(b.fields[k], fb)
+				}
 			}
 		}
 		if f.Language == "csharp" {
@@ -65,17 +102,12 @@ func newBinder(r *resolver, order []int) *binder {
 				}
 				if k, ok := b.owner(fi, a.FromSymbol); ok {
 					v := a.Value
-					b.fields[k] = append(b.fields[k], fieldBinding{file: fi, name: a.Target, value: &v})
+					b.fields[k] = append(b.fields[k], fieldBinding{file: fi, sym: a.FromSymbol, name: a.Target, value: &v})
 				}
 			}
 		}
 		if f.Language == "python" && f.Package != "" {
-			proj := f.Project
-			for i := range f.Symbols {
-				if proj == "" {
-					proj = f.Symbols[i].Project
-				}
-			}
+			proj := b.fileProject(fi)
 			if b.pyFiles[proj] == nil {
 				b.pyFiles[proj] = map[string]int{}
 			}
@@ -85,6 +117,34 @@ func newBinder(r *resolver, order []int) *binder {
 		}
 	}
 	return b
+}
+
+// fileProject is file fi's project: FileResult.Project, else its first
+// symbol's.
+func (b *binder) fileProject(fi int) string {
+	f := &b.r.files[fi]
+	if f.Project != "" {
+		return f.Project
+	}
+	for i := range f.Symbols {
+		if f.Symbols[i].Project != "" {
+			return f.Symbols[i].Project
+		}
+	}
+	return ""
+}
+
+// fileCtx is the context of symbol sym of file fi, or of the file's module
+// level (sym -1), for resolving a type name written there.
+func (b *binder) fileCtx(fi, sym int) refCtx {
+	f := &b.r.files[fi]
+	if sym >= 0 && sym < len(f.Symbols) {
+		src := &f.Symbols[sym]
+		return refCtx{file: fi, lang: f.Language, project: src.Project, src: src}
+	}
+	proj := b.fileProject(fi)
+	src := &parser.Symbol{Package: f.Package, Project: proj, Language: f.Language}
+	return refCtx{file: fi, lang: f.Language, project: proj, src: src}
 }
 
 // owner is the type whose field a binding in symbol sym of file fi binds:
@@ -180,32 +240,80 @@ func (b *binder) local(fi, sym int, name string) bound {
 	return s
 }
 
-// field returns the bindings of field name across type k and the
-// project's bases of k: the class's methods all see the same field.
+// field returns the bindings of field name across type k, the project's
+// bases of k and its subtypes: the methods of k and of its bases see the
+// field whatever subtype the object is, and a subtype may reassign it.
+// An assignment through another object to a field so named adds a value
+// nobody typed.
 func (b *binder) field(k classKey, name string) bound {
 	var s bound
-	seen := map[classKey]bool{}
-	for level := []classKey{k}; len(level) > 0; {
-		var next []classKey
-		for _, ck := range level {
-			if seen[ck] {
+	for _, ck := range b.hierarchy(k) {
+		for _, fb := range b.fields[ck] {
+			if fb.name != name {
 				continue
 			}
-			seen[ck] = true
-			for _, fb := range b.fields[ck] {
-				if fb.name != name {
-					continue
-				}
-				if fb.value != nil {
-					s.addValue(ck.lang, fb.file, *fb.value, "")
-				}
-				s.addUnion(fb.file, fb.union)
+			if fb.value != nil {
+				b.addFieldValue(&s, ck.lang, fb, *fb.value)
 			}
-			next = append(next, b.r.bases[ck]...)
+			s.addUnion(fb.file, fb.union)
 		}
-		level = next
+	}
+	if b.outside[outsideKey{k.lang, k.project, name}] {
+		s.unknown = true
 	}
 	return s
+}
+
+// hierarchy returns k, its bases (transitively) and its subtypes
+// (transitively), each once, k first.
+func (b *binder) hierarchy(k classKey) []classKey {
+	seen := map[classKey]bool{}
+	var out []classKey
+	walk := func(start []classKey, next func(classKey) []classKey) {
+		for level := start; len(level) > 0; {
+			var more []classKey
+			for _, ck := range level {
+				if seen[ck] {
+					continue
+				}
+				seen[ck] = true
+				out = append(out, ck)
+				more = append(more, next(ck)...)
+			}
+			level = more
+		}
+	}
+	walk([]classKey{k}, func(ck classKey) []classKey { return b.r.bases[ck] })
+	walk(b.children[k], func(ck classKey) []classKey { return b.children[ck] })
+	return out
+}
+
+// addFieldValue adds the types a field binding's value v gives the field:
+// a parameter (or other local) of the binding symbol it names gives that
+// local's types, a union annotation's members included (A4); a local with
+// no known type, or with an unknown value beside its types, adds an
+// unknown value. Any other value is as bound.addValue.
+func (b *binder) addFieldValue(s *bound, lang string, fb fieldBinding, v syntax.Expr) {
+	switch v.Kind {
+	case syntax.ExprCond:
+		if len(v.Args) == 0 {
+			s.unknown = true
+		}
+		for _, br := range v.Args {
+			b.addFieldValue(s, lang, fb, br)
+		}
+		return
+	case syntax.ExprName:
+		if v.Recv == nil && fb.sym >= 0 && b.isLocal(fb.file, fb.sym, v.Text) {
+			ls := b.local(fb.file, fb.sym, v.Text)
+			s.types = append(s.types, ls.types...)
+			if !ls.typed() {
+				s.unknown = true
+			}
+			return
+		}
+	}
+	s.addValue(lang, fb.file, v, "")
 }
 
 // moduleName returns the module-level bindings of name in Python module

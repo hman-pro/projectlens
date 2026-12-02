@@ -763,12 +763,23 @@ func (w *walker) locals(n *sitter.Node, sym int) {
 		if name := w.ident(n); name != "" {
 			w.res.Locals = append(w.res.Locals, syntax.Local{FromSymbol: sym, Name: name, Line: int(n.StartPosition().Row) + 1})
 		}
-	case "default_parameter", "typed_default_parameter":
+	case "default_parameter":
 		w.locals(n.ChildByFieldName("name"), sym)
-	case "typed_parameter": // (identifier) type: (type ...)
-		if n.NamedChildCount() > 0 {
-			w.locals(n.NamedChild(0), sym)
+	case "typed_parameter", "typed_default_parameter": // (identifier) type: (type ...)
+		id := n.ChildByFieldName("name")
+		if n.Kind() == "typed_parameter" && n.NamedChildCount() > 0 {
+			id = n.NamedChild(0)
 		}
+		name := w.ident(id)
+		if name == "" {
+			w.locals(id, sym) // *args: T, **kw: T
+			return
+		}
+		l := syntax.Local{FromSymbol: sym, Name: name, Line: int(id.StartPosition().Row) + 1}
+		if typ := n.ChildByFieldName("type"); typ != nil {
+			l.Union = unionMembers(typ.Utf8Text(w.src)) // `x: A | B`: the caller's value is one of them (T027)
+		}
+		w.res.Locals = append(w.res.Locals, l)
 	case "parameters", "lambda_parameters", "pattern_list", "tuple_pattern", "list_pattern",
 		"tuple", "list", "parenthesized_expression", "as_pattern_target",
 		"list_splat_pattern", "dictionary_splat_pattern", "list_splat":
@@ -811,15 +822,24 @@ func (w *walker) declaration(n, left *sitter.Node) {
 // class body. An annotation without a value is kept only for a union.
 func (w *walker) fieldFact(n *sitter.Node) {
 	top, left := w.top(), n.ChildByFieldId(w.g.left)
-	if top == nil || left == nil {
+	if left == nil {
+		return
+	}
+	if left.KindId() != w.g.kAttribute {
+		w.targetFields(left)
+	}
+	if top == nil && left.KindId() != w.g.kAttribute {
 		return
 	}
 	var name string
 	switch {
-	case top.isClass:
+	case top != nil && top.isClass && left.KindId() != w.g.kAttribute:
 		name = w.ident(left)
-	case left.KindId() == w.g.kAttribute && w.ident(left.ChildByFieldId(w.g.object)) == "self" &&
-		top.sym >= 0 && w.res.Symbols[top.sym].Kind == KindMethod:
+	case left.KindId() == w.g.kAttribute:
+		if !w.selfField(left) {
+			w.outsideField(left)
+			return
+		}
 		name = w.ident(left.ChildByFieldId(w.g.attribute))
 	}
 	if name == "" {
@@ -837,6 +857,47 @@ func (w *walker) fieldFact(n *sitter.Node) {
 		return
 	}
 	w.res.Fields = append(w.res.Fields, f)
+}
+
+// selfField reports whether attribute target n is `self.x` in a method.
+func (w *walker) selfField(n *sitter.Node) bool {
+	top := w.top()
+	return top != nil && !top.isClass && w.ident(n.ChildByFieldId(w.g.object)) == "self" &&
+		top.sym >= 0 && w.res.Symbols[top.sym].Kind == KindMethod
+}
+
+// outsideField records an attribute target that is no `self.x` of a method
+// (`x.f = v`, `self.a.f = v`) as an Outside field: another object's field,
+// of a type nobody wrote (T027).
+func (w *walker) outsideField(n *sitter.Node) {
+	if name := w.ident(n.ChildByFieldId(w.g.attribute)); name != "" {
+		w.res.Fields = append(w.res.Fields, syntax.Field{
+			FromSymbol: w.fromSymbol(), Name: name, Line: int(n.StartPosition().Row) + 1, Outside: true,
+		})
+	}
+}
+
+// targetFields records the attribute targets inside a tuple or list target
+// (`self.a, b.c = ...`): `self.x` binds a value nobody recorded, another
+// object's attribute is an Outside field.
+func (w *walker) targetFields(n *sitter.Node) {
+	switch n.Kind() {
+	case "pattern_list", "tuple_pattern", "list_pattern", "tuple", "list", "parenthesized_expression", "list_splat_pattern":
+		for i := uint(0); i < n.NamedChildCount(); i++ {
+			w.targetFields(n.NamedChild(i))
+		}
+	case "attribute":
+		if !w.selfField(n) {
+			w.outsideField(n)
+			return
+		}
+		if name := w.ident(n.ChildByFieldId(w.g.attribute)); name != "" {
+			v := syntax.Expr{Kind: syntax.ExprOther}
+			w.res.Fields = append(w.res.Fields, syntax.Field{
+				FromSymbol: w.top().sym, Name: name, Value: &v, Line: int(n.StartPosition().Row) + 1,
+			})
+		}
+	}
 }
 
 // unionMembers returns the members of a union annotation as written

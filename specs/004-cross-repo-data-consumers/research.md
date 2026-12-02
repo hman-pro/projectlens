@@ -70,10 +70,15 @@ hops).
      the qualified row is not pinned: it matches no definition and names no module or type a
      member defines (an object). The fallback is never counted as unmatched (R7).
      A way-5 receiver's bindings block a link the same way (T027): a field's bindings across
-     its whole class and the class's indexed bases (class-body `x = v` / `x: A | B`,
-     `self.x = v` / `this.x = v` in any method, a C# field initializer or a member's `x = v`),
-     a module-level name's bindings at module level (if/else branches included) and an
-     own-module name's bindings in its module. Two or more distinct types set `bound_types`;
+     its whole class, the class's indexed bases and its subtypes (class-body `x = v` /
+     `x: A | B`, `self.x = v` / `this.x = v` in any method, a C# field or property initializer,
+     a member's `x = v`, an object initializer's `new T { X = v }`), a module-level name's
+     bindings at module level (if/else branches included) and an own-module name's bindings in
+     its module. A field assigned a parameter takes the parameter's annotation: every member of
+     a union (`db: A | B`, `Union[A, B]`, `Optional[A | B]`), no type for a single type or no
+     annotation (declaration typing is spec 005's). An assignment through another object
+     (`x.f = v`, `self.a.f = v`, a `with` or untyped initializer) adds an unknown value to every
+     field so named in the project. Two or more distinct types set `bound_types`;
      an unknown value beside known types counts as one more unless a union annotation bounds
      it. The row stays member mode; the join treats it as having `bound_types` candidates.
      Parameters and function-local names without a constructor are neither linked nor counted

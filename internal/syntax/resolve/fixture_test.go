@@ -292,6 +292,10 @@ func TestFixtureBoundTypes(t *testing.T) {
 		{"return self.store.find_user(user_id)", m, 2},
 		{"fresh_db.save_user(user)", q, 0},
 		{"self.store.save_user(user)", m, 0}, // a field holding a parameter
+		{"return self.param_db.find_user(user_id)", m, 2},
+		{"self.db.save_user(user)", m, 0}, // a single-type parameter annotation types nothing
+		{"return self.reader_db.find_user(user_id)", m, 2},
+		{"return self.held_db.find_user(user_id)", m, 2},
 	})
 	checkBound(t, "billing-svc", "Users/StoreConsumer.cs", []boundAt{
 		{"return either.CountAll();", q, 2},
@@ -299,5 +303,9 @@ func TestFixtureBoundTypes(t *testing.T) {
 		{"recordStore.SaveUser(user);", m, 2},
 		{"fresh.SaveUser(user);", q, 0},
 		{"users.SaveUser(user); // expect: write", m, 0},
+		{"heldStore.SaveUser(user);", m, 2},
+		{"keptStore.SaveUser(user);", m, 2},
+		{"writerStore.SaveUser(user);", m, 2},
+		{"slotStore.SaveUser(user);", m, 2},
 	})
 }

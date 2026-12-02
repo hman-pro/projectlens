@@ -56,7 +56,7 @@ consumer reaches only through a library is listed for that consumer, also on a r
 When `unresolved_call_count` is not 0, the text ends with:
 
 ```text
-17 unresolved call(s): several helpers or no definition match; none is attributed.
+24 unresolved call(s): several helpers or no definition match; none is attributed.
 ```
 
 ## `get_symbol_context` `data_access` hits
@@ -77,17 +77,24 @@ An answer with unresolved calls ends with (shown of total; the called name only,
 call's qualifier is not stored):
 
 ```text
-Unresolved calls (10 of 10): several helpers match; none is attributed
+Unresolved calls (17 of 17): several helpers match; none is attributed
   billing-svc  StoreConsumer.LookupRecord  Users/StoreConsumer.cs:60  FindRecord → 2 candidates
   billing-svc  StoreConsumer.CountEither  Users/StoreConsumer.cs:100  CountAll → 2 candidates
   billing-svc  StoreConsumer.CountReassigned  Users/StoreConsumer.cs:108  CountAll → 2 candidates
   billing-svc  StoreConsumer.SaveToRecordStore  Users/StoreConsumer.cs:118  SaveUser → 2 candidates
+  billing-svc  RecordHolder.Save  Users/StoreConsumer.cs:135  SaveUser → 2 candidates
+  billing-svc  RecordKeeper.Save  Users/StoreConsumer.cs:149  SaveUser → 2 candidates
+  billing-svc  BaseRecordWriter.Save  Users/StoreConsumer.cs:163  SaveUser → 2 candidates
+  billing-svc  RecordSlot.Save  Users/StoreConsumer.cs:182  SaveUser → 2 candidates
   orders-svc  user_from_either  src/orders_svc/consumers.py:266  find_user → 2 candidates
   orders-svc  user_from_own_or_library  src/orders_svc/consumers.py:293  find_user → 2 candidates
   orders-svc  user_from_module_db  src/orders_svc/consumers.py:305  find_user → 2 candidates
   orders-svc  user_from_mixed_db  src/orders_svc/consumers.py:317  find_user → 2 candidates
   orders-svc  EitherUsers.user  src/orders_svc/consumers.py:329  find_user → 2 candidates
   orders-svc  SwitchingUsers.user  src/orders_svc/consumers.py:341  find_user → 2 candidates
+  orders-svc  UnionParamUsers.user  src/orders_svc/consumers.py:352  find_user → 2 candidates
+  orders-svc  BaseUserReader.user  src/orders_svc/consumers.py:371  find_user → 2 candidates
+  orders-svc  HeldUsers.user  src/orders_svc/consumers.py:387  find_user → 2 candidates
 ```
 
 ## Index metrics

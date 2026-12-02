@@ -227,16 +227,19 @@ type Local struct {
 	Declared bool
 	// Union lists the members of a Python union annotation (`x: A | B`,
 	// `Union[A, B]`, `Optional[A | B]`; None dropped) as written, when there
-	// are two or more. Such an annotation is also recorded at module level
-	// (FromSymbol -1), where no other Local is.
+	// are two or more, on a declaration or a parameter (`def f(x: A | B)`:
+	// not Declared, its value is the caller's, bounded by the annotation).
+	// Such an annotation is also recorded at module level (FromSymbol -1),
+	// where no other Local is.
 	Union []string
 }
 
 // Field is a value or a union annotation a type gives one of its fields
 // (T027): Python `self.x = v`, `self.x: T = v` or `self.x: T` in a method
 // and `x = v`, `x: T = v` or `x: T` in a class body; C# `this.x = v` in a
-// member and a field declarator with a value (`T x = v;`). A C# `x = v` to
-// a field is an Assign of the member.
+// member, a field declarator with a value (`T x = v;`) and an object
+// initializer's `X = v` (Owner). A C# `x = v` to a field is an Assign of
+// the member. An assignment through another object is an Outside field.
 type Field struct {
 	// FromSymbol is the member that binds the field, or the type itself (a
 	// Python class body) or the field's own symbol (a C# declarator): the
@@ -246,6 +249,15 @@ type Field struct {
 	Value      *Expr    // nil for an annotation without a value
 	Union      []string // a Python union annotation's members, as Local.Union
 	Line       int
+	// Owner is the type a C# object initializer builds (`new T { X = v }`),
+	// as written: the field is T's, and FromSymbol only places the
+	// binding (its file and namespace) for resolving T.
+	Owner string
+	// Outside marks a binding through another object (`x.f = v`,
+	// `self.a.f = v`, `this.a.f = v`) whose type is unknown: any field of
+	// that name in the project may hold a value nobody typed. Value and
+	// Union are not set.
+	Outside bool
 }
 
 // Constant is a class-body string constant: Python `NAME = "v"` in a class

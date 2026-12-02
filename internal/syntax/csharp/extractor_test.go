@@ -1261,6 +1261,14 @@ class C {
     this.counter = c ? new InvoiceArchive() : null;
     counter = new UserStore();
     other.users = null;
+    this.inner.users = null;
+  }
+  dynamic Store { get; set; } = new UserStore();
+  object Make(object r) {
+    var h = new Holder { Store = new InvoiceArchive(), Inner = { Kept = null }, [0] = null };
+    var q = new Repo.Holder() { Store = null };
+    Holder t = new() { Store = null };
+    return r with { Store = null };
   }
 }`
 	res := extractFacts(t, "C.cs", src)
@@ -1270,15 +1278,35 @@ class C {
 		if f.Value != nil {
 			v = f.Value.String()
 		}
-		got = append(got, fmt.Sprintf("%d %s %s = %s", f.Line, res.Symbols[f.FromSymbol].Name, f.Name, v))
+		owner := ""
+		if f.Owner != "" {
+			owner = " owner=" + f.Owner
+		}
+		if f.Outside {
+			owner = " outside"
+		}
+		got = append(got, fmt.Sprintf("%d %s %s = %s%s", f.Line, res.Symbols[f.FromSymbol].Name, f.Name, v, owner))
 	}
 	sort.Strings(got)
 	compareFacts(t, "fields", got, []string{
+		"10 Reset users = - outside", // this.inner.users: another object's field
+		"12 Store Store = UserStore()",
+		"14 Make Inner = ? owner=Holder",
+		"14 Make Kept = - outside",
+		"14 Make Store = InvoiceArchive() owner=Holder",
+		"15 Make Store = null owner=Repo.Holder",
+		"16 Make Store = - outside", // target-typed new(): the type is not written
+		"17 Make Store = - outside", // with: the type is not written
 		"3 counter counter = UserStore()",
 		"5 C users = users",
 		"7 Reset counter = <InvoiceArchive() | null>",
+		"9 Reset users = - outside",
 	})
+	// An initializer's `X = v` is no assignment of the member.
 	compareFacts(t, "assigns", assignFacts(t, res), []string{
+		`14 Make h = Holder()`,
+		`15 Make q = Repo.Holder()`,
+		`16 Make t = ()`,
 		`8 Reset counter = UserStore()`,
 	})
 }

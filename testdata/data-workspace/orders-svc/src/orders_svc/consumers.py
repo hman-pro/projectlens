@@ -339,3 +339,53 @@ class SwitchingUsers:
 
     def user(self, user_id):
         return self.store.find_user(user_id)  # expect: unresolved 2 containers=main/users
+
+
+# A field assigned from a parameter annotated with a union (T027 fix round
+# 2): the field holds one of the union's types, so two candidates.
+class UnionParamUsers:
+    def __init__(self, cfg, db: ArchiveDb | MainDb):
+        self.cfg = cfg
+        self.param_db = db
+
+    def user(self, user_id):
+        return self.param_db.find_user(user_id)  # expect: unresolved 2 containers=main/users
+
+
+# A single-type annotation does not type the field (spec 005 types
+# declarations): save_user is matched by name, as before.
+class SingleParamUsers:
+    def __init__(self, db: MainDb):
+        self.db = db
+
+    def save(self, user):
+        self.db.save_user(user)  # expect: write inferred main users repo=shop-lib via=MainDb.save_user hops=1
+
+
+# A subclass reassigns the field its base reads: two candidates.
+class BaseUserReader:
+    def __init__(self):
+        self.reader_db = MainDb(None)
+
+    def user(self, user_id):
+        return self.reader_db.find_user(user_id)  # expect: unresolved 2 containers=main/users
+
+
+class ArchiveUserReader(BaseUserReader):
+    def __init__(self):
+        super().__init__()
+        self.reader_db = ArchiveDb(None)
+
+
+# A field set through another object: a value of a type nobody wrote
+# beside MainDb, so two candidates.
+class HeldUsers:
+    def __init__(self):
+        self.held_db = MainDb(None)
+
+    def user(self, user_id):
+        return self.held_db.find_user(user_id)  # expect: unresolved 2 containers=main/users
+
+
+def archive_held(holder):
+    holder.held_db = ArchiveDb(None)

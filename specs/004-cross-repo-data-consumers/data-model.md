@@ -70,18 +70,21 @@ Binding facts the extractors emit in every run, with or without `Facts` (T026/T0
 ```go
 const ExprCond = "cond"  // c ? a : b, a if c else b: Args [a, b]; the condition is not kept
 const ExprNull = "null"  // C# null, Python None: binds no type
-type Local struct {
-    // ... name, symbol, line, value as T026
-    Declared bool     // a declaration with no value of its own (annotation, typed local)
-    Union    []string // members of a Python union annotation: A | B, Union[A, B], Optional[A]
+type Local struct {  // a name bound in a function (T026): FromSymbol, Name, Line; it
+                     // carries no value: a value assigned is an Assign
+    Declared bool     // a declaration that binds no value of its own (annotation, typed local)
+    Union    []string // a Python union annotation's members (A | B, Union[A, B], Optional[A | B];
+                      // None dropped, two or more), on a declaration or a parameter
 }
 type Field struct {  // a field binding: class-body x = v / x: T, self.x = v, this.x = v,
-                     // a C# field declarator with a value
+                     // a C# field or property initializer, a C# object initializer's X = v
     FromSymbol int     // the binding member, the class (Python class body) or the C# field symbol
     Name       string
     Value      *Expr    // nil for an annotation without a value
     Union      []string
     Line       int
+    Owner      string   // C# `new T { X = v }`: the field is T's (as written)
+    Outside    bool     // x.f = v, self.a.f = v: another object's field, of a type nobody wrote
 }
 // FileResult gains Fields []Field.
 ```
@@ -89,8 +92,11 @@ type Field struct {  // a field binding: class-body x = v / x: T, self.x = v, th
 The resolver's binder (`internal/syntax/resolve/bindings.go`) collects a name's bindings
 flow-insensitively: every `x = A()`, both branches of a conditional and every union member is
 a type; `null`/`None` binds none; a parameter, loop target or other call is an unknown value
-(one more type unless a union annotation bounds it). Locals use the function's bindings,
-module-level names the module's, fields the whole class's plus its indexed bases'.
+(one more type unless a union annotation bounds it), and a parameter annotated with a union
+holds one of its members. Locals use the function's bindings, module-level names the
+module's. A field uses the bindings of its class, the class's indexed bases and its subtypes;
+a field assigned a parameter takes that parameter's union members (no type without one); an
+Outside binding of a field so named in the project adds an unknown value.
 
 The indexer maps `SourceScip` to a symbol row exactly as `dataEdges` maps access sources
 (skipping shared SCIP ids), and a module-level call to its file row.
