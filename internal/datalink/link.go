@@ -93,9 +93,12 @@ type defKey struct {
 }
 
 // groupKey is a definition group: same-named overloads of one type in one
-// member are one group (research R4).
+// file of one member are one group (research R4). Storage records no
+// project, so the file keeps two projects of one repository (or a C#
+// partial class split across files) apart: separate candidates, never a
+// link on a guess (FR-002).
 type groupKey struct {
-	repo, lang, pkg, recv, name string
+	repo, lang, pkg, recv, name, file string
 }
 
 type definition struct {
@@ -105,7 +108,7 @@ type definition struct {
 
 // index holds the workspace's definitions, helpers and re-exports.
 type index struct {
-	exact    map[groupKey][]definition  // repo empty: every member's
+	exact    map[groupKey][]definition  // repo and file empty: every member's
 	byPkg    map[[3]string][]definition // (lang, package, name), receivers non-empty
 	packages map[string]map[string]bool // lang -> defined packages
 	helpers  map[defKey][]Helper
@@ -194,7 +197,7 @@ func (ix *index) matchCall(c storage.OutboundCallRow) match {
 	for _, r := range refs {
 		m.modules = append(m.modules, r.module)
 		for _, d := range ix.lookup(c.Language, r) {
-			k := groupKey{repo: d.repo, lang: c.Language, pkg: d.row.Package, recv: d.row.Receiver, name: d.row.Name}
+			k := groupKey{repo: d.repo, lang: c.Language, pkg: d.row.Package, recv: d.row.Receiver, name: d.row.Name, file: d.row.FilePath}
 			if !containsDef(m.groups[k], d) {
 				m.groups[k] = append(m.groups[k], d)
 			}

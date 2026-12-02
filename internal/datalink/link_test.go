@@ -190,6 +190,21 @@ func TestLink(t *testing.T) {
 			want: []string{"orders-svc load@12 read users hops=1 via=MainDb.find_user repo=shop-lib"},
 		},
 		{
+			name: "one qualified name defined in two projects of one repo: unresolved",
+			in: Input{
+				Helpers: append(shopHelpers(), helper("shop-lib", "python", 8, "shop_lib.db", "MainDb", "find_user", users, "read")),
+				Members: map[string]Member{
+					"shop-lib": shopLib(func() storage.DefinitionRow {
+						d := def(8, "shop_lib.db", "MainDb", "find_user")
+						d.FilePath = "legacy/shop_lib/db.py"
+						return d
+					}()),
+					"orders-svc": orders(call(50, "load", 12, "python", "find_user", "qualified", 0, "shop_lib.db:MainDb")),
+				},
+			},
+			want: []string{"unresolved orders-svc load@12 find_user candidates=2 nodes=users"},
+		},
+		{
 			name: "local candidates make a single library match unresolved",
 			in: Input{
 				Helpers: shopHelpers(),
@@ -373,6 +388,22 @@ func TestLinkOverloads(t *testing.T) {
 				Reach:   []Helper{helper("records-lib", "csharp", 12, "Records.Users", "UserStore", "FindUser", groups, "write")},
 				Members: map[string]Member{
 					"records-lib": recordsLib(),
+					"billing-svc": billing(call(70, "Consumer.Run", 30, "csharp", "FindUser", "qualified", 0, "Records.Users:UserStore")),
+				},
+			},
+			want: []string{"unresolved billing-svc Consumer.Run@30 FindUser candidates=2 nodes=users"},
+		},
+		{
+			name: "one qualified name in two files of one repo (two projects, or partial-class parts): unresolved",
+			in: Input{
+				Helpers: recordsHelpers(),
+				Members: map[string]Member{
+					"records-lib": func() Member {
+						m := recordsLib()
+						d := m.Definitions["csharp"]
+						d[1].FilePath = "Other/Records.Users.cs" // FindUser 12 lives in another file
+						return m
+					}(),
 					"billing-svc": billing(call(70, "Consumer.Run", 30, "csharp", "FindUser", "qualified", 0, "Records.Users:UserStore")),
 				},
 			},

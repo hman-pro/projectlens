@@ -84,9 +84,12 @@ hops).
   data recognition; the data step sets it. Excluded definitions are never link targets and pass
   nothing on as callers (FR-006). This is how a vendored copy inside a consumer stops counting
   as a second definition.
-- One qualified name defined in two members (not excluded) is two candidates → unresolved
-  (FR-002). Same-named C# overloads of one type in one member are one *definition group*; the
-  group links only when its overloads reach the same (container, direction) set (FR-005).
+- One qualified name defined in two members, or in two files of one member (two projects of
+  one repository; storage records no project), is two candidates → unresolved (FR-002).
+  Same-named C# overloads of one type in one file are one *definition group*; the group links
+  only when its overloads reach the same (container, direction) set (FR-005). Overloads split
+  across the files of a partial class are separate candidates, so such a call is unresolved
+  (a lost link, never a wrong one).
 - **Alternatives:** a copy of every definition in a link table (duplicates `symbols`); loading
   each member's `exclude` config into `lens-mcp` (the server does not read index configs today).
 
