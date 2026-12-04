@@ -106,6 +106,26 @@ type scope struct {
 	ns      string
 	types   []typeFrame
 	from    int
+	// tparams are the type parameter names of the enclosing types, method
+	// and local function: a declared type naming one is untyped.
+	tparams []string
+}
+
+// withTypeParams returns s with the names of tp's type parameters added.
+func (s scope) withTypeParams(w *walker, tp *sitter.Node) scope {
+	if tp == nil {
+		return s
+	}
+	names := append([]string(nil), s.tparams...)
+	for i := uint(0); i < tp.NamedChildCount(); i++ {
+		if c := tp.NamedChild(i); c != nil && c.Kind() == "type_parameter" {
+			if id := firstNamedOfKind(c, "identifier"); id != nil {
+				names = append(names, id.Utf8Text(w.src))
+			}
+		}
+	}
+	s.tparams = names
+	return s
 }
 
 func (s scope) withType(f typeFrame) scope {
@@ -222,6 +242,7 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 		partial := hasModifier(n, w.src, "partial")
 		idx := w.addSymbol(n, sc, name.Utf8Text(w.src), "method", sc.scipPrefix()+desc, partial)
 		sc.from = idx
+		sc = sc.withTypeParams(w, typeParams(n))
 		w.walkChildren(n, sc)
 	case "constructor_declaration":
 		name := n.ChildByFieldName("name")
@@ -248,6 +269,10 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 			e := w.expr(v, 1)
 			w.fields = append(w.fields, syntax.Field{FromSymbol: idx, Name: name.Utf8Text(w.src), Value: &e,
 				Type: w.declaredType(n.ChildByFieldId(w.g.typ)), Line: int(v.StartPosition().Row) + 1})
+		} else if t := w.declType(n.ChildByFieldId(w.g.typ), sc); t != "" && kind == "property_declaration" && len(sc.types) > 0 {
+			// `T P { get; set; }`: the declaration types the property (spec 005).
+			w.fields = append(w.fields, syntax.Field{FromSymbol: idx, Name: name.Utf8Text(w.src), Type: t,
+				Line: int(name.StartPosition().Row) + 1})
 		}
 		sc.from = idx
 		w.walkChildren(n, sc)
@@ -278,7 +303,19 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 		w.walkChildren(n, sc)
 	case "parameter", "catch_declaration", "declaration_pattern", "declaration_expression", "from_clause":
 		w.local(n.ChildByFieldId(w.g.name), sc)
+		if kind == "parameter" {
+			w.typeLast(w.declType(n.ChildByFieldId(w.g.typ), sc))
+		}
 		w.walkChildren(n, sc)
+	case "parameter_list":
+		// The grammar inlines a `params T[] x` parameter into the list.
+		if name := n.ChildByFieldId(w.g.name); name != nil && name.Kind() == "identifier" && n.ChildByFieldId(w.g.typ) != nil {
+			w.local(name, sc)
+			w.typeLast(w.declType(n.ChildByFieldId(w.g.typ), sc))
+		}
+		w.walkChildren(n, sc)
+	case "local_function_statement":
+		w.walkChildren(n, sc.withTypeParams(w, typeParams(n)))
 	case "implicit_parameter": // y => ...
 		w.local(n, sc)
 	case "foreach_statement":
@@ -337,6 +374,7 @@ func (w *walker) typeDecl(n *sitter.Node, kind string, sc scope) {
 		isInterface: kind == "interface",
 	})
 	inner.from = idx
+	inner = inner.withTypeParams(w, typeParams(n))
 
 	for i := uint(0); i < n.ChildCount(); i++ {
 		c := n.Child(i)
@@ -399,6 +437,9 @@ func (w *walker) fieldDecl(n *sitter.Node, sc scope) {
 		if v := w.declaratorValue(d); v != nil && len(sc.types) > 0 {
 			e := w.expr(v, 1)
 			w.fields = append(w.fields, syntax.Field{FromSymbol: idx, Name: simple, Value: &e, Type: w.declaredType(typ), Line: int(d.StartPosition().Row) + 1})
+		} else if t := w.declType(typ, sc); t != "" && kind == "field" && len(sc.types) > 0 {
+			// `T x;`: the declaration types the field (spec 005).
+			w.fields = append(w.fields, syntax.Field{FromSymbol: idx, Name: simple, Type: t, Line: int(d.StartPosition().Row) + 1})
 		}
 		dsc := sc
 		dsc.from = idx
@@ -686,6 +727,58 @@ func (w *walker) declaredType(t *sitter.Node) string {
 	return name
 }
 
+// declType is a declaration's type t as Local.Type and a declaration-only
+// Field.Type record it (spec 005 research R1): dotted, generic arguments
+// dropped, `global::` dropped, `T?` as T, predefined types as written,
+// arrays System.Array, tuples System.ValueTuple. "" for `var`, object,
+// dynamic, a type parameter in sc and anything unnameable.
+func (w *walker) declType(t *sitter.Node, sc scope) string {
+	if t == nil || t.HasError() || t.IsMissing() {
+		return ""
+	}
+	switch t.Kind() {
+	case "nullable_type", "ref_type", "scoped_type":
+		if inner := t.ChildByFieldName("type"); inner != nil {
+			return w.declType(inner, sc)
+		}
+		if n := t.NamedChildCount(); n > 0 {
+			return w.declType(t.NamedChild(n-1), sc)
+		}
+		return ""
+	case "array_type":
+		return "System.Array"
+	case "tuple_type":
+		return "System.ValueTuple"
+	case "predefined_type":
+		if text := t.Utf8Text(w.src); text != "object" && text != "void" {
+			return text
+		}
+		return ""
+	case "implicit_type":
+		return ""
+	}
+	name, qual, ok := w.typeName(t)
+	if !ok {
+		return ""
+	}
+	if t.Kind() == "alias_qualified_name" && qual == "global" {
+		qual = ""
+	}
+	qual = strings.TrimPrefix(qual, "global::")
+	if qual == "" {
+		if name == "dynamic" || name == "var" {
+			return ""
+		}
+		for _, p := range sc.tparams {
+			if p == name {
+				return ""
+			}
+		}
+		return name
+	}
+	return qual + "." + name
+}
+
 // typeName splits a named type into its simple name (generic arguments
 // stripped) and qualifier: `A.B.Base<T>` gives ("Base", "A.B").
 func (w *walker) typeName(n *sitter.Node) (name, qualifier string, ok bool) {
@@ -884,6 +977,7 @@ func (w *walker) addCallFact(n *sitter.Node, sc scope) {
 // with the declared type of a typed declaration (`T x = ...`).
 func (w *walker) localAssigns(n *sitter.Node, sc scope) {
 	typ := w.declaredType(n.ChildByFieldId(w.g.typ))
+	declared := w.declType(n.ChildByFieldId(w.g.typ), sc)
 	for i := uint(0); i < n.NamedChildCount(); i++ {
 		d := n.NamedChild(i)
 		if d.KindId() != w.g.kVariableDeclarator || d.HasError() {
@@ -892,6 +986,7 @@ func (w *walker) localAssigns(n *sitter.Node, sc scope) {
 		name := w.ident(d.ChildByFieldId(w.g.name))
 		if name != "" {
 			w.declare(d.ChildByFieldId(w.g.name), sc) // T x; var x = ...;
+			w.typeLast(declared)
 		} else if d.NamedChildCount() > 0 {
 			w.local(d.NamedChild(0), sc) // var (a, b) = ...;
 		}
@@ -970,6 +1065,15 @@ func (w *walker) initializerFact(init, left *sitter.Node, name string, right *si
 		}
 	}
 	w.fields = append(w.fields, syntax.Field{FromSymbol: sc.from, Name: name, Line: line, Outside: true})
+}
+
+// typeLast sets the declared type t on the Local just recorded, if any
+// (an unnamed or out-of-function binding records none).
+func (w *walker) typeLast(t string) {
+	if t == "" || len(w.locals) == 0 || w.locals[len(w.locals)-1].Type != "" {
+		return
+	}
+	w.locals[len(w.locals)-1].Type = t
 }
 
 // declare records the name a local declarator binds as a declared Local:

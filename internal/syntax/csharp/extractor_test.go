@@ -1249,8 +1249,8 @@ class C {
 }
 
 // Fields a type binds (T027 fix round 1): `this.x = v` in a member and a
-// field declarator with a value; a declarator without a value binds none,
-// and `x = v` stays an Assign of the member.
+// field declarator with a value; a declarator without a value records only its
+// declared type (spec 005), and `x = v` stays an Assign of the member.
 func TestFacts_Fields(t *testing.T) {
 	src := `namespace N;
 class C {
@@ -1298,6 +1298,7 @@ class C {
 		"16 Make Store = - outside", // target-typed new(): the type is not written
 		"17 Make Store = - outside", // with: the type is not written
 		"3 counter counter = UserStore()",
+		"4 users users = -",
 		"5 C users = users",
 		"7 Reset counter = <InvoiceArchive() | null>",
 		"9 Reset users = - outside",
@@ -1360,5 +1361,93 @@ class C {
 	compareFacts(t, "assigns", assignFacts(t, res), []string{
 		`17 M n = {lit}`,
 		`18 M xs = {lit}`,
+	})
+}
+
+// Declared types ride on the binding facts (spec 005, research R1): every
+// parameter and typed local declaration carries Local.Type, normalised.
+func TestFacts_DeclaredLocalTypes(t *testing.T) {
+	src := `namespace N;
+class Repo<TItem> {
+  void M<T>(UserStore a, UserStore? b, int? c, string d, int[] e, (int, string) f, object g, dynamic h,
+            T i, TItem j, List<UserStore> k, Acme.Shop.IRepo l, global::Acme.SqlRepo m,
+            params UserStore[] n, ref UserStore o, out UserStore p, in UserStore q, int r = 1) {
+    UserStore s;
+    UserStore t = new UserStore();
+    var u = new UserStore();
+    T v;
+    Func<int, int> w = (int x) => x;
+    Func<int, int> y = (z) => z;
+    int Local<U>(UserStore aa, U bb) => 0;
+  }
+  Repo(AuditLog log) { }
+  static void Ext(this UserStore self) { }
+}
+record Rec(UserStore Store, int Count);
+class Prim(UserStore store, IRepo repo) { }`
+	res := extractFacts(t, "C.cs", src)
+	got := map[string]string{}
+	for _, l := range res.Locals {
+		got[res.Symbols[l.FromSymbol].Name+"."+l.Name] = l.Type
+	}
+	want := map[string]string{
+		"M.a": "UserStore", "M.b": "UserStore", "M.c": "int", "M.d": "string",
+		"M.e": "System.Array", "M.f": "System.ValueTuple", "M.g": "", "M.h": "",
+		"M.i": "", "M.j": "", "M.k": "List", "M.l": "Acme.Shop.IRepo", "M.m": "Acme.SqlRepo",
+		"M.n": "System.Array", "M.o": "UserStore", "M.p": "UserStore", "M.q": "UserStore", "M.r": "int",
+		"M.s": "UserStore", "M.t": "UserStore", "M.u": "", "M.v": "",
+		"M.w": "Func", "M.x": "int", "M.y": "Func", "M.z": "",
+		"M.aa": "UserStore", "M.bb": "",
+		"Repo.log":  "AuditLog",
+		"Ext.self":  "UserStore",
+		"Rec.Store": "UserStore", "Rec.Count": "int",
+		"Prim.store": "UserStore", "Prim.repo": "IRepo",
+	}
+	for k, v := range want {
+		g, ok := got[k]
+		if !ok {
+			t.Errorf("no local %s", k)
+		} else if g != v {
+			t.Errorf("local %s type = %q, want %q", k, g, v)
+		}
+	}
+	for _, l := range res.Locals {
+		if l.Name == "log" || l.Name == "Store" || l.Name == "store" {
+			if l.FromSymbol < 0 {
+				t.Errorf("%s has no FromSymbol", l.Name)
+			}
+		}
+	}
+}
+
+// A field or property declarator without an initializer records its declared
+// type as a Field with no Value.
+func TestFacts_DeclaredFieldTypes(t *testing.T) {
+	src := `namespace N;
+class C<TItem> {
+  private UserStore users;
+  private int a, b = 2;
+  private TItem item;
+  public IRepo Repo { get; set; }
+  public AuditLog? Log { get; }
+  public object Any { get; }
+  public List<int> Names { get; set; } = new();
+  public event System.EventHandler Changed;
+}
+interface IHasStore { UserStore Store { get; } }`
+	res := extractFacts(t, "C.cs", src)
+	var got []string
+	for _, f := range res.Fields {
+		got = append(got, fmt.Sprintf("%d %s value=%v type=%s", f.Line, f.Name, f.Value != nil, f.Type))
+	}
+	sort.Strings(got)
+	compareFacts(t, "fields", got, []string{
+		"3 users value=false type=UserStore",
+		"4 a value=false type=int",
+		"4 b value=true type=",
+		"6 Repo value=false type=IRepo",
+		"7 Log value=false type=AuditLog",
+		"9 Names value=true type=List",
+		"12 Store value=false type=UserStore",
 	})
 }
