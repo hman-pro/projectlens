@@ -30,7 +30,7 @@
 #   for a module-level function, the module) it names, not merely its
 #   namespace; a member-mode call that matches nothing is never counted.
 #   list_data_containers' unresolved_call_count is the number of
-#   `expect: unresolved` entries: 26 (17 in orders-svc, 9 in billing-svc); a
+#   `expect: unresolved` entries: 28 (17 in orders-svc, 11 in billing-svc); a
 #   call with no spec 004 entry is neither linked nor counted.
 #   Way 5 (a receiver without a type) takes a field or `self.x` / `this.x`
 #   attribute, a module-level name, or a name imported from a module (T026),
@@ -43,10 +43,16 @@
 #   (an own-module name typed in the module that binds it); bound to a literal
 #   or a builtin collection, the consumer's own class or a third-party type,
 #   nothing is linked (orders_svc/holders.py, Users/PendingRecords.cs).
-#   A parameter, a loop, with or catch target or a function-local name without
-#   a constructor waits for spec 005 (and shadows an import, a module-level
-#   name or a field of the same name, on a bare call too): neither linked nor
-#   counted.
+#   A parameter or function-local name with neither a declared type nor a
+#   constructor, or a loop, with or catch target (each shadowing an import, a
+#   module-level name or a field of the same name, on a bare call too), is
+#   neither linked nor counted.
+#   Spec 005: a parameter, local, module-level name or field whose declared
+#   type is a library type is way 3 through that type (FR-007); a field or
+#   module-level name keeps its way-5 row beside it, which decides when the
+#   type's method is abstract (an interface, FR-008) and which the type pins
+#   when its method is concrete (orders_svc/typed_consumers.py,
+#   Users/TypedConsumers.cs).
 #   A receiver built by constructors (way 3) gets one candidate per type its
 #   bindings give it (T027): every constructor assigned to it in the function,
 #   each branch of a conditional and each member of a union annotation; None

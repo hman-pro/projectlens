@@ -167,7 +167,7 @@ func TestIntegration_GetDataContext(t *testing.T) {
 				"read extracted UserReader.Fresh Users/UserReader.cs:25",
 				"read ambiguous UserReader.Raw Users/UserReader.cs:29 candidates=archive,main",
 			}},
-			{repo: "orders-svc", readers: 16, writers: 8, lines: []string{ // 11 readers and 8 writers through shop-lib
+			{repo: "orders-svc", readers: 17, writers: 9, lines: []string{ // 12 readers and 9 writers through shop-lib
 				"read extracted user_with_direct_read src/orders_svc/consumers.py:125",
 				"read extracted get_user src/orders_svc/users_api.py:9",
 				"read extracted read_user src/orders_svc/users_api.py:15",
@@ -230,7 +230,7 @@ func TestIntegration_GetDataContext(t *testing.T) {
 			{repo: "billing-svc", writers: 1, refs: 1,
 				lines:    []string{"write extracted SharedRecords.DeleteInvoiceAsync Data/SharedRecords.cs:24"},
 				refLines: []string{"reference ambiguous UserReader.Trace Users/UserReader.cs:32 candidates=archive,main"}},
-			{repo: "orders-svc", readers: 1, refs: 1, // the reader is invoices_of, through shop-lib
+			{repo: "orders-svc", readers: 2, refs: 1, // the readers are invoices_of and invoices_typed, through shop-lib
 				refLines: []string{"reference ambiguous log_invoice_container src/orders_svc/users_api.py:24 candidates=archive,main"}},
 			{repo: "shop-lib", readers: 1, refs: 1,
 				lines:    []string{"read extracted MainDb.list_invoices src/shop_lib/db.py:70"},
@@ -280,7 +280,7 @@ func TestIntegration_GetDataContext(t *testing.T) {
 		if p.Scope == nil || p.Scope.Requested != "orders-svc" {
 			t.Fatalf("scope = %+v", p.Scope)
 		}
-		checkRepos(t, p.Repos, []repoWant{{repo: "orders-svc", readers: 16, writers: 8, lines: []string{
+		checkRepos(t, p.Repos, []repoWant{{repo: "orders-svc", readers: 17, writers: 9, lines: []string{
 			"read extracted user_with_direct_read src/orders_svc/consumers.py:125",
 			"read extracted get_user src/orders_svc/users_api.py:9",
 			"read extracted read_user src/orders_svc/users_api.py:15",
@@ -709,8 +709,8 @@ func TestIntegration_ListDataContainers(t *testing.T) {
 			}
 		}
 		// 15 readers and 4 writers of spec 003, plus orders-svc's consumers of
-		// shop-lib's helpers (spec 004).
-		if u := byKey["cosmos/main/users"]; u.readers != 26 || u.writers != 12 || u.repos != "billing-svc,orders-svc,shop-lib" {
+		// shop-lib's helpers (spec 004, and spec 005's declared types).
+		if u := byKey["cosmos/main/users"]; u.readers != 27 || u.writers != 13 || u.repos != "billing-svc,orders-svc,shop-lib" {
 			t.Errorf("users/main = %+v", u)
 		}
 	})
@@ -758,7 +758,7 @@ func TestIntegration_ListDataContainers(t *testing.T) {
 	})
 
 	t.Run("text", func(t *testing.T) {
-		for _, want := range []string{"cosmos / main\n", "  users  readers 26  writers 12  references 0  [billing-svc, orders-svc, shop-lib]"} {
+		for _, want := range []string{"cosmos / main\n", "  users  readers 27  writers 13  references 0  [billing-svc, orders-svc, shop-lib]"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("text lacks %q:\n%s", want, text)
 			}
@@ -1085,7 +1085,7 @@ func TestIntegration_GetDataContext_Links(t *testing.T) {
 		_, text := containerAnswer(t, all, dataexpect.Container{Database: "main", Name: "users"}, nil)
 		for _, w := range []string{
 			"  read  inferred  profile_for  src/orders_svc/consumers.py:59  via MainDb.find_user (shop-lib), calls MainDb.load_profile, 2 hops\n",
-			"Unresolved calls (18 of 18): several helpers match; none is attributed\n",
+			"Unresolved calls (19 of 19): several helpers match; none is attributed\n",
 			"  billing-svc  StoreConsumer.LookupRecord  Users/StoreConsumer.cs:60  FindRecord → 2 candidates\n",
 			"  billing-svc  StoreConsumer.CountEither  Users/StoreConsumer.cs:108  CountAll → 2 candidates\n", // T027
 		} {

@@ -149,7 +149,8 @@ func runPipeline(tb testing.TB, corpus []benchFile, facts bool) pipelineStats {
 
 	start = time.Now()
 	syntax.CanonicalizePartials(results)
-	st.edges = len(resolve.Resolve(results, resolve.DefaultCap))
+	edges, _ := resolve.Resolve(results, resolve.DefaultCap)
+	st.edges = len(edges)
 	st.resolve = time.Since(start)
 	return st
 }

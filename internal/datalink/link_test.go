@@ -1127,3 +1127,100 @@ func TestLinkBoundTypes(t *testing.T) {
 		t.Errorf("got:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
 }
+
+func TestLinkDeclared(t *testing.T) {
+	declared := func(c storage.OutboundCallRow) storage.OutboundCallRow { c.Declared = true; return c }
+	abstract := func(d storage.DefinitionRow) storage.DefinitionRow { d.Abstract = true; return d }
+	q := func(name string, targets ...string) storage.OutboundCallRow {
+		return call(50, "load", 12, "python", name, "qualified", 0, targets...)
+	}
+	m := func(name string, targets ...string) storage.OutboundCallRow {
+		return call(50, "load", 12, "python", name, "member", 0, targets...)
+	}
+	lib := func(defs ...storage.DefinitionRow) Member {
+		return Member{Definitions: py(defs...), Packages: pkgs("python", "shop_lib.api", "shop_lib.db")}
+	}
+	repoType := typeDef(10, "shop_lib.api", "Repo")
+	mainRead := helper("shop-lib", "python", 1, "shop_lib.db", "MainDb", "find_user", users, "read")
+	repoRead := helper("shop-lib", "python", 11, "shop_lib.api", "Repo", "find_user", invoices, "read")
+	repoDef := def(11, "shop_lib.api", "Repo", "find_user")
+	mainDef := def(1, "shop_lib.db", "MainDb", "find_user")
+	declTargets := []string{"shop_lib.api:Repo"}
+	cases := []struct {
+		name string
+		in   Input
+		want []string
+	}{
+		{
+			name: "abstract declared row dropped, field fallback links",
+			in: Input{Helpers: []Helper{mainRead}, Members: map[string]Member{
+				"shop-lib": lib(repoType, abstract(repoDef), mainDef),
+				"orders-svc": orders(declared(q("find_user", declTargets...)),
+					m("find_user", "shop_lib.db:*")),
+			}},
+			want: []string{"orders-svc load@12 read users hops=1 via=MainDb.find_user repo=shop-lib"},
+		},
+		{
+			name: "abstract declared row without fallback: nothing linked or counted",
+			in: Input{Helpers: []Helper{mainRead}, Members: map[string]Member{
+				"shop-lib":   lib(repoType, abstract(repoDef), mainDef),
+				"orders-svc": orders(declared(q("find_user", declTargets...))),
+			}},
+			want: nil,
+		},
+		{
+			name: "concrete declared row links and pins the fallback",
+			in: Input{Helpers: []Helper{mainRead, repoRead}, Members: map[string]Member{
+				"shop-lib": lib(repoType, repoDef, mainDef),
+				"orders-svc": orders(declared(q("find_user", declTargets...)),
+					m("find_user", "shop_lib.db:*")),
+			}},
+			want: []string{"orders-svc load@12 read invoices hops=1 via=Repo.find_user repo=shop-lib"},
+		},
+		{
+			name: "declared row, type defined, method missing: fallback links, no unmatched",
+			in: Input{Helpers: []Helper{mainRead}, Members: map[string]Member{
+				"shop-lib": lib(repoType, mainDef),
+				"orders-svc": orders(declared(q("find_user", declTargets...)),
+					m("find_user", "shop_lib.db:*")),
+			}},
+			want: []string{"orders-svc load@12 read users hops=1 via=MainDb.find_user repo=shop-lib"},
+		},
+		{
+			name: "declared row, type defined, method missing, no fallback: unmatched",
+			in: Input{Helpers: []Helper{mainRead}, Members: map[string]Member{
+				"shop-lib":   lib(repoType, mainDef),
+				"orders-svc": orders(declared(q("find_user", declTargets...))),
+			}},
+			want: []string{"unmatched=1"},
+		},
+		{
+			name: "mixed abstract and concrete match links as today",
+			in: Input{Helpers: []Helper{repoRead}, Members: map[string]Member{
+				"shop-lib": lib(repoType, repoDef, abstract(func() storage.DefinitionRow {
+					d := def(12, "shop_lib.api", "Repo", "find_user")
+					d.FilePath = "other.py"
+					return d
+				}())),
+				"orders-svc": orders(declared(q("find_user", declTargets...))),
+			}},
+			want: []string{"unresolved orders-svc load@12 find_user candidates=2 nodes=invoices"},
+		},
+		{
+			name: "non-declared row over abstract definition unchanged",
+			in: Input{Helpers: []Helper{repoRead}, Members: map[string]Member{
+				"shop-lib":   lib(repoType, abstract(repoDef)),
+				"orders-svc": orders(q("find_user", declTargets...)),
+			}},
+			want: []string{"orders-svc load@12 read invoices hops=1 via=Repo.find_user repo=shop-lib"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := summarise(Link(tc.in))
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("got:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(tc.want, "\n  "))
+			}
+		})
+	}
+}

@@ -68,19 +68,19 @@ public class StoreConsumer
         return store.FindAccount(email); // expect: unresolved 2 containers=main/users,main/invoices
     }
 
-    // Way 5: a field (its declared type is spec 005's): SaveUser is the one method of that name.
+    // A declared field: way 3 (spec 005 FR-007), its way-5 row beside it; SaveUser is UserStore's.
     public void SaveForAccount(object user) =>
         users.SaveUser(user); // expect: write inferred main users repo=records-lib via=UserStore.SaveUser hops=1
 
-    // A parameter has no type until spec 005 (T026 c): not linked, although SaveCopy is the one method of that name.
+    // A typed parameter is way 3 (spec 005 FR-007); UserStore defines no SaveCopy (an extension method) and a parameter has no way-5 fallback: unmatched.
     public void SaveCopyOf(UserStore store, object user) =>
-        store.SaveCopy(user); // expect: none
+        store.SaveCopy(user); // expect: unresolved 0
 
     // Way 5: an extension method on a field, one hop from the helper that writes.
     public void SaveCopyForAccount(object user) =>
         users.SaveCopy(user); // expect: write inferred main users repo=records-lib via=UserStore.SaveUser calls=UserStoreExtensions.SaveCopy hops=2
 
-    // A local without a constructor has no type until spec 005 (T026 c): not linked.
+    // A `var` local without a constructor has no type (FR-003): not linked.
     public void SaveFound(object user)
     {
         var found = Lookup(user);
@@ -94,10 +94,10 @@ public class StoreConsumer
     public void LogEmail(string email) =>
         Console.WriteLine(email); // expect: none
 
-    // A parameter named like the field shadows it (T026 I-2): no type until
-    // spec 005, so not linked, although SaveUser is the one method of that name.
-    public void SaveWith(UserStore users, object user) =>
-        users.SaveUser(user); // expect: none
+    // A parameter named like the field shadows it (T026 I-2): typed by its
+    // declaration, it is way 3 (spec 005 FR-007).
+    public void SaveWith(UserStore users, object item) =>
+        users.SaveUser(item); // expect: write inferred main users repo=records-lib via=UserStore.SaveUser hops=1
 
     // A receiver bound to more than one type gets one candidate per type
     // that defines the method (T027, FR-002): UserStore and InvoiceArchive

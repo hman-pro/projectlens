@@ -290,8 +290,10 @@ func (j *joiner) link(helpers []datalink.Helper, rx []storage.PythonReexport, co
 // unmatched counts the consumers' qualified calls that match no definition
 // although some member defines the module or type they name (research R7):
 // every qualified call, whatever its name, linked against the definitions
-// of its name and its targets' type names in every ready member.
-// Member-mode calls are never counted (datalink.Link).
+// of its name and its targets' type names in every ready member. The
+// member-mode rows at declared sites are passed too, so a declared row with a
+// fallback is not counted; member-mode rows themselves are never counted
+// (datalink.Link).
 func (j *joiner) unmatched(rx []storage.PythonReexport, consumers map[string]bool) int {
 	if len(consumers) == 0 {
 		return 0

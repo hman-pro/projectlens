@@ -139,7 +139,17 @@ type resolver struct {
 	classes map[classKey]bool       // every declared type, any roles
 	bases   map[classKey][]classKey // nil while base refs themselves resolve
 	imports [][]syntax.Reference
+	stats   map[projKey]*Stats
+	// outsideBases holds, per language and project, the simple names of
+	// the base references phase 1 resolved to no project type: types
+	// outside the project that a project type derives from (research R5).
+	outsideBases map[projKey]map[string]bool
+	// levelCache caches levels per type once the bases are set (phase 2).
+	levelCache map[classKey][][][]*entry
 }
+
+// projKey names a project of a language.
+type projKey struct{ lang, project string }
 
 // Resolve turns the call and base references of files into edges
 // (data-model.md § Resolution algorithm, FR-015..FR-017). Each reference's
@@ -150,19 +160,23 @@ type resolver struct {
 // language or project. cap < 1 means DefaultCap. Output is deduplicated on
 // (source, target, type) and sorted by language, source, type, target;
 // it does not depend on the order of files.
-func Resolve(files []syntax.FileResult, cap int) []Edge {
-	edges, _, _ := run(files, cap, false)
-	return edges
+// The statistics count every call reference with a source symbol once
+// (Stats); they are diagnostic only (FR-010, FR-013).
+func Resolve(files []syntax.FileResult, cap int) ([]Edge, []Stats) {
+	edges, _, _, stats := run(files, cap, false)
+	return edges, stats
 }
 
 // ResolveLinks returns Resolve's edges, plus the project's outbound calls
 // (calls whose target may be in another project, research R2) and its Python
 // re-exports (R3), in one pass. The edges are identical to Resolve's.
-func ResolveLinks(files []syntax.FileResult, cap int) ([]Edge, []Outbound, []Reexport) {
+func ResolveLinks(files []syntax.FileResult, cap int) ([]Edge, []Outbound, []Reexport, []Stats) {
 	return run(files, cap, true)
 }
 
-func run(files []syntax.FileResult, cap int, withLinks bool) ([]Edge, []Outbound, []Reexport) {
+// newResolver indexes files, in path order (the order every later pass
+// walks them in). cap < 1 means DefaultCap.
+func newResolver(files []syntax.FileResult, cap int) (*resolver, []int) {
 	if cap < 1 {
 		cap = DefaultCap
 	}
@@ -173,6 +187,9 @@ func run(files []syntax.FileResult, cap int, withLinks bool) ([]Edge, []Outbound
 		members: map[classKey][]*entry{},
 		classes: map[classKey]bool{},
 		imports: make([][]syntax.Reference, len(files)),
+		stats:   map[projKey]*Stats{},
+
+		outsideBases: map[projKey]map[string]bool{},
 	}
 	order := make([]int, len(files))
 	for i := range files {
@@ -182,22 +199,32 @@ func run(files []syntax.FileResult, cap int, withLinks bool) ([]Edge, []Outbound
 	for _, fi := range order {
 		r.index(fi)
 	}
+	return r, order
+}
 
-	var out []Edge
-	seen := map[[4]string]int{} // edge key -> index in out
-
-	// Phase 1: base references. They never use the class step, so they
-	// resolve without the hierarchy and then define it for phase 2.
+// resolveBases is phase 1: base references. They never use the class step,
+// so they resolve without the hierarchy and then define it (r.bases) for
+// phase 2. Their edges are emitted into out. A base reference with no
+// candidate names a type outside the project: its simple name goes into
+// r.outsideBases (research R5), a set, so file order does not matter.
+func (r *resolver) resolveBases(order []int, out *[]Edge, seen map[[4]string]int) {
 	bases := map[classKey][]classKey{}
 	for _, fi := range order {
-		f := &files[fi]
+		f := &r.files[fi]
 		for _, ref := range f.Refs {
 			c, ok := r.ctx(fi, ref)
 			if !ok || ref.Kind != syntax.RefBase {
 				continue
 			}
 			cands, step := r.candidates(c, ref)
-			if !r.emit(&out, seen, c, ref, cands, step) {
+			if len(cands) == 0 {
+				k := projKey{c.lang, c.project}
+				if r.outsideBases[k] == nil {
+					r.outsideBases[k] = map[string]bool{}
+				}
+				r.outsideBases[k][ref.Name] = true
+			}
+			if !r.emit(out, seen, c, ref, cands, step) {
 				continue
 			}
 			k := typeKey(c.lang, c.src)
@@ -207,6 +234,13 @@ func run(files []syntax.FileResult, cap int, withLinks bool) ([]Edge, []Outbound
 		}
 	}
 	r.bases = bases
+}
+
+func run(files []syntax.FileResult, cap int, withLinks bool) ([]Edge, []Outbound, []Reexport, []Stats) {
+	r, order := newResolver(files, cap)
+	var out []Edge
+	seen := map[[4]string]int{} // edge key -> index in out
+	r.resolveBases(order, &out, seen)
 
 	b := newBinder(r, order)
 	var lk *linker
@@ -226,8 +260,9 @@ func run(files []syntax.FileResult, cap int, withLinks bool) ([]Edge, []Outbound
 				continue
 			}
 			cands, step := r.candidates(c, ref)
-			if typed, ok := b.typedCandidates(c, ref, filter{kinds: callableKinds, memberOnly: true}); ok {
-				cands, step = typed, StepClass // a receiver bound to several types (T027)
+			typed, ok, outcome := b.typedCandidates(c, ref, filter{kinds: callableKinds, memberOnly: true})
+			if ok {
+				cands, step = typed, StepClass // a typed receiver: its types decide (spec 005 R3, T027)
 				if len(typed) == 0 {
 					step = ""
 				}
@@ -241,7 +276,8 @@ func run(files []syntax.FileResult, cap int, withLinks bool) ([]Edge, []Outbound
 			if ref.IsConstructor {
 				cands = r.toConstructors(cands)
 			}
-			r.emit(&out, seen, c, ref, cands, step)
+			edge := r.emit(&out, seen, c, ref, cands, step)
+			r.count(c, outcome, edge)
 		}
 	}
 
@@ -258,10 +294,11 @@ func run(files []syntax.FileResult, cap int, withLinks bool) ([]Edge, []Outbound
 		}
 		return a.TargetScip < b.TargetScip
 	})
+	stats := r.statsList()
 	if lk == nil {
-		return out, nil, nil
+		return out, nil, nil, stats
 	}
-	return out, lk.outbound(), lk.reexports()
+	return out, lk.outbound(), lk.reexports(), stats
 }
 
 func appendKey(ks []classKey, k classKey) []classKey {
@@ -283,6 +320,7 @@ func (r *resolver) index(fi int) {
 		if s.Roles == 0 || s.Scip == "" {
 			continue // non-canonical partial part: never a candidate
 		}
+		r.statsFor(f.Language, s.Project)
 		e := &entry{sym: s, file: fi, lang: f.Language, project: s.Project}
 		nk := nameKey{f.Language, s.Project, s.Name}
 		r.byName[nk] = append(r.byName[nk], e)
@@ -419,6 +457,69 @@ func enclosing(c refCtx) (classKey, bool) {
 // bases level by level; the nearest level with a match wins (a derived
 // definition hides or overrides the base one). Cycles are guarded.
 func (r *resolver) walk(start []classKey, name string, f filter) []*entry {
+	// The cached levels hold only once phase 1 has set r.bases: base
+	// references resolve while it is still nil, and a walk then must not
+	// cache a hierarchy without bases.
+	if len(start) == 1 && r.bases != nil {
+		for _, level := range r.levels(start[0]) {
+			var found []*entry
+			for _, ms := range level {
+				for _, e := range ms {
+					if e.sym.Name == name && f.ok(e) {
+						found = append(found, e)
+					}
+				}
+			}
+			if len(found) > 0 {
+				return dedupe(found)
+			}
+		}
+		return nil
+	}
+	return r.walkFrom(start, name, f)
+}
+
+// levels returns the order walk visits the hierarchy of type k in: per
+// level, the member lists of the types first visited there (a type with no
+// members adds none; levels after the last member are dropped). It depends
+// only on r.members and r.bases, both fixed once phase 1 has set the
+// bases, so it is computed once per type and kept for the Resolve run.
+func (r *resolver) levels(k classKey) [][][]*entry {
+	if ls, ok := r.levelCache[k]; ok {
+		return ls
+	}
+	visited := map[classKey]bool{}
+	var ls [][][]*entry
+	last := 0 // levels up to the last one with members
+	for level := []classKey{k}; len(level) > 0; {
+		var cur [][]*entry
+		var next []classKey
+		for _, k := range level {
+			if visited[k] {
+				continue
+			}
+			visited[k] = true
+			if ms := r.members[k]; len(ms) > 0 {
+				cur = append(cur, ms)
+			}
+			next = append(next, r.bases[k]...)
+		}
+		ls = append(ls, cur)
+		if len(cur) > 0 {
+			last = len(ls)
+		}
+		level = next
+	}
+	ls = ls[:last]
+	if r.levelCache == nil {
+		r.levelCache = map[classKey][][][]*entry{}
+	}
+	r.levelCache[k] = ls
+	return ls
+}
+
+// walkFrom is walk from several start types at once.
+func (r *resolver) walkFrom(start []classKey, name string, f filter) []*entry {
 	visited := map[classKey]bool{}
 	level := start
 	for len(level) > 0 {
@@ -511,10 +612,15 @@ func (r *resolver) imported(c refCtx, name string, f filter, memberMode bool) []
 // boundPaths maps a qualifier whose first segment is bound by an import of
 // the file to the module/namespace/type paths it denotes.
 func (r *resolver) boundPaths(c refCtx, q string) ([]string, bool) {
+	return boundPathsIn(c, q, r.imports[c.file])
+}
+
+// boundPathsIn is boundPaths over the imports imps.
+func boundPathsIn(c refCtx, q string, imps []syntax.Reference) ([]string, bool) {
 	first, rest, _ := strings.Cut(q, ".")
 	var paths []string
 	bound := false
-	for _, imp := range r.imports[c.file] {
+	for _, imp := range imps {
 		if imp.Name == "" || imp.Name == "*" || imp.Name != first {
 			continue
 		}

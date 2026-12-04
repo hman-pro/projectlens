@@ -112,8 +112,8 @@ func files(bs ...*fb) []syntax.FileResult {
 // in-project edge), so every resolver test also covers ResolveLinks.
 func checkedResolve(t *testing.T, fs []syntax.FileResult, cap int) []Edge {
 	t.Helper()
-	edges := Resolve(fs, cap)
-	if got, _, _ := ResolveLinks(fs, cap); !reflect.DeepEqual(got, edges) {
+	edges, _ := Resolve(fs, cap)
+	if got, _, _, _ := ResolveLinks(fs, cap); !reflect.DeepEqual(got, edges) {
 		t.Fatalf("ResolveLinks edges differ from Resolve:\n got  %+v\n want %+v", got, edges)
 	}
 	return edges
@@ -273,6 +273,43 @@ func TestClassStepSurvivesInheritanceCycle(t *testing.T) {
 
 	edges := checkedResolve(t, files(f), 5)
 	wantInferred(t, edges, f.scip(run), "calls", f.scip(bOnly), "class")
+}
+
+// TestWalkCacheMatchesUncachedWalk checks that walk from one type, served
+// from the per-type hierarchy cache (levels), finds what the uncached walk
+// finds, in the same order: a diamond, a cycle, member-less types between
+// levels, a hidden base member and a missing name.
+func TestWalkCacheMatchesUncachedWalk(t *testing.T) {
+	f := cs("H.cs", "Acme", "app.csproj")
+	syms := map[string]int{}
+	for _, n := range []string{"A", "B", "C", "D", "E", "F", "G"} {
+		syms[n] = f.def("class", "", n)
+	}
+	// A : B, C; B : D; C : D, E; D : F; E : F; F : G; G : B (a cycle).
+	for _, ab := range [][2]string{{"A", "B"}, {"A", "C"}, {"B", "D"}, {"C", "D"}, {"C", "E"},
+		{"D", "F"}, {"E", "F"}, {"F", "G"}, {"G", "B"}} {
+		f.base(syms[ab[0]], "", ab[1])
+	}
+	f.def("method", "A", "Run")
+	f.def("method", "D", "Run") // hidden by A's
+	f.def("method", "D", "Save")
+	f.def("method", "E", "Save") // D and E sit at one level from A
+	f.def("method", "G", "Load")
+	f.def("field", "F", "Load")
+	r, order := newResolver(files(f), 5)
+	r.resolveBases(order, &[]Edge{}, map[[4]string]int{})
+	flt := filter{kinds: callableKinds, memberOnly: true}
+	for _, n := range []string{"A", "B", "C", "D", "E", "F", "G"} {
+		k := typeKey("csharp", &r.files[0].Symbols[syms[n]])
+		for _, name := range []string{"Run", "Save", "Load", "Missing"} {
+			want := r.walkFrom([]classKey{k}, name, flt)
+			for range 2 { // computed, then cached
+				if got := r.walk([]classKey{k}, name, flt); !reflect.DeepEqual(got, want) {
+					t.Errorf("walk(%s, %s) = %v, want %v", n, name, got, want)
+				}
+			}
+		}
+	}
 }
 
 // ---- step 2: file ----------------------------------------------------------
@@ -859,4 +896,576 @@ func TestFieldQualifierResolvesByMemberName(t *testing.T) {
 	run := f.def("method", "Svc", "Run")
 	f.call(run, "_ledger", "Post")
 	wantInferred(t, checkedResolve(t, files(l, f), 5), f.scip(run), "calls", l.scip(post), "project")
+}
+
+// ---- binder: declared types beside value types (spec 005 T009) -----------
+
+// testBinder builds the binder Resolve builds for fs: the files indexed
+// and their base references resolved.
+func testBinder(fs []syntax.FileResult) *binder {
+	r, order := newResolver(fs, 0)
+	var out []Edge
+	r.resolveBases(order, &out, map[[4]string]int{})
+	return newBinder(r, order)
+}
+
+func typeNames(ts []boundType) []string {
+	out := make([]string, 0, len(ts))
+	for _, t := range ts {
+		out = append(out, t.name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (b *fb) localFact(v syntax.Local) *fb { b.r.Locals = append(b.r.Locals, v); return b }
+
+func (b *fb) assignFact(a syntax.Assign) *fb { b.r.Assigns = append(b.r.Assigns, a); return b }
+
+func (b *fb) fieldFact(fd syntax.Field) *fb { b.r.Fields = append(b.r.Fields, fd); return b }
+
+func newExpr(t string) syntax.Expr { return syntax.Expr{Kind: syntax.ExprCall, Text: t, New: true} }
+
+func callExpr(t string) syntax.Expr { return syntax.Expr{Kind: syntax.ExprCall, Text: t} }
+
+func nameExpr(n string) *syntax.Expr { return &syntax.Expr{Kind: syntax.ExprName, Text: n} }
+
+func wantEffective(t *testing.T, what string, s bound, byDecl bool, want ...string) {
+	t.Helper()
+	if !s.effTyped() {
+		t.Fatalf("%s: effTyped() = false, want true (%+v)", what, s)
+	}
+	if got := typeNames(s.effective()); !reflect.DeepEqual(got, want) {
+		t.Errorf("%s: effective() = %v, want %v", what, got, want)
+	}
+	if s.byDecl() != byDecl {
+		t.Errorf("%s: byDecl() = %v, want %v", what, s.byDecl(), byDecl)
+	}
+}
+
+func TestBinderConstructorBeatsDeclaration(t *testing.T) {
+	// `IStore s = new SqlStore();`: typed by the constructor (FR-004).
+	f := cs("Svc.cs", "Acme", "app.csproj")
+	f.def("class", "", "Svc")
+	run := f.def("method", "Svc", "Run")
+	f.localFact(syntax.Local{FromSymbol: run, Name: "s", Declared: true, Type: "IStore"})
+	f.assignFact(syntax.Assign{FromSymbol: run, Target: "s", Value: newExpr("SqlStore"), Type: "IStore"})
+	b := testBinder(files(f))
+	s := b.local(0, run, "s")
+	wantEffective(t, "s", s, false, "SqlStore")
+	if got := typeNames(s.types); !reflect.DeepEqual(got, []string{"SqlStore"}) || !s.typed() {
+		t.Errorf("today's view changed: types %v typed %v", got, s.typed())
+	}
+	if got := typeNames(s.decl); !reflect.DeepEqual(got, []string{"IStore"}) {
+		t.Errorf("decl = %v, want [IStore]", got)
+	}
+}
+
+func TestBinderDeclarationBeatsUntypedValue(t *testing.T) {
+	// `db: Db = make()`, later `db = other()`: the declaration stands.
+	f := py("svc.py", "app.svc", "app")
+	h := f.def("func", "", "handler")
+	f.localFact(syntax.Local{FromSymbol: h, Name: "db", Declared: true, Type: "Db"})
+	f.assignFact(syntax.Assign{FromSymbol: h, Target: "db", Value: callExpr("make")})
+	f.assignFact(syntax.Assign{FromSymbol: h, Target: "db", Value: callExpr("other")})
+	b := testBinder(files(f))
+	s := b.local(0, h, "db")
+	wantEffective(t, "db", s, true, "Db")
+	if s.typed() || len(s.types) != 0 || !s.unknown {
+		t.Errorf("today's view changed: %+v", s)
+	}
+}
+
+func TestBinderDeclaredFieldSurvivesOutsideAssignment(t *testing.T) {
+	// class Svc: `db: Db`; elsewhere `obj.db = x`: still Db.
+	f := py("svc.py", "app.svc", "app")
+	cls := f.def("class", "", "Svc")
+	f.fieldFact(syntax.Field{FromSymbol: cls, Name: "db", Type: "Db"})
+	g := py("wire.py", "app.wire", "app")
+	w := g.def("func", "", "wire")
+	g.fieldFact(syntax.Field{FromSymbol: w, Name: "db", Outside: true})
+	b := testBinder(files(f, g))
+	s := b.field(typeKey("python", &b.r.files[0].Symbols[cls]), "db")
+	wantEffective(t, "self.db", s, true, "Db")
+	if !s.unknown || s.typed() {
+		t.Errorf("today's view changed: %+v", s)
+	}
+
+	// Not declared: the outside assignment leaves it untyped, as today.
+	f2 := py("svc.py", "app.svc", "app")
+	cls2 := f2.def("class", "", "Svc")
+	f2.fieldFact(syntax.Field{FromSymbol: cls2, Name: "db", Value: &syntax.Expr{Kind: syntax.ExprCall, Text: "Db"}})
+	b2 := testBinder(files(f2, g))
+	if s2 := b2.field(typeKey("python", &b2.r.files[0].Symbols[cls2]), "db"); s2.effTyped() {
+		t.Errorf("undeclared field with an outside assignment: effTyped() = true, effective %v", typeNames(s2.effective()))
+	}
+}
+
+func TestBinderFieldTakesParameterType(t *testing.T) {
+	// C# `_repo = repo;` in a constructor taking `IRepo repo`.
+	c := cs("Svc.cs", "Acme", "app.csproj")
+	cls := c.def("class", "", "Svc")
+	ctor := c.def("constructor", "Svc", "Svc", "IRepo")
+	c.localFact(syntax.Local{FromSymbol: ctor, Name: "repo", Type: "IRepo"})
+	c.assignFact(syntax.Assign{FromSymbol: ctor, Target: "_repo", Value: *nameExpr("repo")})
+	// Python `self.store = store` in __init__(self, store: Store).
+	p := py("svc.py", "app.svc", "app")
+	pcls := p.def("class", "", "Svc")
+	initf := p.def("method", "Svc", "__init__")
+	p.localFact(syntax.Local{FromSymbol: initf, Name: "store", Type: "Store"})
+	p.fieldFact(syntax.Field{FromSymbol: initf, Name: "store", Value: nameExpr("store")})
+	b := testBinder(files(c, p))
+	cs0 := b.field(typeKey("csharp", &b.r.files[0].Symbols[cls]), "_repo")
+	wantEffective(t, "_repo", cs0, false, "IRepo")
+	py0 := b.field(typeKey("python", &b.r.files[1].Symbols[pcls]), "store")
+	wantEffective(t, "self.store", py0, false, "Store")
+	if cs0.typed() || py0.typed() || len(cs0.types) > 0 || len(py0.types) > 0 {
+		t.Errorf("today's view changed: %+v %+v", cs0, py0)
+	}
+	if len(cs0.decl) > 0 || len(py0.decl) > 0 {
+		t.Errorf("a parameter's declaration bounds the parameter, not the field: decl %v %v", typeNames(cs0.decl), typeNames(py0.decl))
+	}
+}
+
+func TestBinderFieldParameterAndConstructorValues(t *testing.T) {
+	// self.x = p (p: Repo) in __init__, self.x = SqlRepo() in reset: the
+	// field holds either; neither bounds the other.
+	f := py("svc.py", "app.svc", "app")
+	cls := f.def("class", "", "Svc")
+	initf := f.def("method", "Svc", "__init__")
+	f.localFact(syntax.Local{FromSymbol: initf, Name: "p", Type: "Repo"})
+	f.fieldFact(syntax.Field{FromSymbol: initf, Name: "x", Value: nameExpr("p")})
+	reset := f.def("method", "Svc", "reset")
+	f.fieldFact(syntax.Field{FromSymbol: reset, Name: "x", Value: &syntax.Expr{Kind: syntax.ExprCall, Text: "SqlRepo"}})
+	b := testBinder(files(f))
+	s := b.field(typeKey("python", &b.r.files[0].Symbols[cls]), "x")
+	wantEffective(t, "self.x", s, false, "Repo", "SqlRepo")
+	if got := typeNames(s.types); !reflect.DeepEqual(got, []string{"SqlRepo"}) || !s.unknown {
+		t.Errorf("today's view changed: types %v unknown %v", got, s.unknown)
+	}
+
+	// A third, untyped value leaves the field untyped.
+	f.fieldFact(syntax.Field{FromSymbol: reset, Name: "x", Value: &syntax.Expr{Kind: syntax.ExprCall, Text: "make"}})
+	b = testBinder(files(f))
+	if s := b.field(typeKey("python", &b.r.files[0].Symbols[cls]), "x"); s.effTyped() {
+		t.Errorf("an untyped value beside: effTyped() = true, effective %v", typeNames(s.effective()))
+	}
+}
+
+func TestBinderLiteralOnlyValues(t *testing.T) {
+	// `string s = "x";`: the declaration types it (FR-004), not today's
+	// literal-only answer.
+	c := cs("Svc.cs", "Acme", "app.csproj")
+	c.def("class", "", "Svc")
+	run := c.def("method", "Svc", "Run")
+	c.localFact(syntax.Local{FromSymbol: run, Name: "s", Declared: true, Type: "string"})
+	c.assignFact(syntax.Assign{FromSymbol: run, Target: "s", Value: syntax.Expr{Kind: syntax.ExprString, Text: "x"}})
+	// Python `s = ""` with no annotation: literal-only, today's answer (FR-009).
+	p := py("svc.py", "app.svc", "app")
+	h := p.def("func", "", "handler")
+	p.assignFact(syntax.Assign{FromSymbol: h, Target: "s", Value: syntax.Expr{Kind: syntax.ExprString, Text: ""}})
+	b := testBinder(files(c, p))
+	wantEffective(t, "string s", b.local(0, run, "s"), true, "string")
+	u := b.local(1, h, "s")
+	if u.byValue() || u.byDecl() || len(u.effective()) != 0 || !u.typed() || !u.effTyped() {
+		t.Errorf("undeclared literal-only: byValue %v byDecl %v effective %v typed %v", u.byValue(), u.byDecl(), typeNames(u.effective()), u.typed())
+	}
+}
+
+func TestBinderFieldRedeclaredInSubtypeBindsBoth(t *testing.T) {
+	f := py("svc.py", "app.svc", "app")
+	base := f.def("class", "", "Base")
+	f.fieldFact(syntax.Field{FromSymbol: base, Name: "repo", Type: "Repo"})
+	sub := f.def("class", "", "Sub")
+	f.base(sub, "", "Base")
+	f.fieldFact(syntax.Field{FromSymbol: sub, Name: "repo", Type: "SqlRepo"})
+	b := testBinder(files(f))
+	for _, i := range []int{base, sub} {
+		s := b.field(typeKey("python", &b.r.files[0].Symbols[i]), "repo")
+		wantEffective(t, b.r.files[0].Symbols[i].Name+".repo", s, true, "Repo", "SqlRepo")
+	}
+}
+
+func TestBinderPrimaryConstructorParameter(t *testing.T) {
+	// class Svc(IRepo repo, ILog log) { IRepo _repo = repo; ILog log = log;
+	//   void Run() { repo.Get(); } void Other() { OtherRepo repo; ... }
+	//   void Write() { log.Info(); } }
+	f := cs("Svc.cs", "Acme", "app.csproj")
+	cls := f.def("class", "", "Svc")
+	f.localFact(syntax.Local{FromSymbol: cls, Name: "repo", Type: "IRepo"})
+	f.localFact(syntax.Local{FromSymbol: cls, Name: "log", Type: "ILog"})
+	fRepo := f.def("field", "Svc", "_repo")
+	f.fieldFact(syntax.Field{FromSymbol: fRepo, Name: "_repo", Value: nameExpr("repo"), Type: "IRepo"})
+	fLog := f.def("field", "Svc", "log")
+	f.fieldFact(syntax.Field{FromSymbol: fLog, Name: "log", Value: nameExpr("log"), Type: "ILog"})
+	run := f.def("method", "Svc", "Run")
+	other := f.def("method", "Svc", "Other")
+	f.localFact(syntax.Local{FromSymbol: other, Name: "repo", Declared: true, Type: "OtherRepo"})
+	write := f.def("method", "Svc", "Write")
+	// int Count => log.Size(); : a property body is a member body.
+	count := f.def("property", "Svc", "Count")
+	// ILog L { get; } = log; : a property initializer sees the parameter.
+	propL := f.def("property", "Svc", "L")
+	f.fieldFact(syntax.Field{FromSymbol: propL, Name: "L", Value: nameExpr("log"), Type: "ILog"})
+	// void Write() { this._y = log; } : the field log, not the parameter.
+	f.fieldFact(syntax.Field{FromSymbol: write, Name: "_y", Value: nameExpr("log")})
+	b := testBinder(files(f))
+
+	if !b.isLocal(0, run, "repo") {
+		t.Fatalf("primary-constructor parameter not local in a member")
+	}
+	wantEffective(t, "Run repo", b.local(0, run, "repo"), true, "IRepo")
+	wantEffective(t, "Other repo (shadowed)", b.local(0, other, "repo"), true, "OtherRepo")
+	// A member named like the parameter hides it in member bodies, not in
+	// the member's own initializer.
+	if b.isLocal(0, write, "log") {
+		t.Errorf("field log should hide the parameter log in a member body")
+	}
+	if !b.isLocal(0, fLog, "log") {
+		t.Errorf("parameter log should be visible in the field initializer")
+	}
+	if b.isLocal(0, count, "log") {
+		t.Errorf("field log should hide the parameter log in a property body")
+	}
+	k := typeKey("csharp", &b.r.files[0].Symbols[cls])
+	wantEffective(t, "L (property initializer)", b.field(k, "L"), false, "ILog")
+	if y := b.field(k, "_y"); y.effTyped() {
+		t.Errorf("this._y = log in a member body is the field log (untyped value), got effective %v", typeNames(y.effective()))
+	}
+	s := b.field(k, "_repo")
+	wantEffective(t, "_repo", s, false, "IRepo")
+	if s.typed() || !s.unknown {
+		t.Errorf("_repo today's view: a parameter value is unknown; got %+v", s)
+	}
+}
+
+func TestBinderModuleLevelAnnotatedName(t *testing.T) {
+	// db: Db (module level), used in a function.
+	f := py("svc.py", "app.svc", "app")
+	h := f.def("func", "", "handler")
+	f.localFact(syntax.Local{FromSymbol: -1, Name: "db", Declared: true, Type: "Db"})
+	f.call(h, "db", "query")
+	b := testBinder(files(f))
+	ref := b.r.files[0].Refs[0]
+	c, ok := b.r.ctx(0, ref)
+	if !ok {
+		t.Fatal("no ctx")
+	}
+	s, ok := b.receiver(c, ref)
+	if !ok {
+		t.Fatal("module-level annotated name not found as a receiver")
+	}
+	wantEffective(t, "db", s, true, "Db")
+}
+
+// bindingView renders what the binder gives a few names, files named by
+// path, so two binders over the same files in another order compare equal.
+func bindingView(b *binder, path string, sym func(f *syntax.FileResult) int, name string) string {
+	for fi := range b.r.files {
+		f := &b.r.files[fi]
+		if f.Path != path {
+			continue
+		}
+		s := b.local(fi, sym(f), name)
+		var ts []string
+		for _, t := range s.effective() {
+			ts = append(ts, b.r.files[t.file].Path+":"+t.name)
+		}
+		sort.Strings(ts)
+		return strings.Join(ts, ",") + " local=" + map[bool]string{true: "y", false: "n"}[b.isLocal(fi, sym(f), name)]
+	}
+	return "no file " + path
+}
+
+func TestBinderOrderIndependentAndPartialPrimary(t *testing.T) {
+	// partial class Svc(IRepo repo) in Svc.cs; partial class Svc { void Run()
+	// { repo.Get(); } } in Svc.Run.cs (FR-011: any file order).
+	a := cs("Svc.cs", "Acme", "app.csproj")
+	cls := a.def("class", "", "Svc")
+	a.r.Symbols[cls].Partial = true
+	a.localFact(syntax.Local{FromSymbol: cls, Name: "repo", Type: "IRepo"})
+	z := cs("Svc.Run.cs", "Acme", "app.csproj")
+	z.partialPart("class", "", "Svc")
+	z.def("method", "Svc", "Run")
+	p := py("svc.py", "app.svc", "app")
+	p.localFact(syntax.Local{FromSymbol: -1, Name: "db", Declared: true, Type: "Db"})
+	runOf := func(f *syntax.FileResult) int {
+		for i := range f.Symbols {
+			if f.Symbols[i].Name == "Run" {
+				return i
+			}
+		}
+		return -2
+	}
+	module := func(*syntax.FileResult) int { return -1 }
+	views := func(fs []syntax.FileResult) []string {
+		b := testBinder(fs)
+		return []string{bindingView(b, "Svc.Run.cs", runOf, "repo"), bindingView(b, "svc.py", module, "db")}
+	}
+	fwd := views(files(a, z, p))
+	rev := views(files(p, z, a))
+	if want := []string{"Svc.cs:IRepo local=y", "svc.py:Db local=n"}; !reflect.DeepEqual(fwd, want) {
+		t.Errorf("forward order: %v, want %v", fwd, want)
+	}
+	if !reflect.DeepEqual(fwd, rev) {
+		t.Errorf("file order changes the binding: %v vs %v", fwd, rev)
+	}
+}
+
+// ---- binder: declared-type lookup (spec 005 T010, research R4) -----------
+
+// scipsOf renders a lookup's entries as sorted SCIP ids.
+func scipsOf(es []*entry) []string {
+	out := []string{}
+	for _, e := range es {
+		out = append(out, e.sym.Scip)
+	}
+	sort.Strings(out)
+	return out
+}
+
+type lookupCase struct {
+	name string   // the type as written
+	file int      // the binding's file (boundType.file)
+	want []string // SCIP ids declaredTypes returns
+}
+
+func checkDeclared(t *testing.T, b *binder, c refCtx, cases []lookupCase) {
+	t.Helper()
+	for _, tc := range cases {
+		got := scipsOf(b.declaredTypes(c, boundType{file: tc.file, name: tc.name, origin: originDeclared}))
+		want := tc.want
+		if want == nil {
+			want = []string{}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("declaredTypes(%q from file %d) = %v, want %v", tc.name, tc.file, got, want)
+		}
+	}
+}
+
+func TestBinderDeclaredTypesPython(t *testing.T) {
+	models := py("app/models.py", "app.models", "app")
+	session := models.def("class", "", "Session")
+	repo := models.def("class", "", "Repo")
+	other := py("app/other.py", "app.other", "app")
+	helper := other.def("class", "", "Helper")
+	svc := py("app/svc.py", "app.svc", "app")
+	svc.imp("Session", "lib", "Session") // from lib import Session (outside)
+	svc.imp("Repo", "app.models", "Repo")
+	svc.imp("app", "app.models", "") // import app.models
+	svc.imp("m", "app.models", "")   // import app.models as m
+	svc.imp("lib2", "lib2", "")      // import lib2 (outside)
+	local := svc.def("class", "", "Local")
+	h := svc.def("func", "", "handler")
+	stub := py("app/svc.pyi", "app.svc", "app") // same module, another file
+	stubT := stub.def("class", "", "Stub")
+	star := py("app/star.py", "app.star", "app")
+	star.imp("*", "app.other", "")
+	b := testBinder(files(models, other, svc, stub, star))
+	c := b.fileCtx(2, h)
+
+	checkDeclared(t, b, c, []lookupCase{
+		// FR-006: an imported library name never lands on a project type.
+		{name: "Session", file: 2},
+		{name: "Repo", file: 2, want: []string{models.scip(repo)}},
+		{name: "app.models.Session", file: 2, want: []string{models.scip(session)}},
+		{name: "m.Session", file: 2, want: []string{models.scip(session)}},
+		{name: "m.Missing", file: 2},
+		{name: "lib2.Session", file: 2},
+		{name: "Local", file: 2, want: []string{svc.scip(local)}},
+		{name: "Stub", file: 2, want: []string{stub.scip(stubT)}},
+		// Not imported, only elsewhere in the project: outside.
+		{name: "Helper", file: 2},
+		// A star import is the import step.
+		{name: "Helper", file: 4, want: []string{other.scip(helper)}},
+		// Resolved from the binding's file, not the caller's.
+		{name: "Repo", file: 0, want: []string{models.scip(repo)}},
+	})
+	// Today's lookup still reaches the project-wide step.
+	for _, n := range []string{"Session", "Helper"} {
+		if got := b.projectTypes(c, boundType{file: 2, name: n}); len(got) != 1 {
+			t.Errorf("projectTypes(%q) = %v, want the project type", n, scipsOf(got))
+		}
+	}
+}
+
+func TestBinderDeclaredTypesCSharp(t *testing.T) {
+	data := cs("Data.cs", "Acme.Data", "app.csproj")
+	sql := data.def("class", "", "SqlRepo")
+	outer := data.def("class", "", "Outer")
+	inner := data.def("class", "Outer", "Inner")
+	top := cs("Top.cs", "Acme", "app.csproj")
+	clockTop := top.def("class", "", "Clock")
+	top.def("class", "", "Timer")
+	web := cs("Web.cs", "Acme.Web", "app.csproj")
+	page := web.def("class", "", "Page")
+	clockWeb := web.def("class", "", "Clock")
+	misc := cs("Misc.cs", "Other.Stuff", "app.csproj")
+	gadget := misc.def("class", "", "Gadget")
+	api := cs("Api.cs", "Acme.Web.Api", "app.csproj")
+	api.imp("R", "Acme.Data.SqlRepo", "") // using R = Acme.Data.SqlRepo;
+	api.imp("D", "Acme.Data", "")         // using D = Acme.Data;
+	ctrl := api.def("class", "", "Controller")
+	run := api.def("method", "Controller", "Run")
+	api2 := cs("Api2.cs", "Acme.Web.Api", "app.csproj")
+	sib := api2.def("class", "", "Sibling")
+	use := cs("Use.cs", "Shop", "app.csproj")
+	use.imp("", "Acme.Data", "") // using Acme.Data;
+	use.def("class", "", "Cart")
+	b := testBinder(files(data, top, web, misc, api, api2, use))
+	c := b.fileCtx(4, run)
+
+	checkDeclared(t, b, c, []lookupCase{
+		{name: "R", file: 4, want: []string{data.scip(sql)}},
+		{name: "D.SqlRepo", file: 4, want: []string{data.scip(sql)}},
+		{name: "D.Outer.Inner", file: 4, want: []string{data.scip(inner)}},
+		{name: "D.Missing", file: 4},
+		{name: "Controller", file: 4, want: []string{api.scip(ctrl)}},
+		{name: "Sibling", file: 4, want: []string{api2.scip(sib)}},
+		{name: "Page", file: 4, want: []string{web.scip(page)}},
+		// Parent namespaces, nearest first.
+		{name: "Clock", file: 4, want: []string{web.scip(clockWeb)}},
+		{name: "Clock", file: 1, want: []string{top.scip(clockTop)}},
+		// No using of Acme.Data in Api.cs, no global using: outside.
+		{name: "SqlRepo", file: 4},
+		{name: "Gadget", file: 4},
+		// Qualified names: a path relative to a namespace in scope.
+		{name: "Data.SqlRepo", file: 4, want: []string{data.scip(sql)}},
+		{name: "Acme.Data.SqlRepo", file: 4, want: []string{data.scip(sql)}},
+		{name: "Data.Outer", file: 4, want: []string{data.scip(outer)}},
+		{name: "Other.Stuff.Gadget", file: 4, want: []string{misc.scip(gadget)}},
+		{name: "Stuff.Gadget", file: 4},
+		// `using Acme.Data;` in the binding's file.
+		{name: "SqlRepo", file: 6, want: []string{data.scip(sql)}},
+		{name: "Outer.Inner", file: 6, want: []string{data.scip(inner)}},
+		{name: "Gadget", file: 6},
+	})
+	for _, n := range []string{"Gadget", "Stuff.Gadget", "SqlRepo"} {
+		if got := b.projectTypes(c, boundType{file: 4, name: n}); len(got) != 1 {
+			t.Errorf("projectTypes(%q) = %v, want the project type", n, scipsOf(got))
+		}
+	}
+}
+
+func TestBinderDeclaredTypesCSharpGlobalUsing(t *testing.T) {
+	g := cs("GlobalUsings.cs", "", "app.csproj")
+	g.ref(syntax.Reference{Kind: syntax.RefImport, FromSymbol: -1, Imported: "Acme.Data", Global: true})
+	g.ref(syntax.Reference{Kind: syntax.RefImport, FromSymbol: -1, Name: "GR", Imported: "Acme.Data.SqlRepo", Global: true})
+	data := cs("Data.cs", "Acme.Data", "app.csproj")
+	sql := data.def("class", "", "SqlRepo")
+	main := cs("Main.cs", "Shop", "app.csproj")
+	run := main.def("method", "", "Run")
+	// Another project's global using is not in scope.
+	o := cs("Other.cs", "Shop", "other.csproj")
+	o.ref(syntax.Reference{Kind: syntax.RefImport, FromSymbol: -1, Imported: "Acme.Misc", Global: true})
+	misc := cs("Misc.cs", "Acme.Misc", "app.csproj")
+	misc.def("class", "", "Tool")
+	b := testBinder(files(g, data, main, o, misc))
+	checkDeclared(t, b, b.fileCtx(2, run), []lookupCase{
+		{name: "SqlRepo", file: 2, want: []string{data.scip(sql)}},
+		{name: "GR", file: 2, want: []string{data.scip(sql)}},
+		{name: "Tool", file: 2},
+	})
+}
+
+func TestBinderDeclaredTypesCSharpAliasAfterNamespaces(t *testing.T) {
+	// A file-level using alias sits at the global-namespace level: the
+	// enclosing namespace's members (and its parents') come first, using
+	// namespace imports after it.
+	other := cs("Other.cs", "Acme.Other", "app.csproj")
+	sql := other.def("class", "", "SqlRepo")
+	web := cs("Web.cs", "Acme.Web", "app.csproj")
+	repo := web.def("class", "", "Repo")
+	data := cs("Data.cs", "Acme.Data", "app.csproj")
+	data.def("class", "", "Store")
+	api := cs("Api.cs", "Acme.Web", "app.csproj")
+	api.imp("Repo", "Acme.Other.SqlRepo", "")  // using Repo = Acme.Other.SqlRepo;
+	api.imp("Store", "Acme.Other.SqlRepo", "") // using Store = Acme.Other.SqlRepo;
+	api.imp("", "Acme.Data", "")               // using Acme.Data;
+	run := api.def("method", "", "Run")
+	shop := cs("Shop.cs", "Shop", "app.csproj")
+	shop.imp("Repo", "Acme.Other.SqlRepo", "")
+	shop.def("class", "", "Cart")
+	b := testBinder(files(other, web, data, api, shop))
+	checkDeclared(t, b, b.fileCtx(3, run), []lookupCase{
+		// The enclosing namespace declares Repo: it wins over the alias.
+		{name: "Repo", file: 3, want: []string{web.scip(repo)}},
+		// No namespace in scope declares Repo: the alias target.
+		{name: "Repo", file: 4, want: []string{other.scip(sql)}},
+		// The alias beats a using namespace's type of the same name.
+		{name: "Store", file: 3, want: []string{other.scip(sql)}},
+	})
+}
+
+func TestBinderDeclaredTypesCSharpNested(t *testing.T) {
+	// namespace Acme { class Svc { class Data { class Repo; void Load(); }
+	//   class Node; void Run(); } } and class Sub : Svc in another file.
+	svc := cs("Svc.cs", "Acme", "app.csproj")
+	svc.def("class", "", "Svc")
+	svc.def("class", "Svc", "Data")
+	repo := svc.def("class", "Svc.Data", "Repo")
+	load := svc.def("method", "Svc.Data", "Load")
+	node := svc.def("class", "Svc", "Node")
+	run := svc.def("method", "Svc", "Run")
+	sub := cs("Sub.cs", "Acme", "app.csproj")
+	subCls := sub.def("class", "", "Sub")
+	sub.base(subCls, "", "Svc")
+	work := sub.def("method", "Sub", "Work")
+	web := cs("Web.cs", "Acme.Web", "app.csproj")
+	web.imp("", "Lib", "") // using Lib;
+	web.def("class", "", "Page")
+	page := web.def("method", "Page", "Show")
+	shop := cs("Shop.cs", "Shop", "app.csproj")
+	shop.imp("", "Acme", "") // using Acme;
+	shop.def("class", "", "Cart")
+	gocart := shop.def("method", "Cart", "Go")
+	b := testBinder(files(svc, sub, web, shop))
+
+	// A nested type is no namespace member: not from outside its class.
+	checkDeclared(t, b, b.fileCtx(2, page), []lookupCase{
+		{name: "Repo", file: 2},
+		{name: "Data.Repo", file: 2},
+		{name: "Node", file: 2},
+	})
+	checkDeclared(t, b, b.fileCtx(3, gocart), []lookupCase{
+		{name: "Node", file: 3},
+		{name: "Svc.Node", file: 3, want: []string{svc.scip(node)}},
+	})
+	// Inside its enclosing class, its outer classes and their subtypes.
+	checkDeclared(t, b, b.fileCtx(0, run), []lookupCase{
+		{name: "Node", file: 0, want: []string{svc.scip(node)}},
+		{name: "Data.Repo", file: 0, want: []string{svc.scip(repo)}},
+		{name: "Repo", file: 0},
+	})
+	checkDeclared(t, b, b.fileCtx(0, load), []lookupCase{
+		{name: "Repo", file: 0, want: []string{svc.scip(repo)}},
+		{name: "Node", file: 0, want: []string{svc.scip(node)}},
+	})
+	checkDeclared(t, b, b.fileCtx(1, work), []lookupCase{
+		{name: "Node", file: 1, want: []string{svc.scip(node)}},
+	})
+	// Bound from another file (no enclosing class known): top-level only.
+	checkDeclared(t, b, b.fileCtx(2, page), []lookupCase{
+		{name: "Node", file: 0},
+	})
+}
+
+func TestBinderDeclaredTypesPythonNested(t *testing.T) {
+	// from lib import *; class A: class Session: ...
+	f := py("app/models.py", "app.models", "app")
+	f.imp("*", "lib", "")
+	f.def("class", "", "A")
+	sess := f.def("class", "A", "Session")
+	h := f.def("func", "", "handler")
+	g := py("app/models.pyi", "app.models", "app") // same module
+	g.def("class", "", "B")
+	g.def("class", "B", "Store")
+	b := testBinder(files(f, g))
+	checkDeclared(t, b, b.fileCtx(0, h), []lookupCase{
+		{name: "Session", file: 0},
+		{name: "Store", file: 0},
+		{name: "A.Session", file: 0, want: []string{f.scip(sess)}},
+		{name: "X.A.Session", file: 0},
+	})
 }

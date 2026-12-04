@@ -281,11 +281,15 @@ func (ix *index) consistent(defs []definition) bool {
 // exactly one is linked to that group's helpers; more, with one reaching
 // a container in scope, is unresolved; none counts
 // as unmatched for a qualified call whose module or type the workspace
-// defines (research R7). A member-mode fallback at a call site its
-// qualified call pins is skipped (pinned).
+// defines (research R7). A qualified row typed by a declaration (Declared,
+// spec 005 R7) is dropped when every definition it matches is abstract, pins
+// its site only on a concrete match, and, matching nothing, is counted
+// unmatched only when no member-mode row shares its site. A member-mode
+// fallback at a call site its qualified call pins is skipped (pinned).
 func Link(in Input) Result {
 	ix := newIndex(in)
 	pinned := ix.pinned(in)
+	members := memberSites(in)
 	var res Result
 	for _, repo := range sortedRepos(in.Members) {
 		for _, c := range in.Members[repo].Outbound {
@@ -293,6 +297,9 @@ func Link(in Input) Result {
 				continue
 			}
 			m := ix.matchCall(c)
+			if c.Declared && c.Mode == modeQualified && allAbstract(m) {
+				continue // R7: nothing to dispatch to; the fallback at its site decides
+			}
 			candidates := 0
 			if c.Mode == modeMember {
 				candidates = c.LocalCandidates // FR-003: a qualified call names its module or type
@@ -312,7 +319,9 @@ func Link(in Input) Result {
 			}
 			switch {
 			case candidates == 0:
-				if c.Mode == modeQualified && ix.targetDefined(c.Language, m.refs) {
+				// A declared row with a member-mode row at its site leaves the
+				// decision to that fallback: nothing is counted twice.
+				if c.Mode == modeQualified && ix.targetDefined(c.Language, m.refs) && !(c.Declared && members[repo][siteOf(c)]) {
 					res.Unmatched++
 				}
 			case candidates == 1 && len(m.groups) == 1:
@@ -342,7 +351,14 @@ func (ix *index) pinned(in Input) map[string]map[site]bool {
 			if c.Mode != modeQualified {
 				continue
 			}
-			if m := ix.matchCall(c); len(m.groups) > 0 || ix.targetDefined(c.Language, m.refs) {
+			m := ix.matchCall(c)
+			pins := len(m.groups) > 0 || ix.targetDefined(c.Language, m.refs)
+			if c.Declared {
+				// R7: only a concrete match pins a declared row; the type being
+				// defined (an extension method) or an abstract member does not.
+				pins = hasConcrete(m)
+			}
+			if pins {
 				if out[repo] == nil {
 					out[repo] = map[site]bool{}
 				}
@@ -352,6 +368,39 @@ func (ix *index) pinned(in Input) map[string]map[site]bool {
 	}
 	return out
 }
+
+// memberSites returns, per repo, the call sites that have a member-mode row.
+func memberSites(in Input) map[string]map[site]bool {
+	out := map[string]map[site]bool{}
+	for repo, m := range in.Members {
+		for _, c := range m.Outbound {
+			if c.Mode != modeMember {
+				continue
+			}
+			if out[repo] == nil {
+				out[repo] = map[site]bool{}
+			}
+			out[repo][siteOf(c)] = true
+		}
+	}
+	return out
+}
+
+// hasConcrete reports whether the call matched a definition with a body.
+func hasConcrete(m match) bool {
+	for _, defs := range m.groups {
+		for _, d := range defs {
+			if !d.row.Abstract {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// allAbstract reports whether the call matched definitions and every one
+// is abstract (interface, abstract or Python abstract member).
+func allAbstract(m match) bool { return len(m.groups) > 0 && !hasConcrete(m) }
 
 // targetDefined reports whether a member defines what one of the refs
 // names: the module of a module-level function, the type of a method.
@@ -429,7 +478,11 @@ func Match(in Input) Matches {
 			if c.Mode == modeMember && pinned[repo][siteOf(c)] {
 				continue
 			}
-			for _, defs := range ix.matchCall(c).groups {
+			m := ix.matchCall(c)
+			if c.Declared && c.Mode == modeQualified && allAbstract(m) {
+				continue
+			}
+			for _, defs := range m.groups {
 				for _, d := range defs {
 					k := defKey{d.repo, d.row.ID}
 					all[k] = true

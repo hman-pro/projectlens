@@ -1108,10 +1108,12 @@ y: A = A()
 	sort.Strings(got)
 	compareFacts(t, "declared locals", got, []string{
 		"10 - x declared=true [A B]",
+		"11 - y declared=true []", // spec 005: a single declared type, now recorded with a value (Type A)
 		"4 f s declared=true [A B]",
 		"5 f t declared=true []",
 		"6 f u declared=true [A mod.B]",
 		"7 f v declared=true []",
+		"9 f k declared=true []",
 	})
 }
 
@@ -1246,4 +1248,222 @@ class Svc:
 		fields = append(fields, fmt.Sprintf("%d %s = %s", f.Line, f.Name, f.Value))
 	}
 	compareFacts(t, "fields", fields, []string{"16 cache = {lit}", "17 items = {lit}"})
+}
+
+// Spec 005 (R1): a single declared type travels on the binding facts:
+// Local.Type for typed parameters, annotated locals (with or without a
+// value) and annotated module-level names, Field.Type for class-body and
+// `self.x` annotations (kept without a value). Two or more members keep
+// Union and no Type.
+func TestFactsDeclaredTypes(t *testing.T) {
+	src := `import typing
+import typing as t
+from typing import TypeVar, Any, Optional
+T = TypeVar("T", bound=Base)
+U = typing.TypeVar("U")
+P = t.ParamSpec("P")
+Ts = TypeVarTuple("Ts")
+def f(a: User, b: "Repo" = None, c: Optional[User] = None, d: User | None, e: Union[User, None],
+      g: list[User], h: typing.List[User], i: collections.abc.Sequence[X], j: mod.Store,
+      k: A | B, l: Any, m: typing.Any, n: object, o: type[User], p: Type[User], q: typing.Type[User],
+      r: T, s: U, u: P, v: Ts, w, *args: A, **kw: A):
+    x: Repo
+    y: Repo = make()
+    z: typing.Optional[Repo] = None
+    zz: "mod.Repo | None"
+    q1: A | B = A()
+def g2[X](a: X, b: User):
+    pass
+class Box[Y]:
+    inner: Y
+    other: Y2
+    def put[Z](self, a: Z, b: Y, c: Y2):
+        pass
+mod_a: Repo
+mod_b: Repo = make()
+mod_c: Any
+mod_d: A | B
+`
+	res := extractFacts(t, "svc/pkg/m.py", "pkg.m", src)
+	var got []string
+	for _, l := range res.Locals {
+		if l.Type != "" || l.Union != nil || l.Declared {
+			got = append(got, fmt.Sprintf("%s %s declared=%v type=%q %v", fromName(t, res, l.FromSymbol), l.Name, l.Declared, l.Type, l.Union))
+		}
+	}
+	sort.Strings(got)
+	compareFacts(t, "locals", got, []string{
+		`- mod_a declared=true type="Repo" []`,
+		`- mod_b declared=true type="Repo" []`,
+		`- mod_d declared=true type="" [A B]`,
+		`f a declared=false type="User" []`,
+		`f b declared=false type="Repo" []`,
+		`f c declared=false type="User" []`,
+		`f d declared=false type="User" []`,
+		`f e declared=false type="User" []`,
+		`f g declared=false type="list" []`,
+		`f h declared=false type="typing.List" []`,
+		`f i declared=false type="collections.abc.Sequence" []`,
+		`f j declared=false type="mod.Store" []`,
+		`f k declared=false type="" [A B]`,
+		`f q1 declared=true type="" [A B]`,
+		`f x declared=true type="Repo" []`,
+		`f y declared=true type="Repo" []`,
+		`f z declared=true type="Repo" []`,
+		`f zz declared=true type="mod.Repo" []`,
+		`g2 b declared=false type="User" []`,
+		`put c declared=false type="Y2" []`,
+	})
+	var fields []string
+	for _, f := range res.Fields {
+		fields = append(fields, fmt.Sprintf("%s %s type=%q", fromName(t, res, f.FromSymbol), f.Name, f.Type))
+	}
+	compareFacts(t, "fields", fields, []string{`Box other type="Y2"`}) // inner: Y is a type parameter, no Field
+}
+
+func TestFactsDeclaredFieldTypes(t *testing.T) {
+	src := `class Svc:
+    db: Store
+    opt: Optional[Store] = None
+    plain = A()
+    either: A | B
+    nothing: Any
+    def __init__(self, store: Store):
+        self.store: Store
+        self.valued: Repo = make()
+        self.maybe: "Repo | None" = None
+        self.many: A | B
+        self.generic: dict[str, X]
+        self.untyped = store
+`
+	res := extractFacts(t, "svc/pkg/m.py", "pkg.m", src)
+	var got []string
+	for _, f := range res.Fields {
+		v := "-"
+		if f.Value != nil {
+			v = f.Value.String()
+		}
+		got = append(got, fmt.Sprintf("%d %s %s = %s type=%q %v", f.Line, fromName(t, res, f.FromSymbol), f.Name, v, f.Type, f.Union))
+	}
+	sort.Strings(got)
+	compareFacts(t, "fields", got, []string{
+		`10 __init__ maybe = null type="Repo" []`,
+		`11 __init__ many = - type="" [A B]`,
+		`12 __init__ generic = - type="dict" []`,
+		`13 __init__ untyped = store type="" []`,
+		`2 Svc db = - type="Store" []`,
+		`3 Svc opt = null type="Store" []`,
+		`4 Svc plain = A() type="" []`,
+		`5 Svc either = - type="" [A B]`,
+		`8 __init__ store = - type="Store" []`,
+		`9 __init__ valued = make() type="Repo" []`,
+	})
+}
+
+// Symbol.Abstract marks a method with no body to dispatch to (spec 005 R6).
+func TestAbstractFlag(t *testing.T) {
+	src := `import abc
+from abc import ABC, ABCMeta, abstractmethod
+from typing import Protocol
+import typing
+
+class A(ABC):
+    @abstractmethod
+    def m1(self): ...
+    @abc.abstractmethod
+    def m2(self): return 1
+    @property
+    @abstractmethod
+    def m3(self): ...
+    @classmethod
+    @abc.abstractmethod
+    def m4(cls): pass
+    def b1(self): ...
+    def b2(self): pass
+    def b3(self):
+        """doc"""
+    def b4(self):
+        """doc"""
+        raise NotImplementedError
+    def b5(self): raise NotImplementedError("x")
+    def c1(self): return 1
+    def c2(self):
+        print(1)
+        ...
+    def c3(self): raise ValueError()
+
+class P(Protocol):
+    def p1(self) -> int: ...
+
+class TP(typing.Protocol[int]):
+    def p2(self): ...
+
+class M(metaclass=ABCMeta):
+    def q1(self): ...
+
+class M2(Base, metaclass=abc.ABCMeta):
+    def q2(self): ...
+
+class AB(abc.ABC):
+    def r1(self): ...
+
+class Plain:
+    def s1(self): ...
+    def s2(self): pass
+    @abstractmethod
+    def s3(self): ...
+
+def top(): ...
+@abstractmethod
+def top2(): ...
+
+class Outer(ABC):
+    def run(self):
+        def inner(): ...
+`
+	res := extract(t, "pkg/m.py", "pkg.m", src)
+	want := map[string]bool{
+		"m1": true, "m2": true, "m3": true, "m4": true,
+		"b1": true, "b2": true, "b3": true, "b4": true, "b5": true,
+		"c1": false, "c2": false, "c3": false,
+		"p1": true, "p2": true, "q1": true, "q2": true, "r1": true,
+		"s1": false, "s2": false, "s3": true,
+		"top": false, "top2": false, "inner": false, "run": false,
+		"A": false, "P": false,
+	}
+	seen := map[string]bool{}
+	for _, s := range res.Symbols {
+		if abs, ok := want[s.Name]; ok {
+			seen[s.Name] = true
+			if s.Abstract != abs {
+				t.Errorf("%s Abstract = %v, want %v", s.Name, s.Abstract, abs)
+			}
+		}
+	}
+	for k := range want {
+		if !seen[k] {
+			t.Errorf("symbol %s not found", k)
+		}
+	}
+}
+
+// A bare special form declares no type (spec 005 R1).
+func TestDeclaredTypeSpecialForms(t *testing.T) {
+	src := `import typing
+import typing as t
+from typing import Final, ClassVar, Self, Annotated, Callable, NoReturn, Never, LiteralString
+def f(a: Final, b: ClassVar, c: Self, d: Annotated, e: Callable, f1: Callable[[int], str], g: NoReturn,
+      h: Never, i: LiteralString, j: typing.Final, k: t.Self, l: typing.Callable[..., int], m: t.LiteralString, n: User):
+    pass
+`
+	res := extractFacts(t, "pkg/m.py", "pkg.m", src)
+	for _, l := range res.Locals {
+		if l.Name == "n" {
+			if l.Type != "User" {
+				t.Errorf("n type = %q, want User", l.Type)
+			}
+		} else if l.Type != "" {
+			t.Errorf("%s type = %q, want none", l.Name, l.Type)
+		}
+	}
 }

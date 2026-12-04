@@ -234,6 +234,12 @@ type Local struct {
 	// and a Python annotation (`x: T`, `x: T = v`). Any other Local binds a
 	// value nobody recorded.
 	Declared bool
+	// Type is the single declared type of a parameter or declared local,
+	// normalised (spec 005 research R1): a dotted identifier chain, or
+	// System.Array / System.ValueTuple. "" when untyped or a union (Union
+	// holds those), and never a type parameter, object, dynamic, Any or
+	// type[...].
+	Type string
 	// Union lists the members of a Python union annotation (`x: A | B`,
 	// `Union[A, B]`, `Optional[A | B]`; None dropped) as written, when there
 	// are two or more, on a declaration or a parameter (`def f(x: A | B)`:
@@ -263,8 +269,12 @@ type Field struct {
 	// binding (its file and namespace) for resolving T.
 	Owner string
 	// Type is the declared type of a C# field or property (`T x = v;`, `T
-	// P { get; set; } = v;`), dotted, generic arguments dropped: the type a
-	// target-typed `new()` builds. "" for Python and other bindings.
+	// P { get; set; } = v;`), normalised as Local.Type: the type a
+	// target-typed `new()` builds. Also set when there is no Value (a
+	// declaration only: a C# declarator without initializer, a Python
+	// class-body or `self.x` annotation, whose single annotation type it
+	// holds); such a Field may have neither Value nor Union. "" for other
+	// bindings.
 	Type string
 	// Outside marks a binding through another object (`x.f = v`,
 	// `self.a.f = v`, `this.a.f = v`) whose type is unknown: any field of

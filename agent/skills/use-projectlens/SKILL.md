@@ -238,8 +238,8 @@ These are the recurring shapes. Follow them — don't reinvent.
    several candidate helpers match, one of which reaches this container:
    none is attributed, so check each before saying who is safe. This is not
    `unresolved[]` (catalog members without a value). A consumer missing from
-   the list may still reach the container through a parameter, an
-   interface or a second library, which are not linked.
+   the list may still reach the container through an untyped parameter,
+   an interface or a second library, which are not linked.
 4. `get_symbol_context` on the most relevant writer to confirm the path;
    its `data_access[]` lists everything that symbol touches, including
    containers it reaches through a helper in another repository (`via_repo`).

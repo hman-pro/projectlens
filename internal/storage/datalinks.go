@@ -22,6 +22,9 @@ type OutboundCall struct {
 	// BoundTypes is the number of types the call's receiver is bound to,
 	// when two or more (outbound_calls.bound_types, T027); 0 otherwise.
 	BoundTypes int
+	// Declared marks a qualified row typed by a declaration
+	// (outbound_calls.declared, spec 005 research R7).
+	Declared bool
 }
 
 // PythonReexport is one Python package re-export (python_reexports).
@@ -56,6 +59,8 @@ type DefinitionRow struct {
 	// a literal __all__ decides it, which limits wildcard re-exports.
 	Exported  bool
 	LineStart int
+	// Abstract is symbols.abstract: the member has no body to dispatch to.
+	Abstract bool
 }
 
 // CallEdgeRow is one inferred syntax call edge between symbols. Other is the
@@ -99,10 +104,10 @@ func (db *DB) ReplaceDataLinks(ctx context.Context, outbound []OutboundCall, ree
 			if targets == nil {
 				targets = []string{}
 			}
-			rows = append(rows, []any{o.SourceType, o.SourceID, o.Language, o.Name, o.Line, o.Mode, targets, o.LocalCandidates, o.BoundTypes})
+			rows = append(rows, []any{o.SourceType, o.SourceID, o.Language, o.Name, o.Line, o.Mode, targets, o.LocalCandidates, o.BoundTypes, o.Declared})
 		}
 		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"outbound_calls"},
-			[]string{"source_type", "source_id", "language", "name", "line", "mode", "targets", "local_candidates", "bound_types"},
+			[]string{"source_type", "source_id", "language", "name", "line", "mode", "targets", "local_candidates", "bound_types", "declared"},
 			pgx.CopyFromRows(rows)); err != nil {
 			return fmt.Errorf("storage: replace data links: copy outbound calls: %w", err)
 		}
@@ -178,18 +183,23 @@ func (db *DB) OutboundCallsByNames(ctx context.Context, lang string, names []str
 }
 
 // QualifiedOutboundCalls returns every stored outbound call of the language
-// in qualified mode, whatever its name, ordered by file path, line and id:
-// the workspace overview counts those that match no definition (spec 004
-// research R7).
+// in qualified mode, whatever its name, plus the member-mode rows sharing a
+// site (source, line, name) with a declared qualified row (spec 005 R7),
+// ordered by file path, line and id. The workspace overview counts the
+// qualified calls that match no definition (spec 004 research R7); a declared
+// row is counted only when no member-mode row shares its site.
 func (db *DB) QualifiedOutboundCalls(ctx context.Context, lang string) ([]OutboundCallRow, error) {
-	return db.outboundCalls(ctx, "qualified outbound calls", `o.language = $1 AND o.mode = 'qualified'`, lang)
+	return db.outboundCalls(ctx, "qualified outbound calls", `o.language = $1 AND (o.mode = 'qualified' OR (o.mode = 'member' AND EXISTS (
+		SELECT 1 FROM outbound_calls d
+		WHERE d.mode = 'qualified' AND d.declared AND d.language = o.language AND d.source_type = o.source_type
+		  AND d.source_id = o.source_id AND d.line = o.line AND d.name = o.name)))`, lang)
 }
 
 // outboundCalls reads the outbound calls the condition selects, symbol and
 // file sources alike, with the caller's display data.
 func (db *DB) outboundCalls(ctx context.Context, what, where string, args ...any) ([]OutboundCallRow, error) {
 	rows, err := db.Pool.Query(ctx, `
-		SELECT o.source_type, o.source_id, o.language, o.name, o.line, o.mode, o.targets, o.local_candidates, o.bound_types,
+		SELECT o.source_type, o.source_id, o.language, o.name, o.line, o.mode, o.targets, o.local_candidates, o.bound_types, o.declared,
 		       COALESCE(s.name, ''), COALESCE(s.kind, ''), COALESCE(s.receiver, ''),
 		       COALESCE(s.scip_symbol, ''), COALESCE(s.package_name, ''), f.path
 		FROM outbound_calls o
@@ -204,7 +214,7 @@ func (db *DB) outboundCalls(ctx context.Context, what, where string, args ...any
 	var out []OutboundCallRow
 	for rows.Next() {
 		var r OutboundCallRow
-		if err := rows.Scan(&r.SourceType, &r.SourceID, &r.Language, &r.Name, &r.Line, &r.Mode, &r.Targets, &r.LocalCandidates, &r.BoundTypes,
+		if err := rows.Scan(&r.SourceType, &r.SourceID, &r.Language, &r.Name, &r.Line, &r.Mode, &r.Targets, &r.LocalCandidates, &r.BoundTypes, &r.Declared,
 			&r.SymbolName, &r.SymbolKind, &r.Receiver, &r.Scip, &r.Package, &r.FilePath); err != nil {
 			return nil, fmt.Errorf("storage: %s: scan: %w", what, err)
 		}
@@ -225,7 +235,7 @@ func (db *DB) OutboundCallsBySources(ctx context.Context, symbolIDs []int64) ([]
 		return nil, nil
 	}
 	rows, err := db.Pool.Query(ctx, `
-		SELECT o.source_type, o.source_id, o.language, o.name, o.line, o.mode, o.targets, o.local_candidates, o.bound_types,
+		SELECT o.source_type, o.source_id, o.language, o.name, o.line, o.mode, o.targets, o.local_candidates, o.bound_types, o.declared,
 		       s.name, s.kind, COALESCE(s.receiver, ''), COALESCE(s.scip_symbol, ''), COALESCE(s.package_name, ''), f.path
 		FROM outbound_calls o
 		JOIN symbols s ON s.id = o.source_id
@@ -239,7 +249,7 @@ func (db *DB) OutboundCallsBySources(ctx context.Context, symbolIDs []int64) ([]
 	var out []OutboundCallRow
 	for rows.Next() {
 		var r OutboundCallRow
-		if err := rows.Scan(&r.SourceType, &r.SourceID, &r.Language, &r.Name, &r.Line, &r.Mode, &r.Targets, &r.LocalCandidates, &r.BoundTypes,
+		if err := rows.Scan(&r.SourceType, &r.SourceID, &r.Language, &r.Name, &r.Line, &r.Mode, &r.Targets, &r.LocalCandidates, &r.BoundTypes, &r.Declared,
 			&r.SymbolName, &r.SymbolKind, &r.Receiver, &r.Scip, &r.Package, &r.FilePath); err != nil {
 			return nil, fmt.Errorf("storage: outbound calls by sources: scan: %w", err)
 		}
@@ -277,10 +287,10 @@ func (db *DB) PythonReexports(ctx context.Context) ([]PythonReexport, error) {
 }
 
 const definitionColumns = `s.id, COALESCE(s.scip_symbol, ''), s.name, COALESCE(s.receiver, ''),
-	       s.package_name, s.kind, f.path, s.data_excluded, s.exported, s.line_start`
+	       s.package_name, s.kind, f.path, s.data_excluded, s.exported, s.line_start, s.abstract`
 
 func scanDefinition(row pgx.Rows, d *DefinitionRow, extra ...any) error {
-	dest := []any{&d.ID, &d.Scip, &d.Name, &d.Receiver, &d.Package, &d.Kind, &d.FilePath, &d.Excluded, &d.Exported, &d.LineStart}
+	dest := []any{&d.ID, &d.Scip, &d.Name, &d.Receiver, &d.Package, &d.Kind, &d.FilePath, &d.Excluded, &d.Exported, &d.LineStart, &d.Abstract}
 	return row.Scan(append(extra, dest...)...)
 }
 

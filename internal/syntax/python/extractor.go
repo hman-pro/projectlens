@@ -92,8 +92,10 @@ func (e *Extractor) Extract(fc syntax.FileContext, src []byte) (syntax.FileResul
 		scipPrefix: "python " + syntax.ScipManager(fc.Project) + " " + scipPkg + " . ",
 		scipSeen:   make(map[string]int),
 		moduleVars: make(map[string]bool),
+		typeVars:   make(map[string]bool),
 		g:          grammarIDs(),
 	}
+	w.collectTypeVars(root)
 	w.walk(root)
 	w.applyExported()
 	return res, nil
@@ -103,8 +105,12 @@ func (e *Extractor) Extract(fc syntax.FileContext, src []byte) (syntax.FileResul
 type scope struct {
 	isClass bool
 	name    string
-	desc    string // SCIP descriptor chain up to and including this scope, without collision suffixes
-	sym     int    // index into FileResult.Symbols
+	desc    string          // SCIP descriptor chain up to and including this scope, without collision suffixes
+	sym     int             // index into FileResult.Symbols
+	tparams map[string]bool // PEP 695 type parameters this scope declares
+	// abstractBase: a class whose bases name Protocol or ABC, or pass
+	// metaclass=ABCMeta; its bodiless methods are abstract (spec 005 R6).
+	abstractBase bool
 }
 
 // symMeta carries per-symbol facts the export pass needs.
@@ -130,6 +136,8 @@ type walker struct {
 	scipPrefix string
 	scipSeen   map[string]int
 	moduleVars map[string]bool
+	typeVars   map[string]bool // module-level TypeVar/ParamSpec/TypeVarTuple names
+	defParams  map[string]bool // PEP 695 type parameters of the def whose parameters are being read
 	scopes     []scope
 	meta       []symMeta
 	all        allState
@@ -248,9 +256,15 @@ func (w *walker) function(def, span *sitter.Node, decorators []string) {
 	}
 	desc := w.parentDesc() + name + "()."
 	idx := w.addSymbol(name, kind, desc, def, span, body, decorators)
+	if kind == KindMethod {
+		w.res.Symbols[idx].Abstract = hasAbstractDecorator(decorators) || (w.top().abstractBase && bodiless(body, w.src))
+	}
+	tparams := w.typeParamNames(def)
+	w.defParams = tparams
 	w.locals(def.ChildByFieldName("parameters"), idx)
+	w.defParams = nil
 	if body != nil {
-		w.push(scope{name: name, desc: desc, sym: idx})
+		w.push(scope{name: name, desc: desc, sym: idx, tparams: tparams})
 		w.walk(body)
 		w.pop()
 	}
@@ -274,7 +288,8 @@ func (w *walker) class(def, span *sitter.Node, decorators []string) {
 		w.walk(body)
 		return
 	}
-	w.push(scope{isClass: true, name: name, desc: desc, sym: idx})
+	w.push(scope{isClass: true, name: name, desc: desc, sym: idx, tparams: w.typeParamNames(def),
+		abstractBase: abstractBases(def.ChildByFieldName("superclasses"), w.src)})
 	w.walk(body)
 	w.pop()
 }
@@ -794,7 +809,9 @@ func (w *walker) locals(n *sitter.Node, sym int) {
 		}
 		l := syntax.Local{FromSymbol: sym, Name: name, Line: int(id.StartPosition().Row) + 1}
 		if typ := n.ChildByFieldName("type"); typ != nil {
-			l.Union = unionMembers(typ.Utf8Text(w.src)) // `x: A | B`: the caller's value is one of them (T027)
+			ann := typ.Utf8Text(w.src)
+			l.Union = unionMembers(ann) // `x: A | B`: the caller's value is one of them (T027)
+			l.Type = w.declaredType(ann)
 		}
 		w.res.Locals = append(w.res.Locals, l)
 	case "parameters", "lambda_parameters", "pattern_list", "tuple_pattern", "list_pattern",
@@ -822,15 +839,16 @@ func (w *walker) declaration(n, left *sitter.Node) {
 		if !valued {
 			w.locals(left, sym) // a class-body annotation, as before
 		}
-		return
+		return // its declared type travels on the Field (fieldFact)
 	}
-	union := unionMembers(typ.Utf8Text(w.src))
-	if union == nil && (sym < 0 || valued) {
-		return // a single declared type: the value, if any, is what the name holds
+	ann := typ.Utf8Text(w.src)
+	union, declared := unionMembers(ann), w.declaredType(ann)
+	if union == nil && declared == "" && (sym < 0 || valued) {
+		return // nothing to record: the value, if any, is what the name holds
 	}
 	w.res.Locals = append(w.res.Locals, syntax.Local{
 		FromSymbol: sym, Name: w.ident(left), Line: int(left.StartPosition().Row) + 1,
-		Declared: true, Union: union,
+		Declared: true, Type: declared, Union: union,
 	})
 }
 
@@ -868,9 +886,11 @@ func (w *walker) fieldFact(n *sitter.Node) {
 		f.Value = &v
 	}
 	if typ := n.ChildByFieldName("type"); typ != nil {
-		f.Union = unionMembers(typ.Utf8Text(w.src))
+		ann := typ.Utf8Text(w.src)
+		f.Union = unionMembers(ann)
+		f.Type = w.declaredType(ann)
 	}
-	if f.Value == nil && f.Union == nil {
+	if f.Value == nil && f.Union == nil && f.Type == "" {
 		return
 	}
 	w.res.Fields = append(w.res.Fields, f)
@@ -921,6 +941,16 @@ func (w *walker) targetFields(n *sitter.Node) {
 // (`A | B`, `Union[A, B]`, `Optional[A | B]`, a quoted forward reference),
 // None dropped, or nil when fewer than two remain.
 func unionMembers(annotation string) []string {
+	out := annotationMembers(annotation)
+	if len(out) < 2 {
+		return nil
+	}
+	return out
+}
+
+// annotationMembers flattens an annotation into its members as written,
+// None dropped and quotes stripped.
+func annotationMembers(annotation string) []string {
 	var out []string
 	var add func(t string)
 	add = func(t string) {
@@ -953,10 +983,130 @@ func unionMembers(annotation string) []string {
 		}
 	}
 	add(annotation)
-	if len(out) < 2 {
+	return out
+}
+
+// declaredType normalises an annotation to the single type it declares
+// (spec 005 research R1): quotes stripped, None dropped (`Optional[T]`,
+// `T | None`), a subscripted generic reduced to its dotted head, and ""
+// for a union of two or more, Any, object, type[...], Literal[...], a
+// type variable or anything that is no dotted name.
+func (w *walker) declaredType(annotation string) string {
+	members := annotationMembers(annotation)
+	if len(members) != 1 {
+		return ""
+	}
+	t := members[0]
+	for { // ClassVar[T], Final[T], Annotated[T, ...] declare T
+		open := strings.IndexByte(t, '[')
+		if open <= 0 || !strings.HasSuffix(t, "]") {
+			break
+		}
+		head := t[:open]
+		if i := strings.LastIndexByte(head, '.'); i >= 0 {
+			head = head[i+1:]
+		}
+		if head != "ClassVar" && head != "Final" && head != "Annotated" {
+			break
+		}
+		inner := splitTop(t[open+1:len(t)-1], ',')
+		return w.declaredType(inner[0])
+	}
+	if open := strings.IndexByte(t, '['); open >= 0 {
+		t = strings.TrimSpace(t[:open])
+	}
+	if t == "" || t == "object" || t == "type" {
+		return ""
+	}
+	for _, seg := range strings.Split(t, ".") {
+		if !isIdentifier(seg) {
+			return ""
+		}
+	}
+	switch last := t[strings.LastIndexByte(t, '.')+1:]; last {
+	case "Any", "Type", "Literal", "Final", "ClassVar", "Self", "Annotated", "Callable", "NoReturn", "Never", "LiteralString":
+		return ""
+	}
+	if w.isTypeParam(t) {
+		return ""
+	}
+	return t
+}
+
+func isIdentifier(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i, r := range s {
+		if r == '_' || unicode.IsLetter(r) || (i > 0 && unicode.IsDigit(r)) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// isTypeParam reports whether name is a type variable in scope: a
+// module-level TypeVar/ParamSpec/TypeVarTuple, or a PEP 695 parameter of
+// the def being read or of an enclosing function or class.
+func (w *walker) isTypeParam(name string) bool {
+	if w.typeVars[name] || w.defParams[name] {
+		return true
+	}
+	for _, s := range w.scopes {
+		if s.tparams[name] {
+			return true
+		}
+	}
+	return false
+}
+
+// typeParamNames returns the PEP 695 type parameters a def or class
+// declares (`def f[T, *Ts, **P](...)`), or nil.
+func (w *walker) typeParamNames(def *sitter.Node) map[string]bool {
+	tp := def.ChildByFieldName("type_parameters")
+	if tp == nil {
 		return nil
 	}
+	text := strings.TrimSpace(tp.Utf8Text(w.src))
+	text = strings.TrimSuffix(strings.TrimPrefix(text, "["), "]")
+	out := map[string]bool{}
+	for _, part := range splitTop(text, ',') {
+		part = strings.TrimLeft(strings.TrimSpace(part), "*")
+		end := strings.IndexAny(part, ":= \t\n")
+		if end >= 0 {
+			part = part[:end]
+		}
+		if isIdentifier(part) {
+			out[part] = true
+		}
+	}
 	return out
+}
+
+// collectTypeVars records the names bound at module level (not inside a
+// def or class) by `X = TypeVar(...)`, `typing.ParamSpec(...)` or
+// `TypeVarTuple(...)`, before the walk so a use above the definition counts.
+func (w *walker) collectTypeVars(n *sitter.Node) {
+	switch n.Kind() {
+	case "function_definition", "class_definition", "lambda":
+		return
+	case "assignment":
+		left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
+		if name := w.ident(left); name != "" && right != nil && right.Kind() == "call" {
+			if fn := right.ChildByFieldName("function"); fn != nil {
+				callee := collapse(fn.Utf8Text(w.src))
+				switch callee[strings.LastIndexByte(callee, '.')+1:] {
+				case "TypeVar", "ParamSpec", "TypeVarTuple":
+					w.typeVars[name] = true
+				}
+			}
+		}
+		return
+	}
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		w.collectTypeVars(n.NamedChild(i))
+	}
 }
 
 // splitTop splits s at sep outside brackets.
@@ -1322,6 +1472,90 @@ func isSuperCall(n *sitter.Node, src []byte) bool {
 		return false
 	}
 	return identText(n.ChildByFieldName("function"), src) == "super"
+}
+
+func hasAbstractDecorator(decorators []string) bool {
+	for _, d := range decorators {
+		if d == "@abstractmethod" || d == "@abc.abstractmethod" {
+			return true
+		}
+	}
+	return false
+}
+
+// abstractBases reports a base list naming Protocol or ABC (also dotted or
+// subscripted) or passing metaclass=ABCMeta.
+func abstractBases(args *sitter.Node, src []byte) bool {
+	if args == nil {
+		return false
+	}
+	for i := uint(0); i < args.NamedChildCount(); i++ {
+		c := args.NamedChild(i)
+		switch c.Kind() {
+		case "keyword_argument":
+			name, val := c.ChildByFieldName("name"), c.ChildByFieldName("value")
+			if name == nil || val == nil || name.Utf8Text(src) != "metaclass" {
+				continue
+			}
+			if d, ok := dottedName(val, src); ok && (d == "ABCMeta" || d == "abc.ABCMeta") {
+				return true
+			}
+		default:
+			t := c
+			if c.Kind() == "subscript" {
+				t = c.ChildByFieldName("value")
+			}
+			if t == nil {
+				continue
+			}
+			if d, ok := dottedName(t, src); ok {
+				switch d {
+				case "Protocol", "typing.Protocol", "ABC", "abc.ABC":
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// bodiless reports a body of only `...`, `pass`, a docstring or
+// `raise NotImplementedError`.
+func bodiless(body *sitter.Node, src []byte) bool {
+	if body == nil {
+		return false
+	}
+	stmts := 0
+	for i := uint(0); i < body.NamedChildCount(); i++ {
+		c := body.NamedChild(i)
+		switch c.Kind() {
+		case "comment":
+			continue
+		case "pass_statement":
+		case "expression_statement":
+			if c.NamedChildCount() != 1 {
+				return false
+			}
+			if k := c.NamedChild(0).Kind(); k != "ellipsis" && k != "string" {
+				return false
+			}
+		case "raise_statement":
+			if c.NamedChildCount() != 1 {
+				return false
+			}
+			e := c.NamedChild(0)
+			if e.Kind() == "call" {
+				e = e.ChildByFieldName("function")
+			}
+			if e == nil || e.Kind() != "identifier" || e.Utf8Text(src) != "NotImplementedError" {
+				return false
+			}
+		default:
+			return false
+		}
+		stmts++
+	}
+	return stmts > 0
 }
 
 // decoratorName returns a decorator's expression without call arguments:

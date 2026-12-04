@@ -4,7 +4,9 @@ package storage_test
 
 import (
 	"context"
+	"fmt"
 	"reflect"
+	"sort"
 	"testing"
 
 	"github.com/hman-pro/projectlens/internal/storage"
@@ -361,5 +363,102 @@ func TestDataAccessLineCarriesSourcePackageAndLanguage(t *testing.T) {
 				t.Fatalf("file line = %+v", l)
 			}
 		}
+	}
+}
+
+// symbols.abstract is written by InsertSymbols and read back by the
+// definition queries (spec 005 T004).
+func TestDefinitionRowAbstractRoundTrip(t *testing.T) {
+	f := newLinksFixture(t)
+	if err := f.db.InsertSymbols(f.ctx, []storage.SymbolRecord{
+		{FileID: f.fileB, Name: "Find", Kind: "method", PackageName: "lib.util", Receiver: ptr("IRepo"), Signature: "Find()", LineStart: 20, LineEnd: 20, Checksum: "5", Roles: 1, Language: "python", ScipSymbol: ptr("scip find abstract"), Abstract: true},
+		{FileID: f.fileB, Name: "Find", Kind: "method", PackageName: "lib.util", Receiver: ptr("SqlRepo"), Signature: "Find()", LineStart: 30, LineEnd: 31, Checksum: "6", Roles: 1, Language: "python", ScipSymbol: ptr("scip find concrete")},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defs, err := f.db.DefinitionsByNames(f.ctx, "python", []string{"Find"})
+	if err != nil || len(defs) != 2 {
+		t.Fatalf("definitions = %+v, %v", defs, err)
+	}
+	got := map[string]bool{}
+	for _, d := range defs {
+		got[d.Receiver] = d.Abstract
+	}
+	if !got["IRepo"] || got["SqlRepo"] {
+		t.Fatalf("abstract by receiver = %v, want IRepo only", got)
+	}
+}
+
+// outbound_calls.declared round-trips through the replace and every read
+// (spec 005 T005).
+func TestOutboundCallDeclaredRoundTrip(t *testing.T) {
+	f := newLinksFixture(t)
+	if err := f.db.ReplaceDataLinks(f.ctx, []storage.OutboundCall{
+		{SourceType: "symbol", SourceID: f.save, Language: "python", Name: "helper", Line: 5, Mode: "qualified", Targets: []string{"lib.util:Repo"}, Declared: true},
+		{SourceType: "symbol", SourceID: f.load, Language: "python", Name: "helper", Line: 2, Mode: "member", Targets: []string{}},
+	}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	check := func(what string, rows []storage.OutboundCallRow, err error) {
+		t.Helper()
+		if err != nil || len(rows) == 0 {
+			t.Fatalf("%s: %+v, %v", what, rows, err)
+		}
+		for _, r := range rows {
+			if want := r.SourceID == f.save; r.Declared != want {
+				t.Fatalf("%s: row %+v declared = %v, want %v", what, r, r.Declared, want)
+			}
+		}
+	}
+	rows, err := f.db.OutboundCallsByNames(f.ctx, "python", []string{"helper"})
+	check("by names", rows, err)
+	rows, err = f.db.QualifiedOutboundCalls(f.ctx, "python")
+	check("qualified", rows, err)
+	rows, err = f.db.OutboundCallsBySources(f.ctx, []int64{f.save, f.load})
+	check("by sources", rows, err)
+}
+
+// QualifiedOutboundCalls also returns the member-mode row sharing a site
+// (source, line, name) with a declared qualified row, and no other member row
+// (spec 005 R7): not one of the same name at another line of the same
+// source, on another symbol at the same line, or on a file whose id is the
+// declared row's symbol id.
+func TestQualifiedOutboundCallsDeclaredSite(t *testing.T) {
+	f := newLinksFixture(t)
+	// A file whose id equals the save symbol's: only source_type tells the
+	// two sources apart.
+	if count(t, f.db, `SELECT count(*) FROM files WHERE id = $1`, f.save) == 0 {
+		if _, err := f.db.Pool.Exec(f.ctx, `SELECT setval(pg_get_serial_sequence('files', 'id'), $1, false)`, f.save); err != nil {
+			t.Fatal(err)
+		}
+		id, err := f.db.UpsertFile(f.ctx, &storage.FileRecord{Path: "svc/other.py", PackageName: "svc.other", Checksum: "c", Language: "python", CommitSHA: "s"})
+		if err != nil || id != f.save {
+			t.Fatalf("file id = %d, %v, want %d", id, err, f.save)
+		}
+	}
+	if err := f.db.ReplaceDataLinks(f.ctx, []storage.OutboundCall{
+		{SourceType: "symbol", SourceID: f.save, Language: "python", Name: "helper", Line: 5, Mode: "qualified", Targets: []string{"lib.util:Repo"}, Declared: true},
+		{SourceType: "symbol", SourceID: f.save, Language: "python", Name: "helper", Line: 5, Mode: "member", Targets: []string{"lib.util:*"}},
+		{SourceType: "symbol", SourceID: f.save, Language: "python", Name: "other", Line: 5, Mode: "member", Targets: []string{"lib.util:*"}},
+		{SourceType: "symbol", SourceID: f.save, Language: "python", Name: "helper", Line: 6, Mode: "member", Targets: []string{"lib.util:*"}}, // another line
+		{SourceType: "symbol", SourceID: f.load, Language: "python", Name: "helper", Line: 5, Mode: "member", Targets: []string{"lib.util:*"}}, // another source
+		{SourceType: "file", SourceID: f.save, Language: "python", Name: "helper", Line: 5, Mode: "member", Targets: []string{"lib.util:*"}},   // another source type
+		{SourceType: "symbol", SourceID: f.load, Language: "python", Name: "plain", Line: 2, Mode: "qualified", Targets: []string{"lib.util:Repo"}},
+		{SourceType: "symbol", SourceID: f.load, Language: "python", Name: "plain", Line: 2, Mode: "member", Targets: []string{"lib.util:*"}},
+	}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := f.db.QualifiedOutboundCalls(f.ctx, "python")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range rows {
+		got = append(got, fmt.Sprintf("%s/%s@%d", r.Mode, r.Name, r.Line))
+	}
+	sort.Strings(got)
+	want := []string{"member/helper@5", "qualified/helper@5", "qualified/plain@2"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("rows = %v, want %v", got, want)
 	}
 }

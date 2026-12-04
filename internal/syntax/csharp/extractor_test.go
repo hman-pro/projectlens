@@ -583,6 +583,37 @@ public class C : B
 	}
 }
 
+// FR-012 (spec 005): a call on `this.<name>` keeps that receiver as its
+// qualifier, so the resolver types it like the bare field name; deeper
+// chains stay unqualified.
+func TestExtract_ThisMemberQualifier(t *testing.T) {
+	src := `namespace N;
+public class C
+{
+    private Helper _h;
+    public void M()
+    {
+        this._h.Save();
+        this._h?.Maybe();
+        this._h.Bar.Baz();
+        this.Foo();
+        this.Get().Run();
+    }
+}
+`
+	res := extract(t, "a.cs", src)
+	var got []string
+	for _, r := range res.Refs {
+		if r.Kind == syntax.RefCall {
+			got = append(got, fmt.Sprintf("%d %s|%s", r.Line, r.Qualifier, r.Name))
+		}
+	}
+	want := []string{"7 this._h|Save", "8 this._h|Maybe", "9 |Baz", "10 this|Foo", "11 |Run", "11 this|Get"}
+	if strings.Join(got, " ; ") != strings.Join(want, " ; ") {
+		t.Errorf("call refs:\n got  %v\n want %v", got, want)
+	}
+}
+
 func TestExtract_ImportReferences(t *testing.T) {
 	src := `using System;
 using System.Collections.Generic;
@@ -1084,7 +1115,7 @@ func TestFacts_DoNotChangeSymbolsOrRefs(t *testing.T) {
 		}
 	}
 	want := []string{"24 .UpsertItemAsync", "24 this.containers", "25 repo.QueryAsync", "26 .GetContainer",
-		"27 .GetContainer", "30 c.GetItemQueryIterator"}
+		"27 this._db.GetContainer", "30 c.GetItemQueryIterator"} // spec 005 FR-012: this.<name> is a qualifier
 	if strings.Join(calls, "|") != strings.Join(want, "|") {
 		t.Errorf("call refs:\n got  %v\n want %v", calls, want)
 	}
@@ -1249,8 +1280,8 @@ class C {
 }
 
 // Fields a type binds (T027 fix round 1): `this.x = v` in a member and a
-// field declarator with a value; a declarator without a value binds none,
-// and `x = v` stays an Assign of the member.
+// field declarator with a value; a declarator without a value records only its
+// declared type (spec 005), and `x = v` stays an Assign of the member.
 func TestFacts_Fields(t *testing.T) {
 	src := `namespace N;
 class C {
@@ -1298,6 +1329,7 @@ class C {
 		"16 Make Store = - outside", // target-typed new(): the type is not written
 		"17 Make Store = - outside", // with: the type is not written
 		"3 counter counter = UserStore()",
+		"4 users users = -",
 		"5 C users = users",
 		"7 Reset counter = <InvoiceArchive() | null>",
 		"9 Reset users = - outside",
@@ -1346,19 +1378,259 @@ class C {
 		"3 cache = Dictionary() type=Dictionary",
 		"4 items = () type=List",
 		"5 seen = () type=System.Collections.Generic.HashSet",
-		"6 count = {lit} type=",
-		"7 ratio = {lit} type=",
-		"8 on = {lit} type=",
-		"9 sep = {lit} type=",
-		"10 label = {lit} type=",
-		"11 ids = {lit} type=",
+		"6 count = {lit} type=int",
+		"7 ratio = {lit} type=double",
+		"8 on = {lit} type=bool",
+		"9 sep = {lit} type=char",
+		"10 label = {lit} type=string",
+		"11 ids = {lit} type=System.Array",
 		"12 more = {lit} type=List",
-		"13 arr = {lit} type=",
-		`14 name = "users" type=`,
+		"13 arr = {lit} type=System.Array",
+		`14 name = "users" type=string`,
 		"15 Names = () type=List",
 	})
 	compareFacts(t, "assigns", assignFacts(t, res), []string{
 		`17 M n = {lit}`,
 		`18 M xs = {lit}`,
 	})
+}
+
+// Declared types ride on the binding facts (spec 005, research R1): every
+// parameter and typed local declaration carries Local.Type, normalised.
+func TestFacts_DeclaredLocalTypes(t *testing.T) {
+	src := `namespace N;
+class Repo<TItem> {
+  void M<T>(UserStore a, UserStore? b, int? c, string d, int[] e, (int, string) f, object g, dynamic h,
+            T i, TItem j, List<UserStore> k, Acme.Shop.IRepo l, global::Acme.SqlRepo m,
+            params UserStore[] n, ref UserStore o, out UserStore p, in UserStore q, int r = 1) {
+    UserStore s;
+    UserStore t = new UserStore();
+    var u = new UserStore();
+    T v;
+    Func<int, int> w = (int x) => x;
+    Func<int, int> y = (z) => z;
+    int Local<U>(UserStore aa, U bb) => 0;
+  }
+  Repo(AuditLog log) { }
+  static void Ext(this UserStore self) { }
+}
+record Rec(UserStore Store, int Count);
+class Prim(UserStore store, IRepo repo) { }`
+	res := extractFacts(t, "C.cs", src)
+	got := map[string]string{}
+	for _, l := range res.Locals {
+		got[res.Symbols[l.FromSymbol].Name+"."+l.Name] = l.Type
+	}
+	want := map[string]string{
+		"M.a": "UserStore", "M.b": "UserStore", "M.c": "int", "M.d": "string",
+		"M.e": "System.Array", "M.f": "System.ValueTuple", "M.g": "", "M.h": "",
+		"M.i": "", "M.j": "", "M.k": "List", "M.l": "Acme.Shop.IRepo", "M.m": "Acme.SqlRepo",
+		"M.n": "System.Array", "M.o": "UserStore", "M.p": "UserStore", "M.q": "UserStore", "M.r": "int",
+		"M.s": "UserStore", "M.t": "UserStore", "M.u": "", "M.v": "",
+		"M.w": "Func", "M.x": "int", "M.y": "Func", "M.z": "",
+		"M.aa": "UserStore", "M.bb": "",
+		"Repo.log":  "AuditLog",
+		"Ext.self":  "UserStore",
+		"Rec.Store": "UserStore", "Rec.Count": "int",
+		"Prim.store": "UserStore", "Prim.repo": "IRepo",
+	}
+	for k, v := range want {
+		g, ok := got[k]
+		if !ok {
+			t.Errorf("no local %s", k)
+		} else if g != v {
+			t.Errorf("local %s type = %q, want %q", k, g, v)
+		}
+	}
+	for _, l := range res.Locals {
+		if l.Name == "log" || l.Name == "Store" || l.Name == "store" {
+			if l.FromSymbol < 0 {
+				t.Errorf("%s has no FromSymbol", l.Name)
+			}
+		}
+	}
+}
+
+// A field or property declarator without an initializer records its declared
+// type as a Field with no Value.
+func TestFacts_DeclaredFieldTypes(t *testing.T) {
+	src := `namespace N;
+class C<TItem> {
+  private UserStore users;
+  private int a, b = 2;
+  private TItem item;
+  public IRepo Repo { get; set; }
+  public AuditLog? Log { get; }
+  public object Any { get; }
+  public List<int> Names { get; set; } = new();
+  public event System.EventHandler Changed;
+}
+interface IHasStore { UserStore Store { get; } }`
+	res := extractFacts(t, "C.cs", src)
+	var got []string
+	for _, f := range res.Fields {
+		got = append(got, fmt.Sprintf("%d %s value=%v type=%s", f.Line, f.Name, f.Value != nil, f.Type))
+	}
+	sort.Strings(got)
+	compareFacts(t, "fields", got, []string{
+		"3 users value=false type=UserStore",
+		"4 a value=false type=int",
+		"4 b value=true type=int",
+		"6 Repo value=false type=IRepo",
+		"7 Log value=false type=AuditLog",
+		"9 Names value=true type=List",
+		"12 Store value=false type=UserStore",
+	})
+}
+
+// A field or property with an initializer records its declared type with the
+// same normaliser as a declaration-only one (spec 005 R1, FR-003): a type
+// parameter, dynamic and object are untyped; `T?` is T; `global::` dropped.
+// The target-typed `new()` takes that type.
+func TestFacts_ValuedFieldTypesNormalised(t *testing.T) {
+	src := `namespace N;
+class Svc<T> {
+  private T _x = Make();
+  private dynamic _d = Make();
+  private object _o = Make();
+  private IRepo? _r = Make();
+  private global::Acme.SqlRepo _g = Make();
+  private List<int>? _l = new();
+  public T Item { get; } = Make();
+  public IRepo? Repo { get; set; } = Make();
+}`
+	res := extractFacts(t, "C.cs", src)
+	var got []string
+	for _, f := range res.Fields {
+		got = append(got, fmt.Sprintf("%d %s value=%v type=%s", f.Line, f.Name, f.Value != nil, f.Type))
+	}
+	sort.Strings(got)
+	compareFacts(t, "fields", got, []string{
+		"3 _x value=true type=",
+		"4 _d value=true type=",
+		"5 _o value=true type=",
+		"6 _r value=true type=IRepo",
+		"7 _g value=true type=Acme.SqlRepo",
+		"8 _l value=true type=List",
+		"9 Item value=true type=",
+		"10 Repo value=true type=IRepo",
+	})
+}
+
+// An explicitly typed foreach variable and a named catch variable are typed
+// declarations; `var`, and declaration patterns, carry no Type.
+func TestFacts_DeclaredLoopAndCatchTypes(t *testing.T) {
+	src := `namespace N;
+class C {
+  void M() {
+    foreach (UserStore u in all) {}
+    foreach (var v in all) {}
+    try {} catch (IOException e) {}
+    try {} catch (Exception) {}
+    if (o is AuditLog s) {}
+  }
+}`
+	res := extractFacts(t, "C.cs", src)
+	got := map[string]string{}
+	for _, l := range res.Locals {
+		got[l.Name] = l.Type
+	}
+	want := map[string]string{"u": "UserStore", "v": "", "e": "IOException", "s": ""}
+	for k, v := range want {
+		if g, ok := got[k]; !ok || g != v {
+			t.Errorf("local %s = %q (present %v), want %q", k, g, ok, v)
+		}
+	}
+}
+
+// A declared type is stamped only on a Local recorded by its own declaration:
+// an unnamed catch or a binding outside a function never types a neighbour.
+func TestFacts_DeclaredTypeNeverLeaks(t *testing.T) {
+	src := `namespace N;
+class C {
+  void M() {
+    var v = new UserStore();
+    try {} catch (Exception) {}
+  }
+}
+int Top(UserStore p) => 0;
+UserStore tl = null;
+Func<int, int> f = (int x) => x;`
+	res := extractFacts(t, "C.cs", src)
+	for _, l := range res.Locals {
+		if l.FromSymbol >= 0 && l.Name == "v" && l.Type != "" {
+			t.Errorf("v typed %q, want none", l.Type)
+		}
+		if l.FromSymbol < 0 && l.Type != "" {
+			t.Errorf("top-level local %s typed %q", l.Name, l.Type)
+		}
+	}
+}
+
+// Symbol.Abstract marks a member with no body to dispatch to (spec 005 R6).
+func TestExtract_AbstractFlag(t *testing.T) {
+	src := `namespace N;
+public interface IRepo {
+  void Save();
+  int Count { get; }
+  event System.EventHandler Changed;
+  void Log() { }
+  string Name => "x";
+  static void Make() { }
+  static abstract IRepo Create();
+  class Nested { public void Run() { } }
+}
+public abstract class Base {
+  public abstract void Step();
+  public abstract int Size { get; }
+  public abstract event System.EventHandler Done;
+  public virtual void Hook() { }
+  public int Plain { get; set; }
+  public void Concrete() { }
+  public Base() { }
+  public int Field;
+}
+public class Impl : Base { public override void Step() { } }
+`
+	res := extract(t, "a.cs", src)
+	want := map[string]bool{
+		"IRepo#Save().": true, "IRepo#Count.": true, "IRepo#Changed.": true,
+		"IRepo#Log().": false, "IRepo#Name.": false, "IRepo#Make().": false, "IRepo#Create().": true,
+		"IRepo#Nested#Run().": false,
+		"Base#Step().":        true, "Base#Size.": true, "Base#Done.": true,
+		"Base#Hook().": false, "Base#Plain.": false, "Base#Concrete().": false, "Base#Field.": false,
+		"Impl#Step().": false, "IRepo#": false, "Base#": false,
+	}
+	for suffix, abs := range want {
+		if got := byScip(t, res, "csharp src/App/App.csproj N . "+suffix).Abstract; got != abs {
+			t.Errorf("%s Abstract = %v, want %v", suffix, got, abs)
+		}
+	}
+}
+
+// Symbol.Extension marks a C# extension method: a static method whose first
+// parameter has the `this` modifier (spec 005 final review I-1).
+func TestExtract_ExtensionFlag(t *testing.T) {
+	src := `namespace N;
+public static class Ext {
+  public static void A(this int x, int y) { }
+  public static void B([X] this ref int x) { }
+  public static void C(int x, int y) { }
+  public static void D() { }
+  public static void E(params int[] x) { }
+  public void F(int x) { }
+}
+public class G { public void H(int x) { } }
+`
+	res := extract(t, "a.cs", src)
+	want := map[string]bool{
+		"Ext#A(int,int).": true, "Ext#B(int).": true,
+		"Ext#C(int,int).": false, "Ext#D().": false, "Ext#E(int[]).": false, "Ext#F(int).": false,
+		"G#H(int).": false, "Ext#": false,
+	}
+	for suffix, ext := range want {
+		if got := byScip(t, res, "csharp src/App/App.csproj N . "+suffix).Extension; got != ext {
+			t.Errorf("%s Extension = %v, want %v", suffix, got, ext)
+		}
+	}
 }

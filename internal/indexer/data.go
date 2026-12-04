@@ -341,7 +341,7 @@ func (idx *Indexer) dataLinkRows(ctx context.Context, files []syntax.FileResult,
 	noRow, sharedID := 0, 0
 	for _, o := range links.outbound {
 		row := storage.OutboundCall{Language: o.Language, Name: o.Name, Line: o.Line, Mode: o.Mode,
-			Targets: o.Targets, LocalCandidates: o.LocalCandidates, BoundTypes: o.BoundTypes}
+			Targets: o.Targets, LocalCandidates: o.LocalCandidates, BoundTypes: o.BoundTypes, Declared: o.Declared}
 		if o.SourceScip == "" {
 			if exclFiles[o.File] {
 				continue
