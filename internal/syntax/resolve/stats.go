@@ -15,7 +15,8 @@ type Stats struct {
 	// TypedOutside: typed, no edge because a type is outside the project.
 	TypedOutside int
 	// Kept: typed, today's answer kept (FR-008: a project interface, an
-	// all-abstract target, or an outside type a project type derives from).
+	// all-abstract target, an outside type a project type derives from, or
+	// a C# call whose candidates are all extension methods).
 	Kept int
 	// ByName: not typed (untyped receiver, bare call, constructor call), with
 	// an edge from the name-based steps.

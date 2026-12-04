@@ -368,7 +368,7 @@ Each call with a source symbol counts in exactly one field:
 |---|---|
 | `typed` | Resolved through the receiver's type (declaration or constructor), with an edge. |
 | `typed_outside` | Typed, no edge because the type is outside the project. |
-| `kept` | Typed, but today's answer was kept: a project interface or abstract member, or an outside type a project type derives from. |
+| `kept` | Typed, but today's answer was kept: a project interface or abstract member, an outside type a project type derives from, or a C# call whose candidates are all extension methods. |
 | `by_name` | Not typed (untyped receiver, bare or constructor call) and resolved by the name-based steps. |
 | `no_edge` | Every other call left with no edge: untyped with no candidate or more than the ambiguity cap, typed but over the ambiguity cap, or typed with the method missing from the project type. |
 

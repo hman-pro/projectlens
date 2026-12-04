@@ -611,22 +611,22 @@ func (b *binder) projectTypes(c refCtx, t boundType) []*entry {
 // on a same-named project type (FR-006). Python: a name whose first
 // segment an import binds resolves only through that import, following the
 // re-exports of the project's own modules (atPath); nothing there means a
-// type outside the project. Otherwise the file, the module and the
-// import step (star imports, their re-exports followed), where a bare name is a top-level class and
-// `A.T` the class T nested in A (a nested type is no module member). C#,
-// in the compiler's order: the types nested in the enclosing class (its
-// bases searched) and in its outer classes; the file's top-level types;
-// the top-level types of the enclosing namespace and its parents nearest
-// first (the global namespace last); then a using alias (global ones
-// included), which resolves only
-// through itself (the facts do not say whether an alias sits inside a
-// namespace block, so every alias is taken at the file's, the global
-// namespace's, level); then the namespaces of the file's `using`
-// directives and the project's `global using` directives. A qualified C#
-// name must sit at its path below one of those classes or namespaces
-// (`Data.Repo` from namespace Acme.Web is Acme.Data.Repo). A binding in
-// another file than the call has no enclosing class known: its nested
-// types are not searched (a miss, never a guess).
+// type outside the project. Otherwise the file, the module and the import
+// step (star imports, their re-exports followed), where a bare name is a
+// top-level class and `A.T` the class T nested in A (a nested type is no
+// module member). C#, in the compiler's order: the types nested in the
+// enclosing class (its bases searched) and in its outer classes; the
+// file's top-level types; the top-level types of the enclosing namespace
+// and its parents nearest first (the global namespace last); then a using
+// alias (global ones included), which resolves only through itself (the
+// facts do not say whether an alias sits inside a namespace block, so
+// every alias is taken at the file's, the global namespace's, level); then
+// the namespaces of the file's `using` directives and the project's
+// `global using` directives. A qualified C# name must sit at its path
+// below one of those classes or namespaces (`Data.Repo` from namespace
+// Acme.Web is Acme.Data.Repo). A binding in another file than the call has
+// no enclosing class known: its nested types are not searched (a miss,
+// never a guess).
 func (b *binder) declaredTypes(c refCtx, t boundType) []*entry {
 	return b.declaredIn(c, t, qualifierTypeKinds)
 }
