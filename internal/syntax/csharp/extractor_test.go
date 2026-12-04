@@ -1501,3 +1501,44 @@ Func<int, int> f = (int x) => x;`
 		}
 	}
 }
+
+// Symbol.Abstract marks a member with no body to dispatch to (spec 005 R6).
+func TestExtract_AbstractFlag(t *testing.T) {
+	src := `namespace N;
+public interface IRepo {
+  void Save();
+  int Count { get; }
+  event System.EventHandler Changed;
+  void Log() { }
+  string Name => "x";
+  static void Make() { }
+  static abstract IRepo Create();
+  class Nested { public void Run() { } }
+}
+public abstract class Base {
+  public abstract void Step();
+  public abstract int Size { get; }
+  public abstract event System.EventHandler Done;
+  public virtual void Hook() { }
+  public int Plain { get; set; }
+  public void Concrete() { }
+  public Base() { }
+  public int Field;
+}
+public class Impl : Base { public override void Step() { } }
+`
+	res := extract(t, "a.cs", src)
+	want := map[string]bool{
+		"IRepo#Save().": true, "IRepo#Count.": true, "IRepo#Changed.": true,
+		"IRepo#Log().": false, "IRepo#Name.": false, "IRepo#Make().": false, "IRepo#Create().": true,
+		"IRepo#Nested#Run().": false,
+		"Base#Step().":        true, "Base#Size.": true, "Base#Done.": true,
+		"Base#Hook().": false, "Base#Plain.": false, "Base#Concrete().": false, "Base#Field.": false,
+		"Impl#Step().": false, "IRepo#": false, "Base#": false,
+	}
+	for suffix, abs := range want {
+		if got := byScip(t, res, "csharp src/App/App.csproj N . "+suffix).Abstract; got != abs {
+			t.Errorf("%s Abstract = %v, want %v", suffix, got, abs)
+		}
+	}
+}

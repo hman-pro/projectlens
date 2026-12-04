@@ -108,6 +108,9 @@ type scope struct {
 	desc    string          // SCIP descriptor chain up to and including this scope, without collision suffixes
 	sym     int             // index into FileResult.Symbols
 	tparams map[string]bool // PEP 695 type parameters this scope declares
+	// abstractBase: a class whose bases name Protocol or ABC, or pass
+	// metaclass=ABCMeta; its bodiless methods are abstract (spec 005 R6).
+	abstractBase bool
 }
 
 // symMeta carries per-symbol facts the export pass needs.
@@ -253,6 +256,9 @@ func (w *walker) function(def, span *sitter.Node, decorators []string) {
 	}
 	desc := w.parentDesc() + name + "()."
 	idx := w.addSymbol(name, kind, desc, def, span, body, decorators)
+	if kind == KindMethod {
+		w.res.Symbols[idx].Abstract = hasAbstractDecorator(decorators) || (w.top().abstractBase && bodiless(body, w.src))
+	}
 	tparams := w.typeParamNames(def)
 	w.defParams = tparams
 	w.locals(def.ChildByFieldName("parameters"), idx)
@@ -282,7 +288,8 @@ func (w *walker) class(def, span *sitter.Node, decorators []string) {
 		w.walk(body)
 		return
 	}
-	w.push(scope{isClass: true, name: name, desc: desc, sym: idx, tparams: w.typeParamNames(def)})
+	w.push(scope{isClass: true, name: name, desc: desc, sym: idx, tparams: w.typeParamNames(def),
+		abstractBase: abstractBases(def.ChildByFieldName("superclasses"), w.src)})
 	w.walk(body)
 	w.pop()
 }
@@ -1017,7 +1024,7 @@ func (w *walker) declaredType(annotation string) string {
 		}
 	}
 	switch last := t[strings.LastIndexByte(t, '.')+1:]; last {
-	case "Any", "Type", "Literal":
+	case "Any", "Type", "Literal", "Final", "ClassVar", "Self", "Annotated", "Callable", "NoReturn", "Never", "LiteralString":
 		return ""
 	}
 	if w.isTypeParam(t) {
@@ -1465,6 +1472,90 @@ func isSuperCall(n *sitter.Node, src []byte) bool {
 		return false
 	}
 	return identText(n.ChildByFieldName("function"), src) == "super"
+}
+
+func hasAbstractDecorator(decorators []string) bool {
+	for _, d := range decorators {
+		if d == "@abstractmethod" || d == "@abc.abstractmethod" {
+			return true
+		}
+	}
+	return false
+}
+
+// abstractBases reports a base list naming Protocol or ABC (also dotted or
+// subscripted) or passing metaclass=ABCMeta.
+func abstractBases(args *sitter.Node, src []byte) bool {
+	if args == nil {
+		return false
+	}
+	for i := uint(0); i < args.NamedChildCount(); i++ {
+		c := args.NamedChild(i)
+		switch c.Kind() {
+		case "keyword_argument":
+			name, val := c.ChildByFieldName("name"), c.ChildByFieldName("value")
+			if name == nil || val == nil || name.Utf8Text(src) != "metaclass" {
+				continue
+			}
+			if d, ok := dottedName(val, src); ok && (d == "ABCMeta" || d == "abc.ABCMeta") {
+				return true
+			}
+		default:
+			t := c
+			if c.Kind() == "subscript" {
+				t = c.ChildByFieldName("value")
+			}
+			if t == nil {
+				continue
+			}
+			if d, ok := dottedName(t, src); ok {
+				switch d {
+				case "Protocol", "typing.Protocol", "ABC", "abc.ABC":
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// bodiless reports a body of only `...`, `pass`, a docstring or
+// `raise NotImplementedError`.
+func bodiless(body *sitter.Node, src []byte) bool {
+	if body == nil {
+		return false
+	}
+	stmts := 0
+	for i := uint(0); i < body.NamedChildCount(); i++ {
+		c := body.NamedChild(i)
+		switch c.Kind() {
+		case "comment":
+			continue
+		case "pass_statement":
+		case "expression_statement":
+			if c.NamedChildCount() != 1 {
+				return false
+			}
+			if k := c.NamedChild(0).Kind(); k != "ellipsis" && k != "string" {
+				return false
+			}
+		case "raise_statement":
+			if c.NamedChildCount() != 1 {
+				return false
+			}
+			e := c.NamedChild(0)
+			if e.Kind() == "call" {
+				e = e.ChildByFieldName("function")
+			}
+			if e == nil || e.Kind() != "identifier" || e.Utf8Text(src) != "NotImplementedError" {
+				return false
+			}
+		default:
+			return false
+		}
+		stmts++
+	}
+	return stmts > 0
 }
 
 // decoratorName returns a decorator's expression without call arguments:

@@ -483,9 +483,44 @@ func (w *walker) addSymbol(n *sitter.Node, sc scope, name, kind, scip string, pa
 		Roles:      1,
 		Project:    w.fc.Project.Key,
 		Partial:    partial,
+		Abstract:   w.isAbstract(n, sc, kind),
 	}
 	w.symbols = append(w.symbols, sym)
 	return len(w.symbols) - 1
+}
+
+// isAbstract reports a method, property or event with no body to dispatch to:
+// the abstract modifier, or an interface member without a default body
+// (spec 005 R6).
+func (w *walker) isAbstract(n *sitter.Node, sc scope, kind string) bool {
+	if kind != "method" && kind != "property" && kind != "event" {
+		return false
+	}
+	if hasModifier(n, w.src, "abstract") {
+		return true
+	}
+	return sc.inInterface() && !hasBody(n)
+}
+
+// hasBody reports a block or expression body on a member or on one of its
+// accessors.
+func hasBody(n *sitter.Node) bool {
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		c := n.NamedChild(i)
+		switch c.Kind() {
+		case "block", "arrow_expression_clause":
+			return true
+		case "accessor_list":
+			if hasBody(c) {
+				return true
+			}
+		case "accessor_declaration":
+			if hasBody(c) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // isPublic applies the C# access rule: an explicit `public`, or no access

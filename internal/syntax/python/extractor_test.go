@@ -1359,3 +1359,111 @@ func TestFactsDeclaredFieldTypes(t *testing.T) {
 		`9 __init__ valued = make() type="Repo" []`,
 	})
 }
+
+// Symbol.Abstract marks a method with no body to dispatch to (spec 005 R6).
+func TestAbstractFlag(t *testing.T) {
+	src := `import abc
+from abc import ABC, ABCMeta, abstractmethod
+from typing import Protocol
+import typing
+
+class A(ABC):
+    @abstractmethod
+    def m1(self): ...
+    @abc.abstractmethod
+    def m2(self): return 1
+    @property
+    @abstractmethod
+    def m3(self): ...
+    @classmethod
+    @abc.abstractmethod
+    def m4(cls): pass
+    def b1(self): ...
+    def b2(self): pass
+    def b3(self):
+        """doc"""
+    def b4(self):
+        """doc"""
+        raise NotImplementedError
+    def b5(self): raise NotImplementedError("x")
+    def c1(self): return 1
+    def c2(self):
+        print(1)
+        ...
+    def c3(self): raise ValueError()
+
+class P(Protocol):
+    def p1(self) -> int: ...
+
+class TP(typing.Protocol[int]):
+    def p2(self): ...
+
+class M(metaclass=ABCMeta):
+    def q1(self): ...
+
+class M2(Base, metaclass=abc.ABCMeta):
+    def q2(self): ...
+
+class AB(abc.ABC):
+    def r1(self): ...
+
+class Plain:
+    def s1(self): ...
+    def s2(self): pass
+    @abstractmethod
+    def s3(self): ...
+
+def top(): ...
+@abstractmethod
+def top2(): ...
+
+class Outer(ABC):
+    def run(self):
+        def inner(): ...
+`
+	res := extract(t, "pkg/m.py", "pkg.m", src)
+	want := map[string]bool{
+		"m1": true, "m2": true, "m3": true, "m4": true,
+		"b1": true, "b2": true, "b3": true, "b4": true, "b5": true,
+		"c1": false, "c2": false, "c3": false,
+		"p1": true, "p2": true, "q1": true, "q2": true, "r1": true,
+		"s1": false, "s2": false, "s3": true,
+		"top": false, "top2": false, "inner": false, "run": false,
+		"A": false, "P": false,
+	}
+	seen := map[string]bool{}
+	for _, s := range res.Symbols {
+		if abs, ok := want[s.Name]; ok {
+			seen[s.Name] = true
+			if s.Abstract != abs {
+				t.Errorf("%s Abstract = %v, want %v", s.Name, s.Abstract, abs)
+			}
+		}
+	}
+	for k := range want {
+		if !seen[k] {
+			t.Errorf("symbol %s not found", k)
+		}
+	}
+}
+
+// A bare special form declares no type (spec 005 R1).
+func TestDeclaredTypeSpecialForms(t *testing.T) {
+	src := `import typing
+import typing as t
+from typing import Final, ClassVar, Self, Annotated, Callable, NoReturn, Never, LiteralString
+def f(a: Final, b: ClassVar, c: Self, d: Annotated, e: Callable, f1: Callable[[int], str], g: NoReturn,
+      h: Never, i: LiteralString, j: typing.Final, k: t.Self, l: typing.Callable[..., int], m: t.LiteralString, n: User):
+    pass
+`
+	res := extractFacts(t, "pkg/m.py", "pkg.m", src)
+	for _, l := range res.Locals {
+		if l.Name == "n" {
+			if l.Type != "User" {
+				t.Errorf("n type = %q, want User", l.Type)
+			}
+		} else if l.Type != "" {
+			t.Errorf("%s type = %q, want none", l.Name, l.Type)
+		}
+	}
+}
