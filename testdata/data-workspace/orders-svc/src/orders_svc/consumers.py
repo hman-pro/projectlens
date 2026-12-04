@@ -46,7 +46,7 @@ def email_lookup_reexported(email):
     return lookup_by_email(email)  # expect: read inferred main users repo=shop-lib via=find_user_by_email hops=1
 
 
-# A parameter has no type until spec 005 (T026 c): not linked, although
+# A parameter without an annotation has no type (FR-009): not linked, although
 # save_user is the one method of that name among the imported modules.
 def store_user_with(repo, user):
     repo.save_user(user)  # expect: none
@@ -170,8 +170,8 @@ def store_shared(user):
     shared_store.save_user(user)  # expect: write inferred main users repo=shop-lib via=MainDb.save_user hops=1
 
 
-# A function-local name without a constructor has no type until spec 005
-# (T026 c): not linked, although save_user is the one method of that name.
+# A function-local name with neither an annotation nor a constructor has no
+# type (FR-009): not linked, although save_user is the one method of that name.
 def store_built(user):
     built = build_store()
     built.save_user(user)  # expect: none
@@ -231,9 +231,9 @@ def group_total_from_default():
     return default_groups.group_count()  # expect: unresolved 2 containers=main/groups,archive/groups
 
 
-# A parameter named like a module-level name shadows it (T026 I-2): no type
-# until spec 005, so not linked, although save_user is the one method of
-# that name.
+# A parameter named like a module-level name shadows it (T026 I-2): without
+# an annotation it has no type, so not linked, although save_user is the one
+# method of that name.
 def store_shared_param(shared_store, user):
     shared_store.save_user(user)  # expect: none
 
@@ -274,8 +274,8 @@ def store_user_if_fresh(user, fresh):
     fresh_db.save_user(user)  # expect: write inferred main users repo=shop-lib via=MainDb.save_user hops=1
 
 
-# A parameter keeps whatever its caller passes: no type until spec 005,
-# although its default is replaced by a MainDb.
+# A parameter keeps whatever its caller passes: without an annotation it has
+# no type, although its default is replaced by a MainDb.
 def store_user_or_default(user, given_db=None):
     if given_db is None:
         given_db = MainDb(None)
@@ -352,8 +352,8 @@ class UnionParamUsers:
         return self.param_db.find_user(user_id)  # expect: unresolved 2 containers=main/users
 
 
-# A single-type annotation does not type the field (spec 005 types
-# declarations): save_user is matched by name, as before.
+# A field assigned a parameter annotated MainDb is typed MainDb (spec 005
+# FR-001): MainDb's save_user, as by name before.
 class SingleParamUsers:
     def __init__(self, db: MainDb):
         self.db = db

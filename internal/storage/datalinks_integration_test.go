@@ -420,13 +420,29 @@ func TestOutboundCallDeclaredRoundTrip(t *testing.T) {
 
 // QualifiedOutboundCalls also returns the member-mode row sharing a site
 // (source, line, name) with a declared qualified row, and no other member row
-// (spec 005 R7).
+// (spec 005 R7): not one of the same name at another line of the same
+// source, on another symbol at the same line, or on a file whose id is the
+// declared row's symbol id.
 func TestQualifiedOutboundCallsDeclaredSite(t *testing.T) {
 	f := newLinksFixture(t)
+	// A file whose id equals the save symbol's: only source_type tells the
+	// two sources apart.
+	if count(t, f.db, `SELECT count(*) FROM files WHERE id = $1`, f.save) == 0 {
+		if _, err := f.db.Pool.Exec(f.ctx, `SELECT setval(pg_get_serial_sequence('files', 'id'), $1, false)`, f.save); err != nil {
+			t.Fatal(err)
+		}
+		id, err := f.db.UpsertFile(f.ctx, &storage.FileRecord{Path: "svc/other.py", PackageName: "svc.other", Checksum: "c", Language: "python", CommitSHA: "s"})
+		if err != nil || id != f.save {
+			t.Fatalf("file id = %d, %v, want %d", id, err, f.save)
+		}
+	}
 	if err := f.db.ReplaceDataLinks(f.ctx, []storage.OutboundCall{
 		{SourceType: "symbol", SourceID: f.save, Language: "python", Name: "helper", Line: 5, Mode: "qualified", Targets: []string{"lib.util:Repo"}, Declared: true},
 		{SourceType: "symbol", SourceID: f.save, Language: "python", Name: "helper", Line: 5, Mode: "member", Targets: []string{"lib.util:*"}},
 		{SourceType: "symbol", SourceID: f.save, Language: "python", Name: "other", Line: 5, Mode: "member", Targets: []string{"lib.util:*"}},
+		{SourceType: "symbol", SourceID: f.save, Language: "python", Name: "helper", Line: 6, Mode: "member", Targets: []string{"lib.util:*"}}, // another line
+		{SourceType: "symbol", SourceID: f.load, Language: "python", Name: "helper", Line: 5, Mode: "member", Targets: []string{"lib.util:*"}}, // another source
+		{SourceType: "file", SourceID: f.save, Language: "python", Name: "helper", Line: 5, Mode: "member", Targets: []string{"lib.util:*"}},   // another source type
 		{SourceType: "symbol", SourceID: f.load, Language: "python", Name: "plain", Line: 2, Mode: "qualified", Targets: []string{"lib.util:Repo"}},
 		{SourceType: "symbol", SourceID: f.load, Language: "python", Name: "plain", Line: 2, Mode: "member", Targets: []string{"lib.util:*"}},
 	}, nil, nil); err != nil {

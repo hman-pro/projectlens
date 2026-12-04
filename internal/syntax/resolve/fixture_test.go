@@ -160,7 +160,7 @@ func TestFixturePythonWaysIn(t *testing.T) {
 		{"db.save_user(user)", "save_user", q, "shop_lib.db:MainDb", 0},
 		{"return db.merge_user(user)", "merge_user", q, "shop_lib:MainDb", 0}, // through the package re-export
 		{"return lookup_by_email(email)", "find_user_by_email", q, "shop_lib:", 0},
-		{"repo.save_user(user)", "", "", "", 0}, // a parameter: spec 005 (T026 c)
+		{"repo.save_user(user)", "", "", "", 0}, // an untyped parameter (FR-009)
 		{"return db.load_profile(user_id)", "load_profile", q, "shop_lib.db:MainDb", 0},
 		{"return profile_for(user_id)", "", "", "", 0},
 		{"return db.load_account(user_id)", "load_account", q, "shop_lib.db:MainDb", 0},
@@ -178,7 +178,7 @@ func TestFixturePythonWaysIn(t *testing.T) {
 		{"return shop.list_groups()", "list_groups", q, "shop_lib.db:MainDb", 0},                     // story 3: link-only container
 		{"self.store.save_user(user)", "save_user", m, "shop_lib.db:*", 0},                           // way 5: self.x
 		{"shared_store.save_user(user)  # expect: write", "save_user", m, "shop_lib.db:*", 0},        // way 5: a module-level name
-		{"built.save_user(user)", "", "", "", 0},                                                     // a function-local name: spec 005
+		{"built.save_user(user)", "", "", "", 0},                                                     // an untyped function-local name (FR-009)
 		{"return self.store.group_count()", "group_count", m, "shop_lib.groups:*", 0},
 		{"return main_db.find_user(user_id)", "find_user", m, "shop_lib.db:*", 0},  // T026 a: a name of the project's own module
 		{"return main_db.list_invoices()", "list_invoices", m, "shop_lib.db:*", 1}, // ... counting orders_svc.cache's own (FR-003)
@@ -199,7 +199,7 @@ func TestFixturePythonWaysIn(t *testing.T) {
 		{"return either_db.find_user(user_id)", "find_user", q, "shop_lib.db:ArchiveDb", 0},
 		{"return either_db.find_user(user_id)", "find_user", q, "shop_lib.db:MainDb", 0},
 		{"fresh_db.save_user(user)", "save_user", q, "shop_lib.db:MainDb", 0}, // None binds no type
-		{"given_db.save_user(user)", "", "", "", 0},                           // a parameter: spec 005
+		{"given_db.save_user(user)", "", "", "", 0},                           // an untyped parameter (FR-009)
 	})
 }
 
@@ -224,10 +224,10 @@ func TestFixtureCSharpWaysIn(t *testing.T) {
 		{"return store.FindUser(email);", "FindUser", q, "Records.Users:UserStore", 0}, // target-typed new()
 		{"return store.FindRecord(id);", "FindRecord", q, "Records.Users:UserStore", 0},
 		{"users.SaveUser(user); // expect: write", "SaveUser", m, "Records.Users:*", 0},
-		{"store.SaveCopy(user);", "SaveCopy", q, "Records.Users:UserStore", 0},                 // a typed parameter: a Declared row (spec 005 R7)
-		{"users.SaveCopy(user);", "SaveCopy", m, "Records.Users:*", 0},                         // extension method on a field
-		{"found.SaveUser(user);", "", "", "", 0},                                               // a local without a constructor
-		{"users.SaveUser(user); // expect: none", "SaveUser", q, "Records.Users:UserStore", 0}, // T026 I-2: a typed parameter shadows the field (spec 005 R7)
+		{"store.SaveCopy(user);", "SaveCopy", q, "Records.Users:UserStore", 0}, // a typed parameter: a Declared row (spec 005 R7)
+		{"users.SaveCopy(user);", "SaveCopy", m, "Records.Users:*", 0},         // extension method on a field
+		{"found.SaveUser(user);", "", "", "", 0},                               // a local without a constructor
+		{"users.SaveUser(item);", "SaveUser", q, "Records.Users:UserStore", 0}, // T026 I-2: a typed parameter shadows the field (spec 005 R7)
 		{"Console.WriteLine(email);", "WriteLine", q, "Records.Users:Console", 0},
 		// T027: one target per type the receiver is bound to.
 		{"return either.CountAll();", "CountAll", q, "Records.Invoices:InvoiceArchive", 0},
@@ -243,7 +243,7 @@ func TestFixtureCSharpWaysIn(t *testing.T) {
 func TestFixtureCSharpDeclaredRows(t *testing.T) {
 	const rel = "Users/StoreConsumer.cs"
 	_, out, _, _ := resolve.ResolveLinks(loadMember(t, "billing-svc"), resolve.DefaultCap)
-	for _, prefix := range []string{"store.SaveCopy(user);", "users.SaveUser(user); // expect: none"} {
+	for _, prefix := range []string{"store.SaveCopy(user);", "users.SaveUser(item);"} {
 		line := lineOf(t, "billing-svc", rel, prefix)
 		var at []resolve.Outbound
 		for _, o := range out {
@@ -255,6 +255,75 @@ func TestFixtureCSharpDeclaredRows(t *testing.T) {
 			t.Errorf("%s:%d %q: got %+v, want one Declared row", rel, line, prefix, at)
 		}
 	}
+}
+
+// rowAt is one outbound row a call site must carry: its mode, Declared flag,
+// a target it lists and its local candidate count.
+type rowAt struct {
+	mode     string
+	declared bool
+	target   string
+	local    int
+}
+
+// checkRows asserts that each call line (by trimmed prefix) carries exactly
+// the rows given: none for an empty list.
+func checkRows(t *testing.T, member, rel string, want map[string][]rowAt) {
+	t.Helper()
+	_, out, _, _ := resolve.ResolveLinks(loadMember(t, member), resolve.DefaultCap)
+	for prefix, rows := range want {
+		line := lineOf(t, member, rel, prefix)
+		var at []resolve.Outbound
+		for _, o := range out {
+			if o.File == rel && o.Line == line {
+				at = append(at, o)
+			}
+		}
+		matched := len(at) == len(rows)
+		for _, r := range rows {
+			if !slices.ContainsFunc(at, func(o resolve.Outbound) bool {
+				return o.Mode == r.mode && o.Declared == r.declared && o.LocalCandidates == r.local &&
+					slices.Contains(o.Targets, r.target) && o.SourceScip != ""
+			}) {
+				matched = false
+			}
+		}
+		if !matched {
+			t.Errorf("%s:%d %q: got %+v, want %+v", rel, line, prefix, at, rows)
+		}
+	}
+}
+
+// SC-003 (spec 005 User Story 3, research R7): a receiver typed by its
+// declaration gets a Declared qualified row; a field or module-level name
+// keeps today's way-5 row beside it, a parameter or local gets none; an
+// untyped parameter gets no row (FR-009).
+func TestFixtureDeclaredWaysIn(t *testing.T) {
+	const q, m = resolve.ModeQualified, resolve.ModeMember
+	checkRows(t, "orders-svc", "src/orders_svc/typed_consumers.py", map[string][]rowAt{
+		"return store.find_user(user_id)  # expect: read": {{q, true, "shop_lib.db:MainDb", 0}}, // a typed parameter
+		"db.save_user(user)":                              {{q, true, "shop_lib.db:MainDb", 0}}, // an annotated local
+		"return typed_db.list_invoices()": { // an annotated module-level name
+			{q, true, "shop_lib.db:MainDb", 0},
+			{m, false, "shop_lib.db:*", 1}, // way 5 counts orders_svc.cache's own list_invoices
+		},
+		"return store.find_user(user_id)  # expect: none": nil, // an untyped parameter
+	})
+	checkRows(t, "orders-svc", "src/orders_svc/consumers.py", map[string][]rowAt{
+		"self.db.save_user(user)": { // a field assigned a parameter annotated MainDb (FR-001)
+			{q, true, "shop_lib.db:MainDb", 0},
+			{m, false, "shop_lib.db:*", 0},
+		},
+	})
+	checkRows(t, "billing-svc", "Users/TypedConsumers.cs", map[string][]rowAt{
+		"_store.FindUser(email);": {{q, true, "Records.Users:UserStore", 0}, {m, false, "Records.Users:*", 0}}, // a declared field
+		"_store.CountAll();":      {{q, true, "Records.Users:UserStore", 0}, {m, false, "Records.Users:*", 0}},
+		"store.FindUser(id);":     {{q, true, "Records.Users:UserStore", 0}},                                        // a typed parameter
+		"_counter.CountAll();":    {{q, true, "Records.Users:IRecordCounter", 0}, {m, false, "Records.Users:*", 0}}, // an interface field
+	})
+	checkRows(t, "billing-svc", "Users/StoreConsumer.cs", map[string][]rowAt{
+		"users.SaveUser(user); // expect: write": {{q, true, "Records.Users:UserStore", 0}, {m, false, "Records.Users:*", 0}}, // a declared field
+	})
 }
 
 func TestFixtureReexports(t *testing.T) {
@@ -317,7 +386,7 @@ func TestFixtureBoundTypes(t *testing.T) {
 		{"fresh_db.save_user(user)", q, 0},
 		{"self.store.save_user(user)", m, 0}, // a field holding a parameter
 		{"return self.param_db.find_user(user_id)", q, 2},
-		{"self.db.save_user(user)", m, 0}, // a single-type parameter annotation types nothing
+		{"self.db.save_user(user)", m, 0}, // way-5 row beside the Declared one (TestFixtureDeclaredWaysIn)
 		{"return self.reader_db.find_user(user_id)", q, 2},
 		{"return self.held_db.find_user(user_id)", m, 2},
 	})
