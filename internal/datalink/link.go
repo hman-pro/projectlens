@@ -281,8 +281,11 @@ func (ix *index) consistent(defs []definition) bool {
 // exactly one is linked to that group's helpers; more, with one reaching
 // a container in scope, is unresolved; none counts
 // as unmatched for a qualified call whose module or type the workspace
-// defines (research R7). A member-mode fallback at a call site its
-// qualified call pins is skipped (pinned).
+// defines (research R7). A qualified row typed by a declaration (Declared,
+// spec 005 R7) is dropped when every definition it matches is abstract, pins
+// its site only on a concrete match, and, matching nothing, is counted
+// unmatched only when no member-mode row shares its site. A member-mode
+// fallback at a call site its qualified call pins is skipped (pinned).
 func Link(in Input) Result {
 	ix := newIndex(in)
 	pinned := ix.pinned(in)

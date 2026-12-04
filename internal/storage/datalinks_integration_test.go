@@ -4,7 +4,9 @@ package storage_test
 
 import (
 	"context"
+	"fmt"
 	"reflect"
+	"sort"
 	"testing"
 
 	"github.com/hman-pro/projectlens/internal/storage"
@@ -414,4 +416,33 @@ func TestOutboundCallDeclaredRoundTrip(t *testing.T) {
 	check("qualified", rows, err)
 	rows, err = f.db.OutboundCallsBySources(f.ctx, []int64{f.save, f.load})
 	check("by sources", rows, err)
+}
+
+// QualifiedOutboundCalls also returns the member-mode row sharing a site
+// (source, line, name) with a declared qualified row, and no other member row
+// (spec 005 R7).
+func TestQualifiedOutboundCallsDeclaredSite(t *testing.T) {
+	f := newLinksFixture(t)
+	if err := f.db.ReplaceDataLinks(f.ctx, []storage.OutboundCall{
+		{SourceType: "symbol", SourceID: f.save, Language: "python", Name: "helper", Line: 5, Mode: "qualified", Targets: []string{"lib.util:Repo"}, Declared: true},
+		{SourceType: "symbol", SourceID: f.save, Language: "python", Name: "helper", Line: 5, Mode: "member", Targets: []string{"lib.util:*"}},
+		{SourceType: "symbol", SourceID: f.save, Language: "python", Name: "other", Line: 5, Mode: "member", Targets: []string{"lib.util:*"}},
+		{SourceType: "symbol", SourceID: f.load, Language: "python", Name: "plain", Line: 2, Mode: "qualified", Targets: []string{"lib.util:Repo"}},
+		{SourceType: "symbol", SourceID: f.load, Language: "python", Name: "plain", Line: 2, Mode: "member", Targets: []string{"lib.util:*"}},
+	}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := f.db.QualifiedOutboundCalls(f.ctx, "python")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range rows {
+		got = append(got, fmt.Sprintf("%s/%s@%d", r.Mode, r.Name, r.Line))
+	}
+	sort.Strings(got)
+	want := []string{"member/helper@5", "qualified/helper@5", "qualified/plain@2"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("rows = %v, want %v", got, want)
+	}
 }

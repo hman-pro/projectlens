@@ -183,11 +183,11 @@ func (db *DB) OutboundCallsByNames(ctx context.Context, lang string, names []str
 }
 
 // QualifiedOutboundCalls returns every stored outbound call of the language
-// in qualified mode, whatever its name, ordered by file path, line and id:
-// the workspace overview counts those that match no definition (spec 004
-// research R7). It also returns the member-mode rows at the sites of
-// declared qualified rows (spec 005 R7): the join counts such a row as
-// unmatched only when no member-mode row shares its site.
+// in qualified mode, whatever its name, plus the member-mode rows sharing a
+// site (source, line, name) with a declared qualified row (spec 005 R7),
+// ordered by file path, line and id. The workspace overview counts the
+// qualified calls that match no definition (spec 004 research R7); a declared
+// row is counted only when no member-mode row shares its site.
 func (db *DB) QualifiedOutboundCalls(ctx context.Context, lang string) ([]OutboundCallRow, error) {
 	return db.outboundCalls(ctx, "qualified outbound calls", `o.language = $1 AND (o.mode = 'qualified' OR (o.mode = 'member' AND EXISTS (
 		SELECT 1 FROM outbound_calls d
