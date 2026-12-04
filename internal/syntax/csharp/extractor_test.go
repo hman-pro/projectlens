@@ -1451,3 +1451,29 @@ interface IHasStore { UserStore Store { get; } }`
 		"12 Store value=false type=UserStore",
 	})
 }
+
+// An explicitly typed foreach variable and a named catch variable are typed
+// declarations; `var`, and declaration patterns, carry no Type.
+func TestFacts_DeclaredLoopAndCatchTypes(t *testing.T) {
+	src := `namespace N;
+class C {
+  void M() {
+    foreach (UserStore u in all) {}
+    foreach (var v in all) {}
+    try {} catch (IOException e) {}
+    try {} catch (Exception) {}
+    if (o is AuditLog s) {}
+  }
+}`
+	res := extractFacts(t, "C.cs", src)
+	got := map[string]string{}
+	for _, l := range res.Locals {
+		got[l.Name] = l.Type
+	}
+	want := map[string]string{"u": "UserStore", "v": "", "e": "IOException", "s": ""}
+	for k, v := range want {
+		if g, ok := got[k]; !ok || g != v {
+			t.Errorf("local %s = %q (present %v), want %q", k, g, ok, v)
+		}
+	}
+}

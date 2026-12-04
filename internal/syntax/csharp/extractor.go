@@ -303,7 +303,7 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 		w.walkChildren(n, sc)
 	case "parameter", "catch_declaration", "declaration_pattern", "declaration_expression", "from_clause":
 		w.local(n.ChildByFieldId(w.g.name), sc)
-		if kind == "parameter" {
+		if kind == "parameter" || kind == "catch_declaration" {
 			w.typeLast(w.declType(n.ChildByFieldId(w.g.typ), sc))
 		}
 		w.walkChildren(n, sc)
@@ -320,6 +320,7 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 		w.local(n, sc)
 	case "foreach_statement":
 		w.local(n.ChildByFieldName("left"), sc)
+		w.typeLast(w.declType(n.ChildByFieldId(w.g.typ), sc))
 		w.walkChildren(n, sc)
 	default:
 		w.walkChildren(n, sc)
