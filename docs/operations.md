@@ -268,7 +268,7 @@ The binaries load `.env` from the current directory. Variables:
 |---|---|
 | `PROJECTLENS_REGISTRY` or `--registry` | Workspace registry; default `./configs/workspaces.yaml`, then the build checkout's. See [Registry](#registry). |
 | `PROJECTLENS_DATABASE_URL` or `--db` | Postgres connection string; overrides the registry's `database_url`. Make targets default to `postgres://projectlens:projectlens@localhost:5433/projectlens?sslmode=disable`. Keep a real password in the OS keyring, not in a file. |
-| `PROJECTLENS_OLLAMA_ENDPOINT` | Optional, default `http://localhost:11434`. |
+| `PROJECTLENS_OLLAMA_ENDPOINT` | Optional, default `http://localhost:11434`. Overrides the index config's Ollama endpoints: `embeddings.endpoint`, and `summarization.endpoint` when `summarization.provider` is `ollama`. |
 | `PROJECTLENS_MCP_PORT` | Optional `lens-mcp` port, default `8484`. |
 
 Which repositories are indexed, and with which index config, comes from the registry, not from environment variables.
