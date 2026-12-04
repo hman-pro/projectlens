@@ -609,8 +609,9 @@ func (b *binder) projectTypes(c refCtx, t boundType) []*entry {
 // (spec 005 research R4), looked up from the binding's file without the
 // project-wide step: a declared name imported from a library never lands
 // on a same-named project type (FR-006). Python: a name whose first
-// segment an import binds resolves only through that import; nothing there
-// means a type outside the project. Otherwise the file, the module and the
+// segment an import binds resolves only through that import, following the
+// re-exports of the project's own modules (atPath); nothing there means a
+// type outside the project. Otherwise the file, the module and the
 // import step (star imports), where a bare name is a top-level class and
 // `A.T` the class T nested in A (a nested type is no module member). C#,
 // in the compiler's order: the types nested in the enclosing class (its
@@ -642,12 +643,12 @@ func (b *binder) declaredIn(c refCtx, t boundType, kinds map[string]bool) []*ent
 	if cc.lang == "csharp" {
 		imps = append(append([]syntax.Reference(nil), imps...), b.globals[cc.project]...)
 	}
-	// through returns the types at the paths an import or alias binds.
+	// through returns the types at the paths an import or alias binds,
+	// Python re-exports of the project's own modules followed.
 	through := func(paths []string) []*entry {
 		var out []*entry
 		for _, p := range paths {
-			tname, at := splitLast(p)
-			out = append(out, b.r.atPaths(cc, tname, []string{at}, filter{kinds: kinds})...)
+			out = append(out, b.atPath(cc, p, kinds, map[string]bool{}, 0)...)
 		}
 		return dedupe(out)
 	}
@@ -708,6 +709,81 @@ func (b *binder) declaredIn(c refCtx, t boundType, kinds map[string]bool) []*ent
 		}
 	}
 	return dedupe(got)
+}
+
+// maxReexportHops bounds the chain of Python re-exports atPath follows.
+const maxReexportHops = 8
+
+// atPath returns the symbols of kinds at dotted path p (its last segment
+// the name), as the import step finds them (atPaths). A Python path with
+// none there is followed, as Python follows it, through the binding the
+// path's module makes of the name (reexported): `from pkg import Store`
+// with pkg/__init__.py's `from .db.store import Store` names
+// pkg.db.store.Store. seen guards cycles; hops bounds the chain. Only the
+// project's own module files are followed, so a library path stays outside
+// the project (FR-006).
+func (b *binder) atPath(c refCtx, p string, kinds map[string]bool, seen map[string]bool, hops int) []*entry {
+	tname, at := splitLast(p)
+	got := b.r.atPaths(c, tname, []string{at}, filter{kinds: kinds})
+	if len(got) > 0 || c.lang != "python" || hops >= maxReexportHops || seen[p] {
+		return got
+	}
+	seen[p] = true
+	var out []*entry
+	for _, q := range b.reexported(c.project, p) {
+		out = append(out, b.atPath(c, q, kinds, seen, hops+1)...)
+	}
+	return dedupe(out)
+}
+
+// reexported returns the paths Python path p denotes through a binding in
+// the project's own module file it runs through: the longest prefix m of p
+// that is a module file of the project, whose module-level import binds the
+// segment X after it (`from a import Y [as X]`, `import a.b as X`), or,
+// when m defines or assigns no X itself, its star imports (`from a import
+// *`). The segments after X follow the binding's path. A function-level
+// import is no module attribute.
+func (b *binder) reexported(project, p string) []string {
+	segs := strings.Split(p, ".")
+	for k := len(segs) - 1; k >= 1; k-- {
+		m := strings.Join(segs[:k], ".")
+		fi, ok := b.pyFiles[project][m]
+		if !ok {
+			continue
+		}
+		var imps []syntax.Reference
+		for _, imp := range b.r.imports[fi] {
+			if !imp.Nested {
+				imps = append(imps, imp)
+			}
+		}
+		x, rest := segs[k], strings.Join(segs[k+1:], ".")
+		if paths, bound := boundPathsIn(refCtx{lang: "python"}, join(x, rest), imps); bound {
+			return paths
+		}
+		if b.definesAt(fi, project, x) {
+			return nil
+		}
+		var out []string
+		for _, imp := range imps {
+			if imp.Name == "*" && imp.Imported != "" {
+				out = append(out, join(join(imp.Imported, x), rest))
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+// definesAt reports whether Python file fi binds name at module level
+// itself: a top-level symbol, an assignment or another binding.
+func (b *binder) definesAt(fi int, project, name string) bool {
+	for _, e := range b.r.byName[nameKey{"python", project, name}] {
+		if e.file == fi && e.sym.Receiver == "" {
+			return true
+		}
+	}
+	return b.assigned(fi, -1, name) || b.declaredAt(fi, -1, name)
 }
 
 // nestedIn returns the C# symbols of kinds a path segs names inside class
