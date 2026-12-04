@@ -36,6 +36,10 @@ type Symbol struct {
 	Roles    int    // 1 = definition; 0 = non-canonical C# partial-type part
 	Project  string // C#/Python project key (data-model.md § Project); empty for Go
 	Partial  bool   // C# partial type declaration part
+	// Abstract marks a member with no body to dispatch to (spec 005 research
+	// R6): C# interface and `abstract` members; Python `@abstractmethod`
+	// methods and bodiless methods of Protocol/ABC classes. Always false for Go.
+	Abstract bool
 }
 
 // newGoSymbol returns a Symbol with the fields every Go declaration shares.
