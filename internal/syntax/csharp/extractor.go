@@ -268,7 +268,7 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 			// `T P { get; set; } = v;` binds the property (T027).
 			e := w.expr(v, 1)
 			w.fields = append(w.fields, syntax.Field{FromSymbol: idx, Name: name.Utf8Text(w.src), Value: &e,
-				Type: w.declaredType(n.ChildByFieldId(w.g.typ)), Line: int(v.StartPosition().Row) + 1})
+				Type: w.declType(n.ChildByFieldId(w.g.typ), sc), Line: int(v.StartPosition().Row) + 1})
 		} else if t := w.declType(n.ChildByFieldId(w.g.typ), sc); t != "" && kind == "property_declaration" && len(sc.types) > 0 {
 			// `T P { get; set; }`: the declaration types the property (spec 005).
 			w.fields = append(w.fields, syntax.Field{FromSymbol: idx, Name: name.Utf8Text(w.src), Type: t,
@@ -440,7 +440,7 @@ func (w *walker) fieldDecl(n *sitter.Node, sc scope) {
 		}
 		if v := w.declaratorValue(d); v != nil && len(sc.types) > 0 {
 			e := w.expr(v, 1)
-			w.fields = append(w.fields, syntax.Field{FromSymbol: idx, Name: simple, Value: &e, Type: w.declaredType(typ), Line: int(d.StartPosition().Row) + 1})
+			w.fields = append(w.fields, syntax.Field{FromSymbol: idx, Name: simple, Value: &e, Type: w.declType(typ, sc), Line: int(d.StartPosition().Row) + 1})
 		} else if t := w.declType(typ, sc); t != "" && kind == "field" && len(sc.types) > 0 {
 			// `T x;`: the declaration types the field (spec 005).
 			w.fields = append(w.fields, syntax.Field{FromSymbol: idx, Name: simple, Type: t, Line: int(d.StartPosition().Row) + 1})
@@ -749,9 +749,9 @@ func (w *walker) addBases(list *sitter.Node, from int) {
 	}
 }
 
-// declaredType is a declaration's type t as Assign.Type and Field.Type
-// record it: dotted, generic arguments dropped; "" for a predefined, array,
-// nullable or tuple type and for `var`.
+// declaredType is a local declaration's type t as Assign.Type records it
+// (the target-typed `new()` hint): dotted, generic arguments dropped; "" for
+// a predefined, array, nullable or tuple type and for `var`.
 func (w *walker) declaredType(t *sitter.Node) string {
 	if t == nil || t.HasError() {
 		return ""
@@ -766,11 +766,11 @@ func (w *walker) declaredType(t *sitter.Node) string {
 	return name
 }
 
-// declType is a declaration's type t as Local.Type and a declaration-only
-// Field.Type record it (spec 005 research R1): dotted, generic arguments
-// dropped, `global::` dropped, `T?` as T, predefined types as written,
-// arrays System.Array, tuples System.ValueTuple. "" for `var`, object,
-// dynamic, a type parameter in sc and anything unnameable.
+// declType is a declaration's type t as Local.Type and Field.Type record it
+// (spec 005 research R1): dotted, generic arguments dropped, `global::`
+// dropped, `T?` as T, predefined types as written, arrays System.Array,
+// tuples System.ValueTuple. "" for `var`, object, dynamic, a type parameter
+// in sc and anything unnameable.
 func (w *walker) declType(t *sitter.Node, sc scope) string {
 	if t == nil || t.HasError() || t.IsMissing() {
 		return ""

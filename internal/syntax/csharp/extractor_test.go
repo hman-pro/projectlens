@@ -1347,15 +1347,15 @@ class C {
 		"3 cache = Dictionary() type=Dictionary",
 		"4 items = () type=List",
 		"5 seen = () type=System.Collections.Generic.HashSet",
-		"6 count = {lit} type=",
-		"7 ratio = {lit} type=",
-		"8 on = {lit} type=",
-		"9 sep = {lit} type=",
-		"10 label = {lit} type=",
-		"11 ids = {lit} type=",
+		"6 count = {lit} type=int",
+		"7 ratio = {lit} type=double",
+		"8 on = {lit} type=bool",
+		"9 sep = {lit} type=char",
+		"10 label = {lit} type=string",
+		"11 ids = {lit} type=System.Array",
 		"12 more = {lit} type=List",
-		"13 arr = {lit} type=",
-		`14 name = "users" type=`,
+		"13 arr = {lit} type=System.Array",
+		`14 name = "users" type=string`,
 		"15 Names = () type=List",
 	})
 	compareFacts(t, "assigns", assignFacts(t, res), []string{
@@ -1444,11 +1444,45 @@ interface IHasStore { UserStore Store { get; } }`
 	compareFacts(t, "fields", got, []string{
 		"3 users value=false type=UserStore",
 		"4 a value=false type=int",
-		"4 b value=true type=",
+		"4 b value=true type=int",
 		"6 Repo value=false type=IRepo",
 		"7 Log value=false type=AuditLog",
 		"9 Names value=true type=List",
 		"12 Store value=false type=UserStore",
+	})
+}
+
+// A field or property with an initializer records its declared type with the
+// same normaliser as a declaration-only one (spec 005 R1, FR-003): a type
+// parameter, dynamic and object are untyped; `T?` is T; `global::` dropped.
+// The target-typed `new()` takes that type.
+func TestFacts_ValuedFieldTypesNormalised(t *testing.T) {
+	src := `namespace N;
+class Svc<T> {
+  private T _x = Make();
+  private dynamic _d = Make();
+  private object _o = Make();
+  private IRepo? _r = Make();
+  private global::Acme.SqlRepo _g = Make();
+  private List<int>? _l = new();
+  public T Item { get; } = Make();
+  public IRepo? Repo { get; set; } = Make();
+}`
+	res := extractFacts(t, "C.cs", src)
+	var got []string
+	for _, f := range res.Fields {
+		got = append(got, fmt.Sprintf("%d %s value=%v type=%s", f.Line, f.Name, f.Value != nil, f.Type))
+	}
+	sort.Strings(got)
+	compareFacts(t, "fields", got, []string{
+		"3 _x value=true type=",
+		"4 _d value=true type=",
+		"5 _o value=true type=",
+		"6 _r value=true type=IRepo",
+		"7 _g value=true type=Acme.SqlRepo",
+		"8 _l value=true type=List",
+		"9 Item value=true type=",
+		"10 Repo value=true type=IRepo",
 	})
 }
 

@@ -269,7 +269,7 @@ type Field struct {
 	// binding (its file and namespace) for resolving T.
 	Owner string
 	// Type is the declared type of a C# field or property (`T x = v;`, `T
-	// P { get; set; } = v;`), dotted, generic arguments dropped: the type a
+	// P { get; set; } = v;`), normalised as Local.Type: the type a
 	// target-typed `new()` builds. Also set when there is no Value (a
 	// declaration only: a C# declarator without initializer, a Python
 	// class-body or `self.x` annotation, whose single annotation type it

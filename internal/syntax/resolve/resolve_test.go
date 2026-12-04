@@ -979,11 +979,59 @@ func TestBinderFieldTakesParameterType(t *testing.T) {
 	p.fieldFact(syntax.Field{FromSymbol: initf, Name: "store", Value: nameExpr("store")})
 	b := testBinder(files(c, p))
 	cs0 := b.field(typeKey("csharp", &b.r.files[0].Symbols[cls]), "_repo")
-	wantEffective(t, "_repo", cs0, true, "IRepo")
+	wantEffective(t, "_repo", cs0, false, "IRepo")
 	py0 := b.field(typeKey("python", &b.r.files[1].Symbols[pcls]), "store")
-	wantEffective(t, "self.store", py0, true, "Store")
-	if cs0.typed() || py0.typed() {
+	wantEffective(t, "self.store", py0, false, "Store")
+	if cs0.typed() || py0.typed() || len(cs0.types) > 0 || len(py0.types) > 0 {
 		t.Errorf("today's view changed: %+v %+v", cs0, py0)
+	}
+	if len(cs0.decl) > 0 || len(py0.decl) > 0 {
+		t.Errorf("a parameter's declaration bounds the parameter, not the field: decl %v %v", typeNames(cs0.decl), typeNames(py0.decl))
+	}
+}
+
+func TestBinderFieldParameterAndConstructorValues(t *testing.T) {
+	// self.x = p (p: Repo) in __init__, self.x = SqlRepo() in reset: the
+	// field holds either; neither bounds the other.
+	f := py("svc.py", "app.svc", "app")
+	cls := f.def("class", "", "Svc")
+	initf := f.def("method", "Svc", "__init__")
+	f.localFact(syntax.Local{FromSymbol: initf, Name: "p", Type: "Repo"})
+	f.fieldFact(syntax.Field{FromSymbol: initf, Name: "x", Value: nameExpr("p")})
+	reset := f.def("method", "Svc", "reset")
+	f.fieldFact(syntax.Field{FromSymbol: reset, Name: "x", Value: &syntax.Expr{Kind: syntax.ExprCall, Text: "SqlRepo"}})
+	b := testBinder(files(f))
+	s := b.field(typeKey("python", &b.r.files[0].Symbols[cls]), "x")
+	wantEffective(t, "self.x", s, false, "Repo", "SqlRepo")
+	if got := typeNames(s.types); !reflect.DeepEqual(got, []string{"SqlRepo"}) || !s.unknown {
+		t.Errorf("today's view changed: types %v unknown %v", got, s.unknown)
+	}
+
+	// A third, untyped value leaves the field untyped.
+	f.fieldFact(syntax.Field{FromSymbol: reset, Name: "x", Value: &syntax.Expr{Kind: syntax.ExprCall, Text: "make"}})
+	b = testBinder(files(f))
+	if s := b.field(typeKey("python", &b.r.files[0].Symbols[cls]), "x"); s.effTyped() {
+		t.Errorf("an untyped value beside: effTyped() = true, effective %v", typeNames(s.effective()))
+	}
+}
+
+func TestBinderLiteralOnlyValues(t *testing.T) {
+	// `string s = "x";`: the declaration types it (FR-004), not today's
+	// literal-only answer.
+	c := cs("Svc.cs", "Acme", "app.csproj")
+	c.def("class", "", "Svc")
+	run := c.def("method", "Svc", "Run")
+	c.localFact(syntax.Local{FromSymbol: run, Name: "s", Declared: true, Type: "string"})
+	c.assignFact(syntax.Assign{FromSymbol: run, Target: "s", Value: syntax.Expr{Kind: syntax.ExprString, Text: "x"}})
+	// Python `s = ""` with no annotation: literal-only, today's answer (FR-009).
+	p := py("svc.py", "app.svc", "app")
+	h := p.def("func", "", "handler")
+	p.assignFact(syntax.Assign{FromSymbol: h, Target: "s", Value: syntax.Expr{Kind: syntax.ExprString, Text: ""}})
+	b := testBinder(files(c, p))
+	wantEffective(t, "string s", b.local(0, run, "s"), true, "string")
+	u := b.local(1, h, "s")
+	if u.byValue() || u.byDecl() || len(u.effective()) != 0 || !u.typed() || !u.effTyped() {
+		t.Errorf("undeclared literal-only: byValue %v byDecl %v effective %v typed %v", u.byValue(), u.byDecl(), typeNames(u.effective()), u.typed())
 	}
 }
 
@@ -1017,6 +1065,13 @@ func TestBinderPrimaryConstructorParameter(t *testing.T) {
 	other := f.def("method", "Svc", "Other")
 	f.localFact(syntax.Local{FromSymbol: other, Name: "repo", Declared: true, Type: "OtherRepo"})
 	write := f.def("method", "Svc", "Write")
+	// int Count => log.Size(); : a property body is a member body.
+	count := f.def("property", "Svc", "Count")
+	// ILog L { get; } = log; : a property initializer sees the parameter.
+	propL := f.def("property", "Svc", "L")
+	f.fieldFact(syntax.Field{FromSymbol: propL, Name: "L", Value: nameExpr("log"), Type: "ILog"})
+	// void Write() { this._y = log; } : the field log, not the parameter.
+	f.fieldFact(syntax.Field{FromSymbol: write, Name: "_y", Value: nameExpr("log")})
 	b := testBinder(files(f))
 
 	if !b.isLocal(0, run, "repo") {
@@ -1032,9 +1087,16 @@ func TestBinderPrimaryConstructorParameter(t *testing.T) {
 	if !b.isLocal(0, fLog, "log") {
 		t.Errorf("parameter log should be visible in the field initializer")
 	}
+	if b.isLocal(0, count, "log") {
+		t.Errorf("field log should hide the parameter log in a property body")
+	}
 	k := typeKey("csharp", &b.r.files[0].Symbols[cls])
+	wantEffective(t, "L (property initializer)", b.field(k, "L"), false, "ILog")
+	if y := b.field(k, "_y"); y.effTyped() {
+		t.Errorf("this._y = log in a member body is the field log (untyped value), got effective %v", typeNames(y.effective()))
+	}
 	s := b.field(k, "_repo")
-	wantEffective(t, "_repo", s, true, "IRepo")
+	wantEffective(t, "_repo", s, false, "IRepo")
 	if s.typed() || !s.unknown {
 		t.Errorf("_repo today's view: a parameter value is unknown; got %+v", s)
 	}
@@ -1057,4 +1119,58 @@ func TestBinderModuleLevelAnnotatedName(t *testing.T) {
 		t.Fatal("module-level annotated name not found as a receiver")
 	}
 	wantEffective(t, "db", s, true, "Db")
+}
+
+// bindingView renders what the binder gives a few names, files named by
+// path, so two binders over the same files in another order compare equal.
+func bindingView(b *binder, path string, sym func(f *syntax.FileResult) int, name string) string {
+	for fi := range b.r.files {
+		f := &b.r.files[fi]
+		if f.Path != path {
+			continue
+		}
+		s := b.local(fi, sym(f), name)
+		var ts []string
+		for _, t := range s.effective() {
+			ts = append(ts, b.r.files[t.file].Path+":"+t.name)
+		}
+		sort.Strings(ts)
+		return strings.Join(ts, ",") + " local=" + map[bool]string{true: "y", false: "n"}[b.isLocal(fi, sym(f), name)]
+	}
+	return "no file " + path
+}
+
+func TestBinderOrderIndependentAndPartialPrimary(t *testing.T) {
+	// partial class Svc(IRepo repo) in Svc.cs; partial class Svc { void Run()
+	// { repo.Get(); } } in Svc.Run.cs (FR-011: any file order).
+	a := cs("Svc.cs", "Acme", "app.csproj")
+	cls := a.def("class", "", "Svc")
+	a.r.Symbols[cls].Partial = true
+	a.localFact(syntax.Local{FromSymbol: cls, Name: "repo", Type: "IRepo"})
+	z := cs("Svc.Run.cs", "Acme", "app.csproj")
+	z.partialPart("class", "", "Svc")
+	z.def("method", "Svc", "Run")
+	p := py("svc.py", "app.svc", "app")
+	p.localFact(syntax.Local{FromSymbol: -1, Name: "db", Declared: true, Type: "Db"})
+	runOf := func(f *syntax.FileResult) int {
+		for i := range f.Symbols {
+			if f.Symbols[i].Name == "Run" {
+				return i
+			}
+		}
+		return -2
+	}
+	module := func(*syntax.FileResult) int { return -1 }
+	views := func(fs []syntax.FileResult) []string {
+		b := testBinder(fs)
+		return []string{bindingView(b, "Svc.Run.cs", runOf, "repo"), bindingView(b, "svc.py", module, "db")}
+	}
+	fwd := views(files(a, z, p))
+	rev := views(files(p, z, a))
+	if want := []string{"Svc.cs:IRepo local=y", "svc.py:Db local=n"}; !reflect.DeepEqual(fwd, want) {
+		t.Errorf("forward order: %v, want %v", fwd, want)
+	}
+	if !reflect.DeepEqual(fwd, rev) {
+		t.Errorf("file order changes the binding: %v vs %v", fwd, rev)
+	}
 }
