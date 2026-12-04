@@ -15,9 +15,9 @@ syntax resolution  language=python project=<key> typed=<n> typed_outside=<n> kep
 |---|---|
 | `typed` | calls resolved through the receiver's type (declaration or constructor) |
 | `typed_outside` | typed calls with no edge because the type is outside the project |
-| `kept` | typed calls that kept today's answer: interface or abstract type, or an outside type a project type derives from (FR-008) |
-| `by_name` | calls on an untyped receiver resolved by the name-based steps |
-| `no_edge` | calls on an untyped receiver with no candidate, or more than the ambiguity cap |
+| `kept` | typed calls that kept today's answer, with or without an edge: interface or abstract type, or an outside type a project type derives from (FR-008) |
+| `by_name` | calls not typed (untyped receiver, bare or constructor call) resolved by the name-based steps |
+| `no_edge` | every other call left with no edge and not `typed_outside`: untyped with no candidate or more than the ambiguity cap, or typed with the method missing from the project type |
 
 Each call reference with a source symbol counts in exactly one field. Documented in
 `docs/operations.md` (logs).
