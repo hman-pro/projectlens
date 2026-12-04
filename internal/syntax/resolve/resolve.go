@@ -521,10 +521,15 @@ func (r *resolver) imported(c refCtx, name string, f filter, memberMode bool) []
 // boundPaths maps a qualifier whose first segment is bound by an import of
 // the file to the module/namespace/type paths it denotes.
 func (r *resolver) boundPaths(c refCtx, q string) ([]string, bool) {
+	return boundPathsIn(c, q, r.imports[c.file])
+}
+
+// boundPathsIn is boundPaths over the imports imps.
+func boundPathsIn(c refCtx, q string, imps []syntax.Reference) ([]string, bool) {
 	first, rest, _ := strings.Cut(q, ".")
 	var paths []string
 	bound := false
-	for _, imp := range r.imports[c.file] {
+	for _, imp := range imps {
 		if imp.Name == "" || imp.Name == "*" || imp.Name != first {
 			continue
 		}

@@ -1174,3 +1174,168 @@ func TestBinderOrderIndependentAndPartialPrimary(t *testing.T) {
 		t.Errorf("file order changes the binding: %v vs %v", fwd, rev)
 	}
 }
+
+// ---- binder: declared-type lookup (spec 005 T010, research R4) -----------
+
+// scipsOf renders a lookup's entries as sorted SCIP ids.
+func scipsOf(es []*entry) []string {
+	out := []string{}
+	for _, e := range es {
+		out = append(out, e.sym.Scip)
+	}
+	sort.Strings(out)
+	return out
+}
+
+type lookupCase struct {
+	name string   // the type as written
+	file int      // the binding's file (boundType.file)
+	want []string // SCIP ids declaredTypes returns
+}
+
+func checkDeclared(t *testing.T, b *binder, c refCtx, cases []lookupCase) {
+	t.Helper()
+	for _, tc := range cases {
+		got := scipsOf(b.declaredTypes(c, boundType{file: tc.file, name: tc.name, origin: originDeclared}))
+		want := tc.want
+		if want == nil {
+			want = []string{}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("declaredTypes(%q from file %d) = %v, want %v", tc.name, tc.file, got, want)
+		}
+	}
+}
+
+func TestBinderDeclaredTypesPython(t *testing.T) {
+	models := py("app/models.py", "app.models", "app")
+	session := models.def("class", "", "Session")
+	repo := models.def("class", "", "Repo")
+	other := py("app/other.py", "app.other", "app")
+	helper := other.def("class", "", "Helper")
+	svc := py("app/svc.py", "app.svc", "app")
+	svc.imp("Session", "lib", "Session") // from lib import Session (outside)
+	svc.imp("Repo", "app.models", "Repo")
+	svc.imp("app", "app.models", "") // import app.models
+	svc.imp("m", "app.models", "")   // import app.models as m
+	svc.imp("lib2", "lib2", "")      // import lib2 (outside)
+	local := svc.def("class", "", "Local")
+	h := svc.def("func", "", "handler")
+	stub := py("app/svc.pyi", "app.svc", "app") // same module, another file
+	stubT := stub.def("class", "", "Stub")
+	star := py("app/star.py", "app.star", "app")
+	star.imp("*", "app.other", "")
+	b := testBinder(files(models, other, svc, stub, star))
+	c := b.fileCtx(2, h)
+
+	checkDeclared(t, b, c, []lookupCase{
+		// FR-006: an imported library name never lands on a project type.
+		{name: "Session", file: 2},
+		{name: "Repo", file: 2, want: []string{models.scip(repo)}},
+		{name: "app.models.Session", file: 2, want: []string{models.scip(session)}},
+		{name: "m.Session", file: 2, want: []string{models.scip(session)}},
+		{name: "m.Missing", file: 2},
+		{name: "lib2.Session", file: 2},
+		{name: "Local", file: 2, want: []string{svc.scip(local)}},
+		{name: "Stub", file: 2, want: []string{stub.scip(stubT)}},
+		// Not imported, only elsewhere in the project: outside.
+		{name: "Helper", file: 2},
+		// A star import is the import step.
+		{name: "Helper", file: 4, want: []string{other.scip(helper)}},
+		// Resolved from the binding's file, not the caller's.
+		{name: "Repo", file: 0, want: []string{models.scip(repo)}},
+	})
+	// Today's lookup still reaches the project-wide step.
+	for _, n := range []string{"Session", "Helper"} {
+		if got := b.projectTypes(c, boundType{file: 2, name: n}); len(got) != 1 {
+			t.Errorf("projectTypes(%q) = %v, want the project type", n, scipsOf(got))
+		}
+	}
+}
+
+func TestBinderDeclaredTypesCSharp(t *testing.T) {
+	data := cs("Data.cs", "Acme.Data", "app.csproj")
+	sql := data.def("class", "", "SqlRepo")
+	outer := data.def("class", "", "Outer")
+	inner := data.def("class", "Outer", "Inner")
+	top := cs("Top.cs", "Acme", "app.csproj")
+	clockTop := top.def("class", "", "Clock")
+	top.def("class", "", "Timer")
+	web := cs("Web.cs", "Acme.Web", "app.csproj")
+	page := web.def("class", "", "Page")
+	clockWeb := web.def("class", "", "Clock")
+	misc := cs("Misc.cs", "Other.Stuff", "app.csproj")
+	gadget := misc.def("class", "", "Gadget")
+	api := cs("Api.cs", "Acme.Web.Api", "app.csproj")
+	api.imp("R", "Acme.Data.SqlRepo", "") // using R = Acme.Data.SqlRepo;
+	api.imp("D", "Acme.Data", "")         // using D = Acme.Data;
+	ctrl := api.def("class", "", "Controller")
+	run := api.def("method", "Controller", "Run")
+	api2 := cs("Api2.cs", "Acme.Web.Api", "app.csproj")
+	sib := api2.def("class", "", "Sibling")
+	use := cs("Use.cs", "Shop", "app.csproj")
+	use.imp("", "Acme.Data", "") // using Acme.Data;
+	use.def("class", "", "Cart")
+	b := testBinder(files(data, top, web, misc, api, api2, use))
+	c := b.fileCtx(4, run)
+
+	checkDeclared(t, b, c, []lookupCase{
+		{name: "R", file: 4, want: []string{data.scip(sql)}},
+		{name: "D.SqlRepo", file: 4, want: []string{data.scip(sql)}},
+		{name: "D.Outer.Inner", file: 4, want: []string{data.scip(inner)}},
+		{name: "D.Missing", file: 4},
+		{name: "Controller", file: 4, want: []string{api.scip(ctrl)}},
+		{name: "Sibling", file: 4, want: []string{api2.scip(sib)}},
+		{name: "Page", file: 4, want: []string{web.scip(page)}},
+		// Parent namespaces, nearest first.
+		{name: "Clock", file: 4, want: []string{web.scip(clockWeb)}},
+		{name: "Clock", file: 1, want: []string{top.scip(clockTop)}},
+		// No using of Acme.Data in Api.cs, no global using: outside.
+		{name: "SqlRepo", file: 4},
+		{name: "Gadget", file: 4},
+		// Qualified names: a path relative to a namespace in scope.
+		{name: "Data.SqlRepo", file: 4, want: []string{data.scip(sql)}},
+		{name: "Acme.Data.SqlRepo", file: 4, want: []string{data.scip(sql)}},
+		{name: "Data.Outer", file: 4, want: []string{data.scip(outer)}},
+		{name: "Other.Stuff.Gadget", file: 4, want: []string{misc.scip(gadget)}},
+		{name: "Stuff.Gadget", file: 4},
+		// `using Acme.Data;` in the binding's file.
+		{name: "SqlRepo", file: 6, want: []string{data.scip(sql)}},
+		{name: "Outer.Inner", file: 6, want: []string{data.scip(inner)}},
+		{name: "Gadget", file: 6},
+	})
+	for _, n := range []string{"Gadget", "Stuff.Gadget", "SqlRepo"} {
+		if got := b.projectTypes(c, boundType{file: 4, name: n}); len(got) != 1 {
+			t.Errorf("projectTypes(%q) = %v, want the project type", n, scipsOf(got))
+		}
+	}
+	// The dispatcher: a constructor value keeps today's lookup, a
+	// declaration takes R4's.
+	if got := scipsOf(b.typesOf(c, boundType{file: 4, name: "Gadget", origin: originCtor})); !reflect.DeepEqual(got, []string{misc.scip(gadget)}) {
+		t.Errorf("typesOf(new Gadget()) = %v, want Gadget", got)
+	}
+	if got := b.typesOf(c, boundType{file: 4, name: "Gadget", origin: originDeclared}); len(got) != 0 {
+		t.Errorf("typesOf(Gadget declared) = %v, want none", scipsOf(got))
+	}
+}
+
+func TestBinderDeclaredTypesCSharpGlobalUsing(t *testing.T) {
+	g := cs("GlobalUsings.cs", "", "app.csproj")
+	g.ref(syntax.Reference{Kind: syntax.RefImport, FromSymbol: -1, Imported: "Acme.Data", Global: true})
+	g.ref(syntax.Reference{Kind: syntax.RefImport, FromSymbol: -1, Name: "GR", Imported: "Acme.Data.SqlRepo", Global: true})
+	data := cs("Data.cs", "Acme.Data", "app.csproj")
+	sql := data.def("class", "", "SqlRepo")
+	main := cs("Main.cs", "Shop", "app.csproj")
+	run := main.def("method", "", "Run")
+	// Another project's global using is not in scope.
+	o := cs("Other.cs", "Shop", "other.csproj")
+	o.ref(syntax.Reference{Kind: syntax.RefImport, FromSymbol: -1, Imported: "Acme.Misc", Global: true})
+	misc := cs("Misc.cs", "Acme.Misc", "app.csproj")
+	misc.def("class", "", "Tool")
+	b := testBinder(files(g, data, main, o, misc))
+	checkDeclared(t, b, b.fileCtx(2, run), []lookupCase{
+		{name: "SqlRepo", file: 2, want: []string{data.scip(sql)}},
+		{name: "GR", file: 2, want: []string{data.scip(sql)}},
+		{name: "Tool", file: 2},
+	})
+}

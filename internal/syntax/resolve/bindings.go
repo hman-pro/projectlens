@@ -23,6 +23,7 @@ type binder struct {
 	ctor     map[classKey][]scope                // C#: the scopes of a type's primary-constructor parameters
 	children map[classKey][]classKey             // the project's subtypes of a type
 	pyFiles  map[string]map[string]int           // project -> Python module -> file
+	globals  map[string][]syntax.Reference       // project -> its C# `global using` directives
 }
 
 // fieldBinding is one binding of a field: a Field fact, or (C#) an Assign
@@ -61,6 +62,7 @@ func newBinder(r *resolver, order []int) *binder {
 		ctor:     map[classKey][]scope{},
 		children: map[classKey][]classKey{},
 		pyFiles:  map[string]map[string]int{},
+		globals:  map[string][]syntax.Reference{},
 	}
 	subs := make([]classKey, 0, len(r.bases))
 	for k := range r.bases {
@@ -89,6 +91,14 @@ func newBinder(r *resolver, order []int) *binder {
 			b.locals[fi][v.FromSymbol][v.Name] = append(b.locals[fi][v.FromSymbol][v.Name], v)
 		}
 		b.addCtorScopes(fi)
+		if f.Language == "csharp" {
+			for _, imp := range r.imports[fi] {
+				if imp.Global {
+					proj := b.fileProject(fi)
+					b.globals[proj] = append(b.globals[proj], imp)
+				}
+			}
+		}
 		for _, fd := range f.Fields {
 			fb := fieldBinding{file: fi, sym: fd.FromSymbol, name: fd.Name, value: fd.Value, union: fd.Union, typ: fd.Type,
 				declares: fd.Owner == "", init: fd.Owner == "" && b.declarator(fi, fd.FromSymbol, fd.Name)}
@@ -593,6 +603,86 @@ func (b *binder) projectTypes(c refCtx, t boundType) []*entry {
 	tname, prefix := splitLast(t.name)
 	types, _ := b.r.steps(cc, tname, filter{kinds: qualifierTypeKinds, where: pathSuffix(prefix)}, false)
 	return types
+}
+
+// declaredTypes returns the project's types a declared type names
+// (spec 005 research R4), looked up from the binding's file without the
+// project-wide step: a declared name imported from a library never lands
+// on a same-named project type (FR-006). A name whose first segment an
+// import (Python) or a using alias (C#, global ones included) binds
+// resolves only through that binding; nothing there means a type outside
+// the project. Otherwise Python searches the file, the module and the
+// import step (star imports); C# the file, the enclosing namespace and
+// its parents nearest first (the global namespace last), then the
+// namespaces of the file's `using` directives and the project's `global
+// using` directives. A qualified C# name is matched as a path suffix and
+// must sit at its path below one of those namespaces (`Data.Repo` from
+// namespace Acme.Web is Acme.Data.Repo).
+func (b *binder) declaredTypes(c refCtx, t boundType) []*entry {
+	if !dottedName(t.name) {
+		return nil
+	}
+	cc := b.ctxIn(c, t.file)
+	imps := b.r.imports[cc.file]
+	if cc.lang == "csharp" {
+		imps = append(append([]syntax.Reference(nil), imps...), b.globals[cc.project]...)
+	}
+	f := filter{kinds: qualifierTypeKinds}
+	if paths, bound := boundPathsIn(cc, t.name, imps); bound {
+		var out []*entry
+		for _, p := range paths {
+			tname, at := splitLast(p)
+			out = append(out, b.r.atPaths(cc, tname, []string{at}, f)...)
+		}
+		return dedupe(out)
+	}
+	tname, prefix := splitLast(t.name)
+	f.where = pathSuffix(prefix)
+	if cc.lang == "python" {
+		types, step := b.r.steps(cc, tname, f, false)
+		if step == StepProject {
+			return nil
+		}
+		return types
+	}
+	var all []*entry
+	for _, e := range b.r.byName[nameKey{cc.lang, cc.project, tname}] {
+		if f.ok(e) {
+			all = append(all, e)
+		}
+	}
+	if got := keep(all, func(e *entry) bool { return e.file == cc.file }); len(got) > 0 {
+		return got
+	}
+	// A type of namespace ns, or a qualified name's type at its path below ns.
+	in := func(ns string) func(*entry) bool {
+		return func(e *entry) bool { return e.sym.Package == ns || (prefix != "" && e.path() == join(ns, prefix)) }
+	}
+	for ns := cc.src.Package; ; ns, _ = splitLastPrefix(ns) {
+		if got := keep(all, in(ns)); len(got) > 0 {
+			return got
+		}
+		if ns == "" {
+			break
+		}
+	}
+	var got []*entry
+	for _, imp := range imps {
+		if imp.Name == "" && !imp.Static && imp.Imported != "" {
+			got = append(got, keep(all, in(imp.Imported))...)
+		}
+	}
+	return dedupe(got)
+}
+
+// typesOf returns the project's types a bound type names: a declared
+// type's by declaredTypes, a constructor value's by today's projectTypes
+// (research R4: spec 004's answers built on constructor values stay).
+func (b *binder) typesOf(c refCtx, t boundType) []*entry {
+	if t.origin == originDeclared {
+		return b.declaredTypes(c, t)
+	}
+	return b.projectTypes(c, t)
 }
 
 // receiver returns the bindings of a call's receiver when it is a name
