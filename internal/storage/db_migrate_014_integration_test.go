@@ -24,14 +24,15 @@ func TestMigration014ReceiverTypes(t *testing.T) {
 		`INSERT INTO files(path, package_name, checksum, language, commit_sha) VALUES ('a.py', 'shop_lib', 'x', 'python', 'c')`); err != nil {
 		t.Fatalf("seed file: %v", err)
 	}
-	if _, err := db.Pool.Exec(ctx,
+	var symbolID int64
+	if err := db.Pool.QueryRow(ctx,
 		`INSERT INTO symbols(file_id, name, kind, package_name, signature, line_start, line_end, checksum, scip_symbol)
-		 SELECT id, 'Get', 'function', 'shop_lib', 'def Get()', 1, 2, 'x', 's1' FROM files`); err != nil {
+		 SELECT id, 'Get', 'function', 'shop_lib', 'def Get()', 1, 2, 'x', 's1' FROM files RETURNING id`).Scan(&symbolID); err != nil {
 		t.Fatalf("seed symbol: %v", err)
 	}
 	if _, err := db.Pool.Exec(ctx,
 		`INSERT INTO outbound_calls(source_type, source_id, language, name, line, mode, targets)
-		 VALUES ('symbol', 1, 'python', 'get', 3, 'qualified', ARRAY['shop_lib.db:Repo'])`); err != nil {
+		 VALUES ('symbol', $1, 'python', 'get', 3, 'qualified', ARRAY['shop_lib.db:Repo'])`, symbolID); err != nil {
 		t.Fatalf("seed outbound call: %v", err)
 	}
 	if err := root.MigrateInSchema(ctx, dir, schema); err != nil {

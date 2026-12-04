@@ -33,8 +33,9 @@ type SymbolRecord struct {
 	// extractor. Readers use it instead of inspecting the name's case.
 	Exported bool `json:"exported"`
 	// Abstract marks a member with no body to dispatch to (symbols.abstract;
-	// spec 005 research R6). Write-only here: the data-link queries read it.
-	Abstract bool `json:"abstract"`
+	// spec 005 research R6). Write-only here: the data-link queries read it,
+	// so it is never marshalled (symbol reads leave it false).
+	Abstract bool `json:"-"`
 }
 
 // symbolColumns is the SELECT list scanSymbols expects, in order.

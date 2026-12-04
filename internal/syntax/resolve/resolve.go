@@ -144,8 +144,8 @@ type resolver struct {
 	// the base references phase 1 resolved to no project type: types
 	// outside the project that a project type derives from (research R5).
 	outsideBases map[projKey]map[string]bool
-	// hierarchy caches levels per type once the bases are set (phase 2).
-	hierarchy map[classKey][][][]*entry
+	// levelCache caches levels per type once the bases are set (phase 2).
+	levelCache map[classKey][][][]*entry
 }
 
 // projKey names a project of a language.
@@ -457,6 +457,9 @@ func enclosing(c refCtx) (classKey, bool) {
 // bases level by level; the nearest level with a match wins (a derived
 // definition hides or overrides the base one). Cycles are guarded.
 func (r *resolver) walk(start []classKey, name string, f filter) []*entry {
+	// The cached levels hold only once phase 1 has set r.bases: base
+	// references resolve while it is still nil, and a walk then must not
+	// cache a hierarchy without bases.
 	if len(start) == 1 && r.bases != nil {
 		for _, level := range r.levels(start[0]) {
 			var found []*entry
@@ -482,7 +485,7 @@ func (r *resolver) walk(start []classKey, name string, f filter) []*entry {
 // only on r.members and r.bases, both fixed once phase 1 has set the
 // bases, so it is computed once per type and kept for the Resolve run.
 func (r *resolver) levels(k classKey) [][][]*entry {
-	if ls, ok := r.hierarchy[k]; ok {
+	if ls, ok := r.levelCache[k]; ok {
 		return ls
 	}
 	visited := map[classKey]bool{}
@@ -508,10 +511,10 @@ func (r *resolver) levels(k classKey) [][][]*entry {
 		level = next
 	}
 	ls = ls[:last]
-	if r.hierarchy == nil {
-		r.hierarchy = map[classKey][][][]*entry{}
+	if r.levelCache == nil {
+		r.levelCache = map[classKey][][][]*entry{}
 	}
-	r.hierarchy[k] = ls
+	r.levelCache[k] = ls
 	return ls
 }
 
