@@ -860,3 +860,201 @@ func TestFieldQualifierResolvesByMemberName(t *testing.T) {
 	f.call(run, "_ledger", "Post")
 	wantInferred(t, checkedResolve(t, files(l, f), 5), f.scip(run), "calls", l.scip(post), "project")
 }
+
+// ---- binder: declared types beside value types (spec 005 T009) -----------
+
+// testBinder builds the binder Resolve builds for fs: the files indexed
+// and their base references resolved.
+func testBinder(fs []syntax.FileResult) *binder {
+	r, order := newResolver(fs, 0)
+	var out []Edge
+	r.resolveBases(order, &out, map[[4]string]int{})
+	return newBinder(r, order)
+}
+
+func typeNames(ts []boundType) []string {
+	out := make([]string, 0, len(ts))
+	for _, t := range ts {
+		out = append(out, t.name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (b *fb) localFact(v syntax.Local) *fb { b.r.Locals = append(b.r.Locals, v); return b }
+
+func (b *fb) assignFact(a syntax.Assign) *fb { b.r.Assigns = append(b.r.Assigns, a); return b }
+
+func (b *fb) fieldFact(fd syntax.Field) *fb { b.r.Fields = append(b.r.Fields, fd); return b }
+
+func newExpr(t string) syntax.Expr { return syntax.Expr{Kind: syntax.ExprCall, Text: t, New: true} }
+
+func callExpr(t string) syntax.Expr { return syntax.Expr{Kind: syntax.ExprCall, Text: t} }
+
+func nameExpr(n string) *syntax.Expr { return &syntax.Expr{Kind: syntax.ExprName, Text: n} }
+
+func wantEffective(t *testing.T, what string, s bound, byDecl bool, want ...string) {
+	t.Helper()
+	if !s.effTyped() {
+		t.Fatalf("%s: effTyped() = false, want true (%+v)", what, s)
+	}
+	if got := typeNames(s.effective()); !reflect.DeepEqual(got, want) {
+		t.Errorf("%s: effective() = %v, want %v", what, got, want)
+	}
+	if s.byDecl() != byDecl {
+		t.Errorf("%s: byDecl() = %v, want %v", what, s.byDecl(), byDecl)
+	}
+}
+
+func TestBinderConstructorBeatsDeclaration(t *testing.T) {
+	// `IStore s = new SqlStore();`: typed by the constructor (FR-004).
+	f := cs("Svc.cs", "Acme", "app.csproj")
+	f.def("class", "", "Svc")
+	run := f.def("method", "Svc", "Run")
+	f.localFact(syntax.Local{FromSymbol: run, Name: "s", Declared: true, Type: "IStore"})
+	f.assignFact(syntax.Assign{FromSymbol: run, Target: "s", Value: newExpr("SqlStore"), Type: "IStore"})
+	b := testBinder(files(f))
+	s := b.local(0, run, "s")
+	wantEffective(t, "s", s, false, "SqlStore")
+	if got := typeNames(s.types); !reflect.DeepEqual(got, []string{"SqlStore"}) || !s.typed() {
+		t.Errorf("today's view changed: types %v typed %v", got, s.typed())
+	}
+	if got := typeNames(s.decl); !reflect.DeepEqual(got, []string{"IStore"}) {
+		t.Errorf("decl = %v, want [IStore]", got)
+	}
+}
+
+func TestBinderDeclarationBeatsUntypedValue(t *testing.T) {
+	// `db: Db = make()`, later `db = other()`: the declaration stands.
+	f := py("svc.py", "app.svc", "app")
+	h := f.def("func", "", "handler")
+	f.localFact(syntax.Local{FromSymbol: h, Name: "db", Declared: true, Type: "Db"})
+	f.assignFact(syntax.Assign{FromSymbol: h, Target: "db", Value: callExpr("make")})
+	f.assignFact(syntax.Assign{FromSymbol: h, Target: "db", Value: callExpr("other")})
+	b := testBinder(files(f))
+	s := b.local(0, h, "db")
+	wantEffective(t, "db", s, true, "Db")
+	if s.typed() || len(s.types) != 0 || !s.unknown {
+		t.Errorf("today's view changed: %+v", s)
+	}
+}
+
+func TestBinderDeclaredFieldSurvivesOutsideAssignment(t *testing.T) {
+	// class Svc: `db: Db`; elsewhere `obj.db = x`: still Db.
+	f := py("svc.py", "app.svc", "app")
+	cls := f.def("class", "", "Svc")
+	f.fieldFact(syntax.Field{FromSymbol: cls, Name: "db", Type: "Db"})
+	g := py("wire.py", "app.wire", "app")
+	w := g.def("func", "", "wire")
+	g.fieldFact(syntax.Field{FromSymbol: w, Name: "db", Outside: true})
+	b := testBinder(files(f, g))
+	s := b.field(typeKey("python", &b.r.files[0].Symbols[cls]), "db")
+	wantEffective(t, "self.db", s, true, "Db")
+	if !s.unknown || s.typed() {
+		t.Errorf("today's view changed: %+v", s)
+	}
+
+	// Not declared: the outside assignment leaves it untyped, as today.
+	f2 := py("svc.py", "app.svc", "app")
+	cls2 := f2.def("class", "", "Svc")
+	f2.fieldFact(syntax.Field{FromSymbol: cls2, Name: "db", Value: &syntax.Expr{Kind: syntax.ExprCall, Text: "Db"}})
+	b2 := testBinder(files(f2, g))
+	if s2 := b2.field(typeKey("python", &b2.r.files[0].Symbols[cls2]), "db"); s2.effTyped() {
+		t.Errorf("undeclared field with an outside assignment: effTyped() = true, effective %v", typeNames(s2.effective()))
+	}
+}
+
+func TestBinderFieldTakesParameterType(t *testing.T) {
+	// C# `_repo = repo;` in a constructor taking `IRepo repo`.
+	c := cs("Svc.cs", "Acme", "app.csproj")
+	cls := c.def("class", "", "Svc")
+	ctor := c.def("constructor", "Svc", "Svc", "IRepo")
+	c.localFact(syntax.Local{FromSymbol: ctor, Name: "repo", Type: "IRepo"})
+	c.assignFact(syntax.Assign{FromSymbol: ctor, Target: "_repo", Value: *nameExpr("repo")})
+	// Python `self.store = store` in __init__(self, store: Store).
+	p := py("svc.py", "app.svc", "app")
+	pcls := p.def("class", "", "Svc")
+	initf := p.def("method", "Svc", "__init__")
+	p.localFact(syntax.Local{FromSymbol: initf, Name: "store", Type: "Store"})
+	p.fieldFact(syntax.Field{FromSymbol: initf, Name: "store", Value: nameExpr("store")})
+	b := testBinder(files(c, p))
+	cs0 := b.field(typeKey("csharp", &b.r.files[0].Symbols[cls]), "_repo")
+	wantEffective(t, "_repo", cs0, true, "IRepo")
+	py0 := b.field(typeKey("python", &b.r.files[1].Symbols[pcls]), "store")
+	wantEffective(t, "self.store", py0, true, "Store")
+	if cs0.typed() || py0.typed() {
+		t.Errorf("today's view changed: %+v %+v", cs0, py0)
+	}
+}
+
+func TestBinderFieldRedeclaredInSubtypeBindsBoth(t *testing.T) {
+	f := py("svc.py", "app.svc", "app")
+	base := f.def("class", "", "Base")
+	f.fieldFact(syntax.Field{FromSymbol: base, Name: "repo", Type: "Repo"})
+	sub := f.def("class", "", "Sub")
+	f.base(sub, "", "Base")
+	f.fieldFact(syntax.Field{FromSymbol: sub, Name: "repo", Type: "SqlRepo"})
+	b := testBinder(files(f))
+	for _, i := range []int{base, sub} {
+		s := b.field(typeKey("python", &b.r.files[0].Symbols[i]), "repo")
+		wantEffective(t, b.r.files[0].Symbols[i].Name+".repo", s, true, "Repo", "SqlRepo")
+	}
+}
+
+func TestBinderPrimaryConstructorParameter(t *testing.T) {
+	// class Svc(IRepo repo, ILog log) { IRepo _repo = repo; ILog log = log;
+	//   void Run() { repo.Get(); } void Other() { OtherRepo repo; ... }
+	//   void Write() { log.Info(); } }
+	f := cs("Svc.cs", "Acme", "app.csproj")
+	cls := f.def("class", "", "Svc")
+	f.localFact(syntax.Local{FromSymbol: cls, Name: "repo", Type: "IRepo"})
+	f.localFact(syntax.Local{FromSymbol: cls, Name: "log", Type: "ILog"})
+	fRepo := f.def("field", "Svc", "_repo")
+	f.fieldFact(syntax.Field{FromSymbol: fRepo, Name: "_repo", Value: nameExpr("repo"), Type: "IRepo"})
+	fLog := f.def("field", "Svc", "log")
+	f.fieldFact(syntax.Field{FromSymbol: fLog, Name: "log", Value: nameExpr("log"), Type: "ILog"})
+	run := f.def("method", "Svc", "Run")
+	other := f.def("method", "Svc", "Other")
+	f.localFact(syntax.Local{FromSymbol: other, Name: "repo", Declared: true, Type: "OtherRepo"})
+	write := f.def("method", "Svc", "Write")
+	b := testBinder(files(f))
+
+	if !b.isLocal(0, run, "repo") {
+		t.Fatalf("primary-constructor parameter not local in a member")
+	}
+	wantEffective(t, "Run repo", b.local(0, run, "repo"), true, "IRepo")
+	wantEffective(t, "Other repo (shadowed)", b.local(0, other, "repo"), true, "OtherRepo")
+	// A member named like the parameter hides it in member bodies, not in
+	// the member's own initializer.
+	if b.isLocal(0, write, "log") {
+		t.Errorf("field log should hide the parameter log in a member body")
+	}
+	if !b.isLocal(0, fLog, "log") {
+		t.Errorf("parameter log should be visible in the field initializer")
+	}
+	k := typeKey("csharp", &b.r.files[0].Symbols[cls])
+	s := b.field(k, "_repo")
+	wantEffective(t, "_repo", s, true, "IRepo")
+	if s.typed() || !s.unknown {
+		t.Errorf("_repo today's view: a parameter value is unknown; got %+v", s)
+	}
+}
+
+func TestBinderModuleLevelAnnotatedName(t *testing.T) {
+	// db: Db (module level), used in a function.
+	f := py("svc.py", "app.svc", "app")
+	h := f.def("func", "", "handler")
+	f.localFact(syntax.Local{FromSymbol: -1, Name: "db", Declared: true, Type: "Db"})
+	f.call(h, "db", "query")
+	b := testBinder(files(f))
+	ref := b.r.files[0].Refs[0]
+	c, ok := b.r.ctx(0, ref)
+	if !ok {
+		t.Fatal("no ctx")
+	}
+	s, ok := b.receiver(c, ref)
+	if !ok {
+		t.Fatal("module-level annotated name not found as a receiver")
+	}
+	wantEffective(t, "db", s, true, "Db")
+}

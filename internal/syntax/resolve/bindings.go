@@ -20,6 +20,7 @@ type binder struct {
 	locals   []map[int]map[string][]syntax.Local // by file, FromSymbol, then name
 	fields   map[classKey][]fieldBinding         // by the type whose field is bound
 	outside  map[outsideKey]bool                 // fields assigned through another object
+	ctor     map[classKey][]scope                // C#: the scopes of a type's primary-constructor parameters
 	children map[classKey][]classKey             // the project's subtypes of a type
 	pyFiles  map[string]map[string]int           // project -> Python module -> file
 }
@@ -34,7 +35,13 @@ type fieldBinding struct {
 	value *syntax.Expr
 	union []string
 	typ   string // a C# declarator's declared type (Field.Type)
+	// declares: typ is the field's declared type (a Field fact), not only a
+	// hint for a target-typed `new()`.
+	declares bool
 }
+
+// scope is a binding scope: symbol sym of file file (-1: module level).
+type scope struct{ file, sym int }
 
 // outsideKey names a field by language, project and name: an assignment
 // through another object (`x.f = v`) may bind any field so named.
@@ -47,6 +54,7 @@ func newBinder(r *resolver, order []int) *binder {
 		locals:   make([]map[int]map[string][]syntax.Local, len(r.files)),
 		fields:   map[classKey][]fieldBinding{},
 		outside:  map[outsideKey]bool{},
+		ctor:     map[classKey][]scope{},
 		children: map[classKey][]classKey{},
 		pyFiles:  map[string]map[string]int{},
 	}
@@ -76,8 +84,9 @@ func newBinder(r *resolver, order []int) *binder {
 			}
 			b.locals[fi][v.FromSymbol][v.Name] = append(b.locals[fi][v.FromSymbol][v.Name], v)
 		}
+		b.addCtorScopes(fi)
 		for _, fd := range f.Fields {
-			fb := fieldBinding{file: fi, sym: fd.FromSymbol, name: fd.Name, value: fd.Value, union: fd.Union, typ: fd.Type}
+			fb := fieldBinding{file: fi, sym: fd.FromSymbol, name: fd.Name, value: fd.Value, union: fd.Union, typ: fd.Type, declares: fd.Owner == ""}
 			switch {
 			case fd.Outside:
 				b.outside[outsideKey{f.Language, b.fileProject(fi), fd.Name}] = true
@@ -85,7 +94,7 @@ func newBinder(r *resolver, order []int) *binder {
 				// `new T { X = v }`: the field is T's; the binding names no
 				// parameter of T's members.
 				fb.sym = -1
-				for _, e := range b.projectTypes(b.fileCtx(fi, fd.FromSymbol), boundType{fi, fd.Owner}) {
+				for _, e := range b.projectTypes(b.fileCtx(fi, fd.FromSymbol), boundType{file: fi, name: fd.Owner, origin: originCtor}) {
 					k := typeKey(e.lang, e.sym)
 					b.fields[k] = append(b.fields[k], fb)
 				}
@@ -118,6 +127,52 @@ func newBinder(r *resolver, order []int) *binder {
 		}
 	}
 	return b
+}
+
+// addCtorScopes records the C# types of file fi that have primary-
+// constructor parameters: Locals whose FromSymbol is the type itself.
+func (b *binder) addCtorScopes(fi int) {
+	f := &b.r.files[fi]
+	if f.Language == "python" {
+		return // a Python class body's names are no method's
+	}
+	syms := make([]int, 0, len(b.locals[fi]))
+	for sym := range b.locals[fi] {
+		if sym >= 0 && sym < len(f.Symbols) && typeKinds[f.Symbols[sym].Kind] {
+			syms = append(syms, sym)
+		}
+	}
+	sort.Ints(syms)
+	for _, sym := range syms {
+		k := typeKey(f.Language, &f.Symbols[sym])
+		b.ctor[k] = append(b.ctor[k], scope{fi, sym})
+	}
+}
+
+// primary returns the scopes of the primary-constructor parameters named
+// name that member sym of file fi sees (C#): those of its type, unless a
+// member variable of the type or its bases is so named, which hides them in
+// a member body but not in a field, property or event initializer.
+func (b *binder) primary(fi, sym int, name string) []scope {
+	f := &b.r.files[fi]
+	if f.Language == "python" || sym < 0 || sym >= len(f.Symbols) {
+		return nil
+	}
+	s := &f.Symbols[sym]
+	if typeKinds[s.Kind] || s.Receiver == "" {
+		return nil
+	}
+	k := classKey{f.Language, s.Project, s.Package, s.Receiver}
+	var out []scope
+	for _, p := range b.ctor[k] {
+		if len(b.locals[p.file][p.sym][name]) > 0 {
+			out = append(out, p)
+		}
+	}
+	if len(out) == 0 || (!variableKinds[s.Kind] && b.memberVariable(k, name)) {
+		return nil
+	}
+	return out
 }
 
 // fileProject is file fi's project: FileResult.Project, else its first
@@ -167,9 +222,22 @@ func (b *binder) owner(fi, sym int) (classKey, bool) {
 
 // boundType is a type a binding gives a receiver, named as written in file.
 type boundType struct {
-	file int
-	name string
+	file   int
+	name   string
+	origin typeOrigin
 }
+
+// typeOrigin says how a binding gave a receiver a type (spec 005 R2).
+type typeOrigin uint8
+
+const (
+	// originCtor: a value the name holds, built by a constructor.
+	originCtor typeOrigin = iota
+	// originDeclared: a declaration that bounds the name's values: a
+	// declared type (Local.Type, Field.Type, a parameter's type a field
+	// takes) or a union annotation's member.
+	originDeclared
+)
 
 // bound is what a receiver's bindings give it.
 type bound struct {
@@ -184,7 +252,64 @@ type bound struct {
 	// string, a dict or list display, dict(), a C# array): a known type that
 	// is no library's and no project's (I-1).
 	literal bool
+	// decl: the declared types of the name (spec 005 FR-004), never in
+	// types: Local.Type, Field.Type across the field's hierarchy, and a
+	// parameter's or local's declared type when a field is assigned that
+	// name. An untyped value or an outside assignment does not remove them.
+	decl []boundType
 }
+
+// byValue reports research R2 case 1: every value the name may hold is a
+// constructor or a literal of a known type, and there is at least one such
+// value; a union annotation's members beside them stay (today's types). A
+// name bound to literals only is case 1 with no type: today's answer.
+func (s bound) byValue() bool {
+	if s.unknown {
+		return false
+	}
+	for _, t := range s.types {
+		if t.origin == originCtor {
+			return true
+		}
+	}
+	return s.literal
+}
+
+// byDecl reports research R2 case 2: the name is typed by its
+// declarations, its values being no proof of a type.
+func (s bound) byDecl() bool { return !s.byValue() && len(s.decl) > 0 }
+
+// effective returns the types a call on the receiver uses (FR-004,
+// research R2): the value types when every value is a constructor or
+// literal (today's types, spec 004 already uses them); else the declared
+// types, with a union annotation's members, each once; else today's types.
+func (s bound) effective() []boundType {
+	if !s.byDecl() {
+		return s.types
+	}
+	var out []boundType
+	seen := map[boundType]bool{}
+	add := func(t boundType) {
+		if !seen[t] {
+			seen[t] = true
+			out = append(out, t)
+		}
+	}
+	for _, t := range s.decl {
+		add(t)
+	}
+	for _, t := range s.types {
+		if t.origin == originDeclared {
+			add(t)
+		}
+	}
+	return out
+}
+
+// effTyped reports whether effective() bounds every value the name may
+// hold: R2 cases 1 and 2, or today's typed() (a union annotation bounds the
+// unknown values).
+func (s bound) effTyped() bool { return s.byValue() || s.byDecl() || s.typed() }
 
 // typed reports whether every value the receiver may hold has a known
 // type: at least one type or literal, and no unknown value outside a union
@@ -226,7 +351,7 @@ func (s *bound) addValue(lang string, fi int, v syntax.Expr, decl string) {
 		s.unknown = true
 		return
 	}
-	s.types = append(s.types, boundType{fi, t})
+	s.types = append(s.types, boundType{file: fi, name: t, origin: originCtor})
 }
 
 func (s *bound) addUnion(fi int, members []string) {
@@ -235,14 +360,16 @@ func (s *bound) addUnion(fi int, members []string) {
 	}
 	s.union = true
 	for _, m := range members {
-		s.types = append(s.types, boundType{fi, m})
+		s.types = append(s.types, boundType{file: fi, name: m, origin: originDeclared})
 	}
 }
 
 // local returns the bindings of name in scope sym of file fi (a function,
 // or -1 for module level), flow-insensitively: every assignment wherever
 // it sits (a loop carries a later one back to the call), every declaration
-// and other binding.
+// and other binding, and its declared types. A C# primary-constructor
+// parameter the scope sees adds its bindings when the scope declares no
+// local of that name.
 func (b *binder) local(fi, sym int, name string) bound {
 	var s bound
 	lang := b.r.files[fi].Language
@@ -251,20 +378,43 @@ func (b *binder) local(fi, sym int, name string) bound {
 			s.addValue(lang, fi, a.Value, a.Type)
 		}
 	}
-	for _, v := range b.locals[fi][sym][name] {
+	own := b.locals[fi][sym][name]
+	s.addLocals(fi, own)
+	if len(own) == 0 {
+		// A C# primary-constructor parameter, unless a local of the
+		// member shadows it.
+		for _, p := range b.primary(fi, sym, name) {
+			s.addLocals(p.file, b.locals[p.file][p.sym][name])
+		}
+	}
+	return s
+}
+
+// addLocals adds the bindings Locals vs of file fi give a name: an unknown
+// value unless a declaration, a union annotation's members, a declared
+// type.
+func (s *bound) addLocals(fi int, vs []syntax.Local) {
+	for _, v := range vs {
 		if !v.Declared {
 			s.unknown = true
 		}
 		s.addUnion(fi, v.Union)
+		s.addDecl(fi, v.Type)
 	}
-	return s
+}
+
+func (s *bound) addDecl(fi int, t string) {
+	if t != "" {
+		s.decl = append(s.decl, boundType{file: fi, name: t, origin: originDeclared})
+	}
 }
 
 // field returns the bindings of field name across type k, the project's
 // bases of k and its subtypes: the methods of k and of its bases see the
 // field whatever subtype the object is, and a subtype may reassign it.
 // An assignment through another object to a field so named adds a value
-// nobody typed.
+// nobody typed; it leaves the field's declared types (Field.Type, across
+// the hierarchy) in place.
 func (b *binder) field(k classKey, name string) bound {
 	var s bound
 	for _, ck := range b.hierarchy(k) {
@@ -276,6 +426,9 @@ func (b *binder) field(k classKey, name string) bound {
 				b.addFieldValue(&s, ck.lang, fb, *fb.value)
 			}
 			s.addUnion(fb.file, fb.union)
+			if fb.declares {
+				s.addDecl(fb.file, fb.typ)
+			}
 		}
 	}
 	if b.outside[outsideKey{k.lang, k.project, name}] {
@@ -310,9 +463,11 @@ func (b *binder) hierarchy(k classKey) []classKey {
 
 // addFieldValue adds the types a field binding's value v gives the field:
 // a parameter (or other local) of the binding symbol it names gives that
-// local's types, a union annotation's members included (A4); a local with
-// no known type, or with an unknown value beside its types, adds an
-// unknown value. Any other value is as bound.addValue.
+// local's types, a union annotation's members included (A4), and its
+// declared types (a parameter's type, spec 005); a local with no known
+// type, or with an unknown value beside its types, adds an unknown value.
+// A C# primary-constructor parameter counts as a local of the member. Any
+// other value is as bound.addValue.
 func (b *binder) addFieldValue(s *bound, lang string, fb fieldBinding, v syntax.Expr) {
 	switch v.Kind {
 	case syntax.ExprCond:
@@ -327,6 +482,7 @@ func (b *binder) addFieldValue(s *bound, lang string, fb fieldBinding, v syntax.
 		if v.Recv == nil && fb.sym >= 0 && b.isLocal(fb.file, fb.sym, v.Text) {
 			ls := b.local(fb.file, fb.sym, v.Text)
 			s.types = append(s.types, ls.types...)
+			s.decl = append(s.decl, ls.decl...)
 			s.literal = s.literal || ls.literal
 			if !ls.typed() {
 				s.unknown = true
@@ -420,8 +576,9 @@ func (b *binder) assigned(fi, sym int, name string) bool {
 }
 
 // isLocal reports whether name is bound inside function sym: a parameter, a
-// loop, with or catch target, a declaration, or a name a Python function
-// assigns anywhere (a C# assignment may set a field).
+// loop, with or catch target, a declaration, a name a Python function
+// assigns anywhere (a C# assignment may set a field), or a C#
+// primary-constructor parameter of its type that no member hides.
 func (b *binder) isLocal(fi, sym int, name string) bool {
 	if sym < 0 {
 		return false
@@ -429,7 +586,10 @@ func (b *binder) isLocal(fi, sym int, name string) bool {
 	if len(b.locals[fi][sym][name]) > 0 {
 		return true
 	}
-	return b.r.files[fi].Language == "python" && b.assigned(fi, sym, name)
+	if b.r.files[fi].Language == "python" {
+		return b.assigned(fi, sym, name)
+	}
+	return len(b.primary(fi, sym, name)) > 0
 }
 
 // memberVariable reports whether name is a field, property or event of C#

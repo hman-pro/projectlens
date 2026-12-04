@@ -162,7 +162,9 @@ func ResolveLinks(files []syntax.FileResult, cap int) ([]Edge, []Outbound, []Ree
 	return run(files, cap, true)
 }
 
-func run(files []syntax.FileResult, cap int, withLinks bool) ([]Edge, []Outbound, []Reexport) {
+// newResolver indexes files, in path order (the order every later pass
+// walks them in). cap < 1 means DefaultCap.
+func newResolver(files []syntax.FileResult, cap int) (*resolver, []int) {
 	if cap < 1 {
 		cap = DefaultCap
 	}
@@ -182,22 +184,23 @@ func run(files []syntax.FileResult, cap int, withLinks bool) ([]Edge, []Outbound
 	for _, fi := range order {
 		r.index(fi)
 	}
+	return r, order
+}
 
-	var out []Edge
-	seen := map[[4]string]int{} // edge key -> index in out
-
-	// Phase 1: base references. They never use the class step, so they
-	// resolve without the hierarchy and then define it for phase 2.
+// resolveBases is phase 1: base references. They never use the class step,
+// so they resolve without the hierarchy and then define it (r.bases) for
+// phase 2. Their edges are emitted into out.
+func (r *resolver) resolveBases(order []int, out *[]Edge, seen map[[4]string]int) {
 	bases := map[classKey][]classKey{}
 	for _, fi := range order {
-		f := &files[fi]
+		f := &r.files[fi]
 		for _, ref := range f.Refs {
 			c, ok := r.ctx(fi, ref)
 			if !ok || ref.Kind != syntax.RefBase {
 				continue
 			}
 			cands, step := r.candidates(c, ref)
-			if !r.emit(&out, seen, c, ref, cands, step) {
+			if !r.emit(out, seen, c, ref, cands, step) {
 				continue
 			}
 			k := typeKey(c.lang, c.src)
@@ -207,6 +210,13 @@ func run(files []syntax.FileResult, cap int, withLinks bool) ([]Edge, []Outbound
 		}
 	}
 	r.bases = bases
+}
+
+func run(files []syntax.FileResult, cap int, withLinks bool) ([]Edge, []Outbound, []Reexport) {
+	r, order := newResolver(files, cap)
+	var out []Edge
+	seen := map[[4]string]int{} // edge key -> index in out
+	r.resolveBases(order, &out, seen)
 
 	b := newBinder(r, order)
 	var lk *linker
