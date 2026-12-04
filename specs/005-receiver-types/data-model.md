@@ -19,6 +19,7 @@ a type parameter, `object`, `dynamic`, `Any` or `type[...]`.
 | Field / column | Change |
 |---|---|
 | `Abstract bool` / `symbols.abstract BOOLEAN NOT NULL DEFAULT false` | **new**: the member has no body to dispatch to (research R6): C# interface members and `abstract` members; Python `@abstractmethod` methods and bodiless methods of `Protocol`/`ABC` classes. Go symbols: always false. |
+| `Extension bool` (in memory, no column) | **new**: a C# extension method (static, first parameter `this`), set by the C# extractor for the resolver's FR-008 keep rule (research R6). Never stored. |
 
 ## Outbound calls (`resolve.Outbound`, table `outbound_calls`)
 
@@ -29,8 +30,10 @@ a type parameter, `object`, `dynamic`, `Any` or `type[...]`.
 ## Binder (`internal/syntax/resolve/bindings.go`, in memory)
 
 - `boundType` gains `origin` (`declared` | `ctor`).
-- `bound` gains `decl []boundType`; `effective()` returns the types a call uses (research R2:
-  constructor/literal types when every value is one, else declared types, else today's).
+- `bound` gains `decl []boundType` (declarations) and `vals []boundType` (a typed parameter or
+  local assigned to a field: a value of its type, not a declaration); `effective()` returns the
+  types a call uses (research R2: the value types when every value is a constructor, a typed
+  name or a literal and one is not a literal, else declared types, else today's).
 - Primary-constructor parameters: `Local`s whose `FromSymbol` is a type are visible to every
   member of that type (looked up after the member's own locals).
 - Outside bases: per (language, project), the simple names of base references that resolved to

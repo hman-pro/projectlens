@@ -34,11 +34,14 @@ approach (extend the binder, approach A) was chosen in the brainstorm; see spec 
 
 ## R2. The binder keeps declared types beside value types (FR-004)
 
-- **Decision**: `bound` gains `decl []boundType` (declared types, from `Local.Type`,
-  `Field.Type`, and a parameter's type taken through `self.x = p` / `_x = p`). Each
-  `boundType` records its origin (`declared` or `ctor`). The types a call uses:
-  1. If the name has values, all of them constructors or literals of known types (no unknown
-     value): the value types (more precise; spec 004 already uses them, so links do not change).
+- **Decision**: `bound` gains `decl []boundType` (declared types, from `Local.Type` and
+  `Field.Type`) and `vals []boundType` (the types of values typed by a declaration: a typed
+  parameter or local assigned to a field, `self.x = p` / `_x = p`, is a value of the parameter's
+  type, not a declaration of the field). Each `boundType` records its origin (`declared` or
+  `ctor`). The types a call uses:
+  1. If the name has values, all of them constructors, typed names (`vals`) or literals of known
+     types (no unknown value), and at least one is not a literal: the value types (more precise;
+     spec 004 already uses them, so links do not change).
   2. Else, if it has declared types: the declared types; untyped values and outside assignments
      (`obj.db = ...`) do not make it untyped.
   3. Else: as today (union annotations, unknown).
@@ -60,8 +63,10 @@ approach (extend the binder, approach A) was chosen in the brainstorm; see spec 
   - any type triggers FR-008 (R6): `ok=false`, the name-based steps decide as today;
   - any type outside the project (and not FR-008): no candidate, no edge;
   - the walk finds nothing in a project type: no candidate, no edge.
-  A receiver bound only to literals keeps today's answer (FR-009: literals are no declaration or
-  constructor). With two or more types the existing T027 rules hold unchanged, except that a
+  A receiver bound only to literals uses its declaration when it has one (R2 case 2), else keeps
+  today's answer (FR-009: literals are no declaration or constructor).
+  In C#, an outside type or a project type lacking the method keeps today's answer instead when
+  the call's today's candidates are all extension methods (R6). With two or more types the existing T027 rules hold unchanged, except that a
   declared type now counts as a type.
 - **Rationale**: the same rule for one type as for several, as spec FR-005 requires; no name
   fallback, so nothing is guessed.
@@ -73,12 +78,17 @@ approach (extend the binder, approach A) was chosen in the brainstorm; see spec 
 - **Decision**: a declared type resolves without the project-wide step:
   - Python: a name bound by an import of the file resolves only through that import (`atPaths`);
     nothing there means outside. Otherwise same file, then same module (`steps` without the
-    project step).
+    project step), then the file's own star imports. An import path that finds no class follows
+    re-exports through the project's own modules: the module's `from`/alias binding of the name,
+    else (the module defining no such name) its star imports; nested imports are not followed,
+    the chain is bounded and cycles end it, and a library or another project's module is never
+    followed.
   - C#: a using alias resolves through it; otherwise the file, the enclosing namespace and its
     parent namespaces, then the namespaces of the file's `using` directives and of the project's
     `global using` directives. A qualified name (`A.B.T`) matches as a path suffix, as today.
-  Constructor values keep today's lookup (`projectTypes`, project step included), so spec 004
-  answers built on them do not change.
+  The resolver looks constructor values up the same way; only the linker keeps today's lookup
+  (`projectTypes`, project step included) for constructor rows, so spec 004 links built on them
+  do not change.
 - **Rationale**: a declared `Session` imported from a library must never land on a project class
   `Session` (spec FR-006). For C# the chosen scopes are those the compiler searches.
 - **Alternatives**: reuse `projectTypes` (rejected: its project-wide step resolves an imported
@@ -105,7 +115,10 @@ approach (extend the binder, approach A) was chosen in the brainstorm; see spec 
     `raise NotImplementedError` in a class whose bases name `Protocol`, `ABC` or use
     `metaclass=ABCMeta`.
   In the resolver, a typed call keeps today's answer when the bound type is a project interface,
-  or the walk's targets are all abstract, or R5's outside-base rule holds. The flag is stored in
+  or the walk's targets are all abstract, or R5's outside-base rule holds, or (C# only) the type
+  is outside the project or lacks the method and the call's today's candidates are all extension
+  methods (static, first parameter `this`; the compiler binds such a call to one). An in-memory
+  `parser.Symbol.Extension` flag, set by the C# extractor and never stored, marks them. The flag is stored in
   `symbols.abstract` (migration 014) for the join (R7).
 - **Rationale**: a typed edge to a method without a body loses the implementation that today's
   name match finds; dispatch is spec 006.

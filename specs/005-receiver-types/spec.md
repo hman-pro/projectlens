@@ -236,8 +236,9 @@ untyped parameter is not listed.
 - **FR-008**: A receiver MUST keep today's answer, both its in-project edges and its link row,
   when its declared type is a project interface, when the type's method of that name is abstract
   (C# `abstract` or interface member; Python `@abstractmethod`, or a method without a body in a
-  `Protocol` or abstract base class), or when its type is outside the project but named in a
-  project type's base list. Today's link row is way 5 for a field, a module-level name or an
+  `Protocol` or abstract base class), when its type is outside the project but named in a
+  project type's base list, or, in C#, when its type is outside the project or lacks the method
+  and every candidate today is an extension method. Today's link row is way 5 for a field, a module-level name or an
   imported name, and nothing for a parameter or function-local name.
 - **FR-009**: A receiver with neither a declared type nor a constructor value MUST resolve
   exactly as before this feature. Go resolution MUST NOT change.
