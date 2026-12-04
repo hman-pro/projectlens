@@ -8,8 +8,10 @@ One line per language and project with C#/Python symbols, at info level, from `l
 `lens index-all` during the code stage:
 
 ```text
-syntax resolution  language=python project=<key> typed=<n> typed_outside=<n> kept=<n> by_name=<n> no_edge=<n>
+INFO syntax resolution language=python project=<key> typed=<n> typed_outside=<n> kept=<n> by_name=<n> no_edge=<n>
 ```
+
+The logger prefixes a timestamp.
 
 | Field | Meaning |
 |---|---|
@@ -17,7 +19,7 @@ syntax resolution  language=python project=<key> typed=<n> typed_outside=<n> kep
 | `typed_outside` | typed calls with no edge because the type is outside the project |
 | `kept` | typed calls that kept today's answer, with or without an edge: interface or abstract type, or an outside type a project type derives from (FR-008) |
 | `by_name` | calls not typed (untyped receiver, bare or constructor call) resolved by the name-based steps |
-| `no_edge` | every other call left with no edge and not `typed_outside`: untyped with no candidate or more than the ambiguity cap, or typed with the method missing from the project type |
+| `no_edge` | every other call left with no edge and not `typed_outside`: untyped with no candidate or more than the ambiguity cap, typed but over the cap, or typed with the method missing from the project type |
 
 Each call reference with a source symbol counts in exactly one field. Documented in
 `docs/operations.md` (logs).
