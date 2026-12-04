@@ -154,7 +154,7 @@ func wantOutbound(t *testing.T, got []Outbound, want ...Outbound) {
 
 func fmtOutbound(o Outbound) string {
 	return strings.Join([]string{o.Language, o.File, itoa(o.Line), o.SourceScip, o.Name, o.Mode,
-		"[" + strings.Join(o.Targets, " ") + "]", "local=" + itoa(o.LocalCandidates), "bound=" + itoa(o.BoundTypes)}, " | ")
+		"[" + strings.Join(o.Targets, " ") + "]", "local=" + itoa(o.LocalCandidates), "bound=" + itoa(o.BoundTypes), "declared=" + map[bool]string{true: "yes", false: "no"}[o.Declared]}, " | ")
 }
 
 func itoa(n int) string {
@@ -1266,7 +1266,8 @@ func TestOutboundTypedFieldMethodFromOutsideBase(t *testing.T) {
 	f.callAt(gof, 13, "self.store", "purge")
 
 	edges, out, _ := links(t, f)
-	// spec 005 T011: typed receiver decides; T017 revisits.
+	// Kept under R7: the declared type is a project type, so no Declared
+	// row; today's way-5 row for a field stays.
 	wantNone(t, edges, f.scip(gof), "calls")
 	wantOutbound(t, out, ob(f, gof, "purge", 13, M, 0, "lib.store.Base:*", "lib.store:*"))
 }
@@ -1292,7 +1293,9 @@ func TestOutboundTypedFieldOutsideAndProjectType(t *testing.T) {
 	f.callAt(gof, 8, "_x", "Get")
 
 	edges, out, _ := links(t, f)
-	// spec 005 T011: typed receiver decides; T017 revisits.
+	// Kept under R7: the field's values (a constructor beside a typed
+	// parameter) are R2 case 1 with a constructor, so today's row stands and
+	// no Declared row is added.
 	wantNone(t, edges, f.scip(gof), "calls")
 	wantOutbound(t, out, bounded(ob(f, gof, "Get", 8, M, 0, "Lib:*"), 2))
 }
@@ -1326,7 +1329,214 @@ func TestOutboundTypedHitSuppressesProjectStepRow(t *testing.T) {
 	// Declared UserStore: the inherited Save through the class step, no row.
 	core, st, f, run, save = build("UserStore")
 	edges, out, _ = links(t, core, st, f)
-	// spec 005 T011: typed receiver decides; T017 revisits.
+	// Kept under R7: a project type whose hierarchy has the method is an
+	// in-project call; no row of either kind.
 	wantInferred(t, edges, f.scip(run), "calls", core.scip(save), StepClass)
 	wantOutbound(t, out)
+}
+
+// ---- spec 005: declared receiver types (research R7) ---------------------------
+
+// param records a typed parameter (Local.Type typ; "" for an untyped one):
+// its value is the caller's.
+func (b *fb) param(from, line int, name, typ string) *fb {
+	return b.localFact(syntax.Local{FromSymbol: from, Name: name, Line: line, Type: typ})
+}
+
+// declaredAs records a declaration with a declared type that binds no value
+// of its own (C# `T x;`, Python `x: T`); its value, if any, is an Assign.
+func (b *fb) declaredAs(from, line int, name, typ string) *fb {
+	return b.localFact(syntax.Local{FromSymbol: from, Name: name, Line: line, Declared: true, Type: typ})
+}
+
+// asDeclared marks an expected row as typed by a declaration.
+func asDeclared(o Outbound) Outbound {
+	o.Declared = true
+	return o
+}
+
+// (spec 005 R7, FR-007) Python: a receiver whose effective types are
+// declared gets a qualified row over the declared type with Declared set;
+// a field, a module-level name and a name imported from the project's own
+// module also keep today's way-5 row at the same site, a parameter or
+// local nothing more. A declared project type is in-project (no row), an
+// untyped parameter has no row (FR-009), a constructor-typed local keeps
+// its row with Declared unset.
+func TestOutboundDeclaredPython(t *testing.T) {
+	deps := py("orders_svc/deps.py", "orders_svc.deps", "orders")
+	deps.imp("UserStore", "shop_lib.store", "UserStore")
+	deps.def("func", "", "make_store")
+	deps.declaredAs(-1, 3, "STORE", "UserStore").assign(-1, 3, "STORE", callE("", "make_store")) // STORE: UserStore = make_store()
+
+	own := py("orders_svc/repo.py", "orders_svc.repo", "orders")
+	own.def("class", "", "LocalRepo")
+	load := own.def("method", "LocalRepo", "load")
+
+	f := py("orders_svc/consumers.py", "orders_svc.consumers", "orders")
+	f.imp("UserStore", "shop_lib.store", "UserStore").
+		imp("LocalRepo", "orders_svc.repo", "LocalRepo").
+		imp("STORE", "orders_svc.deps", "STORE")
+	f.def("func", "", "Factory")               // a factory: its capitalised call is no constructor
+	f.declaredAs(-1, 2, "CACHE", "UserStore"). // CACHE: UserStore
+							declaredAs(-1, 3, "MAIN", "UserStore").assign(-1, 3, "MAIN", callE("", "make_store")) // MAIN: UserStore = make_store()
+	svc := f.def("class", "", "Svc")
+	f.declaredField(svc, 5, "store", "UserStore") // store: UserStore (class body)
+	initS := f.def("method", "Svc", "__init__")
+	f.param(initS, 6, "given", "UserStore").field(initS, 7, "given", chainE("given")) // self.given = given
+	run := f.def("method", "Svc", "run")
+	f.callAt(run, 9, "self.store", "find_user").
+		callAt(run, 10, "self.given", "find_user")
+	fn := f.def("func", "", "sync")
+	f.param(fn, 12, "store", "UserStore").callAt(fn, 13, "store", "find_user"). // a typed parameter
+											param(fn, 12, "repo", "LocalRepo").callAt(fn, 14, "repo", "load"). // a project type
+											param(fn, 12, "loose", "").callAt(fn, 15, "loose", "find_user").   // an untyped parameter
+											declaredAs(fn, 16, "s", "UserStore").assign(fn, 16, "s", callE("", "make_store")).callAt(fn, 17, "s", "find_user").
+											declaredAs(fn, 18, "k", "UserStore").assign(fn, 18, "k", callE("", "Factory")).callAt(fn, 19, "k", "find_user").
+											assign(fn, 20, "n", callE("", "UserStore")).callAt(fn, 21, "n", "find_user"). // a constructor: unchanged
+											callAt(fn, 22, "CACHE", "find_user").
+											callAt(fn, 23, "MAIN", "find_user").
+											callAt(fn, 24, "STORE", "find_user").
+											declaredAs(fn, 25, "x", "UserStore").assign(fn, 25, "x", callE("", "make_store")).
+											assign(fn, 26, "y", callE("", "UserStore")).
+											callAt(fn, 27, "x", "find_user").callAt(fn, 27, "y", "find_user") // one site, two rows
+
+	edges, out, _ := links(t, deps, own, f)
+	wantInferred(t, edges, f.scip(fn), "calls", own.scip(load), StepClass)
+	lib := "shop_lib.store:UserStore"
+	member := []string{"shop_lib.store.UserStore:*", "shop_lib.store:*"}
+	wantOutbound(t, out,
+		ob(f, run, "find_user", 9, M, 0, member...),
+		asDeclared(ob(f, run, "find_user", 9, Q, 0, lib)),
+		ob(f, run, "find_user", 10, M, 0, member...),
+		asDeclared(ob(f, run, "find_user", 10, Q, 0, lib)),
+		asDeclared(ob(f, fn, "find_user", 13, Q, 0, lib)),
+		asDeclared(ob(f, fn, "find_user", 17, Q, 0, lib)),
+		asDeclared(ob(f, fn, "find_user", 19, Q, 0, lib)),
+		ob(f, fn, "find_user", 21, Q, 0, lib),
+		ob(f, fn, "find_user", 22, M, 0, member...),
+		asDeclared(ob(f, fn, "find_user", 22, Q, 0, lib)),
+		ob(f, fn, "find_user", 23, M, 0, member...),
+		asDeclared(ob(f, fn, "find_user", 23, Q, 0, lib)),
+		ob(f, fn, "find_user", 24, M, 0, member...),
+		asDeclared(ob(f, fn, "find_user", 24, Q, 0, lib)),
+		ob(f, fn, "find_user", 27, Q, 0, lib),
+		asDeclared(ob(f, fn, "find_user", 27, Q, 0, lib)),
+	)
+	if _, again, _ := links(t, f, own, deps); !reflect.DeepEqual(again, out) {
+		t.Fatalf("outbound depends on file order:\n%+v\n%+v", out, again)
+	}
+}
+
+// (spec 005 R7, FR-007) C#: a declared field (bare or this.x), a field set
+// from a typed constructor parameter, a typed parameter, a typed local and
+// a typed primary-constructor parameter get a Declared qualified row over
+// the declared type; the fields also keep today's way-5 row. A field of a
+// project type without the method keeps only today's row, as does a field
+// of a builtin type; a project-typed local whose type has the method is an
+// in-project call; `var` with a call value and an untyped parameter have
+// no row; `var x = new T()` keeps its row with Declared unset.
+func TestOutboundDeclaredCSharp(t *testing.T) {
+	own := cs("Repo.cs", "Billing", "billing")
+	own.def("class", "", "LocalRepo")
+	load := own.def("method", "LocalRepo", "Load")
+
+	f := cs("Svc.cs", "Billing", "billing")
+	f.imp("", "ShopLib", "")
+	f.def("class", "", "Svc")
+	st := f.def("field", "Svc", "_store")
+	f.declaredField(st, 3, "_store", "UserStore") // UserStore _store;
+	rp := f.def("field", "Svc", "_repo")
+	f.declaredField(rp, 4, "_repo", "UserStore")
+	lr := f.def("field", "Svc", "_local")
+	f.declaredField(lr, 5, "_local", "LocalRepo")
+	nm := f.def("field", "Svc", "_name")
+	f.declaredField(nm, 6, "_name", "string")
+	ctor := f.def("constructor", "Svc", "Svc", "UserStore")
+	f.param(ctor, 7, "repo", "UserStore").assign(ctor, 8, "_repo", *nameExpr("repo")) // _repo = repo;
+	m := f.def("method", "Svc", "Run", "UserStore,object")
+	f.param(m, 10, "p", "UserStore").callAt(m, 11, "p", "FindUser").
+		param(m, 10, "q", "").callAt(m, 12, "q", "FindUser").
+		declaredAs(m, 13, "s", "UserStore").assign(m, 13, "s", callE("", "GetStore")).callAt(m, 14, "s", "FindUser"). // UserStore s = GetStore();
+		declared(m, 15, "v").assign(m, 15, "v", callE("", "GetStore")).callAt(m, 16, "v", "FindUser").                // var v = GetStore();
+		declared(m, 17, "n").assign(m, 17, "n", newE("", "UserStore")).callAt(m, 18, "n", "FindUser").                // var n = new UserStore();
+		callAt(m, 19, "_store", "FindUser").
+		callAt(m, 20, "this._store", "FindUser").
+		callAt(m, 21, "_repo", "FindUser").
+		callAt(m, 22, "_local", "FindUser").
+		callAt(m, 23, "_name", "Trim").
+		declaredAs(m, 24, "lr", "LocalRepo").assign(m, 24, "lr", callE("", "Make")).callAt(m, 25, "lr", "Load")
+	job := f.def("class", "", "Job")
+	f.param(job, 27, "store", "UserStore") // class Job(UserStore store)
+	jr := f.def("method", "Job", "Go")
+	f.callAt(jr, 28, "store", "FindUser")
+
+	edges, out, _ := links(t, own, f)
+	wantInferred(t, edges, f.scip(m), "calls", own.scip(load), StepClass)
+	lib := "ShopLib:UserStore"
+	member := "ShopLib:*"
+	wantOutbound(t, out,
+		asDeclared(ob(f, m, "FindUser", 11, Q, 0, lib)),
+		asDeclared(ob(f, m, "FindUser", 14, Q, 0, lib)),
+		ob(f, m, "FindUser", 18, Q, 0, lib),
+		ob(f, m, "FindUser", 19, M, 0, member),
+		asDeclared(ob(f, m, "FindUser", 19, Q, 0, lib)),
+		ob(f, m, "FindUser", 20, M, 0, member),
+		asDeclared(ob(f, m, "FindUser", 20, Q, 0, lib)),
+		ob(f, m, "FindUser", 21, M, 0, member),
+		asDeclared(ob(f, m, "FindUser", 21, Q, 0, lib)),
+		ob(f, m, "FindUser", 22, M, 0, member),
+		ob(f, m, "Trim", 23, M, 0, member),
+		asDeclared(ob(f, jr, "FindUser", 28, Q, 0, lib)),
+	)
+}
+
+// (spec 005 R7) A receiver declared with two library types (a field
+// redeclared in a subtype) counts both in its Declared row's BoundTypes; a
+// declared type no import binds gives no Declared row, leaving today's.
+func TestOutboundDeclaredBoundTypes(t *testing.T) {
+	f := py("orders_svc/svc.py", "orders_svc.svc", "orders")
+	f.imp("UserStore", "shop_lib.store", "UserStore").imp("AuditLog", "shop_lib.audit", "AuditLog")
+	base := f.def("class", "", "Base")
+	f.declaredField(base, 3, "store", "UserStore").declaredField(base, 4, "odd", "Unbound")
+	sub := f.def("class", "", "Sub")
+	f.base(sub, "", "Base")
+	f.declaredField(sub, 6, "store", "AuditLog")
+	run := f.def("method", "Base", "run")
+	f.callAt(run, 8, "self.store", "find_user").
+		callAt(run, 9, "self.odd", "find_user")
+
+	_, out, _ := links(t, f)
+	member := []string{"shop_lib.audit.AuditLog:*", "shop_lib.audit:*", "shop_lib.store.UserStore:*", "shop_lib.store:*"}
+	wantOutbound(t, out,
+		ob(f, run, "find_user", 8, M, 0, member...),
+		bounded(asDeclared(ob(f, run, "find_user", 8, Q, 0, "shop_lib.audit:AuditLog", "shop_lib.store:UserStore")), 2),
+		ob(f, run, "find_user", 9, M, 0, member...),
+	)
+}
+
+// (spec 005 R7, FR-008) A field declared with a library interface that a
+// project type implements keeps today's answer: the name match project-wide
+// (an edge) and its way-5 row counting that candidate; the Declared row
+// beside it lets the join drop the declared type's bodiless method and fall
+// back to the way-5 row.
+func TestOutboundDeclaredOutsideBaseKeepsFallback(t *testing.T) {
+	impl := cs("Data/SqlRepo.cs", "Billing.Data", "billing")
+	impl.imp("", "ShopLib", "")
+	sql := impl.def("class", "", "SqlRepo")
+	impl.base(sql, "", "IRepo")
+	find := impl.def("method", "SqlRepo", "Find")
+	f := cs("Web/Svc.cs", "Billing.Web", "billing")
+	f.imp("", "ShopLib", "")
+	f.def("class", "", "Svc")
+	fr := f.def("field", "Svc", "_repo")
+	f.declaredField(fr, 3, "_repo", "IRepo")
+	run := f.def("method", "Svc", "Run")
+	f.callAt(run, 5, "_repo", "Find")
+
+	edges, out, _ := links(t, impl, f)
+	wantInferred(t, edges, f.scip(run), "calls", impl.scip(find), StepProject)
+	wantOutbound(t, out,
+		ob(f, run, "Find", 5, M, 1, "ShopLib:*"),
+		asDeclared(ob(f, run, "Find", 5, Q, 0, "ShopLib:IRepo")),
+	)
 }

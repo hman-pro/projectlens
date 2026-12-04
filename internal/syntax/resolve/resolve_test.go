@@ -1309,14 +1309,6 @@ func TestBinderDeclaredTypesCSharp(t *testing.T) {
 			t.Errorf("projectTypes(%q) = %v, want the project type", n, scipsOf(got))
 		}
 	}
-	// The dispatcher: a constructor value keeps today's lookup, a
-	// declaration takes R4's.
-	if got := scipsOf(b.typesOf(c, boundType{file: 4, name: "Gadget", origin: originCtor})); !reflect.DeepEqual(got, []string{misc.scip(gadget)}) {
-		t.Errorf("typesOf(new Gadget()) = %v, want Gadget", got)
-	}
-	if got := b.typesOf(c, boundType{file: 4, name: "Gadget", origin: originDeclared}); len(got) != 0 {
-		t.Errorf("typesOf(Gadget declared) = %v, want none", scipsOf(got))
-	}
 }
 
 func TestBinderDeclaredTypesCSharpGlobalUsing(t *testing.T) {

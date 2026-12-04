@@ -50,7 +50,8 @@ type Outbound struct {
 	// Declared marks a qualified row typed by a declaration (spec 005
 	// research R7). The data-link join drops it, and it pins nothing, when
 	// every definition it matches is abstract; its fallback row at the same
-	// site then decides. Set only by the declared-type binder path.
+	// site then decides. Set only for a receiver typed by its
+	// declarations (linker.withDecl); a constructor-typed row never is.
 	Declared bool
 }
 
@@ -208,6 +209,7 @@ func (l *linker) call(c refCtx, ref syntax.Reference, cands []*entry, step strin
 			Targets:         sortedUnique(row.targets),
 			LocalCandidates: local,
 			BoundTypes:      row.bound,
+			Declared:        row.declared,
 		})
 	}
 }
@@ -217,6 +219,7 @@ type row struct {
 	targets    []string
 	local      int // member mode: the project's same-named methods, when the resolver's steps did not count them
 	bound      int // Outbound.BoundTypes
+	declared   bool
 }
 
 // classify applies research R2 to a call the project leaves unresolved (or
@@ -224,7 +227,9 @@ type row struct {
 // whose value comes from outside the function: a module-level name (of this
 // file, or imported from a module of the project), a field or `self.x` /
 // `this.x` attribute. A parameter or a function-local name without a
-// constructor has no type until spec 005; linking it would be a guess.
+// declared type or a constructor has no type; linking it would be a guess.
+// A receiver typed by its declarations also gets a Declared qualified row
+// (spec 005 research R7, withDecl).
 func (l *linker) classify(c refCtx, ref syntax.Reference) []row {
 	py := c.lang == "python"
 	q, ok := l.qualifier(c.file, ref)
@@ -273,7 +278,8 @@ func (l *linker) classify(c refCtx, ref syntax.Reference) []row {
 		if dotted {
 			return nil // an attribute of a local
 		}
-		return l.typed(c, ref.Name, l.b.local(c.file, ref.FromSymbol, q)) // way 3; else spec 005
+		s := l.b.local(c.file, ref.FromSymbol, q)
+		return l.withDecl(c, ref.Name, s, l.typed(c, ref.Name, s)) // way 3, or none
 	}
 	if py {
 		if attrs, mod, name, own := l.ownModuleName(c, q); own {
@@ -283,16 +289,17 @@ func (l *linker) classify(c refCtx, ref syntax.Reference) []row {
 			// from <project module> import v; v.m(): a module-level name of
 			// the project without a type (no module <module>.v exists).
 			r := row{name: ref.Name, mode: ModeMember, targets: l.memberTargets(c), local: l.ownMethods(c, ref.Name)}
-			if s, ok := l.b.moduleName(c.project, mod, name); ok {
-				if s.typed() {
-					// Built by constructors (or a literal) in its module:
-					// the types that module binds, never this file's
-					// imports (I-1).
-					return l.typed(c, ref.Name, s)
-				}
-				r.bound = l.boundCount(c, s)
+			s, ok := l.b.moduleName(c.project, mod, name)
+			if !ok {
+				return []row{r}
 			}
-			return []row{r}
+			if s.typed() {
+				// Built by constructors (or a literal) in its module: the
+				// types that module binds, never this file's imports (I-1).
+				return l.withDecl(c, ref.Name, s, l.typed(c, ref.Name, s))
+			}
+			r.bound = l.boundCount(c, s)
+			return l.withDecl(c, ref.Name, s, []row{r})
 		}
 	}
 	if ts, bound := l.boundTargets(c, q, !py); bound {
@@ -326,11 +333,21 @@ func (l *linker) classify(c refCtx, ref syntax.Reference) []row {
 		if l.b.assigned(c.file, -1, q) {
 			s := l.b.local(c.file, -1, q)
 			if s.typed() {
-				return l.typed(c, ref.Name, s) // way 3: a module-level name built by constructors
+				return l.withDecl(c, ref.Name, s, l.typed(c, ref.Name, s)) // way 3: a module-level name built by constructors
 			}
 			rows := member() // way 5: a module-level name
 			rows[0].bound = l.boundCount(c, s)
-			return rows
+			return l.withDecl(c, ref.Name, s, rows)
+		}
+		if py && l.b.declaredAt(c.file, -1, q) {
+			// A Python module-level name declared without a value
+			// (`store: UserStore`): typed by its declaration, it is a
+			// module-level name (way 5 beside its Declared row); without
+			// a declared type it stays unassigned (FR-009).
+			if s := l.b.local(c.file, -1, q); fromDecl(l.b.unfactor(c, s)) {
+				return l.withDecl(c, ref.Name, s, member())
+			}
+			return nil
 		}
 		if l.memberVariable(c, q) {
 			return l.fieldMember(c, ref.Name, q) // way 5: a C# field or property (this.x)
@@ -671,17 +688,124 @@ func (l *linker) typed(c refCtx, name string, s bound) []row {
 // fieldMember is the row of field name of the enclosing type: way 3 (typed)
 // when every binding across the type has a known type, as for a local or a
 // module-level name (I-1), else way 5 with the BoundTypes its bindings
-// give it.
+// give it; a field typed by its declarations also gets its Declared row
+// (withDecl).
 func (l *linker) fieldMember(c refCtx, name, field string) []row {
 	r := row{name: name, mode: ModeMember, targets: l.memberTargets(c)}
-	if k, ok := enclosing(c); ok {
-		s := l.b.field(k, field)
-		if s.typed() {
-			return l.typed(c, name, s)
-		}
-		r.bound = l.boundCount(c, s)
+	k, ok := enclosing(c)
+	if !ok {
+		return []row{r}
 	}
-	return []row{r}
+	s := l.b.field(k, field)
+	if s.typed() {
+		return l.withDecl(c, name, s, l.typed(c, name, s))
+	}
+	r.bound = l.boundCount(c, s)
+	return l.withDecl(c, name, s, []row{r})
+}
+
+// fromDecl reports whether the effective types of s (research R2) come
+// from declarations: case 2 (byDecl), or case 1 whose only typed values
+// are typed parameters or locals a field is assigned (vals: `self.x = p`,
+// `_x = p`, where R2 takes the parameter's declared type) with no
+// constructor among them. A constructor value keeps today's row (case 1,
+// research R7), as do literals alone and union annotations alone (FR-009).
+func fromDecl(s bound) bool {
+	if s.byDecl() {
+		return true
+	}
+	if !s.byValue() || len(s.vals) == 0 {
+		return false
+	}
+	for _, t := range s.types {
+		if t.origin == originCtor {
+			return false
+		}
+	}
+	return true
+}
+
+// withDecl applies research R7 to a receiver with bindings s whose rows by
+// today's rules are today. When its effective types come from declarations
+// (fromDecl; a Python factory value is an unknown value, as for the
+// resolver), its Declared qualified row (declaredRow) takes the place of
+// today's qualified (way 3) row, and today's member (way 5) row stays at
+// the same site: the data-link join falls back to it when the declared
+// type's method has no body (FR-008). A parameter or function-local name
+// has no member row, so it gets the Declared row alone. Otherwise, or when
+// the declared types give no row (each is a project type, or one names
+// nothing a target can), today's rows stand.
+func (l *linker) withDecl(c refCtx, name string, s bound, today []row) []row {
+	eff := l.b.unfactor(c, s)
+	if !fromDecl(eff) {
+		return today
+	}
+	d, ok := l.declaredRow(c, name, eff)
+	if !ok {
+		return today
+	}
+	out := []row{d}
+	for _, r := range today {
+		if r.mode == ModeMember {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// declaredRow is the Declared qualified row of a receiver typed by its
+// declarations: the targets of each effective type that the R4 lookup
+// (declaredTypes: no project-wide step, FR-006) finds outside the project.
+// A project type is the project's own call, a candidate no target names;
+// with no outside type there is no row. A type that names no target (a
+// Python name no import binds, a C# keyword type) leaves the receiver
+// without one (ok false). BoundTypes counts the distinct effective types
+// when two or more.
+func (l *linker) declaredRow(c refCtx, name string, s bound) (row, bool) {
+	var targets []string
+	keys := map[string]bool{}
+	for _, t := range s.effective() {
+		if !dottedName(t.name) {
+			return row{}, false
+		}
+		if types := l.b.declaredTypes(c, t); len(types) > 0 {
+			keys[typeKeyOf(types, t)] = true
+			continue
+		}
+		ts := l.declTargets(l.b.ctxIn(c, t.file), t.name)
+		if len(ts) == 0 {
+			return row{}, false
+		}
+		keys["targets:"+strings.Join(sortedUnique(ts), ",")] = true
+		targets = append(targets, ts...)
+	}
+	if len(targets) == 0 {
+		return row{}, false
+	}
+	n := len(keys)
+	if n < 2 {
+		n = 0
+	}
+	return row{name: name, mode: ModeQualified, targets: targets, bound: n, declared: true}, true
+}
+
+// declTargets are the targets of a declared type t that the R4 lookup
+// found outside the project: an import or alias binding pins the module; a
+// C# name otherwise goes through the usings (a simple name) or is a path.
+// Unlike typeTargets no project-wide type of the same name hides it
+// (FR-006). A Python name no import binds, a C# keyword type and the
+// extractor's array and tuple types name no library type.
+func (l *linker) declTargets(c refCtx, t string) []string {
+	if ts, bound := l.boundTargets(c, t, true); bound {
+		return ts
+	}
+	if c.lang == "python" || csharpBuiltinTypes[t] || t == "System.Array" || t == "System.ValueTuple" {
+		return nil
+	}
+	if !strings.Contains(t, ".") {
+		return l.usingTargets(c, t)
+	}
+	return l.pathTargets(c, t, 1, true)
 }
 
 // boundCount is a receiver's BoundTypes: its distinct bound types (the
@@ -773,18 +897,19 @@ func sortedUnique(xs []string) []string {
 }
 
 // outbound returns the recorded calls sorted, one row per (source, line,
-// name, mode) with the union of their targets.
+// name, mode, declared) with the union of their targets.
 func (l *linker) outbound() []Outbound {
 	type key struct {
 		lang, file string
 		line       int
 		src, name  string
 		mode       string
+		declared   bool // a Declared row stays apart from another qualified row at its site (R7)
 	}
 	at := map[key]int{}
 	var out []Outbound
 	for _, o := range l.out {
-		k := key{o.Language, o.File, o.Line, o.SourceScip, o.Name, o.Mode}
+		k := key{o.Language, o.File, o.Line, o.SourceScip, o.Name, o.Mode, o.Declared}
 		if i, ok := at[k]; ok {
 			out[i].Targets = sortedUnique(append(out[i].Targets, o.Targets...))
 			out[i].LocalCandidates = max(out[i].LocalCandidates, o.LocalCandidates)
@@ -807,8 +932,10 @@ func (l *linker) outbound() []Outbound {
 			return a.SourceScip < b.SourceScip
 		case a.Name != b.Name:
 			return a.Name < b.Name
+		case a.Mode != b.Mode:
+			return a.Mode < b.Mode
 		}
-		return a.Mode < b.Mode
+		return !a.Declared && b.Declared
 	})
 	return out
 }

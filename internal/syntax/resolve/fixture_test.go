@@ -224,10 +224,10 @@ func TestFixtureCSharpWaysIn(t *testing.T) {
 		{"return store.FindUser(email);", "FindUser", q, "Records.Users:UserStore", 0}, // target-typed new()
 		{"return store.FindRecord(id);", "FindRecord", q, "Records.Users:UserStore", 0},
 		{"users.SaveUser(user); // expect: write", "SaveUser", m, "Records.Users:*", 0},
-		{"store.SaveCopy(user);", "", "", "", 0},                       // a parameter: spec 005 (T026 c)
-		{"users.SaveCopy(user);", "SaveCopy", m, "Records.Users:*", 0}, // extension method on a field
-		{"found.SaveUser(user);", "", "", "", 0},                       // a local without a constructor
-		{"users.SaveUser(user); // expect: none", "", "", "", 0},       // T026 I-2: a parameter shadows the field
+		{"store.SaveCopy(user);", "SaveCopy", q, "Records.Users:UserStore", 0},                 // a typed parameter: a Declared row (spec 005 R7)
+		{"users.SaveCopy(user);", "SaveCopy", m, "Records.Users:*", 0},                         // extension method on a field
+		{"found.SaveUser(user);", "", "", "", 0},                                               // a local without a constructor
+		{"users.SaveUser(user); // expect: none", "SaveUser", q, "Records.Users:UserStore", 0}, // T026 I-2: a typed parameter shadows the field (spec 005 R7)
 		{"Console.WriteLine(email);", "WriteLine", q, "Records.Users:Console", 0},
 		// T027: one target per type the receiver is bound to.
 		{"return either.CountAll();", "CountAll", q, "Records.Invoices:InvoiceArchive", 0},
@@ -236,6 +236,25 @@ func TestFixtureCSharpWaysIn(t *testing.T) {
 		{"return reassigned.CountAll();", "CountAll", q, "Records.Users:UserStore", 0},
 		{"fresh.SaveUser(user);", "SaveUser", q, "Records.Users:UserStore", 0}, // null binds no type
 	})
+}
+
+// (spec 005 R7) A typed parameter's row is typed by its declaration
+// (Declared), with no way-5 row beside it.
+func TestFixtureCSharpDeclaredRows(t *testing.T) {
+	const rel = "Users/StoreConsumer.cs"
+	_, out, _, _ := resolve.ResolveLinks(loadMember(t, "billing-svc"), resolve.DefaultCap)
+	for _, prefix := range []string{"store.SaveCopy(user);", "users.SaveUser(user); // expect: none"} {
+		line := lineOf(t, "billing-svc", rel, prefix)
+		var at []resolve.Outbound
+		for _, o := range out {
+			if o.File == rel && o.Line == line {
+				at = append(at, o)
+			}
+		}
+		if len(at) != 1 || !at[0].Declared {
+			t.Errorf("%s:%d %q: got %+v, want one Declared row", rel, line, prefix, at)
+		}
+	}
 }
 
 func TestFixtureReexports(t *testing.T) {

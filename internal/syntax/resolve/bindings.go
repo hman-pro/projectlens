@@ -733,16 +733,6 @@ func (b *binder) nestedIn(k classKey, segs []string, kinds map[string]bool) []*e
 	return found
 }
 
-// typesOf returns the project's types a bound type names: a declared
-// type's by declaredTypes, a constructor value's by today's projectTypes
-// (research R4: spec 004's answers built on constructor values stay).
-func (b *binder) typesOf(c refCtx, t boundType) []*entry {
-	if t.origin == originDeclared {
-		return b.declaredTypes(c, t)
-	}
-	return b.projectTypes(c, t)
-}
-
 // receiver returns the bindings of a call's receiver when it is a name
 // whose bindings the binder knows: a local, a module-level name of the
 // file, or a field (`self.x`, `this.x`, a C# field by its bare name).
@@ -790,6 +780,12 @@ func (b *binder) assigned(fi, sym int, name string) bool {
 		}
 	}
 	return false
+}
+
+// declaredAt reports whether scope sym of file fi (-1: module level) has a
+// Local of name: a declaration or other binding that is no assignment.
+func (b *binder) declaredAt(fi, sym int, name string) bool {
+	return len(b.locals[fi][sym][name]) > 0
 }
 
 // isLocal reports whether name is bound inside function sym: a parameter, a
