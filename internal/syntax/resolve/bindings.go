@@ -830,7 +830,7 @@ const (
 	outByName  callOutcome = iota // not typed: the name-based steps decide
 	outTyped                      // the receiver's types gave the candidates
 	outOutside                    // typed, no edge: a type is outside the project
-	outKept                       // typed, today's answer kept (FR-008, outside type)
+	outKept                       // typed, today's answer kept (FR-008)
 	outMissing                    // typed, the project type has no such method
 )
 
@@ -840,11 +840,14 @@ const (
 // several. Each type, a constructor's included, is looked up as a declared
 // type is (declaredTypes, research R4: no project-wide step, so a library
 // class never lands on a same-named project class, FR-006) and walked, its
-// project bases
-// nearest first, for the call's method. Outcomes, in this order:
-//   - a type is a project interface, or its walk finds only abstract
-//     methods (Symbol.Abstract): today's answer (FR-008, todayCandidates);
-//   - a type is outside the project: outsideType decides;
+// project bases nearest first, for the call's method. Outcomes, in this
+// order:
+//   - a type is a project interface, its walk finds only abstract methods
+//     (Symbol.Abstract), or it is outside the project and a project type
+//     derives from it (outsideBase): today's answer (FR-008,
+//     todayCandidates);
+//   - a type is outside the project: no candidate, so no edge (FR-006,
+//     research R5);
 //   - a project type's hierarchy has no such method: no candidate, so no
 //     edge, never a fallback to the name-based steps;
 //   - else the walks' methods, one edge each (step class).
@@ -877,6 +880,9 @@ func (b *binder) typedCandidates(c refCtx, ref syntax.Reference, f filter) ([]*e
 	for _, t := range ts {
 		types := b.declaredTypes(c, t)
 		if len(types) == 0 {
+			if b.outsideBase(c, t) {
+				return kept() // FR-008: an outside type the project derives from
+			}
 			outside = true
 			continue
 		}
@@ -899,28 +905,20 @@ func (b *binder) typedCandidates(c refCtx, ref syntax.Reference, f filter) ([]*e
 	}
 	switch {
 	case outside:
-		return b.outsideType(c, ref, s, ts, f)
+		return nil, true, outOutside
 	case missing:
 		return nil, true, outMissing
 	}
 	return dedupe(found), true, outTyped
 }
 
-// outsideType decides a typed call one of whose effective types ts is
-// outside the project (declaredTypes finds no project type for it). This is the
-// one place spec 005 T015 changes (research R5: no edge, unless the
-// outside-base rule keeps today's answer). Until then: two or more
-// distinct types keep T027's answer, no edge; one type keeps today's.
-//
-// The outcome is where T015 re-buckets: the one-outside-type answer is
-// outKept for now; the outside-base rule will send it to outOutside or
-// outKept.
-func (b *binder) outsideType(c refCtx, ref syntax.Reference, s bound, ts []boundType, f filter) ([]*entry, bool, callOutcome) {
-	if b.distinctBy(c, ts, b.declaredTypes) >= 2 {
-		return nil, true, outOutside
-	}
-	cands, ok := b.todayCandidates(c, ref, s, f)
-	return cands, ok, outKept
+// outsideBase reports whether t, a type outside the project, has the simple
+// name of a base reference of a type in the caller's project that resolved
+// to no project type (research R5): it may be an interface or abstract base
+// implemented here, so today's name match is kept (FR-008) until spec 006.
+func (b *binder) outsideBase(c refCtx, t boundType) bool {
+	name, _ := splitLast(t.name)
+	return b.r.outsideBases[projKey{c.lang, c.project}][name]
 }
 
 // allAbstract reports whether every method of es is abstract: a member
@@ -1005,18 +1003,13 @@ func (b *binder) todayCandidates(c refCtx, ref syntax.Reference, s bound, f filt
 	return dedupe(found), true
 }
 
-// distinct counts the distinct types of ts as today's view names them
-// (projectTypes).
+// distinct counts the distinct types of ts as today's view names them: the
+// project's type a name resolves to (projectTypes), else the name as
+// written.
 func (b *binder) distinct(c refCtx, ts []boundType) int {
-	return b.distinctBy(c, ts, b.projectTypes)
-}
-
-// distinctBy counts the distinct types of ts: the project's type a name
-// resolves to by lookup, else the name as written.
-func (b *binder) distinctBy(c refCtx, ts []boundType, lookup func(refCtx, boundType) []*entry) int {
 	keys := map[string]bool{}
 	for _, t := range ts {
-		keys[typeKeyOf(lookup(c, t), t)] = true
+		keys[b.typeKey(c, t)] = true
 	}
 	return len(keys)
 }

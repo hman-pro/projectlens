@@ -6,6 +6,7 @@ package resolve_test
 // external test package (the resolve package itself imports no cgo).
 
 import (
+	"path"
 	"reflect"
 	"slices"
 	"sort"
@@ -18,9 +19,12 @@ import (
 	"github.com/hman-pro/projectlens/internal/syntax/resolve"
 )
 
-// typedSrc is one source of a case: a Python file names its module.
+// typedSrc is one source of a case: a Python file names its module. proj,
+// when set, is the file's project key (a Python root directory, a C#
+// .csproj path) instead of the case's one project.
 type typedSrc struct {
 	rel, module, code string
+	proj              string
 }
 
 // typedCase expects the calls edges of one caller (a SCIP descriptor such
@@ -60,7 +64,7 @@ func withCall(tc typedCase, call string) typedCase {
 }
 
 // extractTyped parses a case's files with the real extractors, one project
-// per language.
+// per language unless a file names its own (typedSrc.proj).
 func extractTyped(t *testing.T, lang string, srcs []typedSrc) []syntax.FileResult {
 	t.Helper()
 	var ex syntax.Extractor
@@ -83,7 +87,14 @@ func extractTyped(t *testing.T, lang string, srcs []typedSrc) []syntax.FileResul
 	}
 	var out []syntax.FileResult
 	for _, s := range srcs {
-		fr, err := ex.Extract(syntax.FileContext{RelPath: s.rel, Project: proj, Module: s.module, Facts: true}, []byte(s.code))
+		p := proj
+		if s.proj != "" {
+			p.Key, p.Root = s.proj, s.proj
+			if lang != "python" {
+				p.Root = path.Dir(s.proj)
+			}
+		}
+		fr, err := ex.Extract(syntax.FileContext{RelPath: s.rel, Project: p, Module: s.module, Facts: true}, []byte(s.code))
 		if err != nil {
 			t.Fatalf("extract %s: %v", s.rel, err)
 		}
@@ -699,5 +710,201 @@ public class Svc { public void Run() { var s = new Session(); s.Query(); } }
 		csCase("var with an unknown value", `
 public class Svc { public void Run() { var x = Make(); x.Save(1); } object Make() => null; }
 `, "Svc#Run().", both, resolve.StepFile, true),
+	})
+}
+
+// outsideCase is a spec 005 User Story 2 case (T014): its edges as
+// typedCase states them, and the diagnostic counts of the caller's project.
+type outsideCase struct {
+	typedCase
+	project string
+	stats   counts
+}
+
+// checkOutside checks each case's edges (checkTyped) and its project's
+// counts, the same from ResolveLinks and in reversed file order (FR-011).
+func checkOutside(t *testing.T, cases []outsideCase) {
+	t.Helper()
+	for _, oc := range cases {
+		checkTyped(t, []typedCase{oc.typedCase})
+		t.Run(oc.name+"/stats", func(t *testing.T) {
+			fs := extractTyped(t, oc.lang, oc.files)
+			_, stats := resolve.Resolve(fs, resolve.DefaultCap)
+			got, ok := projectStats(stats, oc.lang, oc.project)
+			if !ok {
+				t.Fatalf("stats = %+v, want an entry for %s %s", stats, oc.lang, oc.project)
+			}
+			if countsOf(got) != oc.stats {
+				t.Errorf("counts = %+v, want %+v", countsOf(got), oc.stats)
+			}
+			var own []syntax.FileResult
+			for _, f := range fs {
+				if f.Project == oc.project {
+					own = append(own, f)
+				}
+			}
+			s := oc.stats
+			if n, total := callRefs(own), s.typed+s.typedOutside+s.kept+s.byName+s.noEdge; n != total {
+				t.Errorf("%d call references with a source symbol, buckets sum to %d", n, total)
+			}
+			if _, _, _, linkStats := resolve.ResolveLinks(fs, resolve.DefaultCap); !reflect.DeepEqual(linkStats, stats) {
+				t.Errorf("ResolveLinks stats %+v differ from Resolve's %+v", linkStats, stats)
+			}
+			rev := slices.Clone(fs)
+			slices.Reverse(rev)
+			if _, got := resolve.Resolve(rev, resolve.DefaultCap); !reflect.DeepEqual(got, stats) {
+				t.Errorf("reversed file order: stats %+v, want %+v", got, stats)
+			}
+		})
+	}
+}
+
+func projectStats(stats []resolve.Stats, lang, project string) (resolve.Stats, bool) {
+	for _, s := range stats {
+		if s.Language == lang && s.Project == project {
+			return s, true
+		}
+	}
+	return resolve.Stats{}, false
+}
+
+// none is a case whose caller has no edge to a method named call.
+func none(name, lang, caller, call string, files []typedSrc, stats counts) outsideCase {
+	project := "app"
+	if lang == "csharp" {
+		project = "app/App.csproj"
+	}
+	return outsideCase{typedCase: typedCase{name: name, lang: lang, caller: caller, call: call, files: files},
+		project: project, stats: stats}
+}
+
+func TestOutsideTypePython(t *testing.T) {
+	checkOutside(t, []outsideCase{
+		// US2 acceptance 1: a library type with a lookalike project method.
+		none("library logger", "python", "handle().", "info", []typedSrc{{rel: "app/svc.py", module: "app.svc", code: `
+import logging
+
+class Formatter:
+    def info(self, m): pass
+
+def handle(log: logging.Logger):
+    log.info("x")
+`}}, counts{typedOutside: 1}),
+		// FR-003: a builtin collection is outside the project.
+		none("list receiver", "python", "run().", "append", []typedSrc{{rel: "app/svc.py", module: "app.svc", code: `
+class User: pass
+
+class Users:
+    def append(self, u): pass
+
+def run(users: list[User]):
+    users.append(1)
+`}}, counts{typedOutside: 1}),
+		// US2 acceptance 3: a declared name imported from a library never
+		// lands on the project's Session.
+		none("import-bound Session", "python", "run().", "query", []typedSrc{
+			{rel: "app/models.py", module: "app.models", code: "class Session:\n    def query(self): pass\n"},
+			{rel: "app/svc.py", module: "app.svc", code: `
+from lib import Session
+
+def run(s: Session):
+    s.query()
+`}}, counts{typedOutside: 1}),
+		// Several constructor values, one of a library class: no edge.
+		none("library and project constructors", "python", "run().", "query", []typedSrc{{rel: "app/svc.py", module: "app.svc", code: `
+from lib import Session
+
+class Mine:
+    def query(self): pass
+
+class Other:
+    def query(self): pass
+
+def run(c):
+    x = Session() if c else Mine()
+    x.query()
+`}}, counts{typedOutside: 1, byName: 1, noEdge: 1}), // Mine() by name; Session() has no project class
+		// An outside base of another project's type keeps nothing here.
+		none("outside base in another project only", "python", "handle().", "info", []typedSrc{
+			{rel: "app/svc.py", module: "app.svc", code: `
+import logging
+
+class Formatter:
+    def info(self, m): pass
+
+def handle(log: logging.Logger):
+    log.info("x")
+`},
+			{rel: "tools/fmt.py", module: "tools.fmt", proj: "tools", code: `
+import logging
+
+class Quiet(logging.Logger):
+    def info(self, m): pass
+`}}, counts{typedOutside: 1}),
+		// US2 acceptance 4: an outside type a project type derives from
+		// keeps today's answer (FR-008, research R5).
+		{typedCase: typedCase{name: "outside base implemented in the project", lang: "python", caller: "run().",
+			want: []string{"SqlRepo#save()."}, step: resolve.StepFile, today: true,
+			files: []typedSrc{
+				{rel: "lib/repo.py", module: "lib.repo", proj: "lib", code: "class IRepo:\n    def save(self): ...\n"},
+				{rel: "app/svc.py", module: "app.svc", code: `
+from lib.repo import IRepo
+
+class SqlRepo(IRepo):
+    def save(self): pass
+
+def run(repo: IRepo):
+    repo.save()
+`}}}, project: "app", stats: counts{kept: 1}},
+	})
+}
+
+func TestOutsideTypeCSharp(t *testing.T) {
+	checkOutside(t, []outsideCase{
+		// US2 acceptance 2: a builtin type with a lookalike project method.
+		none("string Trim", "csharp", "Svc#Run().", "Trim", []typedSrc{{rel: "app/Svc.cs", code: `
+namespace Acme;
+public class Text { public void Trim() {} }
+public class Svc { public void Run() { string s; s.Trim(); } }
+`}}, counts{typedOutside: 1}),
+		// FR-003: a collection type is outside the project.
+		none("List receiver", "csharp", "Svc#Run(List<User>,User).", "Add", []typedSrc{{rel: "app/Svc.cs", code: `
+using System.Collections.Generic;
+namespace Acme;
+public class User {}
+public class Users { public void Add(User u) {} }
+public class Svc { public void Run(List<User> users, User u) { users.Add(u); } }
+`}}, counts{typedOutside: 1}),
+		// US2 acceptance 3: a using alias binds Session to a library type.
+		none("alias-bound Session", "csharp", "Svc#Run(Session).", "Query", []typedSrc{
+			{rel: "app/Data.cs", code: "namespace Acme.Data;\npublic class Session { public void Query() {} }\n"},
+			{rel: "app/Svc.cs", code: `using Session = Lib.Orm.Session;
+namespace Acme.Web;
+public class Svc { public void Run(Session s) { s.Query(); } }
+`}}, counts{typedOutside: 1}),
+		// A using directive brings a library namespace, not the project's.
+		none("using-bound Session", "csharp", "Svc#Run(Session).", "Query", []typedSrc{
+			{rel: "app/Data.cs", code: "namespace Acme.Data;\npublic class Session { public void Query() {} }\n"},
+			{rel: "app/Svc.cs", code: `using Lib.Orm;
+namespace Acme.Web;
+public class Svc { public void Run(Session s) { s.Query(); } }
+`}}, counts{typedOutside: 1}),
+		// Several constructor values, one of a library class: no edge.
+		none("library and project constructors", "csharp", "Svc#Run(bool).", "Query", []typedSrc{{rel: "app/Svc.cs", code: `using Lib.Orm;
+namespace Acme;
+public class Mine { public void Query() {} }
+public class Other { public void Query() {} }
+public class Svc { public void Run(bool c) { var x = c ? new Session() : new Mine(); x.Query(); } }
+`}}, counts{typedOutside: 1, byName: 1, noEdge: 1}), // new Mine() by name; new Session() has no project class
+		// US2 acceptance 4: IRepo from another project, implemented here.
+		{typedCase: typedCase{name: "outside base implemented in the project", lang: "csharp", caller: "Svc#Run(IRepo).",
+			want: []string{"SqlRepo#Save()."}, step: resolve.StepFile, today: true,
+			files: []typedSrc{
+				{rel: "lib/Repo.cs", proj: "lib/Lib.csproj", code: "namespace Lib;\npublic interface IRepo { void Save(); }\n"},
+				{rel: "app/Svc.cs", code: `using Lib;
+namespace Acme;
+public class SqlRepo : IRepo { public void Save() {} }
+public class Svc { public void Run(IRepo repo) { repo.Save(); } }
+`}}}, project: "app/App.csproj", stats: counts{kept: 1}},
 	})
 }

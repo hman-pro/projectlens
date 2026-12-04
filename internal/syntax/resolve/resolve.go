@@ -139,8 +139,15 @@ type resolver struct {
 	classes map[classKey]bool       // every declared type, any roles
 	bases   map[classKey][]classKey // nil while base refs themselves resolve
 	imports [][]syntax.Reference
-	stats   map[statsKey]*Stats
+	stats   map[projKey]*Stats
+	// outsideBases holds, per language and project, the simple names of
+	// the base references phase 1 resolved to no project type: types
+	// outside the project that a project type derives from (research R5).
+	outsideBases map[projKey]map[string]bool
 }
+
+// projKey names a project of a language.
+type projKey struct{ lang, project string }
 
 // Resolve turns the call and base references of files into edges
 // (data-model.md § Resolution algorithm, FR-015..FR-017). Each reference's
@@ -178,7 +185,9 @@ func newResolver(files []syntax.FileResult, cap int) (*resolver, []int) {
 		members: map[classKey][]*entry{},
 		classes: map[classKey]bool{},
 		imports: make([][]syntax.Reference, len(files)),
-		stats:   map[statsKey]*Stats{},
+		stats:   map[projKey]*Stats{},
+
+		outsideBases: map[projKey]map[string]bool{},
 	}
 	order := make([]int, len(files))
 	for i := range files {
@@ -193,7 +202,9 @@ func newResolver(files []syntax.FileResult, cap int) (*resolver, []int) {
 
 // resolveBases is phase 1: base references. They never use the class step,
 // so they resolve without the hierarchy and then define it (r.bases) for
-// phase 2. Their edges are emitted into out.
+// phase 2. Their edges are emitted into out. A base reference with no
+// candidate names a type outside the project: its simple name goes into
+// r.outsideBases (research R5), a set, so file order does not matter.
 func (r *resolver) resolveBases(order []int, out *[]Edge, seen map[[4]string]int) {
 	bases := map[classKey][]classKey{}
 	for _, fi := range order {
@@ -204,6 +215,13 @@ func (r *resolver) resolveBases(order []int, out *[]Edge, seen map[[4]string]int
 				continue
 			}
 			cands, step := r.candidates(c, ref)
+			if len(cands) == 0 {
+				k := projKey{c.lang, c.project}
+				if r.outsideBases[k] == nil {
+					r.outsideBases[k] = map[string]bool{}
+				}
+				r.outsideBases[k][ref.Name] = true
+			}
 			if !r.emit(out, seen, c, ref, cands, step) {
 				continue
 			}

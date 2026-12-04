@@ -14,8 +14,8 @@ type Stats struct {
 	Typed int
 	// TypedOutside: typed, no edge because a type is outside the project.
 	TypedOutside int
-	// Kept: typed, today's answer kept (a project interface or all-abstract
-	// target, FR-008).
+	// Kept: typed, today's answer kept (FR-008: a project interface, an
+	// all-abstract target, or an outside type a project type derives from).
 	Kept int
 	// ByName: not typed (untyped receiver, bare call, constructor call), with
 	// an edge from the name-based steps.
@@ -26,12 +26,10 @@ type Stats struct {
 	NoEdge int
 }
 
-type statsKey struct{ lang, project string }
-
 // statsFor returns the counters of a language and project, creating them: a
 // project with symbols is reported even with no call.
 func (r *resolver) statsFor(lang, project string) *Stats {
-	k := statsKey{lang, project}
+	k := projKey{lang, project}
 	s := r.stats[k]
 	if s == nil {
 		s = &Stats{Language: lang, Project: project}
@@ -54,7 +52,7 @@ func (r *resolver) count(c refCtx, outcome callOutcome, edge bool) {
 	case outOutside:
 		s.TypedOutside++
 	case outKept:
-		s.Kept++ // T015 re-buckets the outside-type answers here
+		s.Kept++
 	case outMissing:
 		s.NoEdge++
 	default:
