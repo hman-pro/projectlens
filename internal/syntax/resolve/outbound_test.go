@@ -1242,3 +1242,91 @@ func TestOutboundMemberTargetsKeepSharedNamespaces(t *testing.T) {
 		ob(f, use, "save_user", 6, M, 0, "acme.shop:*", "acme:*"),
 	)
 }
+
+// declaredField records a field declared with type typ and no value (C#
+// `T name;`, Python class-body `name: T`).
+func (b *fb) declaredField(from, line int, name, typ string) *fb {
+	b.r.Fields = append(b.r.Fields, syntax.Field{FromSymbol: from, Name: name, Line: line, Type: typ})
+	return b
+}
+
+// A declared field whose project type lacks the method, inherited from an
+// outside base: no edge, and the way-5 row over the file's imports.
+func TestOutboundTypedFieldMethodFromOutsideBase(t *testing.T) {
+	f := py("app/svc.py", "app.svc", "app")
+	f.impAt(1, "Base", "lib.store", "Base")
+	store := f.def("class", "", "UserStore")
+	f.base(store, "", "Base")
+	f.def("method", "UserStore", "save")
+	f.def("class", "", "AuditLog")
+	f.def("method", "AuditLog", "purge")
+	svc := f.def("class", "", "Svc")
+	f.declaredField(svc, 10, "store", "UserStore")
+	gof := f.def("method", "Svc", "go")
+	f.callAt(gof, 13, "self.store", "purge")
+
+	edges, out, _ := links(t, f)
+	// spec 005 T011: typed receiver decides; T017 revisits.
+	wantNone(t, edges, f.scip(gof), "calls")
+	wantOutbound(t, out, ob(f, gof, "purge", 13, M, 0, "lib.store.Base:*", "lib.store:*"))
+}
+
+// A C# field holding an outside-typed parameter and a project constructor:
+// two types, one outside, so no edge; its row counts both types.
+func TestOutboundTypedFieldOutsideAndProjectType(t *testing.T) {
+	f := cs("Svc.cs", "Acme", "app")
+	f.imp("", "Lib", "")
+	f.def("class", "", "SqlRepo")
+	f.def("method", "SqlRepo", "Get")
+	f.def("class", "", "MemRepo")
+	f.def("method", "MemRepo", "Get")
+	f.def("class", "", "Svc")
+	x := f.def("field", "Svc", "_x")
+	f.declaredField(x, 5, "_x", "SqlRepo")
+	ctor := f.def("constructor", "Svc", "Svc", "Foo")
+	f.localFact(syntax.Local{FromSymbol: ctor, Name: "p", Line: 6, Type: "Foo"})
+	f.assign(ctor, 6, "_x", *nameExpr("p"))
+	reset := f.def("method", "Svc", "Reset")
+	f.assign(reset, 7, "_x", newE("", "SqlRepo"))
+	gof := f.def("method", "Svc", "Go")
+	f.callAt(gof, 8, "_x", "Get")
+
+	edges, out, _ := links(t, f)
+	// spec 005 T011: typed receiver decides; T017 revisits.
+	wantNone(t, edges, f.scip(gof), "calls")
+	wantOutbound(t, out, bounded(ob(f, gof, "Get", 8, M, 0, "Lib:*"), 2))
+}
+
+// A typed hit (step class) leaves no row, where the same call matched by
+// name only project-wide had one.
+func TestOutboundTypedHitSuppressesProjectStepRow(t *testing.T) {
+	build := func(typ string) (*fb, *fb, *fb, int, int) {
+		core := cs("Core/BaseStore.cs", "Acme.Core", "app")
+		core.def("class", "", "BaseStore")
+		save := core.def("method", "BaseStore", "Save")
+		st := cs("Store.cs", "Acme", "app")
+		st.imp("", "Acme.Core", "")
+		us := st.def("class", "", "UserStore")
+		st.base(us, "", "BaseStore")
+		f := cs("Web/Svc.cs", "Acme.Web", "app")
+		f.imp("", "Lib", "")
+		f.def("class", "", "Svc")
+		fs := f.def("field", "Svc", "_store")
+		f.declaredField(fs, 4, "_store", typ)
+		run := f.def("method", "Svc", "Run")
+		f.callAt(run, 5, "_store", "Save")
+		return core, st, f, run, save
+	}
+	// Untyped (no declared type): matched project-wide, with a way-5 row.
+	core, st, f, run, save := build("")
+	edges, out, _ := links(t, core, st, f)
+	wantInferred(t, edges, f.scip(run), "calls", core.scip(save), StepProject)
+	wantOutbound(t, out, ob(f, run, "Save", 5, M, 1, "Lib:*"))
+
+	// Declared UserStore: the inherited Save through the class step, no row.
+	core, st, f, run, save = build("UserStore")
+	edges, out, _ = links(t, core, st, f)
+	// spec 005 T011: typed receiver decides; T017 revisits.
+	wantInferred(t, edges, f.scip(run), "calls", core.scip(save), StepClass)
+	wantOutbound(t, out)
+}

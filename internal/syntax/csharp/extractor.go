@@ -855,8 +855,9 @@ func (w *walker) typeName(n *sitter.Node) (name, qualifier string, ok bool) {
 }
 
 // addCall records an invocation: Foo(), this.Foo(), base.Foo(), x.Foo(),
-// Type.Foo(), x?.Foo() and Foo<T>(). The qualifier is `this`, `base`, a
-// simple identifier or predefined type name, or "" for anything more complex.
+// this.x.Foo(), Type.Foo(), x?.Foo() and Foo<T>(). The qualifier is `this`,
+// `base`, a simple identifier or predefined type name, `this.<name>` (spec
+// 005 FR-012: the field or property x), or "" for anything more complex.
 func (w *walker) addCall(n *sitter.Node, sc scope) {
 	fn := n.ChildByFieldName("function")
 	if fn == nil || fn.IsError() || fn.IsMissing() {
@@ -897,6 +898,14 @@ func (w *walker) addCall(n *sitter.Node, sc scope) {
 
 func (w *walker) qualifier(q *sitter.Node) string {
 	if q == nil {
+		return ""
+	}
+	if q.Kind() == "member_access_expression" {
+		// this.x: a member of the enclosing type, typed like the bare x.
+		name := q.ChildByFieldName("name")
+		if name != nil && name.Kind() == "identifier" && w.qualifier(q.ChildByFieldName("expression")) == "this" {
+			return "this." + name.Utf8Text(w.src)
+		}
 		return ""
 	}
 	switch q.Kind() {

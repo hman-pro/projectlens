@@ -583,6 +583,37 @@ public class C : B
 	}
 }
 
+// FR-012 (spec 005): a call on `this.<name>` keeps that receiver as its
+// qualifier, so the resolver types it like the bare field name; deeper
+// chains stay unqualified.
+func TestExtract_ThisMemberQualifier(t *testing.T) {
+	src := `namespace N;
+public class C
+{
+    private Helper _h;
+    public void M()
+    {
+        this._h.Save();
+        this._h?.Maybe();
+        this._h.Bar.Baz();
+        this.Foo();
+        this.Get().Run();
+    }
+}
+`
+	res := extract(t, "a.cs", src)
+	var got []string
+	for _, r := range res.Refs {
+		if r.Kind == syntax.RefCall {
+			got = append(got, fmt.Sprintf("%d %s|%s", r.Line, r.Qualifier, r.Name))
+		}
+	}
+	want := []string{"7 this._h|Save", "8 this._h|Maybe", "9 |Baz", "10 this|Foo", "11 |Run", "11 this|Get"}
+	if strings.Join(got, " ; ") != strings.Join(want, " ; ") {
+		t.Errorf("call refs:\n got  %v\n want %v", got, want)
+	}
+}
+
 func TestExtract_ImportReferences(t *testing.T) {
 	src := `using System;
 using System.Collections.Generic;
@@ -1084,7 +1115,7 @@ func TestFacts_DoNotChangeSymbolsOrRefs(t *testing.T) {
 		}
 	}
 	want := []string{"24 .UpsertItemAsync", "24 this.containers", "25 repo.QueryAsync", "26 .GetContainer",
-		"27 .GetContainer", "30 c.GetItemQueryIterator"}
+		"27 this._db.GetContainer", "30 c.GetItemQueryIterator"} // spec 005 FR-012: this.<name> is a qualifier
 	if strings.Join(calls, "|") != strings.Join(want, "|") {
 		t.Errorf("call refs:\n got  %v\n want %v", calls, want)
 	}

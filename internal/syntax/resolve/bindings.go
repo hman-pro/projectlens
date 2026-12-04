@@ -627,6 +627,13 @@ func (b *binder) projectTypes(c refCtx, t boundType) []*entry {
 // another file than the call has no enclosing class known: its nested
 // types are not searched (a miss, never a guess).
 func (b *binder) declaredTypes(c refCtx, t boundType) []*entry {
+	return b.declaredIn(c, t, qualifierTypeKinds)
+}
+
+// declaredIn is declaredTypes for the symbols of kinds a name may denote
+// (its last segment; the segments before it name types, modules or
+// namespaces as in declaredTypes).
+func (b *binder) declaredIn(c refCtx, t boundType, kinds map[string]bool) []*entry {
 	if !dottedName(t.name) {
 		return nil
 	}
@@ -640,13 +647,13 @@ func (b *binder) declaredTypes(c refCtx, t boundType) []*entry {
 		var out []*entry
 		for _, p := range paths {
 			tname, at := splitLast(p)
-			out = append(out, b.r.atPaths(cc, tname, []string{at}, filter{kinds: qualifierTypeKinds})...)
+			out = append(out, b.r.atPaths(cc, tname, []string{at}, filter{kinds: kinds})...)
 		}
 		return dedupe(out)
 	}
 	paths, bound := boundPathsIn(cc, t.name, imps)
 	tname, prefix := splitLast(t.name)
-	f := filter{kinds: qualifierTypeKinds, where: pathSuffix(prefix)}
+	f := filter{kinds: kinds, where: pathSuffix(prefix)}
 	if cc.lang == "python" {
 		if bound {
 			return through(paths)
@@ -667,7 +674,7 @@ func (b *binder) declaredTypes(c refCtx, t boundType) []*entry {
 	if k, ok := enclosing(cc); ok {
 		segs := strings.Split(t.name, ".")
 		for ; ; k.chain, _ = splitLastPrefix(k.chain) {
-			if got := b.nestedIn(k, segs); len(got) > 0 {
+			if got := b.nestedIn(k, segs, kinds); len(got) > 0 {
 				return got
 			}
 			if !strings.Contains(k.chain, ".") {
@@ -703,14 +710,18 @@ func (b *binder) declaredTypes(c refCtx, t boundType) []*entry {
 	return dedupe(got)
 }
 
-// nestedIn returns the C# types a path segs names inside class k: each
-// segment a type nested in the previous one, the bases of each searched
-// nearest first.
-func (b *binder) nestedIn(k classKey, segs []string) []*entry {
+// nestedIn returns the C# symbols of kinds a path segs names inside class
+// k: each segment before the last a type nested in the previous one, the
+// bases of each searched nearest first.
+func (b *binder) nestedIn(k classKey, segs []string, kinds map[string]bool) []*entry {
 	level := []classKey{k}
 	var found []*entry
-	for _, seg := range segs {
-		found = b.r.walk(level, seg, filter{kinds: qualifierTypeKinds})
+	for i, seg := range segs {
+		f := filter{kinds: qualifierTypeKinds}
+		if i == len(segs)-1 {
+			f.kinds = kinds
+		}
+		found = b.r.walk(level, seg, f)
 		if len(found) == 0 {
 			return nil
 		}
@@ -813,7 +824,10 @@ func (b *binder) memberVariable(k classKey, name string) bool {
 // typedCandidates is the resolver's candidate set for a call whose receiver
 // is typed (spec 005 research R3): its effective types come from a
 // declaration or a constructor (bound.effective, research R2), one type or
-// several. Each type is looked up (typesOf) and walked, its project bases
+// several. Each type, a constructor's included, is looked up as a declared
+// type is (declaredTypes, research R4: no project-wide step, so a library
+// class never lands on a same-named project class, FR-006) and walked, its
+// project bases
 // nearest first, for the call's method. Outcomes, in this order:
 //   - a type is a project interface, or its walk finds only abstract
 //     methods (Symbol.Abstract): today's answer (FR-008, todayCandidates);
@@ -841,7 +855,7 @@ func (b *binder) typedCandidates(c refCtx, ref syntax.Reference, f filter) ([]*e
 	var found []*entry
 	outside, missing := false, false
 	for _, t := range ts {
-		types := b.typesOf(c, t)
+		types := b.declaredTypes(c, t)
 		if len(types) == 0 {
 			outside = true
 			continue
@@ -873,12 +887,12 @@ func (b *binder) typedCandidates(c refCtx, ref syntax.Reference, f filter) ([]*e
 }
 
 // outsideType decides a typed call one of whose effective types ts is
-// outside the project (typesOf finds no project type for it). This is the
+// outside the project (declaredTypes finds no project type for it). This is the
 // one place spec 005 T015 changes (research R5: no edge, unless the
 // outside-base rule keeps today's answer). Until then: two or more
 // distinct types keep T027's answer, no edge; one type keeps today's.
 func (b *binder) outsideType(c refCtx, ref syntax.Reference, s bound, ts []boundType, f filter) ([]*entry, bool) {
-	if b.distinctBy(c, ts, b.typesOf) >= 2 {
+	if b.distinctBy(c, ts, b.declaredTypes) >= 2 {
 		return nil, true
 	}
 	return b.todayCandidates(c, ref, s, f)
@@ -898,7 +912,8 @@ func allAbstract(es []*entry) bool {
 // unfactor returns s with every Python constructor value whose name
 // resolves to a project function and no project type (a factory, research
 // R2) taken as a value of unknown type: the extractor's constructor hint
-// is only a naming heuristic.
+// is only a naming heuristic. The name is looked up as the typed step
+// looks up types (research R4), so an import binding it decides.
 func (b *binder) unfactor(c refCtx, s bound) bound {
 	if c.lang != "python" {
 		return s
@@ -921,14 +936,9 @@ func (b *binder) unfactor(c refCtx, s bound) bound {
 }
 
 // factory reports whether constructor value t names a project function and
-// no project type, looked up as projectTypes looks up the type.
+// no project type, both looked up as declaredTypes looks up a type.
 func (b *binder) factory(c refCtx, t boundType) bool {
-	if !dottedName(t.name) || len(b.projectTypes(c, t)) > 0 {
-		return false
-	}
-	tname, prefix := splitLast(t.name)
-	fns, _ := b.r.steps(b.ctxIn(c, t.file), tname, filter{kinds: factoryKinds, where: pathSuffix(prefix)}, false)
-	return len(fns) > 0
+	return len(b.declaredTypes(c, t)) == 0 && len(b.declaredIn(c, t, factoryKinds)) > 0
 }
 
 // factoryKinds are the kinds a Python capitalised call names when it is a

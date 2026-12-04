@@ -40,6 +40,9 @@ type typedCase struct {
 	// call is the called method's name, when want names no target; only
 	// the caller's edges to methods so named are checked.
 	call string
+	// never, when set, replaces want: the caller has no edge to any of
+	// these targets (whatever else it has; spec 005 T015 decides the rest).
+	never []string
 }
 
 // methodName is the method name of a member descriptor (`T#name(...).`).
@@ -163,7 +166,7 @@ func checkTyped(t *testing.T, cases []typedCase) {
 			if tc.call != "" {
 				names[tc.call] = true
 			}
-			for _, w := range tc.want {
+			for _, w := range append(slices.Clone(tc.want), tc.never...) {
 				names[methodName(w)] = true
 			}
 			got := callsTo(callsFrom(edges, tc.caller), names)
@@ -172,6 +175,14 @@ func checkTyped(t *testing.T, cases []typedCase) {
 				targets = append(targets, desc(e.TargetScip))
 			}
 			sort.Strings(targets)
+			if tc.never != nil {
+				for _, n := range tc.never {
+					if slices.Contains(targets, n) {
+						t.Errorf("%s calls %v, want no edge to %s", tc.caller, targets, n)
+					}
+				}
+				return
+			}
 			want := slices.Clone(tc.want)
 			sort.Strings(want)
 			if !reflect.DeepEqual(targets, want) {
@@ -484,6 +495,37 @@ class Svc:
     def go(self):
         self.x.get()
 `}}},
+		// A capitalised call bound by an import to a project function (a
+		// factory), with a same-named class in another module: untyped.
+		{name: "imported factory", lang: "python", caller: "run().", want: []string{"Other#save()."}, step: resolve.StepFile, today: true,
+			files: []typedSrc{
+				{rel: "app/a.py", module: "app.a", code: "class Store:\n    def save(self): pass\n"},
+				{rel: "app/b.py", module: "app.b", code: "def Store():\n    return 1\n"},
+				{rel: "app/svc.py", module: "app.svc", code: `
+from app.b import Store
+
+class Other:
+    def save(self): pass
+
+def run():
+    x = Store()
+    x.save()
+`}}},
+		// FR-006: a constructor of a library class never types the receiver
+		// with a same-named project class (an outside type; T015 rules).
+		{name: "library constructor", lang: "python", caller: "run().", call: "query", never: []string{"Session#query()."},
+			files: []typedSrc{
+				{rel: "app/models.py", module: "app.models", code: "class Session:\n    def query(self): pass\n"},
+				{rel: "app/svc.py", module: "app.svc", code: `
+from sqlalchemy.orm import Session
+
+class Other:
+    def query(self): pass
+
+def run():
+    s = Session()
+    s.query()
+`}}},
 		// A declared type imported from another module of the project.
 		{name: "imported declared type", lang: "python", caller: "run().", want: []string{pyUser}, step: resolve.StepClass,
 			files: []typedSrc{
@@ -634,6 +676,24 @@ using Acme.Data;
 namespace Acme.Web;
 public class AuditLog { public void Save(int u) {} }
 public class Svc { public void Run(UserStore s) { s.Save(1); } }
+`}}},
+		// FR-012: `this.x` is typed like the bare field name.
+		csCase("this-qualified field", `
+public class Svc { UserStore _s; public void Run() { this._s.Save(1); } }
+`, "Svc#Run().", []string{csUser}, resolve.StepClass, false),
+		csCase("this-qualified property", `
+public class Svc { public UserStore Store { get; set; } public void Run() { this.Store?.Save(1); } }
+`, "Svc#Run().", []string{csUser}, resolve.StepClass, false),
+		// FR-006: `new Session()` of a library namespace never types the
+		// receiver with a same-named project class out of scope (an outside
+		// type; T015 rules).
+		{name: "library constructor", lang: "csharp", caller: "Svc#Run().", call: "Query", never: []string{"Session#Query()."},
+			files: []typedSrc{
+				{rel: "app/Data.cs", code: "namespace Acme.Data;\npublic class Session { public void Query() {} }\n"},
+				{rel: "app/Svc.cs", code: `using Lib.Orm;
+namespace Acme.Web;
+public class Other { public void Query() {} }
+public class Svc { public void Run() { var s = new Session(); s.Query(); } }
 `}}},
 		// FR-009: no declaration (var with an unknown value): as today.
 		csCase("var with an unknown value", `
