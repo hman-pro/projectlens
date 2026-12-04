@@ -612,7 +612,7 @@ func (b *binder) projectTypes(c refCtx, t boundType) []*entry {
 // segment an import binds resolves only through that import, following the
 // re-exports of the project's own modules (atPath); nothing there means a
 // type outside the project. Otherwise the file, the module and the
-// import step (star imports), where a bare name is a top-level class and
+// import step (star imports, their re-exports followed), where a bare name is a top-level class and
 // `A.T` the class T nested in A (a nested type is no module member). C#,
 // in the compiler's order: the types nested in the enclosing class (its
 // bases searched) and in its outer classes; the file's top-level types;
@@ -661,10 +661,20 @@ func (b *binder) declaredIn(c refCtx, t boundType, kinds map[string]bool) []*ent
 		}
 		f.where = func(e *entry) bool { return e.sym.Receiver == prefix }
 		types, step := b.r.steps(cc, tname, f, false)
-		if step == StepProject {
-			return nil
+		if step == StepFile || step == StepModule {
+			return types
 		}
-		return types
+		if step == StepProject {
+			types = nil
+		}
+		// The file's star imports, a package's re-exports followed: no name
+		// binds, so each star import's module is tried for the class.
+		for _, imp := range imps {
+			if imp.Name == "*" && imp.Imported != "" && !imp.Nested {
+				types = append(types, b.atPath(cc, join(join(imp.Imported, prefix), tname), kinds, map[string]bool{}, 0)...)
+			}
+		}
+		return dedupe(types)
 	}
 	var all []*entry
 	for _, e := range b.r.byName[nameKey{cc.lang, cc.project, tname}] {

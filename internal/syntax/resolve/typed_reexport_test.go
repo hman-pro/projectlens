@@ -123,6 +123,32 @@ def clean(s: Store):
     s.get_counters()
 `},
 		}, counts{typedOutside: 1}),
+		// The caller's own star import follows the package's re-export.
+		reexported("annotation, caller star import", []typedSrc{relative, impl,
+			{rel: "app/clean.py", module: "app.clean", code: `
+from pkg import *
+
+def clean(s: Store):
+    s.get_counters()
+`}}, counts{typed: 1}),
+		reexported("constructor, caller star import", []typedSrc{relative, impl,
+			{rel: "app/clean.py", module: "app.clean", code: `
+from pkg import *
+
+def clean(conn):
+    s = Store(conn)
+    s.get_counters()
+`}}, ctorStats),
+		// FR-006: a library star import never lands on the project's Store.
+		none("library star import beside a project class", "python", "clean().", "get_counters", []typedSrc{
+			relative, impl,
+			{rel: "app/clean.py", module: "app.clean", code: `
+from lib import *
+
+def clean(s: Store):
+    s.get_counters()
+`},
+		}, counts{typedOutside: 1}),
 		// A re-export only follows the project's own files: a package of
 		// another project is outside this one (spec 004 links it).
 		none("re-export in another project", "python", "clean().", "get_counters", []typedSrc{
