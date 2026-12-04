@@ -910,7 +910,8 @@ func TestReceiverBoundToSeveralTypesInProject(t *testing.T) {
 	wantAmbiguous(t, edges, grants.scip(grant), "calls", []string{grants.scip(localAdd), db.scip(baseAdd)}, StepClass)
 	wantNone(t, edges, grants.scip(bare), "calls")
 	wantNone(t, edges, grants.scip(out), "calls")
-	wantInferred(t, edges, grants.scip(one), "calls", grants.scip(localAdd), StepFile)
+	// One constructor-built type: typed through it (spec 005 R3).
+	wantInferred(t, edges, grants.scip(one), "calls", grants.scip(localAdd), StepClass)
 	// Every binding has a known type (I-1): the project's own types name no
 	// target, so grant_bare has no row; grant_out is a qualified call over
 	// the outside type, still bound to two.

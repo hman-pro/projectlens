@@ -237,7 +237,7 @@ func run(files []syntax.FileResult, cap int, withLinks bool) ([]Edge, []Outbound
 			}
 			cands, step := r.candidates(c, ref)
 			if typed, ok := b.typedCandidates(c, ref, filter{kinds: callableKinds, memberOnly: true}); ok {
-				cands, step = typed, StepClass // a receiver bound to several types (T027)
+				cands, step = typed, StepClass // a typed receiver: its types decide (spec 005 R3, T027)
 				if len(typed) == 0 {
 					step = ""
 				}

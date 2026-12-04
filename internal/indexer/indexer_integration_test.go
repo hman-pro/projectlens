@@ -535,8 +535,11 @@ func TestIndexer_NoSupportedFiles(t *testing.T) {
 // TestIndexer_IncrementalReresolves is FR-027 (T041): after an incremental
 // run, edges equal those of a full run over the same tree. A second
 // build_rows in reports turns the inferred make_report → build_rows edge
-// ambiguous; a new Post on another Acme.Billing class turns the unchanged
-// InvoiceService.cs's Charge → Post edge ambiguous; deleting Views.cs drops
+// ambiguous; a new Save on another Acme.Billing class turns the unchanged
+// InvoiceService.cs's Charge → Save edges (an interface-typed field keeps
+// the name-based answer, spec 005 FR-008) ambiguous over one more target,
+// while Charge → Post stays on the declared field's type, Ledger (spec 005
+// US1), despite a new Post there too; deleting Views.cs drops
 // every edge of its symbols. Deleting the canonical part of the partial
 // Ledger promotes the remaining, unchanged part, and a new part that sorts
 // first demotes it again.
@@ -550,8 +553,11 @@ func TestIndexer_IncrementalReresolves(t *testing.T) {
 	if got := edgesFrom(before, pyReports+"make_report().", "calls"); !contains(got, pyReports+"build_rows(). calls inferred 1 file") {
 		t.Fatalf("baseline make_report → build_rows not inferred: %v", got)
 	}
-	if got := edgesFrom(before, charge, "calls"); !contains(got, csBilling+"Ledger#Post(Invoice,decimal). calls inferred 1 module") {
-		t.Fatalf("baseline Charge → Post not inferred: %v", got)
+	if got := edgesFrom(before, charge, "calls"); !contains(got, csBilling+"Ledger#Post(Invoice,decimal). calls inferred 1 class") {
+		t.Fatalf("baseline Charge → Post not inferred through the field's type: %v", got)
+	}
+	if got := edgesFrom(before, charge, "calls"); !contains(got, csBilling+"SqlRepo#Save(Invoice). calls ambiguous 3 module") {
+		t.Fatalf("baseline Charge → Save not ambiguous over IRepo's: %v", got)
 	}
 
 	// Step 1: change service.py, add a C# file, delete Views.cs.
@@ -564,7 +570,7 @@ func TestIndexer_IncrementalReresolves(t *testing.T) {
 	}
 	f.Close()
 	writeFile(t, filepath.Join(repo, "services/billing/Journal.cs"),
-		"namespace Acme.Billing;\n\npublic class Journal\n{\n    public decimal Post(Invoice invoice, decimal amount) => amount;\n}\n")
+		"namespace Acme.Billing;\n\npublic class Journal\n{\n    public decimal Post(Invoice invoice, decimal amount) => amount;\n    public void Save(Invoice invoice) { }\n}\n")
 	removeAll(t, repo, "services/billing/Views.cs")
 	commitAll(t, repo, "step 1")
 	runIndexer(t, db, repo, false)
@@ -585,16 +591,19 @@ func TestIndexer_IncrementalReresolves(t *testing.T) {
 	}
 	var gotPost []string
 	for _, e := range edgesFrom(after, charge, "calls") {
-		if strings.Contains(e, "#Post(") {
+		if strings.Contains(e, "#Post(") || strings.Contains(e, "#Save(") {
 			gotPost = append(gotPost, e)
 		}
 	}
 	wantPost := []string{
-		csBilling + "Journal#Post(Invoice,decimal). calls ambiguous 2 module",
-		csBilling + "Ledger#Post(Invoice,decimal). calls ambiguous 2 module",
+		csBilling + "IRepo#Save(Invoice). calls ambiguous 4 module",
+		csBilling + "Journal#Save(Invoice). calls ambiguous 4 module",
+		csBilling + "Ledger#Post(Invoice,decimal). calls inferred 1 class",
+		csBilling + "MemRepo#Save(Invoice). calls ambiguous 4 module",
+		csBilling + "SqlRepo#Save(Invoice). calls ambiguous 4 module",
 	}
 	if !reflect.DeepEqual(gotPost, wantPost) {
-		t.Errorf("unchanged Charge → Post after change = %v, want %v", gotPost, wantPost)
+		t.Errorf("unchanged Charge → Post, Save after change = %v, want %v", gotPost, wantPost)
 	}
 	for _, e := range after {
 		if strings.Contains(e, "InvoicePdfView") || strings.Contains(e, "InvoiceHtmlView") {

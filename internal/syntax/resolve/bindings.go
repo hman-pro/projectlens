@@ -11,8 +11,8 @@ import (
 // binder holds the binding facts that give a receiver its types (T027):
 // the assignments and declarations of a name in a function or at module
 // level, and the values and annotations a type gives its fields. The
-// resolver uses it for receivers bound to several types (their call
-// reaches each type's method, never one picked by name) and the linker for
+// resolver uses it for typed receivers (spec 005: their call reaches each
+// effective type's method, never one picked by name) and the linker for
 // outbound calls (one candidate per bound type).
 type binder struct {
 	r        *resolver
@@ -811,18 +811,139 @@ func (b *binder) memberVariable(k classKey, name string) bool {
 }
 
 // typedCandidates is the resolver's candidate set for a call whose receiver
-// is bound to two or more types of the project (T027): each type's members
-// named like the call, its bases searched. A type outside the project, or
-// one whose hierarchy has no such member, leaves the call with no
-// candidate: the call may land anywhere, so no edge is a guess. ok is false
-// when the receiver is not bound to two or more types; the name-based
-// steps then decide, as before.
+// is typed (spec 005 research R3): its effective types come from a
+// declaration or a constructor (bound.effective, research R2), one type or
+// several. Each type is looked up (typesOf) and walked, its project bases
+// nearest first, for the call's method. Outcomes, in this order:
+//   - a type is a project interface, or its walk finds only abstract
+//     methods (Symbol.Abstract): today's answer (FR-008, todayCandidates);
+//   - a type is outside the project: outsideType decides;
+//   - a project type's hierarchy has no such method: no candidate, so no
+//     edge, never a fallback to the name-based steps;
+//   - else the walks' methods, one edge each (step class).
+//
+// A Python factory value counts as an unknown value (unfactor). A receiver
+// with no effective type (untyped, or bound to literals only) keeps
+// today's answer (FR-009). ok is false when the name-based steps decide.
 func (b *binder) typedCandidates(c refCtx, ref syntax.Reference, f filter) ([]*entry, bool) {
 	if ref.Kind != syntax.RefCall || ref.IsConstructor {
 		return nil, false
 	}
 	s, ok := b.receiver(c, ref)
-	if !ok || len(s.types) < 2 {
+	if !ok {
+		return nil, false
+	}
+	eff := b.unfactor(c, s)
+	ts := eff.effective()
+	if !eff.effTyped() || len(ts) == 0 {
+		return b.todayCandidates(c, ref, s, f)
+	}
+	var found []*entry
+	outside, missing := false, false
+	for _, t := range ts {
+		types := b.typesOf(c, t)
+		if len(types) == 0 {
+			outside = true
+			continue
+		}
+		var starts []classKey
+		for _, e := range types {
+			if e.sym.Kind == "interface" {
+				return b.todayCandidates(c, ref, s, f) // FR-008: a project interface
+			}
+			starts = appendKey(starts, typeKey(e.lang, e.sym))
+		}
+		got := b.r.walk(starts, ref.Name, f)
+		switch {
+		case len(got) == 0:
+			missing = true
+		case allAbstract(got):
+			return b.todayCandidates(c, ref, s, f) // FR-008: no body to dispatch to
+		default:
+			found = append(found, got...)
+		}
+	}
+	switch {
+	case outside:
+		return b.outsideType(c, ref, s, ts, f)
+	case missing:
+		return nil, true
+	}
+	return dedupe(found), true
+}
+
+// outsideType decides a typed call one of whose effective types ts is
+// outside the project (typesOf finds no project type for it). This is the
+// one place spec 005 T015 changes (research R5: no edge, unless the
+// outside-base rule keeps today's answer). Until then: two or more
+// distinct types keep T027's answer, no edge; one type keeps today's.
+func (b *binder) outsideType(c refCtx, ref syntax.Reference, s bound, ts []boundType, f filter) ([]*entry, bool) {
+	if b.distinctBy(c, ts, b.typesOf) >= 2 {
+		return nil, true
+	}
+	return b.todayCandidates(c, ref, s, f)
+}
+
+// allAbstract reports whether every method of es is abstract: a member
+// with no body to dispatch to (research R6).
+func allAbstract(es []*entry) bool {
+	for _, e := range es {
+		if !e.sym.Abstract {
+			return false
+		}
+	}
+	return len(es) > 0
+}
+
+// unfactor returns s with every Python constructor value whose name
+// resolves to a project function and no project type (a factory, research
+// R2) taken as a value of unknown type: the extractor's constructor hint
+// is only a naming heuristic.
+func (b *binder) unfactor(c refCtx, s bound) bound {
+	if c.lang != "python" {
+		return s
+	}
+	var kept []boundType
+	factory := false
+	for _, t := range s.types {
+		if t.origin == originCtor && b.factory(c, t) {
+			factory = true
+			continue
+		}
+		kept = append(kept, t)
+	}
+	if !factory {
+		return s
+	}
+	s.types = kept
+	s.markUnknown()
+	return s
+}
+
+// factory reports whether constructor value t names a project function and
+// no project type, looked up as projectTypes looks up the type.
+func (b *binder) factory(c refCtx, t boundType) bool {
+	if !dottedName(t.name) || len(b.projectTypes(c, t)) > 0 {
+		return false
+	}
+	tname, prefix := splitLast(t.name)
+	fns, _ := b.r.steps(b.ctxIn(c, t.file), tname, filter{kinds: factoryKinds, where: pathSuffix(prefix)}, false)
+	return len(fns) > 0
+}
+
+// factoryKinds are the kinds a Python capitalised call names when it is a
+// factory rather than a class.
+var factoryKinds = set("func")
+
+// todayCandidates is the answer before spec 005, from the receiver's
+// today's view (bound.types, projectTypes): a receiver bound to two or
+// more types of the project (T027) gets each type's members named like the
+// call, its bases searched; a type outside the project, or one whose
+// hierarchy has no such member, leaves the call with no candidate. ok is
+// false when the receiver is not bound to two or more types; the
+// name-based steps then decide.
+func (b *binder) todayCandidates(c refCtx, ref syntax.Reference, s bound, f filter) ([]*entry, bool) {
+	if len(s.types) < 2 {
 		return nil, false
 	}
 	keys := map[string]bool{}
@@ -849,20 +970,30 @@ func (b *binder) typedCandidates(c refCtx, ref syntax.Reference, f filter) ([]*e
 	return dedupe(found), true
 }
 
-// distinct counts the distinct types of ts: the project's type a name
-// resolves to, else the name as written.
+// distinct counts the distinct types of ts as today's view names them
+// (projectTypes).
 func (b *binder) distinct(c refCtx, ts []boundType) int {
+	return b.distinctBy(c, ts, b.projectTypes)
+}
+
+// distinctBy counts the distinct types of ts: the project's type a name
+// resolves to by lookup, else the name as written.
+func (b *binder) distinctBy(c refCtx, ts []boundType, lookup func(refCtx, boundType) []*entry) int {
 	keys := map[string]bool{}
 	for _, t := range ts {
-		keys[b.typeKey(c, t)] = true
+		keys[typeKeyOf(lookup(c, t), t)] = true
 	}
 	return len(keys)
 }
 
 // typeKey identifies a bound type: the SCIP ids of the project's types it
-// names, else the name as written.
+// names (projectTypes), else the name as written.
 func (b *binder) typeKey(c refCtx, t boundType) string {
-	types := b.projectTypes(c, t)
+	return typeKeyOf(b.projectTypes(c, t), t)
+}
+
+// typeKeyOf identifies bound type t by the project's types it names.
+func typeKeyOf(types []*entry, t boundType) string {
 	if len(types) == 0 {
 		return "name:" + t.name
 	}

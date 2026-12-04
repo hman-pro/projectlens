@@ -1,0 +1,643 @@
+package resolve_test
+
+// Spec 005 T011: a receiver's effective type (declared or constructor-built)
+// decides which method a call reaches, for one type as for several. The
+// cases parse small sources with the real extractors, so they live in the
+// external test package (the resolve package itself imports no cgo).
+
+import (
+	"reflect"
+	"slices"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/hman-pro/projectlens/internal/syntax"
+	"github.com/hman-pro/projectlens/internal/syntax/csharp"
+	"github.com/hman-pro/projectlens/internal/syntax/python"
+	"github.com/hman-pro/projectlens/internal/syntax/resolve"
+)
+
+// typedSrc is one source of a case: a Python file names its module.
+type typedSrc struct {
+	rel, module, code string
+}
+
+// typedCase expects the calls edges of one caller (a SCIP descriptor such
+// as `run().` or `Svc#Run(int).`): their targets' descriptors, inferred
+// for one and ambiguous for several, all narrowed by step. today also
+// requires the caller's edges to equal those of the same sources with every
+// declared type stripped (Local.Type, Field.Type): the answer before spec
+// 005 (FR-008, FR-009).
+type typedCase struct {
+	name   string
+	lang   string
+	files  []typedSrc
+	caller string
+	want   []string
+	step   string
+	today  bool
+	// call is the called method's name, when want names no target; only
+	// the caller's edges to methods so named are checked.
+	call string
+}
+
+// methodName is the method name of a member descriptor (`T#name(...).`).
+func methodName(d string) string {
+	if i := strings.LastIndex(d, "#"); i >= 0 {
+		d = d[i+1:]
+	}
+	name, _, _ := strings.Cut(d, "(")
+	return name
+}
+
+func withCall(tc typedCase, call string) typedCase {
+	tc.call = call
+	return tc
+}
+
+// extractTyped parses a case's files with the real extractors, one project
+// per language.
+func extractTyped(t *testing.T, lang string, srcs []typedSrc) []syntax.FileResult {
+	t.Helper()
+	var ex syntax.Extractor
+	var proj syntax.Project
+	switch lang {
+	case "python":
+		p, err := python.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.Close()
+		ex, proj = p, syntax.Project{Language: "python", Key: "app", Root: "app"}
+	default:
+		c, err := csharp.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		ex, proj = c, syntax.Project{Language: "csharp", Key: "app/App.csproj", Root: "app"}
+	}
+	var out []syntax.FileResult
+	for _, s := range srcs {
+		fr, err := ex.Extract(syntax.FileContext{RelPath: s.rel, Project: proj, Module: s.module, Facts: true}, []byte(s.code))
+		if err != nil {
+			t.Fatalf("extract %s: %v", s.rel, err)
+		}
+		out = append(out, fr)
+	}
+	return out
+}
+
+// desc is a SCIP id's descriptor: the text after its last " . ".
+func desc(scip string) string {
+	if i := strings.LastIndex(scip, " . "); i >= 0 {
+		return scip[i+3:]
+	}
+	return scip
+}
+
+// callsFrom returns the calls edges whose source descriptor is caller.
+func callsFrom(edges []resolve.Edge, caller string) []resolve.Edge {
+	var out []resolve.Edge
+	for _, e := range edges {
+		if e.EdgeType == resolve.EdgeCalls && desc(e.SourceScip) == caller {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// callsTo keeps the edges to methods named in names.
+func callsTo(edges []resolve.Edge, names map[string]bool) []resolve.Edge {
+	var out []resolve.Edge
+	for _, e := range edges {
+		if d := desc(e.TargetScip); strings.Contains(d, "#") && names[methodName(d)] {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// stripDeclared returns a copy of fs without declared types: the facts as
+// they were before spec 005.
+func stripDeclared(fs []syntax.FileResult) []syntax.FileResult {
+	out := make([]syntax.FileResult, len(fs))
+	for i, f := range fs {
+		f.Locals = slices.Clone(f.Locals)
+		for j := range f.Locals {
+			f.Locals[j].Type = ""
+		}
+		f.Fields = slices.Clone(f.Fields)
+		for j := range f.Fields {
+			f.Fields[j].Type = ""
+		}
+		out[i] = f
+	}
+	return out
+}
+
+// resolveBoth resolves fs and checks that ResolveLinks gives the same edges
+// and that the reversed file order gives the same edges (FR-011).
+func resolveBoth(t *testing.T, fs []syntax.FileResult) []resolve.Edge {
+	t.Helper()
+	edges := resolve.Resolve(fs, resolve.DefaultCap)
+	if got, _, _ := resolve.ResolveLinks(fs, resolve.DefaultCap); !reflect.DeepEqual(got, edges) {
+		t.Fatalf("ResolveLinks edges differ from Resolve:\n got  %+v\n want %+v", got, edges)
+	}
+	rev := slices.Clone(fs)
+	slices.Reverse(rev)
+	if got := resolve.Resolve(rev, resolve.DefaultCap); !reflect.DeepEqual(got, edges) {
+		t.Fatalf("reversed file order changes the edges:\n got  %+v\n want %+v", got, edges)
+	}
+	return edges
+}
+
+func checkTyped(t *testing.T, cases []typedCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := extractTyped(t, tc.lang, tc.files)
+			edges := resolveBoth(t, fs)
+			names := map[string]bool{}
+			if tc.call != "" {
+				names[tc.call] = true
+			}
+			for _, w := range tc.want {
+				names[methodName(w)] = true
+			}
+			got := callsTo(callsFrom(edges, tc.caller), names)
+			var targets []string
+			for _, e := range got {
+				targets = append(targets, desc(e.TargetScip))
+			}
+			sort.Strings(targets)
+			want := slices.Clone(tc.want)
+			sort.Strings(want)
+			if !reflect.DeepEqual(targets, want) {
+				t.Fatalf("%s calls %v, want %v", tc.caller, targets, want)
+			}
+			n := len(want)
+			for _, e := range got {
+				class, conf := resolve.ClassInferred, float32(0.8)
+				if n > 1 {
+					class, conf = resolve.ClassAmbiguous, float32(0.8/float64(n))
+				}
+				if e.ConfidenceClass != class || e.Confidence != conf || e.Candidates != n {
+					t.Errorf("edge to %s: class/conf/n = %s/%v/%d, want %s/%v/%d", desc(e.TargetScip), e.ConfidenceClass, e.Confidence, e.Candidates, class, conf, n)
+				}
+				if e.NarrowedBy != tc.step {
+					t.Errorf("edge to %s: narrowed_by = %q, want %q", desc(e.TargetScip), e.NarrowedBy, tc.step)
+				}
+			}
+			if tc.today {
+				before := callsTo(callsFrom(resolveBoth(t, stripDeclared(fs)), tc.caller), names)
+				if !reflect.DeepEqual(got, before) {
+					t.Errorf("not today's answer:\n got    %+v\n before %+v", got, before)
+				}
+			}
+		})
+	}
+}
+
+// pyStores is a module with two classes defining save, and purge only on
+// AuditLog.
+const pyStores = `
+class UserStore:
+    def save(self, u): pass
+
+class AuditLog:
+    def save(self, u): pass
+    def purge(self): pass
+`
+
+func pyCase(name, code, caller string, want []string, step string, today bool) typedCase {
+	return typedCase{name: name, lang: "python", caller: caller, want: want, step: step, today: today,
+		files: []typedSrc{{rel: "app/svc.py", module: "app.svc", code: pyStores + code}}}
+}
+
+const (
+	pyUser  = "UserStore#save()."
+	pyAudit = "AuditLog#save()."
+)
+
+func TestTypedReceiverPython(t *testing.T) {
+	both := []string{pyAudit, pyUser}
+	checkTyped(t, []typedCase{
+		// US1 acceptance 1.
+		pyCase("parameter annotation", `
+def run(store: UserStore, u):
+    store.save(u)
+`, "run().", []string{pyUser}, resolve.StepClass, false),
+		// US1 acceptance 3.
+		{name: "inherited from a project base", lang: "python", caller: "run().", want: []string{"BaseStore#save()."}, step: resolve.StepClass,
+			files: []typedSrc{{rel: "app/svc.py", module: "app.svc", code: `
+class BaseStore:
+    def save(self, u): pass
+
+class UserStore(BaseStore):
+    pass
+
+class AuditLog:
+    def save(self, u): pass
+
+def run(store: UserStore):
+    store.save(1)
+`}}},
+		// US1 acceptance 4.
+		pyCase("constructor-built local", `
+def run(u):
+    x = UserStore()
+    x.save(u)
+`, "run().", []string{pyUser}, resolve.StepClass, false),
+		pyCase("field from an annotated parameter", `
+class Sync:
+    def __init__(self, store: UserStore):
+        self.store = store
+
+    def go(self, u):
+        self.store.save(u)
+`, "Sync#go().", []string{pyUser}, resolve.StepClass, false),
+		pyCase("class-body annotation", `
+class Sync:
+    store: UserStore
+
+    def go(self, u):
+        self.store.save(u)
+`, "Sync#go().", []string{pyUser}, resolve.StepClass, false),
+		pyCase("annotated attribute in a method", `
+class Sync:
+    def __init__(self, make):
+        self.store: UserStore = make()
+
+    def go(self, u):
+        self.store.save(u)
+`, "Sync#go().", []string{pyUser}, resolve.StepClass, false),
+		pyCase("annotated module-level name", `
+store: UserStore = make_store()
+
+def run(u):
+    store.save(u)
+`, "run().", []string{pyUser}, resolve.StepClass, false),
+		// Edge: a declared name also assigned untyped values.
+		pyCase("declaration beats untyped values", `
+def make(): pass
+def other(): pass
+
+def run(u):
+    db: UserStore = make()
+    db = other()
+    db.save(u)
+`, "run().", []string{pyUser}, resolve.StepClass, false),
+		// Edge: obj.db = x with the field declared.
+		pyCase("declared field with an outside assignment", `
+class Svc:
+    db: UserStore
+
+    def go(self, u):
+        self.db.save(u)
+
+def wire(s, x):
+    s.db = x
+`, "Svc#go().", []string{pyUser}, resolve.StepClass, false),
+		// Edge: not declared, the outside assignment leaves it untyped.
+		pyCase("undeclared field with an outside assignment", `
+class Svc:
+    def __init__(self):
+        self.db = UserStore()
+
+    def go(self, u):
+        self.db.save(u)
+
+def wire(s, x):
+    s.db = x
+`, "Svc#go().", both, resolve.StepFile, true),
+		// Edge: base/subtype redeclaration binds both types.
+		{name: "field redeclared in a subtype", lang: "python", caller: "Base#load().", want: []string{"Repo#get().", "SqlRepo#get()."}, step: resolve.StepClass,
+			files: []typedSrc{{rel: "app/repo.py", module: "app.repo", code: `
+class Repo:
+    def get(self): pass
+
+class SqlRepo(Repo):
+    def get(self): pass
+
+class Other:
+    def get(self): pass
+
+class Base:
+    repo: Repo
+
+    def load(self):
+        return self.repo.get()
+
+class Sub(Base):
+    repo: SqlRepo
+`}}},
+		// Edge: Any, object, type[T] and a type parameter leave it untyped.
+		pyCase("untyped annotations", `
+from typing import Any, TypeVar
+T = TypeVar("T")
+
+def run(a: Any, o: object, k: type[UserStore], g: T):
+    a.save(1)
+    o.save(2)
+    k.save(3)
+    g.save(4)
+`, "run().", both, resolve.StepFile, true),
+		// Edge: Optional, `| None` and a forward reference normalise.
+		pyCase("optional, none union and forward reference", `
+from typing import Optional
+
+def run(a: Optional[UserStore], b: UserStore | None, c: "UserStore"):
+    a.save(1)
+    b.save(2)
+    c.save(3)
+`, "run().", []string{pyUser}, resolve.StepClass, false),
+		{name: "generic class arguments dropped", lang: "python", caller: "run().", want: []string{"Box#save()."}, step: resolve.StepClass,
+			files: []typedSrc{{rel: "app/box.py", module: "app.box", code: pyStores + `
+from typing import Generic, TypeVar
+T = TypeVar("T")
+
+class Box(Generic[T]):
+    def save(self, u): pass
+
+def run(b: Box[int]):
+    b.save(1)
+`}}},
+		// Edge: a union annotation, as today.
+		pyCase("union annotation", `
+def run(x: UserStore | AuditLog):
+    x.save(1)
+`, "run().", both, resolve.StepClass, true),
+		// Edge: an attribute chain stays untyped (FR-012).
+		{name: "attribute chain", lang: "python", caller: "Svc#go().", want: []string{"Engine#query().", "Session#query()."}, step: resolve.StepFile, today: true,
+			files: []typedSrc{{rel: "app/chain.py", module: "app.chain", code: `
+class Session:
+    def query(self): pass
+
+class Engine:
+    def query(self): pass
+
+class Repo:
+    session: Session
+
+class Svc:
+    repo: Repo
+
+    def go(self):
+        self.repo.session.query()
+`}}},
+		// Edge: the type has no such method: no edge, no name fallback.
+		withCall(pyCase("method missing in the declared type", `
+def run(store: UserStore):
+    store.purge()
+`, "run().", nil, "", false), "purge"),
+		// Edge: an abstract method (ABC) keeps today's answer (FR-008).
+		{name: "abstract method", lang: "python", caller: "run().", want: []string{"Repo#get().", "SqlRepo#get()."}, step: resolve.StepFile, today: true,
+			files: []typedSrc{{rel: "app/abc_repo.py", module: "app.abc_repo", code: `
+from abc import ABC, abstractmethod
+
+class Repo(ABC):
+    @abstractmethod
+    def get(self): ...
+
+class SqlRepo(Repo):
+    def get(self): pass
+
+def run(r: Repo):
+    r.get()
+`}}},
+		{name: "protocol method", lang: "python", caller: "run().", want: []string{"FileReader#read().", "Reader#read()."}, step: resolve.StepFile, today: true,
+			files: []typedSrc{{rel: "app/proto.py", module: "app.proto", code: `
+from typing import Protocol
+
+class Reader(Protocol):
+    def read(self) -> bytes: ...
+
+class FileReader:
+    def read(self) -> bytes: pass
+
+def run(r: Reader):
+    r.read()
+`}}},
+		// Edge: a capitalised call naming a project function (a factory):
+		// the receiver is untyped.
+		pyCase("factory value", `
+def MakeStore():
+    return UserStore()
+
+def run(u):
+    x = MakeStore()
+    x.save(u)
+`, "run().", both, resolve.StepFile, true),
+		// A factory value is an unknown value: the declaration types it.
+		pyCase("factory value under a declaration", `
+def MakeStore():
+    return UserStore()
+
+def run(u):
+    x: AuditLog = MakeStore()
+    x.save(u)
+`, "run().", []string{pyAudit}, resolve.StepClass, false),
+		// Edge: the innermost binding wins.
+		pyCase("parameter shadows a module-level name", `
+store: AuditLog = AuditLog()
+
+def run(store: UserStore):
+    store.save(1)
+`, "run().", []string{pyUser}, resolve.StepClass, false),
+		// FR-009: a literal-only name without a declaration: as today.
+		{name: "undeclared literal", lang: "python", caller: "run().", want: []string{"Text#strip()."}, step: resolve.StepFile, today: true,
+			files: []typedSrc{{rel: "app/text.py", module: "app.text", code: `
+class Text:
+    def strip(self): pass
+
+def run():
+    s = ""
+    s.strip()
+`}}},
+		// FR-009: no declaration, no constructor: as today.
+		pyCase("unannotated parameter", `
+def run(store):
+    store.save(1)
+`, "run().", both, resolve.StepFile, true),
+		// A field holding an annotated parameter and a constructor value:
+		// both types (several types, T027 rules).
+		{name: "field with a parameter and a constructor value", lang: "python", caller: "Svc#go().", want: []string{"Repo#get().", "SqlRepo#get()."}, step: resolve.StepClass,
+			files: []typedSrc{{rel: "app/two.py", module: "app.two", code: `
+class Repo:
+    def get(self): pass
+
+class SqlRepo:
+    def get(self): pass
+
+class Other:
+    def get(self): pass
+
+class Svc:
+    def __init__(self, p: Repo):
+        self.x = p
+
+    def reset(self):
+        self.x = SqlRepo()
+
+    def go(self):
+        self.x.get()
+`}}},
+		// A declared type imported from another module of the project.
+		{name: "imported declared type", lang: "python", caller: "run().", want: []string{pyUser}, step: resolve.StepClass,
+			files: []typedSrc{
+				{rel: "app/models.py", module: "app.models", code: pyStores},
+				{rel: "app/svc.py", module: "app.svc", code: `
+from app.models import UserStore
+
+class AuditLog:
+    def save(self, u): pass
+
+def run(store: UserStore):
+    store.save(1)
+`}}},
+	})
+}
+
+// csStores declares two classes with Save, Purge only on AuditLog.
+const csStores = `
+namespace Acme;
+
+public class UserStore { public void Save(int u) {} }
+public class AuditLog { public void Save(int u) {} public void Purge() {} }
+`
+
+func csCase(name, code, caller string, want []string, step string, today bool) typedCase {
+	return typedCase{name: name, lang: "csharp", caller: caller, want: want, step: step, today: today,
+		files: []typedSrc{{rel: "app/Svc.cs", code: csStores + code}}}
+}
+
+const (
+	csUser  = "UserStore#Save(int)."
+	csAudit = "AuditLog#Save(int)."
+)
+
+func TestTypedReceiverCSharp(t *testing.T) {
+	both := []string{csAudit, csUser}
+	checkTyped(t, []typedCase{
+		// US1 acceptance 2.
+		csCase("readonly field from a constructor parameter", `
+public class Svc {
+    private readonly UserStore _store;
+    public Svc(UserStore store) { _store = store; }
+    public void Run(int u) { _store.Save(u); }
+}
+`, "Svc#Run(int).", []string{csUser}, resolve.StepClass, false),
+		// US1 acceptance 3.
+		{name: "inherited from a project base", lang: "csharp", caller: "Svc#Run().", want: []string{"BaseStore#Save(int)."}, step: resolve.StepClass,
+			files: []typedSrc{{rel: "app/Svc.cs", code: `
+namespace Acme;
+public class BaseStore { public void Save(int u) {} }
+public class UserStore : BaseStore {}
+public class AuditLog { public void Save(int u) {} }
+public class Svc { public void Run() { UserStore s = Get(); s.Save(1); } UserStore Get() => null; }
+`}}},
+		// US1 acceptance 4.
+		csCase("constructor-built local", `
+public class Svc { public void Run() { var x = new UserStore(); x.Save(1); } }
+`, "Svc#Run().", []string{csUser}, resolve.StepClass, false),
+		// US1 acceptance 5.
+		csCase("primary constructor parameter", `
+public class Sync(UserStore store) { public void Go(int u) { store.Save(u); } }
+`, "Sync#Go(int).", []string{csUser}, resolve.StepClass, false),
+		csCase("method parameter", `
+public class Svc { public void Run(UserStore s) { s.Save(1); } }
+`, "Svc#Run(UserStore).", []string{csUser}, resolve.StepClass, false),
+		csCase("property by its bare name", `
+public class Svc { public UserStore Store { get; set; } public void Run() { Store.Save(1); } }
+`, "Svc#Run().", []string{csUser}, resolve.StepClass, false),
+		// Edge: generic arguments and nullable.
+		{name: "generic arguments", lang: "csharp", caller: "Svc#Run(Repo<int>).", want: []string{"Repo`1#Save(int)."}, step: resolve.StepClass,
+			files: []typedSrc{{rel: "app/Svc.cs", code: csStores + `
+public class Repo<T> { public void Save(int u) {} }
+public class Svc { public void Run(Repo<int> r) { r.Save(1); } }
+`}}},
+		csCase("nullable", `
+public class Svc { public void Run(UserStore? s) { s.Save(2); } }
+`, "Svc#Run(UserStore?).", []string{csUser}, resolve.StepClass, false),
+		// Edge: object, dynamic and a type parameter leave it untyped.
+		csCase("untyped declarations", `
+public class Svc { public void Run<T>(object o, dynamic d, T g) { o.Save(1); d.Save(2); g.Save(3); } }
+`, "Svc#Run`1(object,dynamic,T).", both, resolve.StepFile, true),
+		// Edge: every value a constructor: the constructor's type (FR-004).
+		{name: "constructor beats declaration", lang: "csharp", caller: "Svc#Run().", want: []string{"SqlStore#Save()."}, step: resolve.StepClass,
+			files: []typedSrc{{rel: "app/Svc.cs", code: `
+namespace Acme;
+public interface IStore { void Save(); }
+public class SqlStore : IStore { public void Save() {} }
+public class MemStore : IStore { public void Save() {} }
+public class Svc { public void Run() { IStore s = new SqlStore(); s.Save(); } }
+`}}},
+		// Edge: a declared field assigned through another object.
+		csCase("declared field with an outside assignment", `
+public class Svc { public UserStore Db; public void Run() { Db.Save(1); } }
+public class Wire { public void Go(Svc s, dynamic x) { s.Db = x; } }
+`, "Svc#Run().", []string{csUser}, resolve.StepClass, false),
+		// Edge: the type has no such method: no edge, no name fallback.
+		withCall(csCase("method missing in the declared type", `
+public class Svc { public void Run(UserStore s) { s.Purge(); } }
+`, "Svc#Run(UserStore).", nil, "", false), "Purge"),
+		// Edge: a project interface keeps today's answer (FR-008).
+		{name: "project interface", lang: "csharp", caller: "Svc#Run(IRepo).", want: []string{"IRepo#Save().", "MemRepo#Save().", "SqlRepo#Save()."}, step: resolve.StepFile, today: true,
+			files: []typedSrc{{rel: "app/Svc.cs", code: `
+namespace Acme;
+public interface IRepo { void Save(); }
+public class SqlRepo : IRepo { public void Save() {} }
+public class MemRepo : IRepo { public void Save() {} }
+public class Svc { public void Run(IRepo r) { r.Save(); } }
+`}}},
+		// Edge: an abstract method keeps today's answer (FR-008).
+		{name: "abstract method", lang: "csharp", caller: "Svc#Run(Repo).", want: []string{"Repo#Save().", "SqlRepo#Save()."}, step: resolve.StepFile, today: true,
+			files: []typedSrc{{rel: "app/Svc.cs", code: `
+namespace Acme;
+public abstract class Repo { public abstract void Save(); public void Log() {} }
+public class SqlRepo : Repo { public override void Save() {} }
+public class Svc { public void Run(Repo r) { r.Save(); } }
+`}}},
+		// An abstract class's concrete method is a typed target.
+		{name: "concrete method of an abstract class", lang: "csharp", caller: "Svc#Run(Repo).", want: []string{"Repo#Log()."}, step: resolve.StepClass,
+			files: []typedSrc{{rel: "app/Svc.cs", code: `
+namespace Acme;
+public abstract class Repo { public abstract void Save(); public void Log() {} }
+public class Audit { public void Log() {} }
+public class Svc { public void Run(Repo r) { r.Log(); } }
+`}}},
+		// Edge: the innermost binding wins.
+		csCase("parameter shadows a field", `
+public class Svc { AuditLog store; public void Run(UserStore store) { store.Save(1); } }
+`, "Svc#Run(UserStore).", []string{csUser}, resolve.StepClass, false),
+		// Edge: several declared types (base/subtype redeclaration with new).
+		{name: "field redeclared in a subtype", lang: "csharp", caller: "Base#Load().", want: []string{"Repo#Get().", "SqlRepo#Get()."}, step: resolve.StepClass,
+			files: []typedSrc{{rel: "app/Svc.cs", code: `
+namespace Acme;
+public class Repo { public void Get() {} }
+public class SqlRepo { public void Get() {} }
+public class Other { public void Get() {} }
+public class Base { protected Repo repo; public void Load() { repo.Get(); } }
+public class Sub : Base { protected new SqlRepo repo; }
+`}}},
+		// A declared type from a `using` namespace in another file.
+		{name: "declared type through a using", lang: "csharp", caller: "Svc#Run(UserStore).", want: []string{"UserStore#Save(int)."}, step: resolve.StepClass,
+			files: []typedSrc{
+				{rel: "app/Stores.cs", code: `
+namespace Acme.Data;
+public class UserStore { public void Save(int u) {} }
+`},
+				{rel: "app/Svc.cs", code: `
+using Acme.Data;
+namespace Acme.Web;
+public class AuditLog { public void Save(int u) {} }
+public class Svc { public void Run(UserStore s) { s.Save(1); } }
+`}}},
+		// FR-009: no declaration (var with an unknown value): as today.
+		csCase("var with an unknown value", `
+public class Svc { public void Run() { var x = Make(); x.Save(1); } object Make() => null; }
+`, "Svc#Run().", both, resolve.StepFile, true),
+	})
+}
