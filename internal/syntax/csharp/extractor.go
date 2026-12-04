@@ -302,16 +302,18 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 		w.addConstruction(n, sc)
 		w.walkChildren(n, sc)
 	case "parameter", "catch_declaration", "declaration_pattern", "declaration_expression", "from_clause":
+		before := len(w.locals)
 		w.local(n.ChildByFieldId(w.g.name), sc)
 		if kind == "parameter" || kind == "catch_declaration" {
-			w.typeLast(w.declType(n.ChildByFieldId(w.g.typ), sc))
+			w.typeSince(before, w.declType(n.ChildByFieldId(w.g.typ), sc))
 		}
 		w.walkChildren(n, sc)
 	case "parameter_list":
 		// The grammar inlines a `params T[] x` parameter into the list.
 		if name := n.ChildByFieldId(w.g.name); name != nil && name.Kind() == "identifier" && n.ChildByFieldId(w.g.typ) != nil {
+			before := len(w.locals)
 			w.local(name, sc)
-			w.typeLast(w.declType(n.ChildByFieldId(w.g.typ), sc))
+			w.typeSince(before, w.declType(n.ChildByFieldId(w.g.typ), sc))
 		}
 		w.walkChildren(n, sc)
 	case "local_function_statement":
@@ -319,8 +321,9 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 	case "implicit_parameter": // y => ...
 		w.local(n, sc)
 	case "foreach_statement":
+		before := len(w.locals)
 		w.local(n.ChildByFieldName("left"), sc)
-		w.typeLast(w.declType(n.ChildByFieldId(w.g.typ), sc))
+		w.typeSince(before, w.declType(n.ChildByFieldId(w.g.typ), sc))
 		w.walkChildren(n, sc)
 	default:
 		w.walkChildren(n, sc)
@@ -986,8 +989,9 @@ func (w *walker) localAssigns(n *sitter.Node, sc scope) {
 		}
 		name := w.ident(d.ChildByFieldId(w.g.name))
 		if name != "" {
+			before := len(w.locals)
 			w.declare(d.ChildByFieldId(w.g.name), sc) // T x; var x = ...;
-			w.typeLast(declared)
+			w.typeSince(before, declared)
 		} else if d.NamedChildCount() > 0 {
 			w.local(d.NamedChild(0), sc) // var (a, b) = ...;
 		}
@@ -1068,13 +1072,18 @@ func (w *walker) initializerFact(init, left *sitter.Node, name string, right *si
 	w.fields = append(w.fields, syntax.Field{FromSymbol: sc.from, Name: name, Line: line, Outside: true})
 }
 
-// typeLast sets the declared type t on the Local just recorded, if any
-// (an unnamed or out-of-function binding records none).
-func (w *walker) typeLast(t string) {
-	if t == "" || len(w.locals) == 0 || w.locals[len(w.locals)-1].Type != "" {
+// typeSince sets the declared type t on the Locals recorded since
+// len(w.locals) was before. An unnamed or out-of-function binding records
+// none, and then no earlier Local is touched.
+func (w *walker) typeSince(before int, t string) {
+	if t == "" {
 		return
 	}
-	w.locals[len(w.locals)-1].Type = t
+	for i := before; i < len(w.locals); i++ {
+		if w.locals[i].Type == "" {
+			w.locals[i].Type = t
+		}
+	}
 }
 
 // declare records the name a local declarator binds as a declared Local:

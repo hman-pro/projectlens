@@ -1477,3 +1477,27 @@ class C {
 		}
 	}
 }
+
+// A declared type is stamped only on a Local recorded by its own declaration:
+// an unnamed catch or a binding outside a function never types a neighbour.
+func TestFacts_DeclaredTypeNeverLeaks(t *testing.T) {
+	src := `namespace N;
+class C {
+  void M() {
+    var v = new UserStore();
+    try {} catch (Exception) {}
+  }
+}
+int Top(UserStore p) => 0;
+UserStore tl = null;
+Func<int, int> f = (int x) => x;`
+	res := extractFacts(t, "C.cs", src)
+	for _, l := range res.Locals {
+		if l.FromSymbol >= 0 && l.Name == "v" && l.Type != "" {
+			t.Errorf("v typed %q, want none", l.Type)
+		}
+		if l.FromSymbol < 0 && l.Type != "" {
+			t.Errorf("top-level local %s typed %q", l.Name, l.Type)
+		}
+	}
+}
