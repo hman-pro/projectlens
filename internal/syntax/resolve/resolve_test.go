@@ -275,6 +275,43 @@ func TestClassStepSurvivesInheritanceCycle(t *testing.T) {
 	wantInferred(t, edges, f.scip(run), "calls", f.scip(bOnly), "class")
 }
 
+// TestWalkCacheMatchesUncachedWalk checks that walk from one type, served
+// from the per-type hierarchy cache (levels), finds what the uncached walk
+// finds, in the same order: a diamond, a cycle, member-less types between
+// levels, a hidden base member and a missing name.
+func TestWalkCacheMatchesUncachedWalk(t *testing.T) {
+	f := cs("H.cs", "Acme", "app.csproj")
+	syms := map[string]int{}
+	for _, n := range []string{"A", "B", "C", "D", "E", "F", "G"} {
+		syms[n] = f.def("class", "", n)
+	}
+	// A : B, C; B : D; C : D, E; D : F; E : F; F : G; G : B (a cycle).
+	for _, ab := range [][2]string{{"A", "B"}, {"A", "C"}, {"B", "D"}, {"C", "D"}, {"C", "E"},
+		{"D", "F"}, {"E", "F"}, {"F", "G"}, {"G", "B"}} {
+		f.base(syms[ab[0]], "", ab[1])
+	}
+	f.def("method", "A", "Run")
+	f.def("method", "D", "Run") // hidden by A's
+	f.def("method", "D", "Save")
+	f.def("method", "E", "Save") // D and E sit at one level from A
+	f.def("method", "G", "Load")
+	f.def("field", "F", "Load")
+	r, order := newResolver(files(f), 5)
+	r.resolveBases(order, &[]Edge{}, map[[4]string]int{})
+	flt := filter{kinds: callableKinds, memberOnly: true}
+	for _, n := range []string{"A", "B", "C", "D", "E", "F", "G"} {
+		k := typeKey("csharp", &r.files[0].Symbols[syms[n]])
+		for _, name := range []string{"Run", "Save", "Load", "Missing"} {
+			want := r.walkFrom([]classKey{k}, name, flt)
+			for range 2 { // computed, then cached
+				if got := r.walk([]classKey{k}, name, flt); !reflect.DeepEqual(got, want) {
+					t.Errorf("walk(%s, %s) = %v, want %v", n, name, got, want)
+				}
+			}
+		}
+	}
+}
+
 // ---- step 2: file ----------------------------------------------------------
 
 func TestFileStepBeatsModule(t *testing.T) {

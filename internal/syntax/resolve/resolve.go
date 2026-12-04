@@ -144,6 +144,8 @@ type resolver struct {
 	// the base references phase 1 resolved to no project type: types
 	// outside the project that a project type derives from (research R5).
 	outsideBases map[projKey]map[string]bool
+	// hierarchy caches levels per type once the bases are set (phase 2).
+	hierarchy map[classKey][][][]*entry
 }
 
 // projKey names a project of a language.
@@ -455,6 +457,66 @@ func enclosing(c refCtx) (classKey, bool) {
 // bases level by level; the nearest level with a match wins (a derived
 // definition hides or overrides the base one). Cycles are guarded.
 func (r *resolver) walk(start []classKey, name string, f filter) []*entry {
+	if len(start) == 1 && r.bases != nil {
+		for _, level := range r.levels(start[0]) {
+			var found []*entry
+			for _, ms := range level {
+				for _, e := range ms {
+					if e.sym.Name == name && f.ok(e) {
+						found = append(found, e)
+					}
+				}
+			}
+			if len(found) > 0 {
+				return dedupe(found)
+			}
+		}
+		return nil
+	}
+	return r.walkFrom(start, name, f)
+}
+
+// levels returns the order walk visits the hierarchy of type k in: per
+// level, the member lists of the types first visited there (a type with no
+// members adds none; levels after the last member are dropped). It depends
+// only on r.members and r.bases, both fixed once phase 1 has set the
+// bases, so it is computed once per type and kept for the Resolve run.
+func (r *resolver) levels(k classKey) [][][]*entry {
+	if ls, ok := r.hierarchy[k]; ok {
+		return ls
+	}
+	visited := map[classKey]bool{}
+	var ls [][][]*entry
+	last := 0 // levels up to the last one with members
+	for level := []classKey{k}; len(level) > 0; {
+		var cur [][]*entry
+		var next []classKey
+		for _, k := range level {
+			if visited[k] {
+				continue
+			}
+			visited[k] = true
+			if ms := r.members[k]; len(ms) > 0 {
+				cur = append(cur, ms)
+			}
+			next = append(next, r.bases[k]...)
+		}
+		ls = append(ls, cur)
+		if len(cur) > 0 {
+			last = len(ls)
+		}
+		level = next
+	}
+	ls = ls[:last]
+	if r.hierarchy == nil {
+		r.hierarchy = map[classKey][][][]*entry{}
+	}
+	r.hierarchy[k] = ls
+	return ls
+}
+
+// walkFrom is walk from several start types at once.
+func (r *resolver) walkFrom(start []classKey, name string, f filter) []*entry {
 	visited := map[classKey]bool{}
 	level := start
 	for len(level) > 0 {
