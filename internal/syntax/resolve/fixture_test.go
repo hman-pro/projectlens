@@ -27,10 +27,15 @@ const fixtureRoot = "../../../testdata/data-workspace"
 // handwritten non-test C#/Python files, facts on.
 func loadMember(t *testing.T, name string) []syntax.FileResult {
 	t.Helper()
-	root := filepath.Join(fixtureRoot, name)
+	return loadTree(t, filepath.Join(fixtureRoot, name))
+}
+
+// loadTree is loadMember for any fixture root directory.
+func loadTree(t *testing.T, root string) []syntax.FileResult {
+	t.Helper()
 	res, err := census.Walk(root, classifier.DefaultConfig())
 	if err != nil {
-		t.Fatalf("census %s: %v", name, err)
+		t.Fatalf("census %s: %v", root, err)
 	}
 	py, err := python.New()
 	if err != nil {
