@@ -83,7 +83,8 @@ func loadMember(t testing.TB, name string, cap int) member {
 	}
 	sort.Slice(m.files, func(i, j int) bool { return m.files[i].Path < m.files[j].Path })
 	shared := sharedScips(m.files)
-	for _, e := range resolve.Resolve(m.files, cap) {
+	resolved, _ := resolve.Resolve(m.files, cap)
+	for _, e := range resolved {
 		if e.EdgeType == resolve.EdgeCalls && e.ConfidenceClass == resolve.ClassInferred &&
 			!shared[e.SourceScip] && !shared[e.TargetScip] {
 			m.calls = append(m.calls, e)

@@ -139,6 +139,7 @@ type resolver struct {
 	classes map[classKey]bool       // every declared type, any roles
 	bases   map[classKey][]classKey // nil while base refs themselves resolve
 	imports [][]syntax.Reference
+	stats   map[statsKey]*Stats
 }
 
 // Resolve turns the call and base references of files into edges
@@ -150,15 +151,17 @@ type resolver struct {
 // language or project. cap < 1 means DefaultCap. Output is deduplicated on
 // (source, target, type) and sorted by language, source, type, target;
 // it does not depend on the order of files.
-func Resolve(files []syntax.FileResult, cap int) []Edge {
-	edges, _, _ := run(files, cap, false)
-	return edges
+// The statistics count every call reference with a source symbol once
+// (Stats); they are diagnostic only (FR-010, FR-013).
+func Resolve(files []syntax.FileResult, cap int) ([]Edge, []Stats) {
+	edges, _, _, stats := run(files, cap, false)
+	return edges, stats
 }
 
 // ResolveLinks returns Resolve's edges, plus the project's outbound calls
 // (calls whose target may be in another project, research R2) and its Python
 // re-exports (R3), in one pass. The edges are identical to Resolve's.
-func ResolveLinks(files []syntax.FileResult, cap int) ([]Edge, []Outbound, []Reexport) {
+func ResolveLinks(files []syntax.FileResult, cap int) ([]Edge, []Outbound, []Reexport, []Stats) {
 	return run(files, cap, true)
 }
 
@@ -175,6 +178,7 @@ func newResolver(files []syntax.FileResult, cap int) (*resolver, []int) {
 		members: map[classKey][]*entry{},
 		classes: map[classKey]bool{},
 		imports: make([][]syntax.Reference, len(files)),
+		stats:   map[statsKey]*Stats{},
 	}
 	order := make([]int, len(files))
 	for i := range files {
@@ -212,7 +216,7 @@ func (r *resolver) resolveBases(order []int, out *[]Edge, seen map[[4]string]int
 	r.bases = bases
 }
 
-func run(files []syntax.FileResult, cap int, withLinks bool) ([]Edge, []Outbound, []Reexport) {
+func run(files []syntax.FileResult, cap int, withLinks bool) ([]Edge, []Outbound, []Reexport, []Stats) {
 	r, order := newResolver(files, cap)
 	var out []Edge
 	seen := map[[4]string]int{} // edge key -> index in out
@@ -236,7 +240,8 @@ func run(files []syntax.FileResult, cap int, withLinks bool) ([]Edge, []Outbound
 				continue
 			}
 			cands, step := r.candidates(c, ref)
-			if typed, ok := b.typedCandidates(c, ref, filter{kinds: callableKinds, memberOnly: true}); ok {
+			typed, ok, outcome := b.typedCandidates(c, ref, filter{kinds: callableKinds, memberOnly: true})
+			if ok {
 				cands, step = typed, StepClass // a typed receiver: its types decide (spec 005 R3, T027)
 				if len(typed) == 0 {
 					step = ""
@@ -251,7 +256,8 @@ func run(files []syntax.FileResult, cap int, withLinks bool) ([]Edge, []Outbound
 			if ref.IsConstructor {
 				cands = r.toConstructors(cands)
 			}
-			r.emit(&out, seen, c, ref, cands, step)
+			edge := r.emit(&out, seen, c, ref, cands, step)
+			r.count(c, outcome, edge)
 		}
 	}
 
@@ -268,10 +274,11 @@ func run(files []syntax.FileResult, cap int, withLinks bool) ([]Edge, []Outbound
 		}
 		return a.TargetScip < b.TargetScip
 	})
+	stats := r.statsList()
 	if lk == nil {
-		return out, nil, nil
+		return out, nil, nil, stats
 	}
-	return out, lk.outbound(), lk.reexports()
+	return out, lk.outbound(), lk.reexports(), stats
 }
 
 func appendKey(ks []classKey, k classKey) []classKey {
@@ -293,6 +300,7 @@ func (r *resolver) index(fi int) {
 		if s.Roles == 0 || s.Scip == "" {
 			continue // non-canonical partial part: never a candidate
 		}
+		r.statsFor(f.Language, s.Project)
 		e := &entry{sym: s, file: fi, lang: f.Language, project: s.Project}
 		nk := nameKey{f.Language, s.Project, s.Name}
 		r.byName[nk] = append(r.byName[nk], e)

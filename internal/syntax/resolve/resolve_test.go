@@ -112,8 +112,8 @@ func files(bs ...*fb) []syntax.FileResult {
 // in-project edge), so every resolver test also covers ResolveLinks.
 func checkedResolve(t *testing.T, fs []syntax.FileResult, cap int) []Edge {
 	t.Helper()
-	edges := Resolve(fs, cap)
-	if got, _, _ := ResolveLinks(fs, cap); !reflect.DeepEqual(got, edges) {
+	edges, _ := Resolve(fs, cap)
+	if got, _, _, _ := ResolveLinks(fs, cap); !reflect.DeepEqual(got, edges) {
 		t.Fatalf("ResolveLinks edges differ from Resolve:\n got  %+v\n want %+v", got, edges)
 	}
 	return edges

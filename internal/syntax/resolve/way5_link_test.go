@@ -144,7 +144,7 @@ public class Handler
 }
 `},
 	})
-	_, out, _ := resolve.ResolveLinks(files, resolve.DefaultCap)
+	_, out, _, _ := resolve.ResolveLinks(files, resolve.DefaultCap)
 
 	userGet := libDef(1, "python", "shop_lib.users", "UserStore", "get", "method")
 	groupCount := libDef(2, "python", "shop_lib.groups", "GroupStore", "group_count", "method")
@@ -209,7 +209,7 @@ public class Handler
 }
 `},
 	})
-	_, out, _ := resolve.ResolveLinks(files, resolve.DefaultCap)
+	_, out, _, _ := resolve.ResolveLinks(files, resolve.DefaultCap)
 	save := libDef(1, "csharp", "Records.Users", "UserStore", "SaveUser", "method")
 	shared := libDef(2, "csharp", "Shared.Common", "Recorder", "SaveUser", "method")
 	in := datalink.Input{

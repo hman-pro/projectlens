@@ -120,8 +120,8 @@ func newE(recv, text string) syntax.Expr {
 func links(t *testing.T, bs ...*fb) ([]Edge, []Outbound, []Reexport) {
 	t.Helper()
 	fs := files(bs...)
-	edges, out, re := ResolveLinks(fs, 5)
-	if want := Resolve(fs, 5); !reflect.DeepEqual(edges, want) {
+	edges, out, re, _ := ResolveLinks(fs, 5)
+	if want, _ := Resolve(fs, 5); !reflect.DeepEqual(edges, want) {
 		t.Fatalf("ResolveLinks edges differ from Resolve:\n got  %+v\n want %+v", edges, want)
 	}
 	return edges, out, re

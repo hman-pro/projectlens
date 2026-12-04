@@ -249,7 +249,7 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 		// again, with hop edges from an in-memory resolution (research R9).
 		var links dataLinks
 		if idx.data != nil && len(syntaxFiles) > 0 {
-			edges, outbound, reexports := resolve.ResolveLinks(syntaxFiles, idx.ambiguityCap)
+			edges, outbound, reexports, _ := resolve.ResolveLinks(syntaxFiles, idx.ambiguityCap)
 			links = dataLinks{hops: hopCalls(edges, sharedScips(syntaxFiles)), outbound: outbound, reexports: reexports}
 		}
 		dataMetrics, err := idx.dataStep(ctx, syntaxFiles, links)
@@ -1077,6 +1077,19 @@ func (idx *Indexer) storeGoEdges(ctx context.Context, graphResult *graph.BuildRe
 	return len(edgeRecords), nil
 }
 
+// logResolveStats writes one info line per language and project with the
+// resolver's diagnostic counts (spec 005 FR-013, contracts/diagnostics.md).
+// The counts are not stored or served (FR-010). stats arrives sorted by
+// language and project.
+func logResolveStats(stats []resolve.Stats) {
+	for _, s := range stats {
+		logger.Info("syntax resolution",
+			"language", s.Language, "project", s.Project,
+			"typed", s.Typed, "typed_outside", s.TypedOutside, "kept", s.Kept,
+			"by_name", s.ByName, "no_edge", s.NoEdge)
+	}
+}
+
 // resolveSyntaxEdges replaces every provenance='syntax' edge with the
 // resolution of the complete C#/Python parse (data-model.md § Lifecycle
 // step 4), so unchanged files are re-resolved whenever candidate sets
@@ -1105,15 +1118,17 @@ func (idx *Indexer) resolveSyntaxEdges(ctx context.Context, files []syntax.FileR
 	unmapped, collided := 0, 0
 	dropped := map[string]int{}
 	var resolved []resolve.Edge
+	var resolveStats []resolve.Stats
 	var links dataLinks
 	if idx.data != nil {
 		var outbound []resolve.Outbound
 		var reexports []resolve.Reexport
-		resolved, outbound, reexports = resolve.ResolveLinks(files, idx.ambiguityCap)
+		resolved, outbound, reexports, resolveStats = resolve.ResolveLinks(files, idx.ambiguityCap)
 		links = dataLinks{hops: hopCalls(resolved, shared), outbound: outbound, reexports: reexports}
 	} else {
-		resolved = resolve.Resolve(files, idx.ambiguityCap)
+		resolved, resolveStats = resolve.Resolve(files, idx.ambiguityCap)
 	}
+	logResolveStats(resolveStats)
 	for _, e := range resolved {
 		if shared[e.Language][e.SourceScip] || shared[e.Language][e.TargetScip] {
 			collided++

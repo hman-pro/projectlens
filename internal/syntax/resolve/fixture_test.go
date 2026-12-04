@@ -108,7 +108,7 @@ type wayIn struct {
 
 func checkWays(t *testing.T, member, rel string, ways []wayIn) {
 	t.Helper()
-	_, out, _ := resolve.ResolveLinks(loadMember(t, member), resolve.DefaultCap)
+	_, out, _, _ := resolve.ResolveLinks(loadMember(t, member), resolve.DefaultCap)
 	for _, w := range ways {
 		line := lineOf(t, member, rel, w.line)
 		var at []resolve.Outbound
@@ -234,7 +234,7 @@ func TestFixtureCSharpWaysIn(t *testing.T) {
 }
 
 func TestFixtureReexports(t *testing.T) {
-	_, _, re := resolve.ResolveLinks(loadMember(t, "shop-lib"), resolve.DefaultCap)
+	_, _, re, _ := resolve.ResolveLinks(loadMember(t, "shop-lib"), resolve.DefaultCap)
 	for _, want := range [][4]string{
 		{"shop_lib", "find_user_by_email", "shop_lib.api", "find_user_by_email"},
 		{"shop_lib", "MainDb", "shop_lib.db", "MainDb"},
@@ -259,7 +259,7 @@ type boundAt struct {
 
 func checkBound(t *testing.T, member, rel string, want []boundAt) {
 	t.Helper()
-	_, out, _ := resolve.ResolveLinks(loadMember(t, member), resolve.DefaultCap)
+	_, out, _, _ := resolve.ResolveLinks(loadMember(t, member), resolve.DefaultCap)
 	for _, w := range want {
 		line := lineOf(t, member, rel, w.line)
 		found := false

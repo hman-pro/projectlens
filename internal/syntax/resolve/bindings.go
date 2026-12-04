@@ -821,6 +821,19 @@ func (b *binder) memberVariable(k classKey, name string) bool {
 	return k.lang != "python" && len(b.r.walk([]classKey{k}, name, filter{kinds: variableKinds})) > 0
 }
 
+// callOutcome is how typedCandidates decided a call, for the diagnostic
+// counts (Stats, FR-013). The caller turns it into a bucket once the final
+// candidate set, the ambiguity cap included, is known.
+type callOutcome int
+
+const (
+	outByName  callOutcome = iota // not typed: the name-based steps decide
+	outTyped                      // the receiver's types gave the candidates
+	outOutside                    // typed, no edge: a type is outside the project
+	outKept                       // typed, today's answer kept (FR-008, outside type)
+	outMissing                    // typed, the project type has no such method
+)
+
 // typedCandidates is the resolver's candidate set for a call whose receiver
 // is typed (spec 005 research R3): its effective types come from a
 // declaration or a constructor (bound.effective, research R2), one type or
@@ -839,18 +852,25 @@ func (b *binder) memberVariable(k classKey, name string) bool {
 // A Python factory value counts as an unknown value (unfactor). A receiver
 // with no effective type (untyped, or bound to literals only) keeps
 // today's answer (FR-009). ok is false when the name-based steps decide.
-func (b *binder) typedCandidates(c refCtx, ref syntax.Reference, f filter) ([]*entry, bool) {
+// The outcome says which statistics bucket the call belongs to once its
+// candidates are final (FR-013, callOutcome).
+func (b *binder) typedCandidates(c refCtx, ref syntax.Reference, f filter) ([]*entry, bool, callOutcome) {
 	if ref.Kind != syntax.RefCall || ref.IsConstructor {
-		return nil, false
+		return nil, false, outByName
 	}
 	s, ok := b.receiver(c, ref)
 	if !ok {
-		return nil, false
+		return nil, false, outByName
 	}
 	eff := b.unfactor(c, s)
 	ts := eff.effective()
 	if !eff.effTyped() || len(ts) == 0 {
-		return b.todayCandidates(c, ref, s, f)
+		cands, ok := b.todayCandidates(c, ref, s, f)
+		return cands, ok, outByName
+	}
+	kept := func() ([]*entry, bool, callOutcome) {
+		cands, ok := b.todayCandidates(c, ref, s, f)
+		return cands, ok, outKept
 	}
 	var found []*entry
 	outside, missing := false, false
@@ -863,7 +883,7 @@ func (b *binder) typedCandidates(c refCtx, ref syntax.Reference, f filter) ([]*e
 		var starts []classKey
 		for _, e := range types {
 			if e.sym.Kind == "interface" {
-				return b.todayCandidates(c, ref, s, f) // FR-008: a project interface
+				return kept() // FR-008: a project interface
 			}
 			starts = appendKey(starts, typeKey(e.lang, e.sym))
 		}
@@ -872,7 +892,7 @@ func (b *binder) typedCandidates(c refCtx, ref syntax.Reference, f filter) ([]*e
 		case len(got) == 0:
 			missing = true
 		case allAbstract(got):
-			return b.todayCandidates(c, ref, s, f) // FR-008: no body to dispatch to
+			return kept() // FR-008: no body to dispatch to
 		default:
 			found = append(found, got...)
 		}
@@ -881,9 +901,9 @@ func (b *binder) typedCandidates(c refCtx, ref syntax.Reference, f filter) ([]*e
 	case outside:
 		return b.outsideType(c, ref, s, ts, f)
 	case missing:
-		return nil, true
+		return nil, true, outMissing
 	}
-	return dedupe(found), true
+	return dedupe(found), true, outTyped
 }
 
 // outsideType decides a typed call one of whose effective types ts is
@@ -891,11 +911,16 @@ func (b *binder) typedCandidates(c refCtx, ref syntax.Reference, f filter) ([]*e
 // one place spec 005 T015 changes (research R5: no edge, unless the
 // outside-base rule keeps today's answer). Until then: two or more
 // distinct types keep T027's answer, no edge; one type keeps today's.
-func (b *binder) outsideType(c refCtx, ref syntax.Reference, s bound, ts []boundType, f filter) ([]*entry, bool) {
+//
+// The outcome is where T015 re-buckets: the one-outside-type answer is
+// outKept for now; the outside-base rule will send it to outOutside or
+// outKept.
+func (b *binder) outsideType(c refCtx, ref syntax.Reference, s bound, ts []boundType, f filter) ([]*entry, bool, callOutcome) {
 	if b.distinctBy(c, ts, b.declaredTypes) >= 2 {
-		return nil, true
+		return nil, true, outOutside
 	}
-	return b.todayCandidates(c, ref, s, f)
+	cands, ok := b.todayCandidates(c, ref, s, f)
+	return cands, ok, outKept
 }
 
 // allAbstract reports whether every method of es is abstract: a member

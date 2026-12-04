@@ -144,13 +144,13 @@ func stripDeclared(fs []syntax.FileResult) []syntax.FileResult {
 // and that the reversed file order gives the same edges (FR-011).
 func resolveBoth(t *testing.T, fs []syntax.FileResult) []resolve.Edge {
 	t.Helper()
-	edges := resolve.Resolve(fs, resolve.DefaultCap)
-	if got, _, _ := resolve.ResolveLinks(fs, resolve.DefaultCap); !reflect.DeepEqual(got, edges) {
+	edges, _ := resolve.Resolve(fs, resolve.DefaultCap)
+	if got, _, _, _ := resolve.ResolveLinks(fs, resolve.DefaultCap); !reflect.DeepEqual(got, edges) {
 		t.Fatalf("ResolveLinks edges differ from Resolve:\n got  %+v\n want %+v", got, edges)
 	}
 	rev := slices.Clone(fs)
 	slices.Reverse(rev)
-	if got := resolve.Resolve(rev, resolve.DefaultCap); !reflect.DeepEqual(got, edges) {
+	if got, _ := resolve.Resolve(rev, resolve.DefaultCap); !reflect.DeepEqual(got, edges) {
 		t.Fatalf("reversed file order changes the edges:\n got  %+v\n want %+v", got, edges)
 	}
 	return edges
