@@ -29,3 +29,19 @@ class AuditLog:
 class Repo(Generic[T]):
     def save(self, u):
         pass
+
+
+# Lookalikes of library, builtin and collection methods (spec 005 US2).
+class Formatter:
+    def info(self, m):
+        pass
+
+
+class Users:
+    def append(self, u):
+        pass
+
+
+class Session:
+    def query(self):
+        pass

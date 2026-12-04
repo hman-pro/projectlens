@@ -1,5 +1,7 @@
+import logging
 from typing import Optional
 
+from lib import Session
 from stores import types
 from stores.types import AuditLog, Repo, UserStore
 
@@ -97,3 +99,18 @@ class Assigned:
 
     def use_a(self, u):
         self.a.save(u)  # edge: AuditLog#save().
+
+
+# Spec 005 US2: a call on a receiver typed outside the project (a library,
+# builtin or collection type) has no edge to a lookalike project method.
+def library_logger(log: logging.Logger):
+    log.info("x")  # no-edge: Formatter#info().
+
+
+def builtin_list(users: list[User]):
+    users.append(1)  # no-edge: Users#append().
+
+
+def import_bound(s: Session):
+    s.query()  # no-edge: Session#query().
+

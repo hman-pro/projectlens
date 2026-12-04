@@ -2,11 +2,6 @@ namespace Stores;
 
 public class User { }
 
-public interface IRepo
-{
-    void Save(string u);
-}
-
 public class BaseStore
 {
     public void Touch(string u) { }
@@ -37,4 +32,20 @@ public class Other
 public static class Holder
 {
     public static AuditLog Shared = new AuditLog();
+}
+
+// Lookalikes of library, builtin and collection methods (spec 005 US2).
+public class Formatter
+{
+    public void Info(string m) { }
+}
+
+public class Text
+{
+    public void Trim() { }
+}
+
+public class Users
+{
+    public void Add(User u) { }
 }

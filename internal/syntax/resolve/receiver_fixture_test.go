@@ -1,8 +1,11 @@
 package resolve_test
 
-// Spec 005 SC-001 (research R9): small synthetic C# and Python projects under
-// testdata/receiver-types, read by the real extractors. A comment on a call
-// line states the expected edge:
+// Spec 005 SC-001 and SC-002 (research R9): small synthetic C# and Python
+// projects under testdata/receiver-types, read by the real extractors; the
+// `no-edge:` lines of Outside.cs and forms.py are calls on library, builtin
+// and collection types (US2), and Wiring.cs / wiring.py the outside base a
+// project type implements (FR-008). A comment on a call line states the
+// expected edge:
 //
 //	// edge: UserStore#Save(string).      (Python: # edge: UserStore#save().)
 //	// no-edge: AuditLog#Save(string).    the caller has no edge to that target
