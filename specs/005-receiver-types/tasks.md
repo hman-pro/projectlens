@@ -25,12 +25,12 @@ real company, repository, class or container name.
 
 ## Phase 1: Setup
 
-- [ ] T001 Record the SC-005 baseline on `main` before any change: run
+- [x] T001 Record the SC-005 baseline on `main` before any change: run
   `go test ./internal/syntax/ -run '^$' -bench 'ExtractAndResolve3000' -count 5` and
   `go test -tags 'integration perf' -count=1 -timeout 30m -run TestDataLinksPerf -v ./internal/indexer/`
   (from a `main` worktree), and save the numbers to `local/spec005-baseline.txt`
   (git-ignored; listed in the PR).
-- [ ] T002 [P] Create `migrations/014_receiver_types.up.sql` and `.down.sql` per data-model.md
+- [x] T002 [P] Create `migrations/014_receiver_types.up.sql` and `.down.sql` per data-model.md
   § Migration 014 (`symbols.abstract`, `outbound_calls.declared`); add an up/down round-trip case
   to `internal/storage/db_migrate_integration_test.go` (test first).
 
@@ -38,16 +38,16 @@ real company, repository, class or container name.
 
 ## Phase 2: Foundational (blocks every story)
 
-- [ ] T003 Add the fact fields per data-model.md § Extractor facts (`Local.Type`; `Field.Type`
+- [x] T003 Add the fact fields per data-model.md § Extractor facts (`Local.Type`; `Field.Type`
   documented for declarations without a value) in `internal/syntax/syntax.go`, and
   `Symbol.Abstract` per data-model.md § Symbols in `internal/parser/parser.go`, with doc
   comments. No behaviour yet; `make build test` stays green.
-- [ ] T004 Store and read `symbols.abstract` (data-model.md `Symbol.Abstract`): write it where
+- [x] T004 Store and read `symbols.abstract` (data-model.md `Symbol.Abstract`): write it where
   symbols are inserted in `internal/storage/` (COPY column list), and add `Abstract` to
   `storage.DefinitionRow` read by the data-link definition queries in
   `internal/storage/datalinks.go`. Integration test first in the storage package: an inserted
   abstract symbol reads back as abstract.
-- [ ] T005 Store and read `outbound_calls.declared` (data-model.md `Outbound.Declared`): add
+- [x] T005 Store and read `outbound_calls.declared` (data-model.md `Outbound.Declared`): add
   `Declared` to `resolve.Outbound` (`internal/syntax/resolve/outbound.go`) and
   `storage.OutboundCall`, write it in the outbound replace and read it in `OutboundCallRow`
   queries (`internal/storage/datalinks.go`), and map it in `internal/indexer/data.go`.
@@ -66,7 +66,7 @@ type's method (spec FR-001, FR-002, FR-003, FR-004, FR-005, FR-008 in-project, F
 
 ### Extractors
 
-- [ ] T006 [P] [US1] C# declared types, test first in
+- [x] T006 [P] [US1] C# declared types, test first in
   `internal/syntax/csharp/extractor_test.go`, then `internal/syntax/csharp/extractor.go`
   (research R1; data-model.md `Local.Type`, `Local.Declared`, `Field.Type`): `Local.Type` for method, constructor, local-function and explicitly typed
   lambda parameters, for primary-constructor parameters (FromSymbol = the type, as today), and
@@ -75,7 +75,7 @@ type's method (spec FR-001, FR-002, FR-003, FR-004, FR-005, FR-008 in-project, F
   (C#): `T?` → `T`, generics dropped, predefined types kept, arrays → `System.Array`, tuples →
   `System.ValueTuple`, `object`/`dynamic` → "", type parameters of the enclosing method or types
   → "".
-- [ ] T007 [P] [US1] Python declared types, test first in
+- [x] T007 [P] [US1] Python declared types, test first in
   `internal/syntax/python/extractor_test.go`, then `internal/syntax/python/extractor.go`
   (research R1; data-model.md `Local.Type`, `Local.Declared`, `Field.Type`): `Local.Type` for typed parameters, annotated locals with or without a value
   (`Declared`), and annotated module-level names (FromSymbol -1, `Declared`); `Field.Type` for
@@ -84,7 +84,7 @@ type's method (spec FR-001, FR-002, FR-003, FR-004, FR-005, FR-008 in-project, F
   stripped, `Optional[T]`/`T | None`/`Union[T, None]` → `T`, subscripted generics → head,
   `Any`/`object`/`type[T]`/`Type[T]` → "", module-level `TypeVar`/`ParamSpec` names and PEP 695
   type parameters → "".
-- [ ] T008 [US1] Abstract flag (after T006 and T007: same files) (data-model.md `Symbol.Abstract`, research R6), tests first in
+- [x] T008 [US1] Abstract flag (after T006 and T007: same files) (data-model.md `Symbol.Abstract`, research R6), tests first in
   both extractor test files: C# interface members and `abstract` members; Python
   `@abstractmethod`/`@abc.abstractmethod` methods, and bodiless methods (`...`, `pass`,
   docstring, `raise NotImplementedError`) of classes whose bases name `Protocol` or `ABC` or that
@@ -93,31 +93,31 @@ type's method (spec FR-001, FR-002, FR-003, FR-004, FR-005, FR-008 in-project, F
 
 ### Binder and resolver
 
-- [ ] T009 [US1] Binder, test first in `internal/syntax/resolve/resolve_test.go` (hand-built
+- [x] T009 [US1] Binder, test first in `internal/syntax/resolve/resolve_test.go` (hand-built
   `FileResult`s), then `internal/syntax/resolve/bindings.go` (data-model.md § Binder, research
   R2): `boundType.origin`; `bound.decl` from `Local.Type`, `Field.Type` and a parameter's type
   through `self.x = p` / `_x = p` / `this.x = p`; `effective()` per FR-004 (constructor/literal
   types when every value is one, else declared types; outside assignments do not untype a
   declared field); primary-constructor parameters visible in every member of their type
   (`local`, `isLocal`, `addFieldValue`).
-- [ ] T010 [US1] Declared-type lookup, test first, in `internal/syntax/resolve/bindings.go`
+- [x] T010 [US1] Declared-type lookup, test first, in `internal/syntax/resolve/bindings.go`
   (research R4): Python import-bound names only through the import; C# alias, file, enclosing
   and parent namespaces, `using` and project `global using` namespaces; no project-wide step.
   Constructor values keep `projectTypes`.
-- [ ] T011 [US1] Typed step for one type, test first, in `internal/syntax/resolve/bindings.go`
+- [x] T011 [US1] Typed step for one type, test first, in `internal/syntax/resolve/bindings.go`
   (`typedCandidates`) and `internal/syntax/resolve/resolve.go` (research R3, R6): apply to one
   or more effective types from a declaration or constructor; FR-008 keeps today's answer for a
   project interface, all-abstract targets (`Symbol.Abstract`), and R5's outside-base rule
   (implemented in T015); a Python capitalised constructor naming a project function and no class
   is an unknown value; literal-only receivers unchanged; chains stay untyped (FR-012). Cases:
   spec US1 acceptance 1–5 and the Edge Cases list.
-- [ ] T012 [US1] Diagnostic counts, test first, in `internal/syntax/resolve/resolve.go`
+- [x] T012 [US1] Diagnostic counts, test first, in `internal/syntax/resolve/resolve.go`
   (data-model.md § Resolver statistics, research R8): `Stats` per (language, project) with
   `Typed`, `TypedOutside`, `Kept`, `ByName`, `NoEdge`, each call reference with a source symbol
   counted once; returned by `Resolve`/`ResolveLinks` (update their callers). Log one line per
   language and project in `internal/indexer/indexer.go` per
   [contracts/diagnostics.md](contracts/diagnostics.md).
-- [ ] T013 [US1] Receiver-types fixture for SC-001: synthetic C# and Python projects under
+- [x] T013 [US1] Receiver-types fixture for SC-001: synthetic C# and Python projects under
   `internal/syntax/resolve/testdata/receiver-types/` covering every declaration form of FR-001
   and FR-002 with `// edge: <target scip suffix>` comments, two project types sharing each
   method name, an inherited target, a primary constructor and a constructor-built local; a test
@@ -138,16 +138,16 @@ outside-base rule (spec FR-003 builtins/collections, FR-006).
 
 **Independent test**: quickstart §2 (`// no-edge:` lines).
 
-- [ ] T014 [US2] Tests first in `internal/syntax/resolve/resolve_test.go`: library type with a
+- [x] T014 [US2] Tests first in `internal/syntax/resolve/resolve_test.go`: library type with a
   lookalike project method (`log: logging.Logger`, `log.info()`), C# `string s; s.Trim()`,
   `List<User>`/`list[User]` receivers, an import-bound `Session` shadowing a project `Session`,
   and `IRepo` from another project implemented by a project `SqlRepo : IRepo` (keeps today's
   edge). Each must fail before T015.
-- [ ] T015 [US2] Outside-type rules in `internal/syntax/resolve/resolve.go` and
+- [x] T015 [US2] Outside-type rules in `internal/syntax/resolve/resolve.go` and
   `internal/syntax/resolve/bindings.go` (research R5): collect the simple names of unresolved
   base references per (language, project) in phase 1; an outside type gives no edge and counts
   `TypedOutside`, unless its simple name is in that set (counts `Kept`, today's answer).
-- [ ] T016 [US2] Add `// no-edge:` cases to the receiver-types fixture (T013) for every T014
+- [x] T016 [US2] Add `// no-edge:` cases to the receiver-types fixture (T013) for every T014
   case, and the `IRepo`/`SqlRepo` keep case; record in the PR which of them had a wrong edge on
   `main` (SC-002).
 
@@ -162,19 +162,19 @@ abstract types (FR-008 links).
 
 **Independent test**: quickstart §3 (`make smoke`).
 
-- [ ] T017 [US3] Linker, test first in `internal/syntax/resolve/outbound_test.go`, then
+- [x] T017 [US3] Linker, test first in `internal/syntax/resolve/outbound_test.go`, then
   `internal/syntax/resolve/outbound.go` (research R7): a receiver whose effective types are
   declared gets a qualified row from `l.typed` with `Declared` set (data-model.md
   `Outbound.Declared`), for parameters, function-local names, module-level names and fields;
   plus, at the same site, the row today's rules give (way-5 member row for a field, a
   module-level or an imported name; nothing for a parameter or function-local name).
   Constructor-typed rows unchanged. An untyped parameter still gives no row.
-- [ ] T018 [US3] Join, test first in `internal/datalink/link_test.go`, then
+- [x] T018 [US3] Join, test first in `internal/datalink/link_test.go`, then
   `internal/datalink/link.go` and `internal/datalink/helpers.go` (research R7): a declared
   qualified row whose matched definitions are all abstract (data-model.md `Symbol.Abstract`, via
   `DefinitionRow.Abstract`) is dropped and pins nothing, so its fallback decides; a declared row
   matching a concrete method links and pins as today. Non-declared rows unchanged.
-- [ ] T019 [US3] Fixture for SC-003 in `testdata/data-workspace`: in `orders-svc` (Python) a
+- [x] T019 [US3] Fixture for SC-003 in `testdata/data-workspace`: in `orders-svc` (Python) a
   consumer with a typed parameter, one with an annotated local, one with an annotated
   module-level name, and one with an untyped parameter (no `expect:`); in `billing-svc` (C#) a
   consumer with a declared field of a library class set from a constructor parameter, one with a
@@ -188,23 +188,23 @@ abstract types (FR-008 links).
 
 ## Phase 6: Polish & cross-cutting
 
-- [ ] T020 [P] Docs: `docs/internals.md` (resolution rules: typed receivers, declared-type
+- [x] T020 [P] Docs: `docs/internals.md` (resolution rules: typed receivers, declared-type
   lookup, FR-008 fallback, `symbols.abstract`, `outbound_calls.declared` in the table overview,
   migration 014); `docs/operations.md` (data-container ways in: parameters and declared fields
   are way 3; the `syntax resolution` log line per contracts/diagnostics.md).
-- [ ] T021 SC-004: run `make test`, `make test-int`, `make smoke`; list every changed
+- [x] T021 SC-004: run `make test`, `make test-int`, `make smoke`; list every changed
   expectation with its reason for the PR description.
-- [ ] T022 SC-005: rerun T001's commands on the branch and compare (≤10%); record both in the PR.
-- [ ] T023 [P] `docs/tasks.md`: move spec 005 to Recently Done with evidence; add Planned rows:
+- [x] T022 SC-005: rerun T001's commands on the branch and compare (≤10%); record both in the PR.
+- [x] T023 [P] `docs/tasks.md`: move spec 005 to Recently Done with evidence; add Planned rows:
   return types (`db = get_db()`), element types of collections and generics, typing through
   attribute chains, the uncollected bindings (cross-project object initializers, `for self.x
   in`, `with ... as self.x`, C# tuple deconstruction into fields, `setattr`, `global`), and the
   residue census follow-up (run the FR-013 counts on a real workspace to size a model-assisted
   stage). Leave the maintainer's uncommitted edits in that file out of the commit.
-- [ ] T024 Private acceptance (machine-local, never in the repo): rerun the spec 004 kit in
+- [x] T024 Private acceptance (machine-local, never in the repo): rerun the spec 004 kit in
   `~/source/projectlens-private/` against the real workspace on `main` and on the branch;
   compare consumer lists and the FR-013 counts; report only in chat.
-- [ ] T025 Final checks: `make fmt vet build test test-int smoke`; `CGO_ENABLED=0 go build
+- [x] T025 Final checks: `make fmt vet build test test-int smoke`; `CGO_ENABLED=0 go build
   ./cmd/lens-mcp ./cmd/lens-tui`; `go list -deps ./internal/syntax/resolve | grep -c tree-sitter`
   is 0.
 
