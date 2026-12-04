@@ -32,6 +32,9 @@ type SymbolRecord struct {
 	// Exported is the language's own export rule, computed by the parser or
 	// extractor. Readers use it instead of inspecting the name's case.
 	Exported bool `json:"exported"`
+	// Abstract marks a member with no body to dispatch to (symbols.abstract;
+	// spec 005 research R6). Write-only here: the data-link queries read it.
+	Abstract bool `json:"abstract"`
 }
 
 // symbolColumns is the SELECT list scanSymbols expects, in order.
@@ -46,7 +49,7 @@ func (db *DB) InsertSymbols(ctx context.Context, symbols []SymbolRecord) error {
 		return nil
 	}
 
-	const cols = 14               // number of columns per row
+	const cols = 15               // number of columns per row
 	const maxBatch = 65535 / cols // 4681 symbols per batch
 
 	for start := 0; start < len(symbols); start += maxBatch {
@@ -62,10 +65,10 @@ func (db *DB) InsertSymbols(ctx context.Context, symbols []SymbolRecord) error {
 		for i, s := range batch {
 			base := i * cols
 			valueStrings = append(valueStrings, fmt.Sprintf(
-				"($%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d)",
+				"($%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d)",
 				base+1, base+2, base+3, base+4, base+5,
 				base+6, base+7, base+8, base+9, base+10,
-				base+11, base+12, base+13, base+14,
+				base+11, base+12, base+13, base+14, base+15,
 			))
 			lang := s.Language
 			if lang == "" {
@@ -74,12 +77,12 @@ func (db *DB) InsertSymbols(ctx context.Context, symbols []SymbolRecord) error {
 			args = append(args,
 				s.FileID, s.Name, s.Kind, s.PackageName, s.Receiver,
 				s.Signature, s.DocComment, s.LineStart, s.LineEnd, s.Checksum,
-				s.ScipSymbol, s.Roles, lang, s.Exported,
+				s.ScipSymbol, s.Roles, lang, s.Exported, s.Abstract,
 			)
 		}
 
 		query := fmt.Sprintf(`
-			INSERT INTO symbols (file_id, name, kind, package_name, receiver, signature, doc_comment, line_start, line_end, checksum, scip_symbol, roles, language, exported)
+			INSERT INTO symbols (file_id, name, kind, package_name, receiver, signature, doc_comment, line_start, line_end, checksum, scip_symbol, roles, language, exported, abstract)
 			VALUES %s
 		`, strings.Join(valueStrings, ", "))
 

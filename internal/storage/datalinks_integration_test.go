@@ -363,3 +363,55 @@ func TestDataAccessLineCarriesSourcePackageAndLanguage(t *testing.T) {
 		}
 	}
 }
+
+// symbols.abstract is written by InsertSymbols and read back by the
+// definition queries (spec 005 T004).
+func TestDefinitionRowAbstractRoundTrip(t *testing.T) {
+	f := newLinksFixture(t)
+	if err := f.db.InsertSymbols(f.ctx, []storage.SymbolRecord{
+		{FileID: f.fileB, Name: "Find", Kind: "method", PackageName: "lib.util", Receiver: ptr("IRepo"), Signature: "Find()", LineStart: 20, LineEnd: 20, Checksum: "5", Roles: 1, Language: "python", ScipSymbol: ptr("scip find abstract"), Abstract: true},
+		{FileID: f.fileB, Name: "Find", Kind: "method", PackageName: "lib.util", Receiver: ptr("SqlRepo"), Signature: "Find()", LineStart: 30, LineEnd: 31, Checksum: "6", Roles: 1, Language: "python", ScipSymbol: ptr("scip find concrete")},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defs, err := f.db.DefinitionsByNames(f.ctx, "python", []string{"Find"})
+	if err != nil || len(defs) != 2 {
+		t.Fatalf("definitions = %+v, %v", defs, err)
+	}
+	got := map[string]bool{}
+	for _, d := range defs {
+		got[d.Receiver] = d.Abstract
+	}
+	if !got["IRepo"] || got["SqlRepo"] {
+		t.Fatalf("abstract by receiver = %v, want IRepo only", got)
+	}
+}
+
+// outbound_calls.declared round-trips through the replace and every read
+// (spec 005 T005).
+func TestOutboundCallDeclaredRoundTrip(t *testing.T) {
+	f := newLinksFixture(t)
+	if err := f.db.ReplaceDataLinks(f.ctx, []storage.OutboundCall{
+		{SourceType: "symbol", SourceID: f.save, Language: "python", Name: "helper", Line: 5, Mode: "qualified", Targets: []string{"lib.util:Repo"}, Declared: true},
+		{SourceType: "symbol", SourceID: f.load, Language: "python", Name: "helper", Line: 2, Mode: "member", Targets: []string{}},
+	}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	check := func(what string, rows []storage.OutboundCallRow, err error) {
+		t.Helper()
+		if err != nil || len(rows) == 0 {
+			t.Fatalf("%s: %+v, %v", what, rows, err)
+		}
+		for _, r := range rows {
+			if want := r.SourceID == f.save; r.Declared != want {
+				t.Fatalf("%s: row %+v declared = %v, want %v", what, r, r.Declared, want)
+			}
+		}
+	}
+	rows, err := f.db.OutboundCallsByNames(f.ctx, "python", []string{"helper"})
+	check("by names", rows, err)
+	rows, err = f.db.QualifiedOutboundCalls(f.ctx, "python")
+	check("qualified", rows, err)
+	rows, err = f.db.OutboundCallsBySources(f.ctx, []int64{f.save, f.load})
+	check("by sources", rows, err)
+}

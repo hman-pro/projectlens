@@ -1403,6 +1403,7 @@ func toSymbolRecord(fileID int64, rp string, s parser.Symbol) storage.SymbolReco
 		Roles:       s.Roles,
 		Language:    s.Language,
 		Exported:    s.Exported,
+		Abstract:    s.Abstract,
 	}
 }
 

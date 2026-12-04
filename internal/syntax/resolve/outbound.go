@@ -47,6 +47,11 @@ type Outbound struct {
 	// unknown type beside known ones. Every bound type is a candidate, so
 	// such a call links to no single definition. 0 otherwise.
 	BoundTypes int
+	// Declared marks a qualified row typed by a declaration (spec 005
+	// research R7). The data-link join drops it, and it pins nothing, when
+	// every definition it matches is abstract; its fallback row at the same
+	// site then decides. Set only by the declared-type binder path.
+	Declared bool
 }
 
 // Reexport is one module-level Python `from … import …` of a module: Module
