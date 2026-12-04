@@ -341,13 +341,10 @@ func (l *linker) classify(c refCtx, ref syntax.Reference) []row {
 		}
 		if py && l.b.declaredAt(c.file, -1, q) {
 			// A Python module-level name declared without a value
-			// (`store: UserStore`): typed by its declaration, it is a
-			// module-level name (way 5 beside its Declared row); without
-			// a declared type it stays unassigned (FR-009).
-			if s := l.b.local(c.file, -1, q); fromDecl(l.b.unfactor(c, s)) {
-				return l.withDecl(c, ref.Name, s, member())
-			}
-			return nil
+			// (`store: UserStore`) had no row before spec 005 (an
+			// unassigned name): typed by its declaration it gets the
+			// Declared row alone, as a parameter does; otherwise none.
+			return l.withDecl(c, ref.Name, l.b.local(c.file, -1, q), nil)
 		}
 		if l.memberVariable(c, q) {
 			return l.fieldMember(c, ref.Name, q) // way 5: a C# field or property (this.x)

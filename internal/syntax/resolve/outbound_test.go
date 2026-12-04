@@ -1359,8 +1359,9 @@ func asDeclared(o Outbound) Outbound {
 // declared gets a qualified row over the declared type with Declared set;
 // a field, a module-level name and a name imported from the project's own
 // module also keep today's way-5 row at the same site, a parameter or
-// local nothing more. A declared project type is in-project (no row), an
-// untyped parameter has no row (FR-009), a constructor-typed local keeps
+// local nothing more, as a module-level name declared without a value
+// (today it has no row). A declared project type is in-project (no row),
+// an untyped parameter has no row (FR-009), a constructor-typed local keeps
 // its row with Declared unset.
 func TestOutboundDeclaredPython(t *testing.T) {
 	deps := py("orders_svc/deps.py", "orders_svc.deps", "orders")
@@ -1378,6 +1379,8 @@ func TestOutboundDeclaredPython(t *testing.T) {
 		imp("STORE", "orders_svc.deps", "STORE")
 	f.def("func", "", "Factory")               // a factory: its capitalised call is no constructor
 	f.declaredAs(-1, 2, "CACHE", "UserStore"). // CACHE: UserStore
+							declaredAs(-1, 2, "REPO", "LocalRepo").                                               // REPO: LocalRepo (a project class without find_user)
+							declaredAs(-1, 2, "ODD", "Unbound").                                                  // ODD: Unbound (no import binds it)
 							declaredAs(-1, 3, "MAIN", "UserStore").assign(-1, 3, "MAIN", callE("", "make_store")) // MAIN: UserStore = make_store()
 	svc := f.def("class", "", "Svc")
 	f.declaredField(svc, 5, "store", "UserStore") // store: UserStore (class body)
@@ -1398,7 +1401,9 @@ func TestOutboundDeclaredPython(t *testing.T) {
 											callAt(fn, 24, "STORE", "find_user").
 											declaredAs(fn, 25, "x", "UserStore").assign(fn, 25, "x", callE("", "make_store")).
 											assign(fn, 26, "y", callE("", "UserStore")).
-											callAt(fn, 27, "x", "find_user").callAt(fn, 27, "y", "find_user") // one site, two rows
+											callAt(fn, 27, "x", "find_user").callAt(fn, 27, "y", "find_user"). // one site, two rows
+											callAt(fn, 28, "REPO", "find_user").                               // value-less, a project type: no row
+											callAt(fn, 29, "ODD", "find_user")                                 // value-less, no type known: no row
 
 	edges, out, _ := links(t, deps, own, f)
 	wantInferred(t, edges, f.scip(fn), "calls", own.scip(load), StepClass)
@@ -1413,7 +1418,6 @@ func TestOutboundDeclaredPython(t *testing.T) {
 		asDeclared(ob(f, fn, "find_user", 17, Q, 0, lib)),
 		asDeclared(ob(f, fn, "find_user", 19, Q, 0, lib)),
 		ob(f, fn, "find_user", 21, Q, 0, lib),
-		ob(f, fn, "find_user", 22, M, 0, member...),
 		asDeclared(ob(f, fn, "find_user", 22, Q, 0, lib)),
 		ob(f, fn, "find_user", 23, M, 0, member...),
 		asDeclared(ob(f, fn, "find_user", 23, Q, 0, lib)),
@@ -1538,5 +1542,36 @@ func TestOutboundDeclaredOutsideBaseKeepsFallback(t *testing.T) {
 	wantOutbound(t, out,
 		ob(f, run, "Find", 5, M, 1, "ShopLib:*"),
 		asDeclared(ob(f, run, "Find", 5, Q, 0, "ShopLib:IRepo")),
+	)
+}
+
+// (spec 005 R4, FR-006) A declared type imported from a library resolves
+// through its import or using, never to a same-named project type in a
+// module or namespace the file does not import: no edge, and a Declared
+// row with the library's target.
+func TestOutboundDeclaredLibraryTypeBeatsSameNamedProjectType(t *testing.T) {
+	models := py("orders_svc/models.py", "orders_svc.models", "orders")
+	models.def("class", "", "UserStore")
+	models.def("method", "UserStore", "find_user")
+	f := py("orders_svc/consumers.py", "orders_svc.consumers", "orders")
+	f.imp("UserStore", "shop_lib.store", "UserStore")
+	fn := f.def("func", "", "sync")
+	f.param(fn, 3, "store", "UserStore").callAt(fn, 4, "store", "find_user")
+
+	pm := cs("Models/UserStore.cs", "Billing.Models", "billing")
+	pm.def("class", "", "UserStore")
+	pm.def("method", "UserStore", "FindUser")
+	c := cs("Web/Svc.cs", "Billing.Web", "billing")
+	c.imp("", "ShopLib", "")
+	c.def("class", "", "Svc")
+	run := c.def("method", "Svc", "Run", "UserStore")
+	c.param(run, 5, "p", "UserStore").callAt(run, 6, "p", "FindUser")
+
+	edges, out, _ := links(t, models, f, pm, c)
+	wantNone(t, edges, f.scip(fn), "calls")
+	wantNone(t, edges, c.scip(run), "calls")
+	wantOutbound(t, out,
+		asDeclared(ob(c, run, "FindUser", 6, Q, 0, "ShopLib:UserStore")),
+		asDeclared(ob(f, fn, "find_user", 4, Q, 0, "shop_lib.store:UserStore")),
 	)
 }
