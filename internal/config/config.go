@@ -172,7 +172,9 @@ func applyEnvAndDefaults(cfg *Config) {
 	}
 	if v := os.Getenv("PROJECTLENS_OLLAMA_ENDPOINT"); v != "" {
 		cfg.Embeddings.Endpoint = v
-		if cfg.Summarization.Endpoint == "" {
+		// The env var names the Ollama host, so it redirects an Ollama
+		// summarizer even when the config file pins an endpoint.
+		if cfg.Summarization.Provider == "ollama" || cfg.Summarization.Endpoint == "" {
 			cfg.Summarization.Endpoint = v
 		}
 	}
