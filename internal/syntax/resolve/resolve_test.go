@@ -1339,3 +1339,32 @@ func TestBinderDeclaredTypesCSharpGlobalUsing(t *testing.T) {
 		{name: "Tool", file: 2},
 	})
 }
+
+func TestBinderDeclaredTypesCSharpAliasAfterNamespaces(t *testing.T) {
+	// A file-level using alias sits at the global-namespace level: the
+	// enclosing namespace's members (and its parents') come first, using
+	// namespace imports after it.
+	other := cs("Other.cs", "Acme.Other", "app.csproj")
+	sql := other.def("class", "", "SqlRepo")
+	web := cs("Web.cs", "Acme.Web", "app.csproj")
+	repo := web.def("class", "", "Repo")
+	data := cs("Data.cs", "Acme.Data", "app.csproj")
+	data.def("class", "", "Store")
+	api := cs("Api.cs", "Acme.Web", "app.csproj")
+	api.imp("Repo", "Acme.Other.SqlRepo", "")  // using Repo = Acme.Other.SqlRepo;
+	api.imp("Store", "Acme.Other.SqlRepo", "") // using Store = Acme.Other.SqlRepo;
+	api.imp("", "Acme.Data", "")               // using Acme.Data;
+	run := api.def("method", "", "Run")
+	shop := cs("Shop.cs", "Shop", "app.csproj")
+	shop.imp("Repo", "Acme.Other.SqlRepo", "")
+	shop.def("class", "", "Cart")
+	b := testBinder(files(other, web, data, api, shop))
+	checkDeclared(t, b, b.fileCtx(3, run), []lookupCase{
+		// The enclosing namespace declares Repo: it wins over the alias.
+		{name: "Repo", file: 3, want: []string{web.scip(repo)}},
+		// No namespace in scope declares Repo: the alias target.
+		{name: "Repo", file: 4, want: []string{other.scip(sql)}},
+		// The alias beats a using namespace's type of the same name.
+		{name: "Store", file: 3, want: []string{other.scip(sql)}},
+	})
+}

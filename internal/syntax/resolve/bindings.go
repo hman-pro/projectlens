@@ -608,16 +608,18 @@ func (b *binder) projectTypes(c refCtx, t boundType) []*entry {
 // declaredTypes returns the project's types a declared type names
 // (spec 005 research R4), looked up from the binding's file without the
 // project-wide step: a declared name imported from a library never lands
-// on a same-named project type (FR-006). A name whose first segment an
-// import (Python) or a using alias (C#, global ones included) binds
-// resolves only through that binding; nothing there means a type outside
-// the project. Otherwise Python searches the file, the module and the
-// import step (star imports); C# the file, the enclosing namespace and
-// its parents nearest first (the global namespace last), then the
-// namespaces of the file's `using` directives and the project's `global
-// using` directives. A qualified C# name is matched as a path suffix and
-// must sit at its path below one of those namespaces (`Data.Repo` from
-// namespace Acme.Web is Acme.Data.Repo).
+// on a same-named project type (FR-006). Python: a name whose first
+// segment an import binds resolves only through that import; nothing there
+// means a type outside the project. Otherwise the file, the module and the
+// import step (star imports). C#, in the compiler's order: the file, the
+// enclosing namespace and its parents nearest first (the global namespace
+// last); then a using alias (global ones included), which resolves only
+// through itself (the facts do not say whether an alias sits inside a
+// namespace block, so every alias is taken at the file's, the global
+// namespace's, level); then the namespaces of the file's `using`
+// directives and the project's `global using` directives. A qualified C#
+// name is matched as a path suffix and must sit at its path below one of
+// those namespaces (`Data.Repo` from namespace Acme.Web is Acme.Data.Repo).
 func (b *binder) declaredTypes(c refCtx, t boundType) []*entry {
 	if !dottedName(t.name) {
 		return nil
@@ -627,18 +629,22 @@ func (b *binder) declaredTypes(c refCtx, t boundType) []*entry {
 	if cc.lang == "csharp" {
 		imps = append(append([]syntax.Reference(nil), imps...), b.globals[cc.project]...)
 	}
-	f := filter{kinds: qualifierTypeKinds}
-	if paths, bound := boundPathsIn(cc, t.name, imps); bound {
+	// through returns the types at the paths an import or alias binds.
+	through := func(paths []string) []*entry {
 		var out []*entry
 		for _, p := range paths {
 			tname, at := splitLast(p)
-			out = append(out, b.r.atPaths(cc, tname, []string{at}, f)...)
+			out = append(out, b.r.atPaths(cc, tname, []string{at}, filter{kinds: qualifierTypeKinds})...)
 		}
 		return dedupe(out)
 	}
+	paths, bound := boundPathsIn(cc, t.name, imps)
 	tname, prefix := splitLast(t.name)
-	f.where = pathSuffix(prefix)
+	f := filter{kinds: qualifierTypeKinds, where: pathSuffix(prefix)}
 	if cc.lang == "python" {
+		if bound {
+			return through(paths)
+		}
 		types, step := b.r.steps(cc, tname, f, false)
 		if step == StepProject {
 			return nil
@@ -665,6 +671,9 @@ func (b *binder) declaredTypes(c refCtx, t boundType) []*entry {
 		if ns == "" {
 			break
 		}
+	}
+	if bound {
+		return through(paths)
 	}
 	var got []*entry
 	for _, imp := range imps {
