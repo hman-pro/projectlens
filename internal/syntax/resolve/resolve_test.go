@@ -1368,3 +1368,75 @@ func TestBinderDeclaredTypesCSharpAliasAfterNamespaces(t *testing.T) {
 		{name: "Store", file: 3, want: []string{other.scip(sql)}},
 	})
 }
+
+func TestBinderDeclaredTypesCSharpNested(t *testing.T) {
+	// namespace Acme { class Svc { class Data { class Repo; void Load(); }
+	//   class Node; void Run(); } } and class Sub : Svc in another file.
+	svc := cs("Svc.cs", "Acme", "app.csproj")
+	svc.def("class", "", "Svc")
+	svc.def("class", "Svc", "Data")
+	repo := svc.def("class", "Svc.Data", "Repo")
+	load := svc.def("method", "Svc.Data", "Load")
+	node := svc.def("class", "Svc", "Node")
+	run := svc.def("method", "Svc", "Run")
+	sub := cs("Sub.cs", "Acme", "app.csproj")
+	subCls := sub.def("class", "", "Sub")
+	sub.base(subCls, "", "Svc")
+	work := sub.def("method", "Sub", "Work")
+	web := cs("Web.cs", "Acme.Web", "app.csproj")
+	web.imp("", "Lib", "") // using Lib;
+	web.def("class", "", "Page")
+	page := web.def("method", "Page", "Show")
+	shop := cs("Shop.cs", "Shop", "app.csproj")
+	shop.imp("", "Acme", "") // using Acme;
+	shop.def("class", "", "Cart")
+	gocart := shop.def("method", "Cart", "Go")
+	b := testBinder(files(svc, sub, web, shop))
+
+	// A nested type is no namespace member: not from outside its class.
+	checkDeclared(t, b, b.fileCtx(2, page), []lookupCase{
+		{name: "Repo", file: 2},
+		{name: "Data.Repo", file: 2},
+		{name: "Node", file: 2},
+	})
+	checkDeclared(t, b, b.fileCtx(3, gocart), []lookupCase{
+		{name: "Node", file: 3},
+		{name: "Svc.Node", file: 3, want: []string{svc.scip(node)}},
+	})
+	// Inside its enclosing class, its outer classes and their subtypes.
+	checkDeclared(t, b, b.fileCtx(0, run), []lookupCase{
+		{name: "Node", file: 0, want: []string{svc.scip(node)}},
+		{name: "Data.Repo", file: 0, want: []string{svc.scip(repo)}},
+		{name: "Repo", file: 0},
+	})
+	checkDeclared(t, b, b.fileCtx(0, load), []lookupCase{
+		{name: "Repo", file: 0, want: []string{svc.scip(repo)}},
+		{name: "Node", file: 0, want: []string{svc.scip(node)}},
+	})
+	checkDeclared(t, b, b.fileCtx(1, work), []lookupCase{
+		{name: "Node", file: 1, want: []string{svc.scip(node)}},
+	})
+	// Bound from another file (no enclosing class known): top-level only.
+	checkDeclared(t, b, b.fileCtx(2, page), []lookupCase{
+		{name: "Node", file: 0},
+	})
+}
+
+func TestBinderDeclaredTypesPythonNested(t *testing.T) {
+	// from lib import *; class A: class Session: ...
+	f := py("app/models.py", "app.models", "app")
+	f.imp("*", "lib", "")
+	f.def("class", "", "A")
+	sess := f.def("class", "A", "Session")
+	h := f.def("func", "", "handler")
+	g := py("app/models.pyi", "app.models", "app") // same module
+	g.def("class", "", "B")
+	g.def("class", "B", "Store")
+	b := testBinder(files(f, g))
+	checkDeclared(t, b, b.fileCtx(0, h), []lookupCase{
+		{name: "Session", file: 0},
+		{name: "Store", file: 0},
+		{name: "A.Session", file: 0, want: []string{f.scip(sess)}},
+		{name: "X.A.Session", file: 0},
+	})
+}

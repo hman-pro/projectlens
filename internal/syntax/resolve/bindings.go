@@ -611,15 +611,21 @@ func (b *binder) projectTypes(c refCtx, t boundType) []*entry {
 // on a same-named project type (FR-006). Python: a name whose first
 // segment an import binds resolves only through that import; nothing there
 // means a type outside the project. Otherwise the file, the module and the
-// import step (star imports). C#, in the compiler's order: the file, the
-// enclosing namespace and its parents nearest first (the global namespace
-// last); then a using alias (global ones included), which resolves only
+// import step (star imports), where a bare name is a top-level class and
+// `A.T` the class T nested in A (a nested type is no module member). C#,
+// in the compiler's order: the types nested in the enclosing class (its
+// bases searched) and in its outer classes; the file's top-level types;
+// the top-level types of the enclosing namespace and its parents nearest
+// first (the global namespace last); then a using alias (global ones
+// included), which resolves only
 // through itself (the facts do not say whether an alias sits inside a
 // namespace block, so every alias is taken at the file's, the global
 // namespace's, level); then the namespaces of the file's `using`
 // directives and the project's `global using` directives. A qualified C#
-// name is matched as a path suffix and must sit at its path below one of
-// those namespaces (`Data.Repo` from namespace Acme.Web is Acme.Data.Repo).
+// name must sit at its path below one of those classes or namespaces
+// (`Data.Repo` from namespace Acme.Web is Acme.Data.Repo). A binding in
+// another file than the call has no enclosing class known: its nested
+// types are not searched (a miss, never a guess).
 func (b *binder) declaredTypes(c refCtx, t boundType) []*entry {
 	if !dottedName(t.name) {
 		return nil
@@ -645,6 +651,7 @@ func (b *binder) declaredTypes(c refCtx, t boundType) []*entry {
 		if bound {
 			return through(paths)
 		}
+		f.where = func(e *entry) bool { return e.sym.Receiver == prefix }
 		types, step := b.r.steps(cc, tname, f, false)
 		if step == StepProject {
 			return nil
@@ -657,12 +664,24 @@ func (b *binder) declaredTypes(c refCtx, t boundType) []*entry {
 			all = append(all, e)
 		}
 	}
-	if got := keep(all, func(e *entry) bool { return e.file == cc.file }); len(got) > 0 {
+	if k, ok := enclosing(cc); ok {
+		segs := strings.Split(t.name, ".")
+		for ; ; k.chain, _ = splitLastPrefix(k.chain) {
+			if got := b.nestedIn(k, segs); len(got) > 0 {
+				return got
+			}
+			if !strings.Contains(k.chain, ".") {
+				break
+			}
+		}
+	}
+	if got := keep(all, func(e *entry) bool { return e.file == cc.file && e.sym.Receiver == "" }); len(got) > 0 {
 		return got
 	}
-	// A type of namespace ns, or a qualified name's type at its path below ns.
+	// A top-level type of namespace ns, or a qualified name's type at its
+	// path below ns.
 	in := func(ns string) func(*entry) bool {
-		return func(e *entry) bool { return e.sym.Package == ns || (prefix != "" && e.path() == join(ns, prefix)) }
+		return func(e *entry) bool { return e.path() == join(ns, prefix) }
 	}
 	for ns := cc.src.Package; ; ns, _ = splitLastPrefix(ns) {
 		if got := keep(all, in(ns)); len(got) > 0 {
@@ -682,6 +701,25 @@ func (b *binder) declaredTypes(c refCtx, t boundType) []*entry {
 		}
 	}
 	return dedupe(got)
+}
+
+// nestedIn returns the C# types a path segs names inside class k: each
+// segment a type nested in the previous one, the bases of each searched
+// nearest first.
+func (b *binder) nestedIn(k classKey, segs []string) []*entry {
+	level := []classKey{k}
+	var found []*entry
+	for _, seg := range segs {
+		found = b.r.walk(level, seg, filter{kinds: qualifierTypeKinds})
+		if len(found) == 0 {
+			return nil
+		}
+		level = make([]classKey, 0, len(found))
+		for _, e := range found {
+			level = appendKey(level, typeKey(e.lang, e.sym))
+		}
+	}
+	return found
 }
 
 // typesOf returns the project's types a bound type names: a declared
