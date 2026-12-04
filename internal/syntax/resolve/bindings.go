@@ -932,6 +932,8 @@ const (
 //     research R5);
 //   - a project type's hierarchy has no such method: no candidate, so no
 //     edge, never a fallback to the name-based steps;
+//   - except, in C#, for either of the two above when today's candidates
+//     are all extension methods (extensionCall): today's answer (FR-008);
 //   - else the walks' methods, one edge each (step class).
 //
 // A Python factory value counts as an unknown value (unfactor). A receiver
@@ -985,6 +987,9 @@ func (b *binder) typedCandidates(c refCtx, ref syntax.Reference, f filter) ([]*e
 			found = append(found, got...)
 		}
 	}
+	if (outside || missing) && b.extensionCall(c, ref, s, f) {
+		return kept() // FR-008: C# binds the call to an extension method
+	}
 	switch {
 	case outside:
 		return nil, true, outOutside
@@ -992,6 +997,32 @@ func (b *binder) typedCandidates(c refCtx, ref syntax.Reference, f filter) ([]*e
 		return nil, true, outMissing
 	}
 	return dedupe(found), true, outTyped
+}
+
+// extensionCall reports a C# call whose today's candidates (todayCandidates
+// on the today view s, else the name-based steps) are all extension
+// methods: the compiler binds a receiver whose type is outside the project,
+// or lacks the method, to an extension method, so today's answer is kept
+// (FR-008). Any other candidate leaves the typed outcome standing.
+func (b *binder) extensionCall(c refCtx, ref syntax.Reference, s bound, f filter) bool {
+	if c.lang != "csharp" {
+		return false
+	}
+	cands, ok := b.todayCandidates(c, ref, s, f)
+	if !ok {
+		cands, _ = b.r.candidates(c, ref)
+	}
+	return allExtension(cands)
+}
+
+// allExtension reports whether every entry of es is a C# extension method.
+func allExtension(es []*entry) bool {
+	for _, e := range es {
+		if !e.sym.Extension {
+			return false
+		}
+	}
+	return len(es) > 0
 }
 
 // outsideBase reports whether t, a type outside the project, has the simple

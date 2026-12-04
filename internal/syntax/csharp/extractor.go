@@ -241,6 +241,7 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 		// one identifier; CanonicalizePartials keeps one as the definition.
 		partial := hasModifier(n, w.src, "partial")
 		idx := w.addSymbol(n, sc, name.Utf8Text(w.src), "method", sc.scipPrefix()+desc, partial)
+		w.symbols[idx].Extension = w.isExtension(n)
 		sc.from = idx
 		sc = sc.withTypeParams(w, typeParams(n))
 		w.walkChildren(n, sc)
@@ -500,6 +501,20 @@ func (w *walker) isAbstract(n *sitter.Node, sc scope, kind string) bool {
 		return true
 	}
 	return sc.inInterface() && !hasBody(n)
+}
+
+// isExtension reports an extension method: static, its first parameter
+// carrying the `this` modifier.
+func (w *walker) isExtension(n *sitter.Node) bool {
+	if !hasModifier(n, w.src, "static") {
+		return false
+	}
+	list := n.ChildByFieldName("parameters")
+	if list == nil {
+		return false
+	}
+	first := list.NamedChild(0)
+	return first != nil && first.Kind() == "parameter" && hasModifier(first, w.src, "this")
 }
 
 // hasBody reports a block or expression body on a member or on one of its

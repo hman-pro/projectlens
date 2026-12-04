@@ -1607,3 +1607,30 @@ public class Impl : Base { public override void Step() { } }
 		}
 	}
 }
+
+// Symbol.Extension marks a C# extension method: a static method whose first
+// parameter has the `this` modifier (spec 005 final review I-1).
+func TestExtract_ExtensionFlag(t *testing.T) {
+	src := `namespace N;
+public static class Ext {
+  public static void A(this int x, int y) { }
+  public static void B([X] this ref int x) { }
+  public static void C(int x, int y) { }
+  public static void D() { }
+  public static void E(params int[] x) { }
+  public void F(int x) { }
+}
+public class G { public void H(int x) { } }
+`
+	res := extract(t, "a.cs", src)
+	want := map[string]bool{
+		"Ext#A(int,int).": true, "Ext#B(int).": true,
+		"Ext#C(int,int).": false, "Ext#D().": false, "Ext#E(int[]).": false, "Ext#F(int).": false,
+		"G#H(int).": false, "Ext#": false,
+	}
+	for suffix, ext := range want {
+		if got := byScip(t, res, "csharp src/App/App.csproj N . "+suffix).Extension; got != ext {
+			t.Errorf("%s Extension = %v, want %v", suffix, got, ext)
+		}
+	}
+}

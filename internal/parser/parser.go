@@ -40,6 +40,10 @@ type Symbol struct {
 	// R6): C# interface and `abstract` members; Python `@abstractmethod`
 	// methods and bodiless methods of Protocol/ABC classes. Always false for Go.
 	Abstract bool
+	// Extension marks a C# extension method: a static method whose first
+	// parameter has the `this` modifier. In memory only, for the resolver
+	// (spec 005 FR-008); never stored.
+	Extension bool
 }
 
 // newGoSymbol returns a Symbol with the fields every Go declaration shares.

@@ -908,3 +908,56 @@ public class Svc { public void Run(IRepo repo) { repo.Save(); } }
 `}}}, project: "app/App.csproj", stats: counts{kept: 1}},
 	})
 }
+
+// csExtStores is a project type without SaveTwice and an extension method
+// that adds it.
+const csExtStores = `
+namespace Acme;
+public class UserStore { public void Save(int u) {} }
+public static class StoreExt { public static void SaveTwice(this UserStore s) {} }
+`
+
+// A C# extension method called on a typed receiver keeps today's answer
+// when the type is outside the project or its hierarchy lacks the method,
+// and every name-step candidate is an extension method (spec 005 final
+// review I-1); any other candidate leaves the call with no edge.
+func TestTypedReceiverCSharpExtensionMethods(t *testing.T) {
+	const project = "app/App.csproj"
+	kept := func(name, caller, target, code string, stats counts) outsideCase {
+		return outsideCase{project: project, stats: stats, typedCase: typedCase{
+			name: name, lang: "csharp", caller: caller, want: []string{target}, step: resolve.StepFile, today: true,
+			files: []typedSrc{{rel: "app/Svc.cs", code: code}}}}
+	}
+	checkOutside(t, []outsideCase{
+		kept("outside type", "Reg#AddAll(IServiceCollection).", "Reg#AddStores(IServiceCollection).", `
+using Microsoft.Extensions.DependencyInjection;
+namespace Acme;
+public static class Reg {
+    public static IServiceCollection AddStores(this IServiceCollection s) { return s; }
+    public static IServiceCollection AddAll(this IServiceCollection services) { services.AddStores(); return services; }
+}
+`, counts{kept: 1}),
+		kept("project type missing the method, parameter", "Svc#Run(UserStore).", "StoreExt#SaveTwice(UserStore).", csExtStores+`
+public class Svc { public void Run(UserStore p) { p.SaveTwice(); } }
+`, counts{kept: 1}),
+		kept("project type missing the method, typed field", "Svc#Go().", "StoreExt#SaveTwice(UserStore).", csExtStores+`
+public class Svc { private UserStore _store; public void Go() { _store.SaveTwice(); } }
+`, counts{kept: 1}),
+		none("outside type, plain instance method", "csharp", "Svc#Run(Session).", "Flush", []typedSrc{{rel: "app/Svc.cs", code: `
+using Lib;
+namespace Acme;
+public class Helper { public void Flush() {} }
+public class Svc { public void Run(Session s) { s.Flush(); } }
+`}}, counts{typedOutside: 1}),
+		none("outside type, static method without this", "csharp", "Svc#Run(Session).", "Flush", []typedSrc{{rel: "app/Svc.cs", code: `
+using Lib;
+namespace Acme;
+public static class Util { public static void Flush(Session s) {} }
+public class Svc { public void Run(Session s) { s.Flush(); } }
+`}}, counts{typedOutside: 1}),
+		none("missing method, extension beside an instance method", "csharp", "Svc#Run(UserStore).", "SaveTwice", []typedSrc{{rel: "app/Svc.cs", code: csExtStores + `
+public class Other { public void SaveTwice() {} }
+public class Svc { public void Run(UserStore p) { p.SaveTwice(); } }
+`}}, counts{noEdge: 1}),
+	})
+}
