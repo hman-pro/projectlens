@@ -41,15 +41,15 @@ Global flags `--workspace`, `--registry`, `--db` apply as for other commands.
 {
   "workspace": "http-demo",
   "totals": {
-    "cases": 11, "stale": 0, "shortlist_recall": 1.0,
+    "cases": 9, "stale": 0, "shortlist_recall": 1.0,
     "files_skipped_changed": 0, "files_skipped_missing": 0,
     "config_dropped": 1, "urls_stripped": 1, "excerpt_redactions": 0
   },
   "deciders": [
     {
       "name": "rules", "available": true,
-      "counts": {"correct_link": 5, "wrong_link": 0, "missed": 3, "false_link": 0, "correct_none": 2, "error": 0},
-      "precision": 1.0, "recall": 0.625,
+      "counts": {"correct_link": 5, "wrong_link": 0, "missed": 2, "false_link": 0, "correct_none": 2, "error": 0},
+      "precision": 1.0, "recall": 0.714,
       "confidence_kind": "none", "calibration": [], "calibration_below": 0,
       "evidence_valid": 0, "evidence_total": 0,
       "latency_p50_ms": 0, "latency_p95_ms": 0,

@@ -4,7 +4,6 @@ package smoketest
 
 import (
 	"encoding/json"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,8 +14,14 @@ import (
 type cliEvalHTTP struct {
 	Workspace string `json:"workspace"`
 	Totals    struct {
-		Cases int `json:"cases"`
-		Stale int `json:"stale"`
+		Cases               int     `json:"cases"`
+		Stale               int     `json:"stale"`
+		ShortlistRecall     float64 `json:"shortlist_recall"`
+		FilesSkippedChanged int     `json:"files_skipped_changed"`
+		FilesSkippedMissing int     `json:"files_skipped_missing"`
+		ConfigDropped       int     `json:"config_dropped"`
+		URLsStripped        int     `json:"urls_stripped"`
+		ExcerptRedactions   int     `json:"excerpt_redactions"`
 	} `json:"totals"`
 	Deciders []struct {
 		Name      string                    `json:"name"`
@@ -24,31 +29,6 @@ type cliEvalHTTP struct {
 		Counts    map[string]int            `json:"counts"`
 		ByTag     map[string]map[string]int `json:"by_tag"`
 	} `json:"deciders"`
-}
-
-// copyTree copies the files under src into dst.
-func copyTree(t *testing.T, src, dst string) map[string]string {
-	t.Helper()
-	files := map[string]string{}
-	err := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		rel, err := filepath.Rel(src, p)
-		if err != nil {
-			return err
-		}
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		files[filepath.ToSlash(rel)] = string(b)
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("copy %s: %v", src, err)
-	}
-	return files
 }
 
 // TestSmoke_HTTPEval indexes the HTTP fixture workspace and checks the rules
@@ -63,7 +43,7 @@ func TestSmoke_HTTPEval(t *testing.T) {
 	var repos []any
 	for _, slug := range []string{"catalog-api", "billing-api", "storefront"} {
 		dir := filepath.Join(root, slug)
-		makeRepo(t, dir, copyTree(t, filepath.Join(src, slug), dir))
+		makeRepo(t, dir, readTree(t, filepath.Join(src, slug)))
 		repos = append(repos, map[string]any{"slug": slug, "path": dir})
 	}
 	// An untracked config file is never read.
@@ -114,6 +94,9 @@ func TestSmoke_HTTPEval(t *testing.T) {
 	}
 	if rep.Totals.Cases != 9 || rep.Totals.Stale != 0 {
 		t.Errorf("totals cases=%d stale=%d, want 9 and 0", rep.Totals.Cases, rep.Totals.Stale)
+	}
+	if tt := rep.Totals; tt.ConfigDropped != 1 || tt.URLsStripped != 1 || tt.ShortlistRecall != 1 || tt.FilesSkippedChanged != 0 || tt.FilesSkippedMissing != 0 || rep.Workspace != "http-demo" {
+		t.Errorf("workspace %q totals %+v, want http-demo, config_dropped 1, urls_stripped 1, shortlist_recall 1, no skipped files", rep.Workspace, tt)
 	}
 	if len(rep.Deciders) != 1 || rep.Deciders[0].Name != "rules" || !rep.Deciders[0].Available {
 		t.Fatalf("deciders %+v, want only rules", rep.Deciders)
