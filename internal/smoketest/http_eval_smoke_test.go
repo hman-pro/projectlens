@@ -117,11 +117,14 @@ func TestSmoke_HTTPEval(t *testing.T) {
 	if n := ollama.EmbedCalls(); n != embedBefore {
 		t.Errorf("eval-http made %d embedding calls, want 0 (rules only)", n-embedBefore)
 	}
-	// (a) A rules-only run sends no model request.
+	// (a) A rules-only run sends no model request, nor any other request.
 	for _, route := range []string{"/api/chat", "/v1/systemone"} {
 		if n := ollama.Calls(route); n != 0 {
 			t.Errorf("rules-only eval-http made %d requests to %s, want 0", n, route)
 		}
+	}
+	if after := ollama.Requests()[mark:]; len(after) != 0 {
+		t.Errorf("rules-only eval-http made %d requests to the fake, want 0: first %s %s", len(after), after[0].Method, after[0].Path)
 	}
 
 	// (b, c, d) With every decider named, no secret, URL credential, query
@@ -156,6 +159,14 @@ func TestSmoke_HTTPEval(t *testing.T) {
 	}
 	if len(rep3.Deciders) != 3 {
 		t.Errorf("all-decider report lists %d deciders, want 3", len(rep3.Deciders))
+	}
+	// An available model decider must have reached the fake, so the body scan
+	// above covers its prompts (vacuous while qwen and autotrust are not wired).
+	routes := map[string]string{"qwen": "/api/chat", "autotrust": "/v1/systemone"}
+	for _, d := range rep3.Deciders {
+		if route, ok := routes[d.Name]; ok && d.Available && ollama.Calls(route) < 1 {
+			t.Errorf("decider %s is available but sent nothing to %s", d.Name, route)
+		}
 	}
 
 	// An empty expect is an invalid cases file: exit 1, naming the caller.
