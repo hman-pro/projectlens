@@ -52,6 +52,7 @@ Outcome of one decider on one case:
 | `none` | an endpoint | `false_link` |
 | `none` | `none` | `correct_none` |
 | any | `Err` set | `error` |
+| any | no answer from an available decider | `error` |
 
 A case whose caller id or expected endpoint id is not among the extracted candidates is
 **stale**: counted in `Report.Stale`, excluded from every decider.

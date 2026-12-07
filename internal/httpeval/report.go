@@ -52,8 +52,11 @@ func (r Report) toJSON() jsonReport {
 	t := r.Totals
 	out := jsonReport{
 		Workspace: r.Workspace,
-		Totals: jsonTotals{t.Cases, t.Stale, t.ShortlistRecall, t.FilesSkippedChanged,
-			t.FilesSkippedMissing, t.ConfigDropped, t.URLsStripped, t.ExcerptRedactions},
+		Totals: jsonTotals{
+			Cases: t.Cases, Stale: t.Stale, ShortlistRecall: t.ShortlistRecall,
+			FilesSkippedChanged: t.FilesSkippedChanged, FilesSkippedMissing: t.FilesSkippedMissing,
+			ConfigDropped: t.ConfigDropped, URLsStripped: t.URLsStripped, ExcerptRedactions: t.ExcerptRedactions,
+		},
 		Deciders: []jsonDecider{},
 	}
 	for _, d := range r.Deciders {
@@ -120,7 +123,11 @@ func (r Report) WriteText(w io.Writer) error {
 		fmt.Fprintf(tw, "  evidence valid\t%d / %d\n", d.EvidenceValid, d.EvidenceTotal)
 		fmt.Fprintf(tw, "  confidence\t%s\n", d.ConfidenceKind)
 		for _, b := range d.Calibration {
-			fmt.Fprintf(tw, "  calibration [%.1f,%.1f]\t%d correct of %d\n", b.Lo, b.Hi, b.Correct, b.N)
+			closer := ")"
+			if b.Hi >= 1 {
+				closer = "]"
+			}
+			fmt.Fprintf(tw, "  calibration [%.1f,%.1f%s\t%d correct of %d\n", b.Lo, b.Hi, closer, b.Correct, b.N)
 		}
 		if d.ConfidenceKind != "none" {
 			fmt.Fprintf(tw, "  calibration below 0.5\t%d\n", d.CalibrationBelow)

@@ -11,12 +11,14 @@ import (
 func sampleReport() Report {
 	return Report{
 		Workspace: "http-demo",
-		Totals:    Totals{Cases: 2, ShortlistRecall: 1},
+		Totals: Totals{Cases: 2, Stale: 3, ShortlistRecall: 0.5, FilesSkippedChanged: 4,
+			FilesSkippedMissing: 5, ConfigDropped: 6, URLsStripped: 7, ExcerptRedactions: 8},
 		Deciders: []DeciderScore{
 			{Name: "rules", Available: true, ConfidenceKind: "none",
 				Counts: map[Outcome]int{CorrectLink: 1}, ByTag: map[string]map[Outcome]int{"lookalike": {CorrectLink: 1}},
 				LatencyP50: 1500 * time.Millisecond},
-			{Name: "qwen", Available: false, ConfidenceKind: "self_reported"},
+			{Name: "qwen", Available: false, ConfidenceKind: "self_reported",
+				Calibration: []Bucket{{Lo: 0.5, Hi: 0.7}, {Lo: 0.7, Hi: 0.9}, {Lo: 0.9, Hi: 1}}},
 		},
 	}
 }
@@ -52,6 +54,12 @@ func TestReportJSONKeys(t *testing.T) {
 	want(m, "workspace", "totals", "deciders")
 	want(m["totals"].(map[string]any), "cases", "stale", "shortlist_recall", "files_skipped_changed",
 		"files_skipped_missing", "config_dropped", "urls_stripped", "excerpt_redactions")
+	for k, v := range map[string]float64{"cases": 2, "stale": 3, "shortlist_recall": 0.5, "files_skipped_changed": 4,
+		"files_skipped_missing": 5, "config_dropped": 6, "urls_stripped": 7, "excerpt_redactions": 8} {
+		if got := m["totals"].(map[string]any)[k]; got != v {
+			t.Errorf("totals.%s = %v, want %v", k, got, v)
+		}
+	}
 	ds := m["deciders"].([]any)
 	if len(ds) != 2 {
 		t.Fatalf("deciders %d", len(ds))
@@ -61,8 +69,12 @@ func TestReportJSONKeys(t *testing.T) {
 		want(dm, "name", "available", "counts", "precision", "recall", "confidence_kind", "calibration",
 			"calibration_below", "evidence_valid", "evidence_total", "latency_p50_ms", "latency_p95_ms", "by_tag")
 		want(dm["counts"].(map[string]any), "correct_link", "wrong_link", "missed", "false_link", "correct_none", "error")
-		if c, ok := dm["calibration"].([]any); !ok || len(c) != 0 {
-			t.Errorf("calibration = %v, want []", dm["calibration"])
+		wantCal := 0
+		if dm["confidence_kind"] != "none" {
+			wantCal = 3
+		}
+		if c, ok := dm["calibration"].([]any); !ok || len(c) != wantCal {
+			t.Errorf("calibration = %v, want %d buckets", dm["calibration"], wantCal)
 		}
 		if _, ok := dm["by_tag"].(map[string]any); !ok {
 			t.Errorf("by_tag = %v, want object", dm["by_tag"])

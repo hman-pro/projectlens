@@ -180,7 +180,7 @@ func scoreDecider(in ScoreInput, live []Case, d DeciderInput) DeciderScore {
 		s.ConfidenceKind = "none"
 	}
 	withConf := s.ConfidenceKind != "none"
-	if withConf && d.Available {
+	if withConf {
 		s.Calibration = []Bucket{{Lo: 0.5, Hi: 0.7}, {Lo: 0.7, Hi: 0.9}, {Lo: 0.9, Hi: 1.0}}
 	}
 	if !d.Available {
@@ -210,7 +210,7 @@ func scoreDecider(in ScoreInput, live []Case, d DeciderInput) DeciderScore {
 			continue
 		}
 		if withConf {
-			if p, ok := a.Probs[a.Choice]; ok {
+			if p, ok := a.Probs[a.Choice]; ok && p >= 0 && p <= 1 {
 				correct := o == CorrectLink || o == CorrectNone
 				if p < 0.5 {
 					s.CalibrationBelow++

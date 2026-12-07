@@ -2,6 +2,7 @@ package httpeval
 
 import (
 	"errors"
+	"math"
 	"testing"
 	"time"
 )
@@ -17,7 +18,7 @@ func scoreFixture() ScoreInput {
 	return ScoreInput{
 		Workspace: "http-demo",
 		Callers: map[string]CallerInfo{
-			cl1: {Shortlist: []string{epA, epB}, Spans: []Span{{File: "shop/billing_client.py", Start: 10, End: 30}}},
+			cl1: {Shortlist: []string{epA, epB}, Spans: []Span{{File: "shop/billing_client.py", Start: 10, End: 30}, {File: "shop/wrapper.py", Start: 1, End: 10}}},
 			cl2: {Shortlist: []string{epB}, Spans: []Span{{File: "shop/items_client.py", Start: 1, End: 20}}},
 		},
 		Endpoints: map[string]Span{
@@ -39,14 +40,8 @@ func score1(t *testing.T, in ScoreInput, d DeciderInput) DeciderScore {
 
 func TestScoreEachOutcome(t *testing.T) {
 	in := scoreFixture()
-	in.Cases = []Case{
-		{Caller: cl1, Expect: epA},
-		{Caller: cl2, Expect: epB},
-		{Caller: "storefront:a.py:1", Expect: epA}, // stale
-	}
-	// build five non-stale cases by reusing callers under different ids
-	for i, id := range []string{"c3", "c4", "c5", "c6"} {
-		_ = i
+	// extra callers so each outcome has its own non-stale case
+	for _, id := range []string{"c3", "c4", "c5", "c6"} {
 		in.Callers["storefront:"+id+":1"] = CallerInfo{}
 	}
 	in.Cases = []Case{
@@ -135,13 +130,11 @@ func TestScoreShortlistRecall(t *testing.T) {
 
 func TestScoreCalibrationBuckets(t *testing.T) {
 	in := scoreFixture()
-	ids := []string{}
 	probs := []float64{0.3, 0.5, 0.69, 0.7, 0.89, 0.9, 1.0}
 	ans := map[string]Answer{}
 	for i, p := range probs {
 		id := "storefront:p" + string(rune('a'+i)) + ":1"
 		in.Callers[id] = CallerInfo{}
-		ids = append(ids, id)
 		in.Cases = append(in.Cases, Case{Caller: id, Expect: epA})
 		choice := epA
 		if i == 2 { // wrong, in the first band
@@ -162,7 +155,25 @@ func TestScoreCalibrationBuckets(t *testing.T) {
 			t.Errorf("bucket %d = %+v, want %+v", i, s.Calibration[i], b)
 		}
 	}
-	_ = ids
+}
+
+func TestScoreCalibrationIgnoresInvalidProbs(t *testing.T) {
+	in := scoreFixture()
+	ans := map[string]Answer{}
+	for i, p := range []float64{math.NaN(), -0.1, 1.5, 0.8} {
+		id := "storefront:q" + string(rune('a'+i)) + ":1"
+		in.Callers[id] = CallerInfo{}
+		in.Cases = append(in.Cases, Case{Caller: id, Expect: epA})
+		ans[id] = Answer{Choice: epA, Probs: map[string]float64{epA: p}}
+	}
+	s := score1(t, in, DeciderInput{Name: "m", Available: true, Kind: "probability", Answers: ans})
+	n := 0
+	for _, b := range s.Calibration {
+		n += b.N
+	}
+	if n != 1 || s.CalibrationBelow != 0 {
+		t.Errorf("n=%d below=%d", n, s.CalibrationBelow)
+	}
 }
 
 func TestScoreNoConfidenceNoCalibration(t *testing.T) {
@@ -184,10 +195,12 @@ func TestScoreEvidenceValidity(t *testing.T) {
 		{File: "shop/billing_client.py", Start: 25, End: 35},            // spills out
 		{File: "other.py", Start: 12, End: 15},                          // wrong file
 		{File: "Controllers/InvoicesController.cs", Start: 41, End: 42}, // outside
+		{File: "main.go", Start: 35, End: 40},                           // non-chosen endpoint span
+		{File: "shop/wrapper.py", Start: 5, End: 6},                     // wrapper span
 	}
 	s := score1(t, in, DeciderInput{Name: "m", Available: true, Kind: "self_reported",
 		Answers: map[string]Answer{cl1: {Choice: epA, Evidence: ev}}})
-	if s.EvidenceTotal != 5 || s.EvidenceValid != 2 {
+	if s.EvidenceTotal != 7 || s.EvidenceValid != 3 {
 		t.Errorf("evidence %d/%d", s.EvidenceValid, s.EvidenceTotal)
 	}
 }
@@ -216,7 +229,7 @@ func TestScoreByTagAndUnavailable(t *testing.T) {
 		t.Errorf("by tag %v", s.ByTag)
 	}
 	u := score1(t, in, DeciderInput{Name: "qwen", Available: false, Kind: "self_reported"})
-	if u.Available || u.Counts[CorrectLink] != 0 || len(u.Counts) != 6 || len(u.Calibration) != 0 {
+	if u.Available || u.Counts[CorrectLink] != 0 || len(u.Counts) != 6 || len(u.Calibration) != 3 {
 		t.Errorf("unavailable %+v", u)
 	}
 }
