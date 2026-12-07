@@ -40,23 +40,22 @@ func (*Autotrust) Name() string { return "autotrust" }
 func (*Autotrust) ConfidenceKind() string { return "probability" }
 
 // Decide asks the model once. Malformed output, a choice outside the options,
-// a probability outside [0, 1], a probability for an unknown option, a choice
-// without probability or a timeout is Answer.Err; a missing /v1/systemone
-// route (`404 page not found`) is ErrUnavailable, and no request follows it.
-// With no candidate, none is the only option and systemone rejects a choice
-// with one option, so the answer is none (probability 1) without a request.
+// a probability outside [0, 1], a probability for an unknown option, a listed
+// option without probability or a timeout is Answer.Err; a missing
+// /v1/systemone route (`404 page not found`) is ErrUnavailable, and no
+// request follows it. With no candidate, none is the only option and
+// systemone rejects a choice with one option, so the answer is none without a
+// request and without a probability.
 func (d *Autotrust) Decide(ctx context.Context, q Question) Answer {
 	if len(q.Candidates) == 0 {
-		return Answer{Choice: NoneChoice, Probs: map[string]float64{NoneChoice: 1}}
+		return Answer{Choice: NoneChoice}
 	}
 	opts := options(q)
+	// criteria is a JSON object: systemone sees the options in key order, not
+	// shortlist order (research R8).
 	criteria := make(map[string]string, len(opts))
 	for _, e := range q.Candidates {
-		handler := e.Handler
-		if handler == "" {
-			handler = "(unknown)"
-		}
-		criteria[e.ID()] = fmt.Sprintf("%s %s, handler %s", methodText(e.Method, "any method"), e.Template, handler)
+		criteria[e.ID()] = fmt.Sprintf("%s %s, handler %s", methodText(e.Method, "any method"), e.ShownTemplate, shownHandler(e))
 	}
 	criteria[NoneChoice] = autotrustNone
 	body := map[string]any{
@@ -99,8 +98,10 @@ func (d *Autotrust) Decide(ctx context.Context, q Question) Answer {
 			return Answer{Err: fmt.Errorf("autotrust: probability %v of %q is outside [0, 1]", p, id)}
 		}
 	}
-	if _, ok := ans.Probabilities[*ans.Choice]; !ok {
-		return Answer{Err: fmt.Errorf("autotrust: no probability for the choice %q", *ans.Choice)}
+	for _, id := range opts {
+		if _, ok := ans.Probabilities[id]; !ok {
+			return Answer{Err: fmt.Errorf("autotrust: no probability for the option %q", id)}
+		}
 	}
 	return Answer{Choice: *ans.Choice, Probs: ans.Probabilities}
 }

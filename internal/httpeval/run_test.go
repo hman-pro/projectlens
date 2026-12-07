@@ -160,3 +160,60 @@ func TestAssembleExtraDecider(t *testing.T) {
 		t.Errorf("evidence valid/total = %d/%d, want 1/2", d.EvidenceValid, d.EvidenceTotal)
 	}
 }
+
+// TestAssembleShownEndpointFields: an endpoint's display forms are redacted
+// once, where endpoints are extracted; matching keeps the raw template; and
+// the redaction counts grow by one per endpoint however many questions and
+// deciders see it.
+func TestAssembleShownEndpointFields(t *testing.T) {
+	run := func(route string) (Report, []Question) {
+		c := twoMemberCorpus()
+		c.Files[0] = memFile("catalog-api", "main.go", "go",
+			"package main\n\nfunc main() {\n\tmux.HandleFunc(\"GET "+route+"\", getItem)\n}\n",
+			SymbolSpan{ID: 1, Name: "main", Start: 3, End: 5})
+		c.Files = append(c.Files, memFile("storefront", "shop/top.py", "python",
+			"import requests\nrequests.get(\"http://catalog-api:8080/items/8\")\n"))
+		cf := CaseFile{Cases: []Case{
+			{Caller: "storefront:shop/c.py:5", Expect: "catalog-api:main.go:4"},
+			{Caller: "storefront:shop/top.py:2", Expect: "catalog-api:main.go:4"},
+		}}
+		fake := &recordingDecider{}
+		rep := Assemble(context.Background(), c, RunInput{Workspace: "w", Cases: cf, UseRules: true, Extra: []Decider{fake}})
+		before := c.Redactor.Counts()
+		for _, q := range fake.qs {
+			PromptMaterial(q)
+			PromptMaterial(q)
+		}
+		if after := c.Redactor.Counts(); after != before {
+			t.Errorf("building prompts changed redaction counts %+v → %+v", before, after)
+		}
+		return rep, fake.qs
+	}
+	plain, _ := run("/items/{id}")
+	rep, qs := run("/items/{id}?token=abc123")
+	if len(qs) != 2 {
+		t.Fatalf("questions = %d, want 2", len(qs))
+	}
+	for _, q := range qs {
+		if len(q.Candidates) != 1 {
+			t.Fatalf("candidates %+v, want the one route", q.Candidates)
+		}
+		e := q.Candidates[0]
+		if e.Template != "/items/{id}?token=abc123" || e.ShownTemplate != "/items/{id}" || e.ShownHandler != e.Handler || e.Handler == "" {
+			t.Errorf("endpoint template %q shown %q handler %q, want raw template kept and shown forms redacted",
+				e.Template, e.ShownTemplate, e.ShownHandler)
+		}
+		if p := PromptMaterial(q); strings.Contains(p, "abc123") || strings.Contains(p, "token=") || !strings.Contains(p, "GET /items/{id}\n") {
+			t.Errorf("prompt shows the raw template:\n%s", p)
+		}
+	}
+	if got := rep.Deciders[0].Counts[CorrectLink]; got != 2 {
+		t.Errorf("rules correct_link = %d, want 2 (matching uses the raw template)", got)
+	}
+	if d := rep.Totals.URLsStripped - plain.Totals.URLsStripped; d != 1 {
+		t.Errorf("urls_stripped grew by %d, want 1 (once per endpoint)", d)
+	}
+	if d := rep.Totals.ExcerptRedactions - plain.Totals.ExcerptRedactions; d != 0 {
+		t.Errorf("excerpt_redactions grew by %d, want 0", d)
+	}
+}

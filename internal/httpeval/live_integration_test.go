@@ -30,11 +30,14 @@ func liveEndpoint(names ...string) string {
 func liveQuestions() []Question {
 	cands := []Endpoint{
 		{Ref: Ref{Member: "catalog-api", File: "main.go", Line: 10}, Language: "go",
-			Method: "GET", Template: "/items/{id}", Handler: "getItem"},
+			Method: "GET", Template: "/items/{id}", Handler: "getItem",
+			ShownTemplate: "/items/{id}", ShownHandler: "getItem"},
 		{Ref: Ref{Member: "catalog-api", File: "main.go", Line: 11}, Language: "go",
-			Method: "GET", Template: "/items/{id}/reviews", Handler: "listReviews"},
+			Method: "GET", Template: "/items/{id}/reviews", Handler: "listReviews",
+			ShownTemplate: "/items/{id}/reviews", ShownHandler: "listReviews"},
 		{Ref: Ref{Member: "billing-api", File: "Controllers/InvoicesController.cs", Line: 9}, Language: "csharp",
-			Method: "POST", Template: "/api/Invoices/{id}/pay", Handler: "Pay"},
+			Method: "POST", Template: "/api/Invoices/{id}/pay", Handler: "Pay",
+			ShownTemplate: "/api/Invoices/{id}/pay", ShownHandler: "Pay"},
 	}
 	cfg := []ConfigValue{{Member: "storefront", File: "config.yaml", Line: 3,
 		Key: "services.billing.base_url", Value: "http://billing-api:5000/api"}}

@@ -16,7 +16,7 @@ In-memory only; nothing is stored. Types live in `internal/httpeval`.
 | Type | Fields | Rules |
 |---|---|---|
 | `Ref` | `Member, File string; Line int` | `ID()` = `member:file:line`; unique per candidate |
-| `Endpoint` | `Ref; Language, Method, Template, Norm, Handler string` | `Method` empty = any; `Norm` = `Normalize(Template)`; `Handler` = enclosing symbol name or `<top-level>` |
+| `Endpoint` | `Ref; Language, Method, Template, Norm, Handler string; ShownTemplate, ShownHandler string` | `Method` empty = any; `Norm` = `Normalize(Template)`; `Handler` = enclosing symbol name or `<top-level>`. `Template`/`Handler` are raw and used only for matching (`Normalize`, `Shortlist`, `Rules`); `ShownTemplate`/`ShownHandler` are their display forms, set once per endpoint in `Assemble` through the corpus Redactor's `Excerpt` (so counts grow once per endpoint), and are what prompts, systemone criteria and the candidates file show |
 | `RawCall` | `Ref; Language, Method, URLExpr string; Symbol SymbolSpan; TopLevel bool` | one per client call found |
 | `WrapperSite` | `Ref; Symbol, Param, URLExpr, Snippet string; SnippetStart int` | `SnippetStart` = line number of the snippet's first line (prompts number excerpt lines for evidence); the raw call a wrapper caller came through; `URLExpr` is that raw call's URL expression (redacted like `Caller.URLExpr`); a decider resolves a wrapper caller by substituting the bound argument (`Caller.URLExpr`) for `Param` in it, and the caller is unresolvable when `Param` is not a whole operand there |
 | `Caller` | `Ref; Language, Method, URLExpr, Symbol, Snippet string; SnippetStart int; Wrapper *WrapperSite` | a raw call (Wrapper nil) or a wrapper call site (URLExpr = bound argument); `SnippetStart` as in `WrapperSite` |

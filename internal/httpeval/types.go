@@ -69,10 +69,14 @@ type Ref struct {
 // ID is the candidate id member:file:line.
 func (r Ref) ID() string { return fmt.Sprintf("%s:%s:%d", r.Member, r.File, r.Line) }
 
-// Endpoint is a server route candidate.
+// Endpoint is a server route candidate. Template and Handler are raw source
+// text, used for matching; ShownTemplate and ShownHandler are their display
+// forms, redacted once where endpoints are extracted (Assemble), and are what
+// prompts and files show.
 type Endpoint struct {
 	Ref
 	Language, Method, Template, Norm, Handler string
+	ShownTemplate, ShownHandler               string
 }
 
 // RawCall is one client call found in source.

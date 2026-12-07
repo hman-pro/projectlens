@@ -27,9 +27,11 @@ func recordedQuestion() Question {
 	q := promptQuestion()
 	q.Candidates = []Endpoint{
 		{Ref: Ref{Member: "billing-api", File: "Controllers/InvoicesController.cs", Line: 31},
-			Method: "POST", Template: "/api/Invoices/{}/pay", Handler: "Pay"},
+			Method: "POST", Template: "/api/Invoices/{}/pay?sig=RAWSIG", Handler: "Pay",
+			ShownTemplate: "/api/Invoices/{}/pay", ShownHandler: "Pay"},
 		{Ref: Ref{Member: "catalog-api", File: "main.go", Line: 20},
-			Method: "GET", Template: "/items/{}", Handler: "getItem"},
+			Method: "GET", Template: "/items/{}", Handler: "getItem",
+			ShownTemplate: "/items/{}", ShownHandler: "getItem"},
 	}
 	return q
 }
@@ -56,6 +58,9 @@ func TestAutotrustRequestMatchesRecording(t *testing.T) {
 	}
 	if s.path != "POST /v1/systemone" {
 		t.Errorf("request %q, want POST /v1/systemone", s.path)
+	}
+	if strings.Contains(string(s.body), "RAWSIG") {
+		t.Errorf("request shows a raw template instead of its display form:\n%s", s.body)
 	}
 	var got, want map[string]any
 	if err := json.Unmarshal(s.body, &got); err != nil {
@@ -139,6 +144,9 @@ func TestAutotrustErrors(t *testing.T) {
 			`"billing-api:Controllers/InvoicesController.cs:31": 0.9682350407518616,`, "", 1), http.StatusOK},
 		"probability for an unknown option": {strings.Replace(resp, `"none": 0.03168506057859045`,
 			`"none": 0.03168506057859045, "orders:x.go:1": 0.0`, 1), http.StatusOK},
+		"listed option without probability": {strings.Replace(resp,
+			`"catalog-api:main.go:20": 7.98986695478265e-05,`, "", 1), http.StatusOK},
+		"server error": {`{"error":"internal"}`, http.StatusInternalServerError},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newChatServer(t, replay([]byte(tc.body), tc.status))
@@ -165,14 +173,15 @@ func TestAutotrustTimeout(t *testing.T) {
 }
 
 // With no candidate the only option is none, and systemone rejects a choice
-// with one option: the decider answers none without a request.
+// with one option: the decider answers none without a request and without a
+// probability (none was not asked, so none is fabricated).
 func TestAutotrustNoCandidates(t *testing.T) {
 	s := newChatServer(t, replay(recording(t, "systemone_choice_response.json"), http.StatusOK))
 	q := recordedQuestion()
 	q.Candidates = nil
 	a := newAutotrust(s.URL).Decide(context.Background(), q)
-	if a.Err != nil || a.Choice != NoneChoice || a.Probs[NoneChoice] != 1 {
-		t.Errorf("answer %+v, want none with probability 1", a)
+	if a.Err != nil || a.Choice != NoneChoice || a.Probs != nil {
+		t.Errorf("answer %+v, want none with nil Probs", a)
 	}
 	if n := s.calls.Load(); n != 0 {
 		t.Errorf("requests = %d, want 0", n)

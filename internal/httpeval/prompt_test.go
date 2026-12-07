@@ -21,11 +21,16 @@ func promptQuestion() Question {
 		Config: []ConfigValue{{Member: "storefront", File: "config.yaml", Line: 3,
 			Key: "services.billing.base_url", Value: "http://billing-api:8080"}},
 		Candidates: []Endpoint{
+			// The raw template and handler stay for matching; prompts show the
+			// display forms redacted at extraction.
 			{Ref: Ref{Member: "billing-api", File: "Controllers/InvoicesController.cs", Line: 9},
-				Method: "POST", Template: "/api/Invoices/{id}/pay", Handler: "Pay"},
+				Method: "POST", Template: "/api/Invoices/{id}/pay?sig=RAWSIG", Handler: "Pay",
+				ShownTemplate: "/api/Invoices/{id}/pay", ShownHandler: "Pay"},
 			{Ref: Ref{Member: "catalog-api", File: "main.go", Line: 10},
-				Method: "GET", Template: "/items/{id}", Handler: "getItem"},
-			{Ref: Ref{Member: "catalog-api", File: "admin.go", Line: 8}, Template: "/admin/reindex"},
+				Method: "GET", Template: "/items/{id}", Handler: "getItem",
+				ShownTemplate: "/items/{id}", ShownHandler: "getItem"},
+			{Ref: Ref{Member: "catalog-api", File: "admin.go", Line: 8}, Template: "/admin/reindex",
+				ShownTemplate: "/admin/reindex"},
 		},
 	}
 }
@@ -52,6 +57,9 @@ func TestPromptMaterialSections(t *testing.T) {
 		if !strings.Contains(p, want) {
 			t.Errorf("prompt lacks %q:\n%s", want, p)
 		}
+	}
+	if strings.Contains(p, "RAWSIG") {
+		t.Errorf("prompt shows a raw template instead of its display form:\n%s", p)
 	}
 	// Shortlist order, none last as its own option.
 	i1 := strings.Index(p, "1. billing-api:")

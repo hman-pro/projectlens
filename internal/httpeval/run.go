@@ -37,7 +37,8 @@ func spanOf(f FileText, line int) Span {
 	return wholeFile(f)
 }
 
-// Assemble extracts endpoints and callers from the corpus, keeps the callers
+// Assemble extracts endpoints (with their redacted display forms) and callers
+// from the corpus, keeps the callers
 // named in the cases, builds each one's shortlist and Question (Config is the
 // caller member's own config values), runs the deciders and scores them.
 // Stale detection is the scorer's: it gets every extracted caller and endpoint.
@@ -47,6 +48,9 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) Report {
 	epSpans := map[string]Span{}
 	for _, f := range c.Files {
 		for _, e := range ExtractEndpoints(f) {
+			// Display forms are redacted here, once per endpoint, so the
+			// counts do not grow with every prompt that shows the endpoint.
+			e.ShownTemplate, e.ShownHandler = c.Redactor.Excerpt(e.Template), c.Redactor.Excerpt(e.Handler)
 			eps = append(eps, e)
 			epSpans[e.ID()] = spanOf(f, e.Line)
 		}

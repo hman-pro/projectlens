@@ -15,7 +15,8 @@ const noneOption = "no listed endpoint matches"
 //
 // Every text it holds was redacted upstream (Caller and WrapperSite snippets
 // and URL expressions by the corpus Redactor's Excerpt, config values by
-// ReadConfig); it redacts nothing again and reads no source. Files are shown
+// ReadConfig, endpoint display forms ShownTemplate/ShownHandler in
+// Assemble); it redacts nothing again and reads no source. Files are shown
 // by their member-relative path, with the member slug apart; candidate ids
 // (member:file:line) are the option names a decider answers with.
 func PromptMaterial(q Question) string {
@@ -47,13 +48,9 @@ func PromptMaterial(q Question) string {
 
 	b.WriteString("\nCandidates (answer with one id, or none)\n")
 	for i, e := range q.Candidates {
-		handler := e.Handler
-		if handler == "" {
-			handler = "(unknown)"
-		}
 		fmt.Fprintf(&b, "  %d. %s\n", i+1, e.ID())
-		fmt.Fprintf(&b, "     %s %s\n", methodText(e.Method, "any method"), e.Template)
-		fmt.Fprintf(&b, "     member %s, file %s:%d, handler %s\n", e.Member, e.File, e.Line, handler)
+		fmt.Fprintf(&b, "     %s %s\n", methodText(e.Method, "any method"), e.ShownTemplate)
+		fmt.Fprintf(&b, "     member %s, file %s:%d, handler %s\n", e.Member, e.File, e.Line, shownHandler(e))
 	}
 	fmt.Fprintf(&b, "  %d. %s\n     %s\n", len(q.Candidates)+1, NoneChoice, noneOption)
 	return b.String()
@@ -67,6 +64,14 @@ func options(q Question) []string {
 		out = append(out, e.ID())
 	}
 	return append(out, NoneChoice)
+}
+
+// shownHandler is the endpoint's display handler, or "(unknown)".
+func shownHandler(e Endpoint) string {
+	if e.ShownHandler == "" {
+		return "(unknown)"
+	}
+	return e.ShownHandler
 }
 
 func site(b *strings.Builder, member, file string, line int, symbol string) {
