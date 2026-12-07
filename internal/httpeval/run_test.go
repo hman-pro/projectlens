@@ -60,3 +60,41 @@ func TestAssembleUnavailableDecider(t *testing.T) {
 		t.Fatalf("deciders %+v", rep.Deciders)
 	}
 }
+
+type recordingDecider struct {
+	qs []Question
+	ev []LineRef
+}
+
+func (*recordingDecider) Name() string { return "fake" }
+func (r *recordingDecider) Decide(_ context.Context, q Question) Answer {
+	r.qs = append(r.qs, q)
+	return Answer{Choice: "none", Evidence: r.ev}
+}
+
+// TestAssembleExtraDecider pins Question.Config to the caller member's config
+// and counts evidence on a top-level line as valid (whole-file span).
+func TestAssembleExtraDecider(t *testing.T) {
+	c := twoMemberCorpus()
+	top := "import requests\nrequests.get(\"http://catalog-api:8080/items/7\")\n"
+	c.Files = append(c.Files, memFile("storefront", "shop/top.py", "python", top))
+	c.Config = append(c.Config, ConfigValue{Member: "storefront", File: "c.yaml", Line: 1, Key: "svc.url", Value: "http://x:1"})
+	fake := &recordingDecider{ev: []LineRef{{File: "shop/top.py", Start: 1, End: 2}, {File: "shop/other.py", Start: 1, End: 1}}}
+	cf := CaseFile{Cases: []Case{{Caller: "storefront:shop/top.py:2", Expect: "none"}}}
+	rep := Assemble(context.Background(), c, RunInput{Workspace: "w", Cases: cf, Extra: []Decider{fake}})
+	if len(fake.qs) != 1 {
+		t.Fatalf("questions = %d, want 1", len(fake.qs))
+	}
+	for _, v := range fake.qs[0].Config {
+		if v.Member != "storefront" {
+			t.Errorf("Question.Config holds %s's value %s", v.Member, v.Key)
+		}
+	}
+	if len(fake.qs[0].Config) != 1 {
+		t.Errorf("config = %+v, want the one storefront value", fake.qs[0].Config)
+	}
+	d := rep.Deciders[0]
+	if d.EvidenceTotal != 2 || d.EvidenceValid != 1 {
+		t.Errorf("evidence valid/total = %d/%d, want 1/2", d.EvidenceValid, d.EvidenceTotal)
+	}
+}

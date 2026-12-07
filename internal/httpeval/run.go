@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// DeciderNames are the recognised --deciders names, in report order.
-var DeciderNames = []string{"rules", "qwen", "autotrust"}
+// deciderNames are the recognised --deciders names, in report order.
+var deciderNames = []string{"rules", "qwen", "autotrust"}
 
 // RunInput is what Assemble needs besides the corpus. UseRules adds the rules
 // decider, built over every member's config values. Extra holds model deciders
@@ -172,8 +172,8 @@ func ParseDeciders(list string) ([]string, error) {
 	seen := map[string]bool{}
 	var out []string
 	for _, n := range splitComma(list) {
-		if !contains(DeciderNames, n) {
-			return nil, fmt.Errorf("unknown decider %q (valid: %s)", n, joinComma(DeciderNames))
+		if !contains(deciderNames, n) {
+			return nil, fmt.Errorf("unknown decider %q (valid: %s)", n, joinComma(deciderNames))
 		}
 		if !seen[n] {
 			seen[n] = true
@@ -181,9 +181,9 @@ func ParseDeciders(list string) ([]string, error) {
 		}
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("no decider named (valid: %s)", joinComma(DeciderNames))
+		return nil, fmt.Errorf("no decider named (valid: %s)", joinComma(deciderNames))
 	}
-	sort.SliceStable(out, func(i, j int) bool { return idx(DeciderNames, out[i]) < idx(DeciderNames, out[j]) })
+	sort.SliceStable(out, func(i, j int) bool { return idx(deciderNames, out[i]) < idx(deciderNames, out[j]) })
 	return out, nil
 }
 
