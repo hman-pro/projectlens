@@ -67,6 +67,9 @@ func newEvalHTTPCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if w, ok := httpeval.WorkspaceMismatch(cf, rt.Workspace.Slug); ok {
+				fmt.Fprintln(cmd.ErrOrStderr(), "warning:", w)
+			}
 
 			// Model endpoints default to the embeddings endpoint of the
 			// workspace config, after PROJECTLENS_OLLAMA_ENDPOINT (config.Load

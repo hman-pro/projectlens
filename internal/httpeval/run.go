@@ -38,20 +38,26 @@ func spanOf(f FileText, line int) Span {
 }
 
 // Assemble extracts endpoints (with their redacted display forms) and callers
-// from the corpus, keeps the callers
-// named in the cases, builds each one's shortlist and Question (Config is the
-// caller member's own config values), runs the deciders and scores them.
-// Stale detection is the scorer's: it gets every extracted caller and endpoint.
-func Assemble(ctx context.Context, c *Corpus, in RunInput) Report {
+// from the corpus, keeps the callers named in the live cases, builds each
+// one's shortlist and Question (Config is the caller member's own config
+// values), runs the deciders and scores them. Stale detection is the
+// scorer's: it gets every extracted caller and endpoint. A cancelled ctx is
+// an error and no report.
+func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 	eps, epSpans, callers := extractAll(c)
 
 	cfgOf := map[string][]ConfigValue{}
 	for _, v := range c.Config {
 		cfgOf[v.Member] = append(cfgOf[v.Member], v)
 	}
+	// A caller is asked about only for a live case: a case whose expected
+	// endpoint is gone is stale and excluded from scoring, so asking a model
+	// about it would cost a request for nothing.
 	named := map[string]bool{}
 	for _, cs := range in.Cases.Cases {
-		named[cs.Caller] = true
+		if _, ok := epSpans[cs.Expect]; ok || cs.Expect == NoneChoice {
+			named[cs.Caller] = true
+		}
 	}
 
 	infos := make(map[string]CallerInfo, len(callers))
@@ -77,7 +83,10 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) Report {
 	deciders = append(deciders, in.Extra...)
 	var inputs []DeciderInput
 	for _, d := range deciders {
-		answers, gone := decideAll(ctx, d, questions, in.Timeout)
+		answers, gone, err := decideAll(ctx, d, questions, in.Timeout)
+		if err != nil {
+			return Report{}, err
+		}
 		di := DeciderInput{Name: d.Name(), Available: gone == nil, Kind: kindOf(d), Answers: answers}
 		if gone != nil {
 			di.Answers = nil
@@ -91,7 +100,7 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) Report {
 	return Score(ScoreInput{
 		Workspace: in.Workspace, Cases: in.Cases.Cases, Callers: infos, Endpoints: epSpans,
 		Stats: c.Stats, Redaction: c.Redactor.Counts(), Deciders: inputs,
-	})
+	}), nil
 }
 
 // extractAll extracts the corpus's endpoints (with their redacted display
@@ -160,10 +169,17 @@ func callerSpans(c *Corpus, cl Caller) []Span {
 }
 
 // decideAll asks d every question once. An answer wrapping ErrUnavailable
-// stops it: the error is returned and no further question is asked.
-func decideAll(ctx context.Context, d Decider, qs []Question, timeout time.Duration) (map[string]Answer, error) {
+// stops it: that error is returned as gone and no further question is asked.
+// A cancelled ctx (Ctrl-C, SIGTERM) stops the whole run: err says it was
+// interrupted, and the answers so far are dropped rather than scored, since
+// every remaining decision would fail with "context canceled" (FR-021a).
+func decideAll(ctx context.Context, d Decider, qs []Question, timeout time.Duration) (answers map[string]Answer, gone, err error) {
+	interrupted := func() error { return fmt.Errorf("eval-http: interrupted: %w", ctx.Err()) }
 	out := make(map[string]Answer, len(qs))
 	for _, q := range qs {
+		if ctx.Err() != nil {
+			return nil, nil, interrupted()
+		}
 		dctx, cancel := ctx, context.CancelFunc(func() {})
 		if timeout > 0 {
 			dctx, cancel = context.WithTimeout(ctx, timeout)
@@ -171,15 +187,18 @@ func decideAll(ctx context.Context, d Decider, qs []Question, timeout time.Durat
 		start := time.Now()
 		a := d.Decide(dctx, q)
 		cancel()
+		if ctx.Err() != nil {
+			return nil, nil, interrupted()
+		}
 		if errors.Is(a.Err, ErrUnavailable) {
-			return nil, a.Err
+			return nil, a.Err, nil
 		}
 		if a.Latency == 0 {
 			a.Latency = time.Since(start)
 		}
 		out[q.Caller.ID()] = a
 	}
-	return out, nil
+	return out, nil, nil
 }
 
 // kindOf is the decider's own confidence kind. Only the model deciders
@@ -202,7 +221,11 @@ func Evaluate(ctx context.Context, members []MemberSource, in RunInput) (Report,
 	if err != nil {
 		return Report{}, nil, fmt.Errorf("eval-http: %w", err)
 	}
-	return Assemble(ctx, c, in), c.Warnings, nil
+	rep, err := Assemble(ctx, c, in)
+	if err != nil {
+		return Report{}, nil, err
+	}
+	return rep, c.Warnings, nil
 }
 
 // ParseDeciders splits a comma list into recognised names, rejecting unknown

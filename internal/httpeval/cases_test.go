@@ -192,3 +192,17 @@ func TestSampleDeterministicAndSpread(t *testing.T) {
 		t.Errorf("n below members gave %d, want 2", len(got))
 	}
 }
+
+// TestWorkspaceMismatch: a cases file labelled for another workspace gets a
+// warning (its cases would all be stale); a matching or unnamed one does not.
+func TestWorkspaceMismatch(t *testing.T) {
+	if w, ok := WorkspaceMismatch(CaseFile{Workspace: "other"}, "http-demo"); !ok ||
+		!strings.Contains(w, `"other"`) || !strings.Contains(w, `"http-demo"`) || !strings.Contains(w, "stale") {
+		t.Errorf("mismatch warning %q, %v", w, ok)
+	}
+	for _, ws := range []string{"", "http-demo"} {
+		if w, ok := WorkspaceMismatch(CaseFile{Workspace: ws}, "http-demo"); ok {
+			t.Errorf("workspace %q: unexpected warning %q", ws, w)
+		}
+	}
+}

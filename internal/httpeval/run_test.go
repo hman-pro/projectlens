@@ -2,6 +2,7 @@ package httpeval
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -33,7 +34,7 @@ func twoMemberCorpus() *Corpus {
 func TestAssembleRulesSeeAllMembersConfig(t *testing.T) {
 	c := twoMemberCorpus()
 	cf := CaseFile{Cases: []Case{{Caller: "storefront:shop/c.py:5", Expect: "catalog-api:main.go:4", Tags: []string{"x"}}}}
-	rep := Assemble(context.Background(), c, RunInput{Workspace: "w", Cases: cf, UseRules: true})
+	rep := mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, UseRules: true})
 	if rep.Totals.Stale != 0 || len(rep.Deciders) != 1 {
 		t.Fatalf("report %+v", rep)
 	}
@@ -45,7 +46,7 @@ func TestAssembleRulesSeeAllMembersConfig(t *testing.T) {
 func TestAssembleStaleAndTopLevelSpan(t *testing.T) {
 	c := twoMemberCorpus()
 	cf := CaseFile{Cases: []Case{{Caller: "storefront:shop/gone.py:1", Expect: "none"}}}
-	rep := Assemble(context.Background(), c, RunInput{Workspace: "w", Cases: cf, UseRules: true})
+	rep := mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, UseRules: true})
 	if rep.Totals.Stale != 1 {
 		t.Fatalf("stale = %d, want 1", rep.Totals.Stale)
 	}
@@ -79,7 +80,7 @@ func TestAssembleUnavailableDecider(t *testing.T) {
 	}}
 	g := &goneDecider{}
 	var reported []string
-	rep := Assemble(context.Background(), c, RunInput{Workspace: "w", Cases: cf, UseRules: true, Extra: []Decider{g},
+	rep := mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, UseRules: true, Extra: []Decider{g},
 		Unavailable: func(name string, err error) { reported = append(reported, name+": "+err.Error()) }})
 	if g.asked != 1 {
 		t.Errorf("asked %d questions, want 1 (none after unavailable)", g.asked)
@@ -114,7 +115,7 @@ func (*kindedDecider) ConfidenceKind() string { return "self_reported" }
 func TestAssembleKindFromDecider(t *testing.T) {
 	c := twoMemberCorpus()
 	cf := CaseFile{Cases: []Case{{Caller: "storefront:shop/c.py:5", Expect: "none"}}}
-	rep := Assemble(context.Background(), c, RunInput{Workspace: "w", Cases: cf, UseRules: true,
+	rep := mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, UseRules: true,
 		Extra: []Decider{&kindedDecider{}}})
 	if k := rep.Deciders[0].ConfidenceKind; k != "none" {
 		t.Errorf("rules kind %q, want none", k)
@@ -144,7 +145,7 @@ func TestAssembleExtraDecider(t *testing.T) {
 	c.Config = append(c.Config, ConfigValue{Member: "storefront", File: "c.yaml", Line: 1, Key: "svc.url", Value: "http://x:1"})
 	fake := &recordingDecider{ev: []LineRef{{File: "shop/top.py", Start: 1, End: 2}, {File: "shop/other.py", Start: 1, End: 1}}}
 	cf := CaseFile{Cases: []Case{{Caller: "storefront:shop/top.py:2", Expect: "none"}}}
-	rep := Assemble(context.Background(), c, RunInput{Workspace: "w", Cases: cf, Extra: []Decider{fake}})
+	rep := mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, Extra: []Decider{fake}})
 	if len(fake.qs) != 1 {
 		t.Fatalf("questions = %d, want 1", len(fake.qs))
 	}
@@ -179,7 +180,7 @@ func TestAssembleShownEndpointFields(t *testing.T) {
 			{Caller: "storefront:shop/top.py:2", Expect: "catalog-api:main.go:4"},
 		}}
 		fake := &recordingDecider{}
-		rep := Assemble(context.Background(), c, RunInput{Workspace: "w", Cases: cf, UseRules: true, Extra: []Decider{fake}})
+		rep := mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, UseRules: true, Extra: []Decider{fake}})
 		before := c.Redactor.Counts()
 		for _, q := range fake.qs {
 			PromptMaterial(q)
@@ -235,4 +236,87 @@ func TestShortlistsListEveryCaller(t *testing.T) {
 			t.Errorf("shortlist of %s = %+v, want the catalog route with a display template", id, short[id])
 		}
 	}
+}
+
+// cancelDecider cancels the run on its first question, as Ctrl-C would, and
+// answers that question and every later one with the context's error.
+type cancelDecider struct {
+	cancel context.CancelFunc
+	asked  int
+}
+
+func (*cancelDecider) Name() string { return "qwen" }
+func (d *cancelDecider) Decide(ctx context.Context, _ Question) Answer {
+	d.asked++
+	d.cancel()
+	return Answer{Err: fmt.Errorf("qwen: %w", ctx.Err())}
+}
+
+// TestAssembleInterrupted: a run cancelled mid-way is an error, not a report
+// whose remaining cases count as errors (FR-021a); no question follows the
+// cancellation.
+func TestAssembleInterrupted(t *testing.T) {
+	c := twoMemberCorpus()
+	c.Files = append(c.Files, memFile("storefront", "shop/top.py", "python",
+		"import requests\nrequests.get(\"http://catalog-api:8080/items/7\")\n"))
+	cf := CaseFile{Cases: []Case{
+		{Caller: "storefront:shop/c.py:5", Expect: "catalog-api:main.go:4"},
+		{Caller: "storefront:shop/top.py:2", Expect: "none"},
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	d := &cancelDecider{cancel: cancel}
+	rep, err := Assemble(ctx, c, RunInput{Workspace: "w", Cases: cf, UseRules: true, Extra: []Decider{d}})
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "eval-http: interrupted") {
+		t.Fatalf("err = %v, want eval-http: interrupted wrapping context.Canceled", err)
+	}
+	if d.asked != 1 {
+		t.Errorf("asked %d questions, want 1 (none after the cancellation)", d.asked)
+	}
+	if rep.Workspace != "" || len(rep.Deciders) != 0 {
+		t.Errorf("report %+v, want none", rep)
+	}
+}
+
+// TestAssembleCancelledBeforeRun: a context cancelled before any decider runs
+// asks nothing and is an interruption.
+func TestAssembleCancelledBeforeRun(t *testing.T) {
+	c := twoMemberCorpus()
+	cf := CaseFile{Cases: []Case{{Caller: "storefront:shop/c.py:5", Expect: "none"}}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	fake := &recordingDecider{}
+	if _, err := Assemble(ctx, c, RunInput{Workspace: "w", Cases: cf, Extra: []Decider{fake}}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if len(fake.qs) != 0 {
+		t.Errorf("asked %d questions after cancellation", len(fake.qs))
+	}
+}
+
+// TestAssembleSkipsStaleCases: a case whose expected endpoint is gone is
+// stale; its caller is not asked about (no model request for it).
+func TestAssembleSkipsStaleCases(t *testing.T) {
+	c := twoMemberCorpus()
+	cf := CaseFile{Cases: []Case{{Caller: "storefront:shop/c.py:5", Expect: "catalog-api:main.go:99"}}}
+	fake := &recordingDecider{}
+	rep, err := Assemble(context.Background(), c, RunInput{Workspace: "w", Cases: cf, Extra: []Decider{fake}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.qs) != 0 {
+		t.Errorf("asked %d questions for a stale case, want 0", len(fake.qs))
+	}
+	if rep.Totals.Stale != 1 {
+		t.Errorf("stale = %d, want 1", rep.Totals.Stale)
+	}
+}
+
+func mustAssemble(t *testing.T, ctx context.Context, c *Corpus, in RunInput) Report {
+	t.Helper()
+	rep, err := Assemble(ctx, c, in)
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	return rep
 }

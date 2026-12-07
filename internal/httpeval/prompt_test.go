@@ -105,7 +105,7 @@ func TestPromptMaterialHoldsRedactedFormsOnly(t *testing.T) {
 		Key: "services.catalog.base_url", Value: c.Redactor.URL("http://user:pass@catalog-api:8080/?token=abc123")})
 	fake := &recordingDecider{}
 	cf := CaseFile{Cases: []Case{{Caller: "storefront:shop/c.py:6", Expect: "catalog-api:main.go:4"}}}
-	Assemble(context.Background(), c, RunInput{Workspace: "w", Cases: cf, Extra: []Decider{fake}})
+	mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, Extra: []Decider{fake}})
 	if len(fake.qs) != 1 {
 		t.Fatalf("questions = %d, want 1", len(fake.qs))
 	}

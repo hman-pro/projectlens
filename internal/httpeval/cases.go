@@ -43,6 +43,17 @@ func LoadCases(path string) (CaseFile, error) {
 	return cf, nil
 }
 
+// WorkspaceMismatch returns a warning when the cases file names a workspace
+// other than the run's: its case ids name another workspace's members, so
+// every case would likely be stale. A file naming no workspace is not checked.
+func WorkspaceMismatch(cf CaseFile, workspace string) (string, bool) {
+	if cf.Workspace == "" || cf.Workspace == workspace {
+		return "", false
+	}
+	return fmt.Sprintf("cases file is labelled for workspace %q, not %q: its cases are likely all stale",
+		cf.Workspace, workspace), true
+}
+
 // Sample draws n callers, deterministic for a seed and spread across members:
 // every member with callers is represented when n is at least their number
 // (one random caller each first, then the rest drawn from what is left); a
