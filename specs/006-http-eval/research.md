@@ -68,6 +68,11 @@ brainstorm and the two cold reviews are recorded as decisions with their reason.
   `(?i)url|host|endpoint|base|address`; drop any whose key path matches
   `(?i)secret|password|passwd|token|key|credential`. A member path that is not a git work tree
   yields no configuration values and one warning.
+- **Value shape**: a kept-key value that carries a connection-string credential keyword
+  (`password=`, `pwd=`, `token=`, `accountkey=` and the like) is dropped. The check runs on the raw value
+  minus only the query/fragment tail that R6 stripping removes (userinfo is not removed first, so a
+  password containing `@` leaves no tail); a URL whose credentials sit only in userinfo or query is
+  kept stripped.
 - **Rationale**: Untracked local overrides are where real credentials live (cold review 1). Key
   filtering alone misses credentials inside URLs, so R6 strips those.
 - **Line numbers**: YAML via `yaml.Node.Line`; JSON and TOML by locating the value text in the
