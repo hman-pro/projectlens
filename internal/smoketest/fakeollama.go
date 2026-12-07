@@ -1,17 +1,36 @@
 package smoketest
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"io"
 	"math"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"sync"
 	"sync/atomic"
 )
 
 const fakeModelName = "qwen3-embedding:0.6b"
+
+// systemoneRecording is the real /v1/systemone choice exchange recorded for
+// spec 006 (see its NOTES.md), relative to this package's directory, where
+// `go test` runs.
+const systemoneRecording = "../httpeval/testdata/systemone_choice_response.json"
+
+// chatReply is the canned /api/chat answer: a qwen-style structured reply
+// (research R8) choosing "none", which is an option of every shortlist.
+const chatReply = `{"choice":"none","confidence":0.5,"evidence":[]}`
+
+// Request is one HTTP request the fake received.
+type Request struct {
+	Method, Path string
+	Body         []byte
+}
 
 type embedRequest struct {
 	Model string   `json:"model"`
@@ -23,18 +42,42 @@ type embedResponse struct {
 	Embeddings [][]float64 `json:"embeddings"`
 }
 
-// FakeOllama is an httptest server that counts the /api/embed requests it serves.
+// FakeOllama is an httptest server that counts the /api/embed requests it
+// serves and records every request it receives, on any route.
 type FakeOllama struct {
 	*httptest.Server
 	embedCalls atomic.Int64
+
+	mu       sync.Mutex
+	requests []Request
+}
+
+// Requests returns a copy of every request received so far, in arrival order.
+func (f *FakeOllama) Requests() []Request {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]Request(nil), f.requests...)
+}
+
+// Calls returns how many requests, of any method, arrived for path.
+func (f *FakeOllama) Calls(path string) int {
+	n := 0
+	for _, r := range f.Requests() {
+		if r.Path == path {
+			n++
+		}
+	}
+	return n
 }
 
 // EmbedCalls returns how many POST /api/embed requests have been served.
 func (f *FakeOllama) EmbedCalls() int64 { return f.embedCalls.Load() }
 
 // NewFakeOllama starts an httptest server that mimics the Ollama endpoints
-// ProjectLens uses: POST /api/embed and GET /api/tags. Embeddings are
-// deterministic functions of the input text with the given dimensionality.
+// ProjectLens uses: POST /api/embed and GET /api/tags, plus the eval-http
+// model routes POST /api/chat (chatReply) and POST /v1/systemone (the
+// recorded exchange replayed). Embeddings are deterministic functions of the
+// input text with the given dimensionality.
 func NewFakeOllama(dim int) *FakeOllama {
 	f := &FakeOllama{}
 	mux := http.NewServeMux()
@@ -56,8 +99,42 @@ func NewFakeOllama(dim int) *FakeOllama {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"models":[{"name":"` + fakeModelName + `"}]}`))
 	})
-	f.Server = httptest.NewServer(mux)
+	mux.HandleFunc("POST /api/chat", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Model string `json:"model"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model":   req.Model,
+			"message": map[string]string{"role": "assistant", "content": chatReply},
+			"done":    true,
+		})
+	})
+	mux.HandleFunc("POST /v1/systemone", func(w http.ResponseWriter, r *http.Request) {
+		rec, err := os.ReadFile(systemoneRecording)
+		if err != nil {
+			http.Error(w, "fake ollama: read systemone recording: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(rec)
+	})
+	f.Server = httptest.NewServer(f.record(mux))
 	return f
+}
+
+// record wraps h so every request's method, path and full body are kept
+// before h sees the (restored) body.
+func (f *FakeOllama) record(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		f.mu.Lock()
+		f.requests = append(f.requests, Request{Method: r.Method, Path: r.URL.Path, Body: body})
+		f.mu.Unlock()
+		h.ServeHTTP(w, r)
+	})
 }
 
 // FakeVector returns a deterministic unit-length vector of length dim derived
