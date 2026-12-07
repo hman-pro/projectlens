@@ -40,9 +40,11 @@ var (
 	privateKey = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----(?:.*?-----END [A-Z ]*PRIVATE KEY-----|.*)`)
 	bearer     = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+`)
 	jwtShaped  = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
-	// connPassword is a connection-string password (`Password=…;`). The
-	// value may not start with '=', so `password == x` is code, not a match.
-	connPassword = regexp.MustCompile(`(?i)\b(password|pwd|pw)\s*=\s*[^=;"'\s][^;"'\s]*`)
+	// connPassword is a connection-string password (`Password=…;`, also after
+	// '_' as in DB_PASSWORD=). A quoted value ('…', "…", \"…\") goes whole;
+	// a bare one runs to ';', a quote or whitespace and may not start with '='
+	// (`password == x` is code) or '[' (an already masked value).
+	connPassword = regexp.MustCompile(`(?i)(\b|_)(password|pwd|pw)\s*=\s*(?:\\?"[^"\\\n]*\\?"|'[^'\n]*'|[^=\[;"'\s][^;"'\s]*)`)
 	quotedToken  = regexp.MustCompile("\"[A-Za-z0-9+/=_-]{32,}\"|'[A-Za-z0-9+/=_-]{32,}'|`[A-Za-z0-9+/=_-]{32,}`")
 )
 
@@ -78,8 +80,8 @@ func (r *Redactor) URL(s string) string {
 // Everything after the start goes, so a later URL in the same token goes too.
 //
 // Before any of that, a connection-string password (`Password=`, `Pwd=` or
-// `Pw=` and its value up to ';', a quote or whitespace) becomes
-// `Password=[REDACTED]`, so the userinfo rule never cuts inside a password
+// `Pw=`, also after '_', with a quoted value or one up to ';', a quote or
+// whitespace) becomes `Password=[REDACTED]`, so the userinfo rule never cuts inside a password
 // holding an '@'. A quoted literal is one token: whitespace inside '…', "…"
 // or `…` does not end it (see tokenEnd).
 //
@@ -91,7 +93,7 @@ func (r *Redactor) Excerpt(s string) string {
 	if mayHoldPassword(s) {
 		s = connPassword.ReplaceAllStringFunc(s, func(m string) string {
 			r.counts.ExcerptRedactions++
-			return connPassword.ReplaceAllString(m, "$1="+redacted)
+			return connPassword.ReplaceAllString(m, "${1}${2}="+redacted)
 		})
 	}
 	out, n, amb := stripTokens(s)
@@ -193,7 +195,7 @@ func stripTokens(s string) (string, int, int) {
 			out = redacted + giveBack(tok)
 			amb++
 		default:
-			if out = stripToken(tok); out != tok {
+			if out = stripToken(stripQueryLiterals(tok)); out != tok {
 				n++
 			}
 		}
@@ -215,34 +217,107 @@ func stripTokens(s string) (string, int, int) {
 // tokenEnd returns the end of the Excerpt token that starts at s[i] and
 // whether it ends inside an open quoted literal. A token ends at a line break,
 // or at whitespace (any Unicode space) outside a literal. A literal opens at a
-// ', " or ` that literalOpens accepts and closes at the same quote; inside ' and
-// " a backslash escapes the next character (never a line break). An
-// unbalanced quote therefore merges at most the rest of its line. One forward
-// pass: linear in the token's length.
+// ', " or ` that literalOpens accepts (a run of three identical quotes opens a
+// triple-quoted literal) and closes as literalClose says. An unbalanced quote
+// therefore merges at most the rest of its line. One forward pass: linear in
+// the token's length.
 func tokenEnd(s string, i int) (int, bool) {
-	var q byte
 	start := i
 	for j := i; j < len(s); {
 		if isLineBreak(s[j]) {
-			return j, q != 0
+			return j, false
 		}
 		c, w := utf8.DecodeRuneInString(s[j:])
 		switch {
-		case q == 0 && unicode.IsSpace(c):
+		case unicode.IsSpace(c):
 			return j, false
-		case q != 0 && c == '\\' && q != '`':
-			if j+1 < len(s) && !isLineBreak(s[j+1]) {
-				_, w2 := utf8.DecodeRuneInString(s[j+1:])
-				w += w2
+		case isQuote(s[j]) && literalOpens(s, start, j):
+			n := quoteRun(s, j)
+			end, closed := literalClose(s, j+n, s[j], n)
+			if !closed {
+				return end, true
 			}
-		case q != 0 && c == rune(q):
-			q = 0
-		case q == 0 && (c == '\'' || c == '"' || c == '`') && literalOpens(s, start, j):
-			q = byte(c)
+			j = end + n
+			continue
 		}
 		j += w
 	}
-	return len(s), q != 0
+	return len(s), false
+}
+
+func isQuote(c byte) bool { return c == '\'' || c == '"' || c == '`' }
+
+// quoteRun returns 3 when s[j] starts a run of three identical quotes (a
+// triple-quoted literal: Python, C# 11 raw strings), else 1.
+func quoteRun(s string, j int) int {
+	if j+2 < len(s) && s[j+1] == s[j] && s[j+2] == s[j] {
+		return 3
+	}
+	return 1
+}
+
+// literalClose scans a literal's content from s[k] for its closing quote q
+// (a run of n == 3 of them for a triple-quoted literal) and returns where the
+// close starts and true, or the line end (or len(s)) and false. Inside ' and "
+// literals a backslash escapes the next byte unless it is a line break; a
+// backtick literal has no escapes. Byte-wise is safe: every delimiter is ASCII.
+func literalClose(s string, k int, q byte, n int) (int, bool) {
+	for k < len(s) {
+		switch c := s[k]; {
+		case isLineBreak(c):
+			return k, false
+		case c == '\\' && q != '`':
+			if k+1 < len(s) && !isLineBreak(s[k+1]) {
+				k++
+			}
+		case c == q && (n == 1 || k+2 < len(s) && s[k+1] == q && s[k+2] == q):
+			return k, true
+		}
+		k++
+	}
+	return len(s), false
+}
+
+// stripQueryLiterals empties every quoted literal in tok whose content starts
+// with '?', '&' or ';' followed by a query-shaped name and '=': query text
+// held in a literal of its own (`base + "?a=1" + "&api_key=S"`, Python's
+// implicit `("http://h/x?a=1" "&token=S")`). The quotes stay, so the token
+// keeps its shape. Linear in len(tok).
+func stripQueryLiterals(tok string) string {
+	var b strings.Builder
+	last := 0
+	for j := 0; j < len(tok); {
+		if !isQuote(tok[j]) || !literalOpens(tok, 0, j) {
+			j++
+			continue
+		}
+		n := quoteRun(tok, j)
+		cs := j + n
+		ce, closed := literalClose(tok, cs, tok[j], n)
+		if ce > cs+1 && strings.IndexByte("?&;", tok[cs]) >= 0 && queryNameAt(tok[:ce], cs+1) {
+			b.WriteString(tok[last:cs])
+			last = ce
+		}
+		if !closed {
+			break
+		}
+		j = ce + n
+	}
+	if last == 0 {
+		return tok
+	}
+	b.WriteString(tok[last:])
+	return b.String()
+}
+
+// queryNameAt reports whether s[i:] starts with a query-shaped name and "="
+// (the name rule of queryShaped).
+func queryNameAt(s string, i int) bool {
+	j := i
+	for j < len(s) && isNameByte(s[j]) {
+		j++
+	}
+	return j > i && j < len(s) && s[j] == '=' && isNameEnd(s[j-1])
 }
 
 func isLineBreak(c byte) bool { return c == '\n' || c == '\r' }

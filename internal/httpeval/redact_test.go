@@ -735,6 +735,10 @@ func TestRedactorQuotedLiteralOneToken(t *testing.T) {
 		`a("http://h/x?q=1 b c`:                          `a("http://h/x`, // unclosed: merges the rest of the line
 		"x = 'it\ny = \"http://h/x?a=1 z\"":              "x = 'it\ny = \"http://h/x\"",
 		`k("http://h/x?a=1 b") + c d`:                    `k("http://h/x") + c d`,
+		// A run of three identical quotes is one opener, closed by three.
+		`u = """http://h/x?a=1 &token=SECRET"""`:      `u = """http://h/x"""`,
+		`u = f'''http://h/x?a={a} &token=SECRET'''`:   `u = f'''http://h/x'''`,
+		`var s = """http://h/x?a=1 &token=SECRET""";`: `var s = """http://h/x""";`,
 	}
 	for in, want := range cases {
 		r := NewRedactor()
@@ -789,6 +793,8 @@ func TestRedactorQuotedLiteralLinearTime(t *testing.T) {
 		"one long literal":    `"` + strings.Repeat("a ", mb/2) + `"`,
 		"escapes":             `"` + strings.Repeat(`\" `, mb/3),
 		"quote runs":          strings.Repeat(`(" `, mb/3),
+		"triple quotes":       strings.Repeat(`"""a `, mb/5),
+		"unclosed triple":     `"""` + strings.Repeat("a ", mb/2),
 	} {
 		start := time.Now()
 		out, _, _ := stripTokens(in)
@@ -811,6 +817,11 @@ func TestRedactorConnectionStringPassword(t *testing.T) {
 		`c := "Server=tcp:db,1433;Password=p@ssw0rd;x=1"`: `c := "Server=tcp:db,1433;Password=[REDACTED];x=1"`,
 		`dsn = "Host=h;PWD = s3cret"`:                     `dsn = "Host=h;PWD=[REDACTED]"`,
 		`u = 'host=h pw=abc'`:                             `u = 'host=h pw=[REDACTED]'`,
+		"DB_PASSWORD=s3cret":                              "DB_PASSWORD=[REDACTED]",
+		"db_pwd=s3cret":                                   "db_pwd=[REDACTED]",
+		`c = "Server=h;Password='s3cret'"`:                `c = "Server=h;Password=[REDACTED]"`,
+		`c = "Server=h;Password=\"s3cret\""`:              `c = "Server=h;Password=[REDACTED]"`,
+		`connect(Password="s3cret", Host=h)`:              `connect(Password=[REDACTED], Host=h)`,
 	}
 	for in, want := range cases {
 		r := NewRedactor()
@@ -823,13 +834,51 @@ func TestRedactorConnectionStringPassword(t *testing.T) {
 				t.Errorf("Excerpt(%q) = %q leaks %q", in, got, bad)
 			}
 		}
-		if NewRedactor().Excerpt(got) != got {
-			t.Errorf("Excerpt not idempotent on %q", in)
+		r = NewRedactor()
+		if twice := r.Excerpt(got); twice != got || r.Counts() != (RedactionCounts{}) {
+			t.Errorf("second pass on %q: %q (%+v), want unchanged and nothing counted", got, twice, r.Counts())
 		}
 	}
 	for _, in := range []string{
 		"pwd := os.Getwd()", "password_hint = form.hint", "if password == confirm {",
 		`password := r.FormValue("password")`, "oldpwd=x", "passwords = load()",
+	} {
+		r := NewRedactor()
+		if got := r.Excerpt(in); got != in || r.Counts() != (RedactionCounts{}) {
+			t.Errorf("Excerpt(%q) = %q (%+v), want unchanged", in, got, r.Counts())
+		}
+	}
+}
+
+// U9b round 2 ruling (a): a quoted literal whose content starts with '?', '&'
+// or ';' and a query-shaped name and '=' is query text on its own (string
+// concatenation, implicit concatenation): its content goes, one strip per token.
+func TestRedactorQueryLiteral(t *testing.T) {
+	cases := []struct {
+		in, want string
+		strips   int
+	}{
+		{`u := base + "?a=1" + "&api_key=SECRET"`, `u := base + "" + ""`, 2},
+		{`url = ("http://h/x?a=1" "&token=SECRET")`, `url = ("http://h/x" "")`, 2},
+		{"url = (\"http://h/x?a=1\"\n       \"&token=SECRET\")", "url = (\"http://h/x\"\n       \"\")", 2},
+		{`q = ';token=SECRET' + 'x'`, `q = '' + 'x'`, 1},
+		{"q = `&k[0]=SECRET`", "q = ``", 1},
+		{`f("&token=SECRET")`, `f("")`, 1},
+		{`u = "&token=SECRET`, `u = "`, 1}, // unclosed: its content runs to the line end
+	}
+	for _, c := range cases {
+		r := NewRedactor()
+		got := r.Excerpt(c.in)
+		if got != c.want || r.Counts() != (RedactionCounts{URLsStripped: c.strips}) {
+			t.Errorf("Excerpt(%q) = %q (%+v), want %q and %d strips", c.in, got, r.Counts(), c.want, c.strips)
+		}
+		r = NewRedactor()
+		if twice := r.Excerpt(got); twice != got || r.Counts() != (RedactionCounts{}) {
+			t.Errorf("second pass on %q: %q (%+v)", got, twice, r.Counts())
+		}
+	}
+	for _, in := range []string{
+		`"&"`, `";"`, `"; "`, `"?"`, `"a&b=c"`, `strings.Join(xs, "; ")`, `x = "&&"`, `s = "& b=c"`,
 	} {
 		r := NewRedactor()
 		if got := r.Excerpt(in); got != in || r.Counts() != (RedactionCounts{}) {
