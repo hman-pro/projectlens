@@ -84,7 +84,8 @@ check is `make smoke`. Model tests use `httptest` fakes; live runs only with
   test/generated files, read checkout text, skip and count checksum mismatches and missing files,
   load spans per file, read config through T008 and pass values through T009; `CallersOf`
   backed by T007. Integration test `TestLoadCorpus` first (scratch schema with two files, one
-  edited on disk after "indexing" → counted as changed, one deleted → counted as missing).
+  edited on disk after "indexing" → counted as changed, one deleted → counted as missing;
+  a member with no HTTP code loads with no error and contributes nothing).
 - [ ] T011 `BuildCallers(c *Corpus, raw []RawCall) []Caller` in `internal/httpeval/wrappers.go`
   per research R4 (data-model.md `Caller.Wrapper`, `WrapperSite.Param`); unit test
   `TestBuildCallersWrapper` first with an in-memory corpus: two call sites → two callers with the
@@ -130,7 +131,9 @@ outcomes match the fixture README.
   (`//go:build smoke`): copy the fixture members into temp git repos (commit them), index with the
   built `lens` and the fake Ollama, run `eval-http --json`, assert `stale == 0` and every case's
   outcome from the fixture README (`direct`, `config`, `wrapper`, `top-level` correct;
-  `external` correct none; `wrapper-chain`, `prefix` missed).
+  `external` correct none; `wrapper-chain`, `prefix` missed). Also assert exit 1 with the
+  caller named for a cases file with an empty `expect`, and exit 1 for an unknown decider
+  (spec FR-021a).
 
 **Checkpoint**: `make smoke` green; MVP usable.
 
@@ -207,9 +210,9 @@ rows; with the systemone route returning 404, autotrust is unavailable and the r
   commands and flags (link the contract), rules-only default, what is read (tracked config only),
   what is masked, that nothing is stored, that cases/candidates/JSON files are private and must
   stay outside the repositories, `PROJECTLENS_EVAL_LIVE`.
-- [ ] T030 [P] `docs/tasks.md`: spec 006 row → Done with evidence when merged is the maintainer's
-  step; in this PR set Next Action to "decision run after merge" and list follow-ups found during
-  implementation.
+- [ ] T030 [P] `docs/tasks.md`: set the spec 006 row's Next Action to "decision run after merge
+  (Claude drafts labels, the maintainer verifies)" and add rows for follow-ups found during
+  implementation. Marking the row Done happens after merge.
 - [ ] T031 Full gate: `make build test vet`, `go vet -tags integration ./...`,
   `go vet -tags smoke ./...`, `make test-int`, `make smoke`,
   `CGO_ENABLED=0 go build ./cmd/lens-mcp ./cmd/lens-tui`; `go list -deps ./internal/httpeval` shows

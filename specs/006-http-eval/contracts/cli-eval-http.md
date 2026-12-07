@@ -48,7 +48,7 @@ Global flags `--workspace`, `--registry`, `--db` apply as for other commands.
       "name": "rules", "available": true,
       "counts": {"correct_link": 5, "wrong_link": 0, "missed": 3, "false_link": 0, "correct_none": 2, "error": 0},
       "precision": 1.0, "recall": 0.625,
-      "confidence_kind": "none", "calibration": [],
+      "confidence_kind": "none", "calibration": [], "calibration_below": 0,
       "evidence_valid": 0, "evidence_total": 0,
       "latency_p50_ms": 0, "latency_p95_ms": 0,
       "by_tag": {"lookalike": {"correct_link": 1}}
@@ -58,7 +58,8 @@ Global flags `--workspace`, `--registry`, `--db` apply as for other commands.
 ```
 
 - Every key above is always present; `calibration` is `[]` when `confidence_kind` is `none`,
-  otherwise three objects `{"lo","hi","n","correct"}`.
+  otherwise three objects `{"lo","hi","n","correct"}`. `calibration_below` counts answers whose
+  chosen-option probability is under 0.5 (0 when `confidence_kind` is `none`).
 - `confidence_kind`: `probability` (autotrust), `self_reported` (qwen), `none` (rules).
 - An unavailable decider appears with `"available": false` and zero counts.
 - A key-set test pins this shape.

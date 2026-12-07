@@ -58,7 +58,7 @@ A case whose caller id or expected endpoint id is not among the extracted candid
 
 | Type | Fields |
 |---|---|
-| `DeciderScore` | `Name; Available bool; Counts map[Outcome]int; Precision, Recall float64; ConfidenceKind string ("probability" \| "self_reported" \| "none"); Calibration []Bucket; EvidenceValid, EvidenceTotal int; LatencyP50, LatencyP95 time.Duration; ByTag map[string]map[Outcome]int` |
+| `DeciderScore` | `Name; Available bool; Counts map[Outcome]int; Precision, Recall float64; ConfidenceKind string ("probability" \| "self_reported" \| "none"); Calibration []Bucket; CalibrationBelow int (answers whose chosen-option probability is below 0.5); EvidenceValid, EvidenceTotal int; LatencyP50, LatencyP95 time.Duration; ByTag map[string]map[Outcome]int` |
 | `Bucket` | `Lo, Hi float64; N, Correct int` — bands [0.5,0.7), [0.7,0.9), [0.9,1.0] on the chosen option's probability |
 | `Totals` | `Cases, Stale, FilesSkippedChanged, FilesSkippedMissing, ConfigDropped, URLsStripped, ExcerptRedactions int; ShortlistRecall float64` |
 | `Report` | `Workspace string; Totals Totals; Deciders []DeciderScore` |
