@@ -8,9 +8,12 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -22,21 +25,26 @@ const maxReplyBytes = 8 << 20
 const routeMissing = "404 page not found"
 
 // modelCall is one POST of a JSON body to endpoint+path, shared by the model
-// deciders. gone is set once the route answered routeMissing; every call
-// after that returns ErrUnavailable without a request.
+// deciders. gone is set once the service is found not to answer (see post);
+// every call after that returns ErrUnavailable without a request. model names
+// the model in the unavailable message.
 type modelCall struct {
 	client  *http.Client
 	url     string
+	model   string
 	timeout time.Duration
 	gone    *atomic.Bool
 }
 
-// post sends body and returns the 200 reply body. A route the endpoint does
-// not have is ErrUnavailable; any other status, a transport error or the
-// per-decision timeout is an ordinary error.
+// post sends body and returns the 200 reply body. A service that does not
+// answer is ErrUnavailable, once and for the rest of the run: a route it
+// lacks (plain-text 404), a model it lacks (Ollama's JSON 404 "model … not
+// found"), or a connection that cannot be established (refused, unreachable,
+// unknown host). A timeout, any other status or any other transport error is
+// an ordinary error with a printable reason (ErrorReason).
 func (m modelCall) post(ctx context.Context, body any) ([]byte, error) {
 	if m.gone.Load() {
-		return nil, fmt.Errorf("%w: POST %s answered %s", ErrUnavailable, m.url, routeMissing)
+		return nil, fmt.Errorf("%w: POST %s: not asked again after it did not answer", ErrUnavailable, m.url)
 	}
 	if m.timeout > 0 {
 		var cancel context.CancelFunc
@@ -45,37 +53,83 @@ func (m modelCall) post(ctx context.Context, body any) ([]byte, error) {
 	}
 	raw, err := json.Marshal(body)
 	if err != nil {
-		return nil, fmt.Errorf("encode request: %w", err)
+		return nil, reasonf("cannot encode the request", "encode request: %w", err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.url, bytes.NewReader(raw))
 	if err != nil {
-		return nil, fmt.Errorf("build request: %w", err)
+		return nil, reasonf("cannot build the request", "build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	client := m.client
 	if client == nil {
-		client = &http.Client{}
+		client = NewModelClient()
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return nil, fmt.Errorf("POST %s: no answer within %v: %w", m.url, m.timeout, ctx.Err())
+		switch {
+		case errors.Is(ctx.Err(), context.DeadlineExceeded):
+			return nil, reasonf(reasonTimeout, "POST %s: no answer within %v: %w", m.url, m.timeout, ctx.Err())
+		case ctx.Err() == nil && cannotConnect(err):
+			m.gone.Store(true)
+			var ue *url.Error
+			if errors.As(err, &ue) {
+				err = ue.Err
+			}
+			return nil, fmt.Errorf("%w: POST %s: cannot connect: %w", ErrUnavailable, m.url, err)
 		}
-		return nil, fmt.Errorf("POST %s: %w", m.url, err)
+		return nil, reasonf("request failed", "POST %s: %w", m.url, err)
 	}
 	defer resp.Body.Close()
 	reply, err := io.ReadAll(io.LimitReader(resp.Body, maxReplyBytes))
 	if err != nil {
-		return nil, fmt.Errorf("POST %s: read reply: %w", m.url, err)
+		return nil, reasonf("cannot read the reply", "POST %s: read reply: %w", m.url, err)
 	}
-	if resp.StatusCode == http.StatusNotFound && strings.TrimSpace(string(reply)) == routeMissing {
-		m.gone.Store(true)
-		return nil, fmt.Errorf("%w: POST %s answered %s", ErrUnavailable, m.url, routeMissing)
+	if resp.StatusCode == http.StatusNotFound {
+		switch {
+		case strings.TrimSpace(string(reply)) == routeMissing:
+			m.gone.Store(true)
+			return nil, fmt.Errorf("%w: POST %s answered %s", ErrUnavailable, m.url, routeMissing)
+		case modelMissing(reply):
+			m.gone.Store(true)
+			return nil, fmt.Errorf("%w: POST %s answered 404: model %s not found", ErrUnavailable, m.url, m.model)
+		}
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("POST %s: status %d: %s", m.url, resp.StatusCode, clip(reply, 200))
+		return nil, reasonf(fmt.Sprintf("status %d", resp.StatusCode),
+			"POST %s: status %d: %s", m.url, resp.StatusCode, clip(reply, 200))
 	}
 	return reply, nil
+}
+
+// NewModelClient is the HTTP client of the model deciders. It follows no
+// redirect: a 307 or 308 would re-POST the prompt to another address than the
+// endpoint named (FR-016), so the redirect is answered as an ordinary status.
+func NewModelClient() *http.Client {
+	return &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+// cannotConnect reports whether a transport error means no connection could
+// be established: refused, host or network unreachable, or a failed name
+// lookup (except a lookup timeout, which may pass next time).
+func cannotConnect(err error) bool {
+	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH) {
+		return true
+	}
+	var dns *net.DNSError
+	return errors.As(err, &dns) && !dns.IsTimeout
+}
+
+// modelMissing reports whether a 404 body is Ollama's JSON error for a model
+// it does not have.
+func modelMissing(reply []byte) bool {
+	var e struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(reply, &e) != nil {
+		return false
+	}
+	msg := strings.ToLower(e.Error)
+	return strings.Contains(msg, "model") && strings.Contains(msg, "not found")
 }
 
 // validProb reports whether p is a probability: finite and in [0, 1].

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,6 +76,33 @@ func TestUnavailableLines(t *testing.T) {
 	want := "autotrust: unavailable: POST http://h/v1/systemone answered 404 page not found\nqwen: unavailable\n"
 	if got := b.String(); got != want {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestErrorSummaryLines(t *testing.T) {
+	var b bytes.Buffer
+	summary := reportErrors(&b)
+	summary("qwen", []httpeval.ReasonCount{{Reason: "status 500", N: 2}, {Reason: "no answer within the time limit", N: 1}})
+	summary("autotrust", []httpeval.ReasonCount{{Reason: "choice is not a listed option", N: 1}})
+	want := "qwen: 3 decision errors: status 500 (2), no answer within the time limit (1)\n" +
+		"autotrust: 1 decision error: choice is not a listed option (1)\n"
+	if got := b.String(); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// TestBuildDecidersNoRedirects: the model deciders' clients do not follow a
+// redirect, so a prompt is never re-POSTed elsewhere (FR-016).
+func TestBuildDecidersNoRedirects(t *testing.T) {
+	_, extra, err := buildDeciders([]string{"qwen", "autotrust"}, modelFlags{qwenEndpoint: "http://a", autotrustEndpoint: "http://b"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest(http.MethodPost, "http://a/api/chat", nil)
+	for _, c := range []*http.Client{extra[0].(*httpeval.Qwen).HTTP, extra[1].(*httpeval.Autotrust).HTTP} {
+		if c == nil || c.CheckRedirect == nil || !errors.Is(c.CheckRedirect(req, []*http.Request{req}), http.ErrUseLastResponse) {
+			t.Errorf("client %+v follows redirects", c)
+		}
 	}
 }
 

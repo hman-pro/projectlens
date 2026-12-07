@@ -16,13 +16,17 @@ var deciderNames = []string{"rules", "qwen", "autotrust"}
 // decider, built over every member's config values. Extra holds the model
 // deciders. A decider answering ErrUnavailable is asked nothing more, appears
 // in the report as unavailable, and is passed once to Unavailable (when set)
-// with the reason. Timeout bounds each decision (0 means none).
+// with the reason. After a complete run, Errors (when set) is called once per
+// available decider whose answers had errors, in decider order, with each
+// distinct printable reason (ErrorReason) and its count. Timeout bounds each
+// decision (0 means none).
 type RunInput struct {
 	Workspace   string
 	Cases       CaseFile
 	UseRules    bool
 	Extra       []Decider
 	Unavailable func(name string, err error)
+	Errors      func(name string, reasons []ReasonCount)
 	Timeout     time.Duration
 }
 
@@ -82,6 +86,11 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 	}
 	deciders = append(deciders, in.Extra...)
 	var inputs []DeciderInput
+	type errSummary struct {
+		name    string
+		reasons []ReasonCount
+	}
+	var summaries []errSummary
 	for _, d := range deciders {
 		answers, gone, err := decideAll(ctx, d, questions, in.Timeout)
 		if err != nil {
@@ -94,7 +103,15 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 				in.Unavailable(d.Name(), gone)
 			}
 		}
+		if rs := errorReasons(di.Answers); len(rs) > 0 {
+			summaries = append(summaries, errSummary{d.Name(), rs})
+		}
 		inputs = append(inputs, di)
+	}
+	if in.Errors != nil {
+		for _, s := range summaries {
+			in.Errors(s.name, s.reasons)
+		}
 	}
 
 	return Score(ScoreInput{
@@ -199,6 +216,28 @@ func decideAll(ctx context.Context, d Decider, qs []Question, timeout time.Durat
 		out[q.Caller.ID()] = a
 	}
 	return out, nil, nil
+}
+
+// errorReasons counts the answers' decision errors by printable reason, most
+// frequent first, then by reason.
+func errorReasons(answers map[string]Answer) []ReasonCount {
+	n := map[string]int{}
+	for _, a := range answers {
+		if a.Err != nil {
+			n[ErrorReason(a.Err)]++
+		}
+	}
+	out := make([]ReasonCount, 0, len(n))
+	for r, c := range n {
+		out = append(out, ReasonCount{Reason: r, N: c})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].N != out[j].N {
+			return out[i].N > out[j].N
+		}
+		return out[i].Reason < out[j].Reason
+	})
+	return out
 }
 
 // kindOf is the decider's own confidence kind. Only the model deciders

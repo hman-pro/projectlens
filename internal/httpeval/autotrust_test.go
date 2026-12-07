@@ -134,7 +134,6 @@ func TestAutotrustErrors(t *testing.T) {
 		status int
 	}{
 		"recorded error":      {string(recording(t, "systemone_error_response.json")), http.StatusBadRequest},
-		"model not found":     {`{"error":"model 'autotrust-jev:9b' not found"}`, http.StatusNotFound},
 		"malformed":           {`{"answers": {"endpoint": `, http.StatusOK},
 		"no endpoint answer":  {`{"answers": {}}`, http.StatusOK},
 		"choice outside list": {strings.Replace(resp, best, `"choice": "orders:x.go:1"`, 1), http.StatusOK},

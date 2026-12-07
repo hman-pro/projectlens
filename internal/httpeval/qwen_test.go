@@ -163,8 +163,8 @@ func TestQwenErrors(t *testing.T) {
 			http.Error(w, `{"error":"model 'qwen3-coder:30b' not found"}`, http.StatusNotFound)
 		})
 		a := newQwen(s.URL).Decide(context.Background(), promptQuestion())
-		if a.Err == nil || errors.Is(a.Err, ErrUnavailable) {
-			t.Errorf("a model-not-found 404 is an error, not unavailable: %+v", a)
+		if !errors.Is(a.Err, ErrUnavailable) {
+			t.Errorf("a model-not-found 404 is unavailable: %+v", a)
 		}
 	})
 	t.Run("server error 500", func(t *testing.T) {

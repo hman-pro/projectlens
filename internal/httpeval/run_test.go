@@ -320,3 +320,47 @@ func mustAssemble(t *testing.T, ctx context.Context, c *Corpus, in RunInput) Rep
 	}
 	return rep
 }
+
+// errDecider answers each question with the next error of errs (nil: none).
+type errDecider struct {
+	errs []error
+	i    int
+}
+
+func (*errDecider) Name() string { return "qwen" }
+func (d *errDecider) Decide(context.Context, Question) Answer {
+	err := d.errs[d.i%len(d.errs)]
+	d.i++
+	if err == nil {
+		return Answer{Choice: NoneChoice}
+	}
+	return Answer{Err: err}
+}
+
+// TestAssembleErrorSummary: after the run each decider with decision errors
+// is summarised once: each distinct printable reason with its count, most
+// frequent first. A decider without errors is not.
+func TestAssembleErrorSummary(t *testing.T) {
+	c := twoMemberCorpus()
+	for _, f := range []string{"a", "b", "d"} {
+		c.Files = append(c.Files, memFile("storefront", "shop/"+f+".py", "python",
+			"import requests\nrequests.get(\"http://catalog-api:8080/items/7\")\n"))
+	}
+	cf := CaseFile{Cases: []Case{
+		{Caller: "storefront:shop/c.py:5", Expect: "none"}, {Caller: "storefront:shop/a.py:2", Expect: "none"},
+		{Caller: "storefront:shop/b.py:2", Expect: "none"}, {Caller: "storefront:shop/d.py:2", Expect: "none"},
+	}}
+	status := withReason("status 500", errors.New("POST x: status 500: REPLY"))
+	d := &errDecider{errs: []error{status, fmt.Errorf("qwen: %w", context.DeadlineExceeded), status, nil}}
+	type summary struct {
+		name    string
+		reasons []ReasonCount
+	}
+	var got []summary
+	mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, UseRules: true, Extra: []Decider{d},
+		Errors: func(name string, rs []ReasonCount) { got = append(got, summary{name, rs}) }})
+	want := []summary{{"qwen", []ReasonCount{{"status 500", 2}, {"no answer within the time limit", 1}}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("summaries %+v, want %+v", got, want)
+	}
+}

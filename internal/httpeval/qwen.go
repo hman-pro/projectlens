@@ -75,8 +75,8 @@ func qwenFormat(opts []string) map[string]any {
 }
 
 // Decide asks the model once. Malformed output, a choice outside the
-// options, a confidence outside [0, 1] or a timeout is Answer.Err; a missing
-// /api/chat route is ErrUnavailable.
+// options, a confidence outside [0, 1] or a timeout is Answer.Err; a service
+// that does not answer (modelCall.post) is ErrUnavailable.
 func (d *Qwen) Decide(ctx context.Context, q Question) Answer {
 	opts := options(q)
 	body := map[string]any{
@@ -91,7 +91,7 @@ func (d *Qwen) Decide(ctx context.Context, q Question) Answer {
 			{"role": "user", "content": PromptMaterial(q)},
 		},
 	}
-	call := modelCall{client: d.HTTP, url: endpointURL(d.Endpoint, "/api/chat"), timeout: d.Timeout, gone: &d.gone}
+	call := modelCall{client: d.HTTP, url: endpointURL(d.Endpoint, "/api/chat"), model: d.Model, timeout: d.Timeout, gone: &d.gone}
 	raw, err := call.post(ctx, body)
 	if err != nil {
 		return Answer{Err: fmt.Errorf("qwen: %w", err)}
@@ -102,21 +102,21 @@ func (d *Qwen) Decide(ctx context.Context, q Question) Answer {
 		} `json:"message"`
 	}
 	if err := json.Unmarshal(raw, &resp); err != nil {
-		return Answer{Err: fmt.Errorf("qwen: decode chat reply: %w", err)}
+		return Answer{Err: reasonf("cannot decode the reply", "qwen: decode chat reply: %w", err)}
 	}
 	var r qwenReply
 	if err := json.Unmarshal([]byte(resp.Message.Content), &r); err != nil {
-		return Answer{Err: fmt.Errorf("qwen: decode answer %q: %w", clip([]byte(resp.Message.Content), 200), err)}
+		return Answer{Err: reasonf("answer is not valid JSON", "qwen: decode answer %q: %w", clip([]byte(resp.Message.Content), 200), err)}
 	}
 	switch {
 	case r.Choice == nil:
-		return Answer{Err: fmt.Errorf("qwen: answer has no choice")}
+		return Answer{Err: reasonf("answer has no choice", "qwen: answer has no choice")}
 	case !slices.Contains(opts, *r.Choice):
-		return Answer{Err: fmt.Errorf("qwen: choice %q is not a listed option", *r.Choice)}
+		return Answer{Err: reasonf("choice is not a listed option", "qwen: choice %q is not a listed option", *r.Choice)}
 	case r.Confidence == nil:
-		return Answer{Err: fmt.Errorf("qwen: answer has no confidence")}
+		return Answer{Err: reasonf("answer has no confidence", "qwen: answer has no confidence")}
 	case !validProb(*r.Confidence):
-		return Answer{Err: fmt.Errorf("qwen: confidence %v is outside [0, 1]", *r.Confidence)}
+		return Answer{Err: reasonf("confidence is outside [0, 1]", "qwen: confidence %v is outside [0, 1]", *r.Confidence)}
 	}
 	a := Answer{Choice: *r.Choice, Probs: map[string]float64{*r.Choice: *r.Confidence}}
 	for _, e := range r.Evidence {

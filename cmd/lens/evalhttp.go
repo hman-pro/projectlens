@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -90,7 +89,8 @@ func newEvalHTTPCmd() *cobra.Command {
 			// names the limit), RunInput.Timeout bounds the whole Decide call.
 			// Whichever deadline fires first, the answer is an error.
 			in := httpeval.RunInput{Workspace: rt.Workspace.Slug, Cases: cf, Timeout: mf.timeout,
-				UseRules: useRules, Extra: extra, Unavailable: reportUnavailable(cmd.ErrOrStderr())}
+				UseRules: useRules, Extra: extra, Unavailable: reportUnavailable(cmd.ErrOrStderr()),
+				Errors: reportErrors(cmd.ErrOrStderr())}
 			rep, warnings, err := httpeval.Evaluate(ctx, members, in)
 			if err != nil {
 				return err
@@ -323,13 +323,13 @@ func buildDeciders(names []string, f modelFlags, defaultEndpoint func() (string,
 			if err != nil {
 				return false, nil, err
 			}
-			extra = append(extra, &httpeval.Qwen{Endpoint: ep, Model: f.qwenModel, HTTP: &http.Client{}, Timeout: f.timeout})
+			extra = append(extra, &httpeval.Qwen{Endpoint: ep, Model: f.qwenModel, HTTP: httpeval.NewModelClient(), Timeout: f.timeout})
 		case "autotrust":
 			ep, err := endpoint(f.autotrustEndpoint)
 			if err != nil {
 				return false, nil, err
 			}
-			extra = append(extra, &httpeval.Autotrust{Endpoint: ep, Model: f.autotrustModel, HTTP: &http.Client{}, Timeout: f.timeout})
+			extra = append(extra, &httpeval.Autotrust{Endpoint: ep, Model: f.autotrustModel, HTTP: httpeval.NewModelClient(), Timeout: f.timeout})
 		}
 	}
 	return useRules, extra, nil
@@ -459,5 +459,25 @@ func reportUnavailable(w io.Writer) func(name string, err error) {
 			line = name + ": " + line
 		}
 		fmt.Fprintln(w, line)
+	}
+}
+
+// reportErrors returns the RunInput.Errors callback: one stderr line per
+// decider with decision errors, each printable reason with its count, so the
+// error count in the report is never unexplained. The reasons are fixed text
+// (httpeval.ErrorReason), never prompt or reply text.
+func reportErrors(w io.Writer) func(name string, reasons []httpeval.ReasonCount) {
+	return func(name string, reasons []httpeval.ReasonCount) {
+		total := 0
+		parts := make([]string, 0, len(reasons))
+		for _, r := range reasons {
+			total += r.N
+			parts = append(parts, fmt.Sprintf("%s (%d)", r.Reason, r.N))
+		}
+		noun := "decision errors"
+		if total == 1 {
+			noun = "decision error"
+		}
+		fmt.Fprintf(w, "%s: %d %s: %s\n", name, total, noun, strings.Join(parts, ", "))
 	}
 }

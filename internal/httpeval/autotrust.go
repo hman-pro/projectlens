@@ -41,9 +41,9 @@ func (*Autotrust) ConfidenceKind() string { return "probability" }
 
 // Decide asks the model once. Malformed output, a choice outside the options,
 // a probability outside [0, 1], a probability for an unknown option, a listed
-// option without probability or a timeout is Answer.Err; a missing
-// /v1/systemone route (`404 page not found`) is ErrUnavailable, and no
-// request follows it. With no candidate, none is the only option and
+// option without probability or a timeout is Answer.Err; a service that
+// does not answer (modelCall.post: a missing /v1/systemone route or model, no
+// connection) is ErrUnavailable, and no request follows it. With no candidate, none is the only option and
 // systemone rejects a choice with one option, so the answer is none without a
 // request and without a probability.
 func (d *Autotrust) Decide(ctx context.Context, q Question) Answer {
@@ -69,7 +69,7 @@ func (d *Autotrust) Decide(ctx context.Context, q Question) Answer {
 			},
 		},
 	}
-	call := modelCall{client: d.HTTP, url: endpointURL(d.Endpoint, "/v1/systemone"), timeout: d.Timeout, gone: &d.gone}
+	call := modelCall{client: d.HTTP, url: endpointURL(d.Endpoint, "/v1/systemone"), model: d.Model, timeout: d.Timeout, gone: &d.gone}
 	raw, err := call.post(ctx, body)
 	if err != nil {
 		return Answer{Err: fmt.Errorf("autotrust: %w", err)}
@@ -81,26 +81,26 @@ func (d *Autotrust) Decide(ctx context.Context, q Question) Answer {
 		} `json:"answers"`
 	}
 	if err := json.Unmarshal(raw, &resp); err != nil {
-		return Answer{Err: fmt.Errorf("autotrust: decode reply: %w", err)}
+		return Answer{Err: reasonf("cannot decode the reply", "autotrust: decode reply: %w", err)}
 	}
 	ans, ok := resp.Answers[autotrustQuestion]
 	switch {
 	case !ok || ans.Choice == nil:
-		return Answer{Err: fmt.Errorf("autotrust: reply has no %s choice", autotrustQuestion)}
+		return Answer{Err: reasonf("reply has no choice", "autotrust: reply has no %s choice", autotrustQuestion)}
 	case !slices.Contains(opts, *ans.Choice):
-		return Answer{Err: fmt.Errorf("autotrust: choice %q is not a listed option", *ans.Choice)}
+		return Answer{Err: reasonf("choice is not a listed option", "autotrust: choice %q is not a listed option", *ans.Choice)}
 	}
 	for id, p := range ans.Probabilities {
 		if !slices.Contains(opts, id) {
-			return Answer{Err: fmt.Errorf("autotrust: probability for %q, which is not a listed option", id)}
+			return Answer{Err: reasonf("probability for an option that is not listed", "autotrust: probability for %q, which is not a listed option", id)}
 		}
 		if !validProb(p) {
-			return Answer{Err: fmt.Errorf("autotrust: probability %v of %q is outside [0, 1]", p, id)}
+			return Answer{Err: reasonf("probability is outside [0, 1]", "autotrust: probability %v of %q is outside [0, 1]", p, id)}
 		}
 	}
 	for _, id := range opts {
 		if _, ok := ans.Probabilities[id]; !ok {
-			return Answer{Err: fmt.Errorf("autotrust: no probability for the option %q", id)}
+			return Answer{Err: reasonf("a listed option has no probability", "autotrust: no probability for the option %q", id)}
 		}
 	}
 	return Answer{Choice: *ans.Choice, Probs: ans.Probabilities}

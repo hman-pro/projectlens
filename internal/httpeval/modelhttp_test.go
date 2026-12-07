@@ -1,0 +1,166 @@
+package httpeval
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// countingTransport counts round trips and dials through dial.
+type countingTransport struct {
+	trips atomic.Int64
+	base  http.RoundTripper
+}
+
+func (c *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.trips.Add(1)
+	return c.base.RoundTrip(r)
+}
+
+func dialFails(err error) *countingTransport {
+	return &countingTransport{base: &http.Transport{
+		DialContext: func(context.Context, string, string) (net.Conn, error) { return nil, err },
+	}}
+}
+
+// modelDeciders builds a qwen and an autotrust decider against url, both on
+// client, with the question each is asked.
+func modelDeciders(url string, client *http.Client) map[string]func() Answer {
+	q := newQwen(url)
+	q.HTTP = client
+	a := newAutotrust(url)
+	a.HTTP = client
+	return map[string]func() Answer{
+		"qwen":      func() Answer { return q.Decide(context.Background(), promptQuestion()) },
+		"autotrust": func() Answer { return a.Decide(context.Background(), recordedQuestion()) },
+	}
+}
+
+// TestModelUnavailableClasses: a model service that does not answer is
+// unavailable, once and for good: a route it lacks (plain-text 404), a model
+// it lacks (Ollama's JSON 404), a refused connection and an unknown host.
+// Neither a timeout nor a 5xx is (TestQwenErrors, TestQwenTimeout).
+func TestModelUnavailableClasses(t *testing.T) {
+	refused := httptest.NewServer(http.NotFoundHandler())
+	refusedURL := refused.URL
+	refused.Close()
+	for name, tc := range map[string]struct {
+		url string
+		tr  func() *countingTransport
+	}{
+		"model not found": {tr: func() *countingTransport { return &countingTransport{base: http.DefaultTransport} }},
+		"connection refused": {url: refusedURL,
+			tr: func() *countingTransport { return &countingTransport{base: &http.Transport{}} }},
+		"unknown host": {url: "http://no-such-host.invalid:11434", tr: func() *countingTransport {
+			return dialFails(&net.OpError{Op: "dial", Net: "tcp",
+				Err: &net.DNSError{Err: "no such host", Name: "no-such-host.invalid", IsNotFound: true}})
+		}},
+	} {
+		for decider := range modelDeciders("", nil) {
+			t.Run(name+"/"+decider, func(t *testing.T) {
+				url := tc.url
+				if url == "" {
+					s := newChatServer(t, replay([]byte(`{"error":"model \"x:1\" not found, try pulling it first"}`), http.StatusNotFound))
+					url = s.URL
+				}
+				tr := tc.tr()
+				decide := modelDeciders(url, &http.Client{Transport: tr})[decider]
+				for i := 0; i < 3; i++ {
+					if a := decide(); !errors.Is(a.Err, ErrUnavailable) {
+						t.Errorf("call %d: %v, want ErrUnavailable", i, a.Err)
+					}
+				}
+				if n := tr.trips.Load(); n != 1 {
+					t.Errorf("requests = %d, want 1 (none after it was found unavailable)", n)
+				}
+			})
+		}
+	}
+}
+
+// TestDNSTimeoutIsNotUnavailable: a lookup that timed out may succeed on the
+// next decision, so it is an ordinary error.
+func TestDNSTimeoutIsNotUnavailable(t *testing.T) {
+	tr := dialFails(&net.OpError{Op: "dial", Net: "tcp",
+		Err: &net.DNSError{Err: "i/o timeout", Name: "slow.invalid", IsTimeout: true}})
+	decide := modelDeciders("http://slow.invalid:11434", &http.Client{Transport: tr})["qwen"]
+	for i := 0; i < 2; i++ {
+		if a := decide(); a.Err == nil || errors.Is(a.Err, ErrUnavailable) {
+			t.Errorf("call %d: %v, want an ordinary error", i, a.Err)
+		}
+	}
+	if n := tr.trips.Load(); n != 2 {
+		t.Errorf("requests = %d, want 2", n)
+	}
+}
+
+// TestErrorReasonHasNoReplyText: the printable reason of a decision error is
+// fixed text of this package, never the model's reply or the prompt.
+func TestErrorReasonHasNoReplyText(t *testing.T) {
+	const marker = "REPLY-TEXT-7f3a"
+	for name, tc := range map[string]struct {
+		decider string
+		h       func(w http.ResponseWriter, r *http.Request)
+		reason  string
+	}{
+		"server error":    {"qwen", replay([]byte(`{"error":"`+marker+`"}`), http.StatusInternalServerError), "status 500"},
+		"bad request":     {"autotrust", replay([]byte(marker), http.StatusBadRequest), "status 400"},
+		"reply not json":  {"qwen", replay([]byte(marker), http.StatusOK), "cannot decode the reply"},
+		"answer not json": {"qwen", chatContent(`{"choice": "` + marker), "answer is not valid JSON"},
+		"choice outside list": {"qwen", chatContent(`{"choice":"` + marker + `","confidence":0.9,"evidence":[]}`),
+			"choice is not a listed option"},
+		"autotrust choice outside list": {"autotrust",
+			replay([]byte(`{"answers":{"endpoint":{"choice":"`+marker+`","probabilities":{}}}}`), http.StatusOK),
+			"choice is not a listed option"},
+		"autotrust unknown option": {"autotrust", replay([]byte(`{"answers":{"endpoint":{"choice":"none",`+
+			`"probabilities":{"none":0.5,"`+marker+`":0.5}}}}`), http.StatusOK), "probability for an option that is not listed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newChatServer(t, tc.h)
+			a := modelDeciders(s.URL, &http.Client{})[tc.decider]()
+			if a.Err == nil {
+				t.Fatal("want an error")
+			}
+			got := ErrorReason(a.Err)
+			if strings.Contains(got, marker) || got != tc.reason {
+				t.Errorf("reason %q, want %q", got, tc.reason)
+			}
+		})
+	}
+	if got := ErrorReason(context.DeadlineExceeded); got != "no answer within the time limit" {
+		t.Errorf("deadline reason %q", got)
+	}
+	if got := ErrorReason(errors.New("first line " + marker + "\nsecond")); got != "other error" {
+		t.Errorf("unclassified reason %q, want other error", got)
+	}
+}
+
+// TestModelClientDoesNotFollowRedirects: the prompt is POSTed to the endpoint
+// named and nowhere else (FR-016); a 307 or 308 is an error, not a re-POST.
+func TestModelClientDoesNotFollowRedirects(t *testing.T) {
+	var target atomic.Int64
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { target.Add(1) }))
+	defer elsewhere.Close()
+	for _, code := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		s := newChatServer(t, func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, elsewhere.URL+r.URL.Path, code)
+		})
+		for _, client := range []*http.Client{NewModelClient(), nil} {
+			q := newQwen(s.URL)
+			q.HTTP, q.Timeout = client, 2*time.Second
+			a := q.Decide(context.Background(), promptQuestion())
+			if a.Err == nil || errors.Is(a.Err, ErrUnavailable) {
+				t.Errorf("%d: answer %+v, want an error", code, a)
+			}
+		}
+	}
+	if n := target.Load(); n != 0 {
+		t.Errorf("redirect target got %d requests, want 0", n)
+	}
+}

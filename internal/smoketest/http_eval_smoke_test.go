@@ -162,6 +162,11 @@ func TestSmoke_HTTPEval(t *testing.T) {
 	if n := ollama.Calls("/v1/systemone") - so3; n != 9 {
 		t.Errorf("systemone requests in the verbatim run = %d, want 9", n)
 	}
+	// The errors are explained once on stderr, by reason, without reply text.
+	if want := "autotrust: 9 decision errors: choice is not a listed option (9)\n"; strings.Count(stderrVerb, "decision error") != 1 ||
+		!strings.Contains(stderrVerb, want) {
+		t.Errorf("verbatim systemone stderr %q, want the one summary line %q", stderrVerb, want)
+	}
 	soVerb := ollama.Calls("/v1/systemone")
 
 	// A systemone route the endpoint lacks makes autotrust unavailable after
