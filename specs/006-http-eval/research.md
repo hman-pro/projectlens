@@ -84,6 +84,12 @@ brainstorm and the two cold reviews are recorded as decisions with their reason.
   userinfo and query string; excerpts have private-key blocks, `Bearer <token>`, JWT-shaped tokens
   (`eyJ…\.…\.…`) and quoted strings of 32+ base64/hex characters replaced by `[REDACTED]`. Counts
   per kind are reported in run totals.
+- **Ambiguous '@'**: a value or excerpt token fails closed when its '@' cannot be placed: an '@'
+  after the first '/', '?' or '#' that follows "://", or a '?' or '#' before the '@' that the
+  userinfo cut would fall on (scheme-less, before "://" or after it). `URL()` returns
+  `[REDACTED]` (one strip), an excerpt token becomes `[REDACTED]` plus its trailing punctuation
+  (one excerpt redaction), and a configuration value is dropped (`config_dropped`). Losing a list
+  of URLs held in one token is accepted.
 - **Rationale**: The privacy lessons doc requires redaction before any model call and redaction
   counters in run output. Embeddings already send this source to the same endpoint, so excerpt
   masking is defence in depth, not a new boundary.
