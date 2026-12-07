@@ -70,7 +70,7 @@ func (r Report) toJSON() jsonReport {
 		}
 		cal := []jsonBucket{}
 		for _, b := range d.Calibration {
-			cal = append(cal, jsonBucket{b.Lo, b.Hi, b.N, b.Correct})
+			cal = append(cal, jsonBucket(b))
 		}
 		out.Deciders = append(out.Deciders, jsonDecider{
 			Name: d.Name, Available: d.Available, Counts: counts,

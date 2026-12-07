@@ -346,3 +346,17 @@ func TestRequireOutDir(t *testing.T) {
 		t.Errorf("file as directory: %v, want a not-a-directory error", err)
 	}
 }
+
+// TestCandidatesOutDirCheckedBeforeOpen: a mistyped --out directory fails
+// before the workspace is opened and the corpus loads (the registry's database
+// is unreachable, so reaching it would fail differently).
+func TestCandidatesOutDirCheckedBeforeOpen(t *testing.T) {
+	dir := t.TempDir()
+	mkGitDir(t, filepath.Join(dir, "a"))
+	reg := writeRegistry(t, dir, "database_url: postgres://u@127.0.0.1:1/db\nworkspaces:\n  - slug: w\n    repos:\n      - slug: a\n        path: a\n")
+	out := filepath.Join(t.TempDir(), "no-such-dir", "c.yaml")
+	err := executeRoot(t, "--registry", reg, "--workspace", "w", "eval-http", "candidates", "--out", out)
+	if err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("err = %v, want the --out directory refusal", err)
+	}
+}

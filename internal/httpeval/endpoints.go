@@ -127,8 +127,6 @@ func literal(a string) (string, bool) {
 
 func collapse(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-var httpVerbs = map[string]bool{"GET": true, "POST": true, "PUT": true, "PATCH": true, "DELETE": true, "HEAD": true, "OPTIONS": true}
-
 // handlerAt returns the enclosing symbol name at line, or TopLevel.
 func handlerAt(f FileText, line int) string {
 	if s, ok := f.Enclosing(line); ok {

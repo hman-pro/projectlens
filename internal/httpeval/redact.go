@@ -137,7 +137,7 @@ func ambiguousAt(s string) bool {
 		}
 	}
 	at := strings.LastIndexByte(s, '@')
-	if at < 0 || strings.IndexAny(s[:at], "?#") < 0 {
+	if at < 0 || !strings.ContainsAny(s[:at], "?#") {
 		return false
 	}
 	out, _ := dropUserinfo(s)
