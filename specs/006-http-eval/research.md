@@ -37,13 +37,18 @@ brainstorm and the two cold reviews are recorded as decisions with their reason.
   Callers: Python `requests|httpx.<verb>(`, `<x>.<verb>(` where `<x>` names a session/client;
   C# `<x>.(Get|Post|Put|Patch|Delete)Async(`, `GetFromJsonAsync`, `PostAsJsonAsync`,
   `PutAsJsonAsync`, `new HttpRequestMessage(HttpMethod.<Verb>, ...)`, and the bare synchronous
-  `<x>.(Get|Post|Put|Patch|Delete)(` only when `<x>` matches `(?i)\w*(http|client|api|rest)\w*`
-  (the bare verbs are common cache, repository and config methods: `_cache.Get<T>("k")`,
-  `_repo.Delete(id)`); Go `http.(Get|Post|Head)(`, `http.NewRequest(WithContext)?(`. In C# and
-  Python a call whose URL argument is a plain string literal (no interpolation or concatenation)
-  holding no `/` is not a caller: `session.get("user_id")`, `redis_client.get("k")`,
-  `_config.Get("Billing:Url")`. The price: a slash-less relative URL against a client base
-  address (`GetAsync("health")`) is dropped too.
+  `<x>.(Get|Post|Put|Patch|Delete)(` only when `<x>` is HTTP-like: its last name segment (split on
+  `_`, digits and camel case) is `http`, `client`, `api` or `rest`, or any segment is `http`
+  (`_httpClient`, `billingApi`, `_httpService`; not `rapidCache`, `_apiRepository`,
+  `restoreStore`). The bare verbs are common cache, repository and config methods
+  (`_cache.Get<T>("k")`, `_repo.Delete(id)`). Go `http.(Get|Post|Head)(`,
+  `http.NewRequest(WithContext)?(`. In C# and Python a call whose URL argument is a plain string
+  literal (no interpolation or concatenation) holding no `/` is not a caller:
+  `session.get("user_id")`, `redis_client.get("k")`, `_config.Get("Billing:Url")`,
+  `_cache.GetAsync("k")`. C# exempts what is HTTP anyway, where such a literal is a relative URL
+  against the client's base address: an HTTP-like receiver (`client.GetAsync("health")`), the
+  HttpClient-only `*JsonAsync` extensions, and `new HttpRequestMessage(…, "health")`. The price:
+  a Python `session.get("health")` against a base URL is dropped.
 - **Rationale**: Extraction is the part the resolver spec will redo with tree-sitter; misses hit
   every decider equally, so the comparison stays fair. Keeps cgo out (`internal/httpeval` is only
   linked into `lens`, but stays cgo-free on principle).
@@ -174,9 +179,11 @@ brainstorm and the two cold reviews are recorded as decisions with their reason.
   or reply text, and the JSON report is unchanged.
 - **Unavailable**: a service that does not answer → `ErrUnavailable`, once per run: one stderr
   line, `available: false`, no further request. That is the plain-text `404 page not found` (no
-  route), Ollama's JSON 404 whose `error` names a model `not found`, a refused connection, an
-  unreachable network or host, and a failed name lookup (not a lookup timeout). A timeout or a
-  5xx stays a per-case error: the next decision may succeed.
+  route), and, before the service's first 200 reply, Ollama's JSON 404 whose `error` names a
+  model `not found`, a refused connection, an unreachable network or host, and a failed name
+  lookup (not a lookup timeout). After a 200, a missing model or a failed connection is a
+  per-case error (`model not found`, `cannot connect`), so a host lost mid-run keeps the answers
+  already given; there is no retry. A timeout or a 5xx is always a per-case error.
 - **No redirects**: the model clients answer a 3xx as an ordinary status instead of following
   it, so a 307/308 never re-POSTs the prompt to another address (FR-016).
 - **Interruption**: Ctrl-C or SIGTERM cancels the run; it exits 1 with `eval-http: interrupted`

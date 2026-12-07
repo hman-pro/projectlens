@@ -261,10 +261,11 @@ confirm neither the output nor anything the service received contains them.
   error for that case, never as "none". Each decider is asked once per case, with deterministic
   settings where it supports them. After the run, each decider's errors MUST be summarised once on
   the error output, by reason and count, without prompt or reply text.
-- **FR-015**: If a model decider's service does not answer (it lacks the needed route or model, or
-  no connection to it can be established), the decider MUST be reported unavailable once, be asked
-  nothing more, and the run MUST continue with the others. A timeout or a server error is an
-  error for that case (FR-014), not unavailability.
+- **FR-015**: If a model decider's service does not answer (it lacks the needed route, or, before
+  it has answered once, the model or any connection to it), the decider MUST be reported
+  unavailable once, be asked nothing more, and the run MUST continue with the others. A timeout,
+  a server error, or a model or connection lost after the service answered is an error for that
+  case (FR-014), not unavailability, and the answers already given are kept.
 - **FR-016**: A run MUST use only the rule matcher unless model deciders are named explicitly; a
   named model decider MUST send requests only to the configured model service endpoint (by
   default the same one used for embeddings), and MUST NOT follow a redirect elsewhere.
