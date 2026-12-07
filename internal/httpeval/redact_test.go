@@ -1,6 +1,8 @@
 package httpeval
 
 import (
+	"math/rand/v2"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -935,6 +937,106 @@ func TestRedactorQueryLiteral(t *testing.T) {
 		r := NewRedactor()
 		if got := r.Excerpt(in); got != in || r.Counts() != (RedactionCounts{}) {
 			t.Errorf("Excerpt(%q) = %q (%+v), want unchanged", in, got, r.Counts())
+		}
+	}
+}
+
+// U9b round 4 ruling: a password value that no quoted or bare form covers
+// fails closed up to the next ';', whitespace or the token end; every quote
+// (and the backslashes escaping it) stays, so the literals around it pair as
+// before and a URL later on the line is still stripped.
+func TestRedactorPasswordFailsClosed(t *testing.T) {
+	cases := map[string]string{
+		`x = "Password=\"p\\\"w0rd\""`: `x = "Password=\"[REDACTED]\""`,
+		`x = 'Password=\'p\\\'w0rd\''`: `x = 'Password=\'[REDACTED]\''`,
+		`Password='p\'w0rd'`:           `Password='[REDACTED]'`,
+		"Password=`s3cret`":            "Password=`[REDACTED]`",
+		`x = "Password=\"abc" + "y"`:   `x = "Password=\"[REDACTED]" + "y"`,
+		`Password="abc`:                `Password="[REDACTED]`,
+		`Password=ab"c;x`:              `Password=[REDACTED]"[REDACTED];x`,
+		`connect(password=a\"bc, h)`:   `connect(password=[REDACTED]\"[REDACTED] h)`,
+		`pw = "abc`:                    `pw = "[REDACTED]`,
+	}
+	for in, want := range cases {
+		r := NewRedactor()
+		got := r.Excerpt(in)
+		if got != want || r.Counts() != (RedactionCounts{ExcerptRedactions: 1}) {
+			t.Errorf("Excerpt(%q) = %q (%+v), want %q and one excerpt redaction", in, got, r.Counts(), want)
+		}
+		for _, bad := range []string{"w0rd", "s3cret", "abc", "bc"} {
+			if strings.Contains(got, bad) {
+				t.Errorf("Excerpt(%q) = %q leaks %q", in, got, bad)
+			}
+		}
+		r = NewRedactor()
+		if twice := r.Excerpt(got); twice != got || r.Counts() != (RedactionCounts{}) {
+			t.Errorf("second pass on %q: %q (%+v)", got, twice, r.Counts())
+		}
+	}
+	// The URL after a malformed value on the same line is still stripped.
+	got := NewRedactor().Excerpt(`x = "Password=\"abc" + "http://h/x?a=1 &token=SECRET"`)
+	if got != `x = "Password=\"[REDACTED]" + "http://h/x"` {
+		t.Errorf("malformed value then URL = %q", got)
+	}
+}
+
+// U9b round 4 follow-ons from the reviewer's fuzz: query text uncovered by the
+// userinfo cut is emptied in the same pass, and the look-back sees the
+// previous token's result too, so a second pass changes and counts nothing.
+func TestRedactorRound4FuzzShapes(t *testing.T) {
+	for _, in := range []string{
+		`'u:p@"&token=S?a=1`,
+		`'u:p@"&token=S` + "`" + `"""`,
+		`+PW?a=1 = )`,
+		"\"[REDACTED]((&=u:p@`&token=S[\n&token=S",
+		"@\n\\\"\"[;\"u:p@`&token=S ",
+	} {
+		once := NewRedactor().Excerpt(in)
+		r := NewRedactor()
+		if twice := r.Excerpt(once); twice != once || r.Counts() != (RedactionCounts{}) {
+			t.Errorf("Excerpt not idempotent on %q: %q -> %q (%+v)", in, once, twice, r.Counts())
+		}
+		// Only the first line: a bare `&token=S` starting a line is no query.
+		if first, _, _ := strings.Cut(once, "\n"); strings.Contains(first, "token=S") {
+			t.Errorf("Excerpt(%q) = %q keeps a query", in, once)
+		}
+	}
+}
+
+// fuzzPlanted finds a planted password: a key (password, pwd, pw; no letter or
+// digit before it) then "=" or " = " then s3cret. A key after a letter or
+// digit is no key by R6 (oldpwd=x), so it plants nothing.
+var fuzzPlanted = regexp.MustCompile(`(?i)(^|[^a-z0-9])(password|pwd|pw)(=| = )s3cret`)
+
+// fuzzLeaked reports whether out holds more s3cret than in holds unplanted.
+func fuzzLeaked(in, out string) bool {
+	planted := len(fuzzPlanted.FindAllStringIndex(in, -1))
+	return planted > 0 && strings.Count(out, "s3cret") > strings.Count(in, "s3cret")-planted
+}
+
+// TestRedactorFuzz runs 20000 seeded random fragment strings through Excerpt:
+// a second pass changes and counts nothing, and no planted password survives.
+func TestRedactorFuzz(t *testing.T) {
+	frags := []string{"Password", "pwd", "PW", "_", "=", " = ", "\"", "'", "`", "\\", "\\\"", " ", "\n",
+		"x", "s3cret", "[REDACTED]", "[", "]", ";", "http://", "h/x", "?a=1", "&token=S", "@", ":", "u:p@",
+		"(", ")", "+", "#", "\"\"\"", "?", "&"}
+	rng := rand.New(rand.NewPCG(1, 2))
+	bad := 0
+	for it := 0; it < 20000 && bad < 10; it++ {
+		var b strings.Builder
+		for k := rng.IntN(12) + 1; k > 0; k-- {
+			b.WriteString(frags[rng.IntN(len(frags))])
+		}
+		in := b.String()
+		once := NewRedactor().Excerpt(in)
+		r := NewRedactor()
+		if twice := r.Excerpt(once); twice != once || r.Counts() != (RedactionCounts{}) {
+			t.Errorf("not idempotent: %q -> %q -> %q (%+v)", in, once, twice, r.Counts())
+			bad++
+		}
+		if fuzzLeaked(in, once) {
+			t.Errorf("planted password survived: %q -> %q", in, once)
+			bad++
 		}
 	}
 }

@@ -37,16 +37,10 @@ func NewRedactor() *Redactor { return &Redactor{} }
 func (r *Redactor) Counts() RedactionCounts { return r.counts }
 
 var (
-	privateKey = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----(?:.*?-----END [A-Z ]*PRIVATE KEY-----|.*)`)
-	bearer     = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+`)
-	jwtShaped  = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
-	// connPassword is a connection-string password (`Password=…`, also after
-	// '_' as in DB_PASSWORD=). Value groups: 3 \"…\", 4 "…", 5 '…' (escapes
-	// honoured, so \"…" pairs with nothing), 6 a bare value up to ';', a
-	// quote or whitespace that does not start with '=' (`password == x` is
-	// code) and holds no backslash before a quote.
-	connPassword = regexp.MustCompile(`(?i)(\b|_)(password|pwd|pw)\s*=\s*(?:\\"((?:[^"\\\n]|\\[^"\n])+)\\"|"((?:[^"\\\n]|\\.)+)"|'((?:[^'\\\n]|\\.)+)'|((?:[^=;"'\x60\s\\]|\\[^;"'\x60\s])(?:[^;"'\x60\s\\]|\\[^;"'\x60\s])*))`)
-	quotedToken  = regexp.MustCompile("\"[A-Za-z0-9+/=_-]{32,}\"|'[A-Za-z0-9+/=_-]{32,}'|`[A-Za-z0-9+/=_-]{32,}`")
+	privateKey  = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----(?:.*?-----END [A-Z ]*PRIVATE KEY-----|.*)`)
+	bearer      = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+`)
+	jwtShaped   = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
+	quotedToken = regexp.MustCompile("\"[A-Za-z0-9+/=_-]{32,}\"|'[A-Za-z0-9+/=_-]{32,}'|`[A-Za-z0-9+/=_-]{32,}`")
 )
 
 // URL redacts a single value (a config value or a URL expression) and counts
@@ -163,35 +157,46 @@ func stripValue(s string) string {
 }
 
 // maskPasswords replaces the value of every connection-string password in s
-// (connPassword) by "[REDACTED]" and returns the result and how many it
-// replaced. A quoted value keeps its delimiters and loses only its content,
-// so no quote ever moves or goes; the text before it is kept as `<key>=`. A
-// value that is exactly "[REDACTED]" is left alone, so a second pass changes
-// and counts nothing.
+// and returns the result and how many values it changed. A key is password,
+// pwd or pw (any case) with no letter or digit before it (`_` is fine:
+// DB_PASSWORD), then optional spaces, "=" and optional spaces; a value
+// starting with "=" (`password == x`) or ";" or empty is no value.
+//
+// A value is masked by its form, keeping every quote in place:
+//   - \"…\" or \'…\' (inside an outer literal; \\\" inside is an escaped
+//     inner quote), "…", '…' (backslash escapes) or `…`: the content becomes
+//     "[REDACTED]" between the kept delimiters;
+//   - a bare value up to ';', whitespace, the next key or the end becomes
+//     "[REDACTED]";
+//   - anything else (an unclosed quote, a bare value that runs into a quote)
+//     fails closed: up to the next ';', whitespace, password key or the end,
+//     every quote and the backslashes right before it stay and each other run
+//     becomes "[REDACTED]".
+//
+// The key is written as `<key>=` when its value changes. A value already in
+// its masked form changes nothing and counts nothing. One forward pass.
 func maskPasswords(s string) (string, int) {
 	if !mayHoldPassword(s) {
 		return s, 0
 	}
 	var b strings.Builder
 	last, n := 0, 0
-	for _, m := range connPassword.FindAllStringSubmatchIndex(s, -1) {
-		for g, d := range [4]int{2, 1, 1, 0} { // value groups 3..6 and their delimiter widths
-			vs, ve := m[2*(g+3)], m[2*(g+3)+1]
-			if vs < 0 {
-				continue
-			}
-			if s[vs:ve] != redacted {
-				b.WriteString(s[last:m[0]])
-				b.WriteString(s[m[2]:m[5]])
-				b.WriteByte('=')
-				b.WriteString(s[vs-d : vs])
-				b.WriteString(redacted)
-				b.WriteString(s[ve : ve+d])
-				last = m[1]
-				n++
-			}
-			break
+	for i := 0; i < len(s); i++ {
+		ke, vs := passwordKeyAt(s, i)
+		if vs < 0 {
+			continue
 		}
+		masked, ve := maskValue(s, vs)
+		if masked == s[vs:ve] {
+			i = max(i, ve-1)
+			continue
+		}
+		b.WriteString(s[last:i])
+		b.WriteString(s[i:ke])
+		b.WriteByte('=')
+		b.WriteString(masked)
+		last, n = ve, n+1
+		i = max(i, ve-1)
 	}
 	if n == 0 {
 		return s, 0
@@ -200,24 +205,169 @@ func maskPasswords(s string) (string, int) {
 	return b.String(), n
 }
 
+// passwordKeyAt reports whether a password key starts at s[i]. It returns the
+// key's end and the value's start (after "=" and spaces), or -1, -1.
+func passwordKeyAt(s string, i int) (int, int) {
+	if s[i]|0x20 != 'p' || i > 0 && isAlnum(s[i-1]) {
+		return -1, -1
+	}
+	for _, k := range [3]string{"password", "pwd", "pw"} {
+		if len(s)-i < len(k) || !strings.EqualFold(s[i:i+len(k)], k) {
+			continue
+		}
+		j := skipSpaces(s, i+len(k))
+		if j >= len(s) || s[j] != '=' {
+			continue
+		}
+		vs := skipSpaces(s, j+1)
+		if vs >= len(s) || s[vs] == '=' || s[vs] == ';' || keyEqAt(s, vs) {
+			return -1, -1 // no value; a key standing as the value gets its own turn
+		}
+		return i + len(k), vs
+	}
+	return -1, -1
+}
+
+// keyEqAt reports whether a password key followed by "=" starts at s[i].
+func keyEqAt(s string, i int) bool {
+	if s[i]|0x20 != 'p' || i > 0 && isAlnum(s[i-1]) {
+		return false
+	}
+	for _, k := range [3]string{"password", "pwd", "pw"} {
+		if len(s)-i >= len(k) && strings.EqualFold(s[i:i+len(k)], k) {
+			if j := skipSpaces(s, i+len(k)); j < len(s) && s[j] == '=' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func skipSpaces(s string, j int) int {
+	for j < len(s) && (s[j] == ' ' || s[j] == '\t' || s[j] == '\f') {
+		j++
+	}
+	return j
+}
+
+// maskValue masks the password value starting at s[vs] (see maskPasswords)
+// and returns the masked text and the value's end.
+func maskValue(s string, vs int) (string, int) {
+	switch c := s[vs]; {
+	case c == '\\' && vs+1 < len(s) && (s[vs+1] == '"' || s[vs+1] == '\''):
+		q := s[vs+1]
+		for k := vs + 2; k+1 < len(s); {
+			switch {
+			case s[k] == '\\' && s[k+1] == '\\':
+				if k+3 < len(s) && s[k+2] == '\\' && s[k+3] == q {
+					k += 4
+				} else {
+					k += 2
+				}
+			case s[k] == '\\' && s[k+1] == q:
+				if k == vs+2 {
+					return failClosed(s, vs)
+				}
+				return s[vs:vs+2] + redacted + s[k:k+2], k + 2
+			default:
+				k++
+			}
+		}
+	case c == '"' || c == '\'' || c == '`':
+		for k := vs + 1; k < len(s); k++ {
+			switch {
+			case s[k] == '\\' && c != '`':
+				k++
+			case s[k] == c:
+				if k == vs+1 {
+					return failClosed(s, vs)
+				}
+				return s[vs:vs+1] + redacted + s[k:k+1], k + 1
+			}
+		}
+	default:
+		k := vs
+		for k < len(s) && !isPasswordStop(s, k) && (k == vs || !keyEqAt(s, k)) {
+			k++
+		}
+		if k == len(s) || s[k] == ';' || isASCIISpace(s[k]) || keyEqAt(s, k) {
+			return redacted, k
+		}
+	}
+	return failClosed(s, vs)
+}
+
+// isPasswordStop reports whether a bare value ends at s[k]: ';', whitespace,
+// a quote, or a backslash before a quote.
+func isPasswordStop(s string, k int) bool {
+	switch c := s[k]; {
+	case c == ';' || isASCIISpace(c) || isQuote(c):
+		return true
+	case c == '\\':
+		return k+1 < len(s) && isQuote(s[k+1])
+	}
+	return false
+}
+
+func isASCIISpace(c byte) bool { return c == ' ' || c == '\t' || c == '\f' || c == '\v' }
+
+// failClosed masks s from vs to the next ';', whitespace, password key or the
+// end, keeping every quote and the run of backslashes right before it, and
+// returns the masked text and the region's end. Stopping at a key lets that
+// key's own value be masked too.
+func failClosed(s string, vs int) (string, int) {
+	re := vs
+	for re < len(s) && s[re] != ';' && !isASCIISpace(s[re]) {
+		if re > vs && keyEqAt(s, re) {
+			break
+		}
+		re++
+	}
+	var b strings.Builder
+	run := false
+	for k := vs; k < re; {
+		bs := k
+		for bs < re && s[bs] == '\\' {
+			bs++
+		}
+		if bs < re && isQuote(s[bs]) {
+			b.WriteString(s[k : bs+1])
+			k, run = bs+1, false
+			continue
+		}
+		if !run {
+			b.WriteString(redacted)
+			run = true
+		}
+		if k == bs {
+			k++
+		} else {
+			k = bs
+		}
+	}
+	return b.String(), re
+}
+
 // maskTokenPassword masks the passwords in one token, and also the token as a
 // value when the tokens before it make `key = value` across whitespace
 // (`password = "x"`, `PWD= x`, `PWD =x`): the value is masked as if written
-// `pw=<token>`.
-func maskTokenPassword(tok, prev1, prev2 string) (string, int) {
+// `pw=<token>`. Each previous token counts as found in the text or as
+// redacted (prev and prevOut), so a second pass decides the same.
+func maskTokenPassword(tok string, prev, prevOut [2]string) (string, int) {
 	out, n := maskPasswords(tok)
-	pre := ""
-	switch {
-	case endsWithPasswordKey(prev1, true):
-		pre = "pw="
-	case prev1 == "=" && endsWithPasswordKey(prev2, false):
-		pre = "pw="
-	case strings.HasPrefix(tok, "=") && endsWithPasswordKey(prev1, false):
-		pre = "pw"
+	key := func(k int, eq bool) bool {
+		return endsWithPasswordKey(prev[k], eq) || endsWithPasswordKey(prevOut[k], eq)
 	}
-	if pre != "" {
-		if o, k := maskPasswords(pre + out); k > 0 {
-			return o[len(pre):], n + k
+	// Every form that applies is tried: the first may find no value where a
+	// later one does, and the next pass may see only that later one.
+	if key(0, true) || (prev[0] == "=" || prevOut[0] == "=") && key(1, false) {
+		if o, k := maskPasswords("pw=" + out); k > 0 {
+			out, n = o[len("pw="):], n+k
+		}
+	}
+	if strings.HasPrefix(out, "=") && key(0, false) {
+		if o, k := maskPasswords("pw" + out); k > 0 {
+			out, n = o[len("pw"):], n+k
 		}
 	}
 	return out, n
@@ -260,8 +410,8 @@ func isAlnum(c byte) bool {
 func stripTokens(s string) (string, int, int) {
 	var b strings.Builder
 	b.Grow(len(s))
-	n, amb := 0, 0
-	prev1, prev2 := "", ""
+	n, red := 0, 0
+	var prev, prevOut [2]string
 	for i := 0; i < len(s); {
 		c, w := utf8.DecodeRuneInString(s[i:])
 		if unicode.IsSpace(c) {
@@ -271,38 +421,63 @@ func stripTokens(s string) (string, int, int) {
 		}
 		j, open := tokenEnd(s, i)
 		tok := s[i:j]
-		var out string
-		stripped, counted := false, false
-		switch {
-		case ambiguousAt(tok):
-			out = redacted + giveBack(tok)
-			amb++
-			counted = true
-		default:
-			masked, k := maskTokenPassword(tok, prev1, prev2)
-			amb += k
-			counted = k > 0
-			if out = stripToken(stripQueryLiterals(masked)); out != masked {
-				n++
-				stripped = true
-			}
-		}
+		out, stripped, k := tokenRule(tok, prev, prevOut)
+		red += k
 		if out != tok {
 			if e, o := tokenEnd(out, 0); e != len(out) || (o && !open) || (!o && open && j < len(s) && !isLineBreak(s[j])) {
-				if stripped {
-					n--
-				}
-				if !counted {
-					amb++
+				stripped = false
+				if k == 0 {
+					red++
 				}
 				out = redacted
 			}
 		}
+		if stripped {
+			n++
+		}
 		b.WriteString(out)
-		prev2, prev1 = prev1, tok
+		prev = [2]string{tok, prev[0]}
+		if out != "" { // a vanished token is no token to the next pass
+			prevOut = [2]string{out, prevOut[0]}
+		}
 		i = j
 	}
-	return b.String(), n, amb
+	return b.String(), n, red
+}
+
+// maxTokenRounds bounds tokenRule's fixed-point loop.
+const maxTokenRounds = 4
+
+// tokenRule applies the per-token rule until the token stops changing, so a
+// second pass over the result changes nothing: an ambiguous token becomes
+// "[REDACTED]" plus its give-back; otherwise passwords are masked, query-only
+// literals emptied and the userinfo, query and fragment rule applied. It
+// returns the result, whether a strip happened and the excerpt redactions
+// made. A token still changing after maxTokenRounds becomes "[REDACTED]".
+func tokenRule(tok string, prev, prevOut [2]string) (string, bool, int) {
+	out, stripped, red := tok, false, 0
+	for round := 0; round < maxTokenRounds; round++ {
+		var next string
+		if ambiguousAt(out) {
+			next = redacted + giveBack(out)
+			if next == out {
+				return out, stripped, red
+			}
+			red++
+		} else {
+			masked, k := maskTokenPassword(out, prev, prevOut)
+			red += k
+			next = stripQueryLiterals(stripToken(stripQueryLiterals(masked)))
+			if next != masked {
+				stripped = true
+			}
+		}
+		if next == out {
+			return out, stripped, red
+		}
+		out = next
+	}
+	return redacted, false, red + 1
 }
 
 // tokenEnd returns the end of the Excerpt token that starts at s[i] and
