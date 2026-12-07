@@ -1,0 +1,75 @@
+package httpeval
+
+import (
+	"context"
+	"strings"
+)
+
+// Rules is the rule-based decider: it resolves the caller's URL to a path and
+// links it only when exactly one candidate fits. Base variables resolve
+// against Question.Config (the caller member's values); the external-host rule
+// uses the hosts of every member's config, injected at construction.
+type Rules struct{ hosts map[string]bool }
+
+// NewRules builds the decider from every workspace member's config values. A
+// nil *Rules is safe and knows only the question's own config hosts.
+func NewRules(all []ConfigValue) *Rules { return &Rules{hosts: configHosts(all)} }
+
+// Name returns the decider name used in --deciders and reports.
+func (*Rules) Name() string { return "rules" }
+
+// Decide links the caller to the one method-compatible candidate whose
+// normalised template matches the resolved path. A literal caller segment
+// matches a {} template segment; a {} caller segment matches only {}. When
+// several candidates match, those equal to the resolved path outright win; a
+// remaining tie, no match or an unresolvable path answers none.
+func (r *Rules) Decide(_ context.Context, q Question) Answer {
+	hosts := configHosts(q.Config)
+	if r == nil {
+		r = &Rules{}
+	}
+	for h := range r.hosts {
+		hosts[h] = true
+	}
+	path, ok := resolvePath(q.Caller, q.Config, hosts)
+	if !ok {
+		return Answer{Choice: "none"}
+	}
+	var matches, exact []Endpoint
+	for _, e := range q.Candidates {
+		if !methodsCompatible(q.Caller.Method, e.Method) {
+			continue
+		}
+		norm := e.Norm
+		if norm == "" {
+			norm = Normalize(e.Template)
+		}
+		if norm == path {
+			exact = append(exact, e)
+		}
+		if segmentsMatch(path, norm) {
+			matches = append(matches, e)
+		}
+	}
+	if len(exact) > 0 {
+		matches = exact
+	}
+	if len(matches) == 1 {
+		return Answer{Choice: matches[0].ID()}
+	}
+	return Answer{Choice: "none"}
+}
+
+// segmentsMatch compares a resolved caller path with a normalised template.
+func segmentsMatch(path, tmpl string) bool {
+	a, b := strings.Split(path, "/"), strings.Split(tmpl, "/")
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] && b[i] != "{}" {
+			return false
+		}
+	}
+	return true
+}

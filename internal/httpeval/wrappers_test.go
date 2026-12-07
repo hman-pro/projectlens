@@ -70,6 +70,9 @@ func TestBuildCallersWrapper(t *testing.T) {
 		if g.Wrapper == nil || g.Wrapper.Symbol != "fetch" || g.Wrapper.Param != "path" || g.Wrapper.Line != 3 || g.Wrapper.File != "client.py" {
 			t.Errorf("wrapper %d = %+v", i, g.Wrapper)
 		}
+		if g.Wrapper != nil && g.Wrapper.URLExpr != "path" {
+			t.Errorf("wrapper %d URLExpr = %q, want the raw call's expression", i, g.Wrapper.URLExpr)
+		}
 		if g.Method != "GET" || g.Language != "python" || !strings.Contains(g.Snippet, "fetch") {
 			t.Errorf("caller %d fields = %+v", i, g)
 		}

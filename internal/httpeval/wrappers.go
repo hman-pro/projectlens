@@ -81,9 +81,9 @@ func isIdentStart(c byte) bool {
 	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
-// splitTop splits s at commas outside strings and brackets (and outside
-// angle brackets when angle is set, for C# generics).
-func splitTop(s string, angle bool) []string {
+// splitTop splits s at sep outside strings and brackets (and outside angle
+// brackets when angle is set, for C# generics).
+func splitTop(s string, sep byte, angle bool) []string {
 	var out []string
 	depth, start := 0, 0
 	for i := 0; i < len(s); i++ {
@@ -102,8 +102,8 @@ func splitTop(s string, angle bool) []string {
 			if angle && depth > 0 {
 				depth--
 			}
-		case ',':
-			if depth == 0 {
+		default:
+			if s[i] == sep && depth == 0 {
 				out = append(out, s[start:i])
 				start = i + 1
 			}
@@ -190,7 +190,7 @@ func paramNames(lang, sig string) []string {
 	if !ok {
 		return nil
 	}
-	parts := splitTop(inner, lang == classifier.LangCSharp)
+	parts := splitTop(inner, ',', lang == classifier.LangCSharp)
 	var names []string
 	for i, p := range parts {
 		p = strings.TrimSpace(p)
@@ -319,6 +319,7 @@ func wrapperCallers(c *Corpus, rc RawCall) (out []Caller, handled bool) {
 		return nil, false
 	}
 	site := &WrapperSite{Ref: rc.Ref, Symbol: rc.Symbol.Name, Param: param,
+		URLExpr: c.Redactor.Excerpt(rc.URLExpr),
 		Snippet: c.Redactor.Excerpt(Snippet(wf, rc.Line))}
 	seen := map[int64]bool{}
 	for _, cs := range c.CallersOf(rc.Member, rc.Symbol.ID) {

@@ -1,0 +1,210 @@
+package httpeval
+
+import (
+	"context"
+	"fmt"
+	"testing"
+)
+
+func fixtureEndpoints(t *testing.T) []Endpoint {
+	t.Helper()
+	var eps []Endpoint
+	for _, f := range []FileText{
+		readFixture(t, "go", "catalog-api", "main.go"),
+		readFixture(t, "go", "catalog-api", "admin.go"),
+		readFixture(t, "csharp", "billing-api", "Program.cs"),
+		readFixture(t, "csharp", "billing-api", "Controllers/InvoicesController.cs"),
+	} {
+		eps = append(eps, ExtractEndpoints(f)...)
+	}
+	return eps
+}
+
+var fixtureCfg = []ConfigValue{
+	{Member: "storefront", File: "config.yaml", Line: 3, Key: "services.billing.base_url", Value: "http://billing-api:5000/api"},
+	{Member: "storefront", File: "config.yaml", Line: 6, Key: "services.catalog.url", Value: "http://catalog-api:8080/v1"},
+	{Member: "billing-api", File: "appsettings.json", Line: 4, Key: "Services.Catalog.BaseAddress", Value: "http://catalog-api:8080/"},
+}
+
+// TestRulesFixture asserts the rules outcome the fixture README lists per case.
+func TestRulesFixture(t *testing.T) {
+	eps := fixtureEndpoints(t)
+	call := func(file string, line int, expr string) Caller {
+		return Caller{Ref: Ref{Member: "storefront", File: file, Line: line}, Language: "python", Method: "GET", URLExpr: expr}
+	}
+	const (
+		items   = "catalog-api:main.go:10"
+		reviews = "catalog-api:main.go:11"
+		inv     = "billing-api:Controllers/InvoicesController.cs:9"
+		health  = "billing-api:Program.cs:6"
+	)
+	cases := []struct {
+		tag    string
+		caller Caller
+		want   string
+	}{
+		{"direct", call("shop/catalog_client.py", 13, `f"http://catalog-api:8080/items/{item_id}"`), items},
+		{"wrapper", wrapperCall(call("shop/billing_client.py", 11, `"/api/invoices/42"`), `"http://billing-api:5000" + path`), inv},
+		{"wrapper-chain", wrapperCall(call("shop/catalog_client.py", 9, `path`), `"http://catalog-api:8080" + path`), "none"},
+		{"config", call("shop/billing_client.py", 15, `f"{BILLING_BASE_URL}/invoices/{invoice_id}"`), inv},
+		{"missing-config", call("shop/billing_client.py", 19, `f"{SHIPPING_BASE_URL}/items/{shipment_id}"`), "none"},
+		{"lookalike", call("shop/catalog_client.py", 17, `f"http://catalog-api:8080/items/{item_id}/reviews"`), reviews},
+		{"top-level", call("shop/billing_client.py", 23, `"http://billing-api:5000/health"`), health},
+		{"external", call("shop/billing_client.py", 27, `"https://api.example.com/items/7"`), "none"},
+		{"prefix", call("shop/catalog_client.py", 21, `"http://catalog-api:8080/admin/stats"`), "none"},
+	}
+	for _, c := range cases {
+		q := Question{Caller: c.caller, Config: fixtureCfg, Candidates: Shortlist(c.caller, fixtureCfg, eps)}
+		a := NewRules(fixtureCfg).Decide(context.Background(), q)
+		if a.Choice != c.want || a.Err != nil || a.Probs != nil {
+			t.Errorf("%s: %+v want %s", c.tag, a, c.want)
+		}
+		if c.want != "none" {
+			found := false
+			for _, e := range q.Candidates {
+				found = found || e.ID() == c.want
+			}
+			if !found {
+				t.Errorf("%s: shortlist dropped %s", c.tag, c.want)
+			}
+		}
+	}
+}
+
+func TestRulesBasics(t *testing.T) {
+	r := NewRules(nil)
+	if r.Name() != "rules" {
+		t.Errorf("name %q", r.Name())
+	}
+	a := ep("m", "a", 1, "GET", "/items/{id}")
+	b := ep("m", "a", 2, "GET", "/items/{n}")
+	c := Caller{Method: "GET", URLExpr: `"/items/7"`}
+	if got := r.Decide(context.Background(), Question{Caller: c, Candidates: []Endpoint{a, b}}); got.Choice != "none" {
+		t.Errorf("lookalike tie must be none, got %v", got.Choice)
+	}
+	if got := r.Decide(context.Background(), Question{Caller: c, Candidates: []Endpoint{a}}); got.Choice != a.ID() || got.Probs != nil {
+		t.Errorf("unique: %+v", got)
+	}
+	post := ep("m", "a", 3, "POST", "/items/{id}")
+	if got := r.Decide(context.Background(), Question{Caller: c, Candidates: []Endpoint{post}}); got.Choice != "none" {
+		t.Errorf("method mismatch must be none: %v", got.Choice)
+	}
+	any := ep("m", "a", 4, "", "/items/{id}")
+	if got := r.Decide(context.Background(), Question{Caller: c, Candidates: []Endpoint{any}}); got.Choice != any.ID() {
+		t.Errorf("unknown method compatible: %v", got.Choice)
+	}
+	// exact literal beats a template wildcard
+	lit := ep("m", "a", 5, "GET", "/items/stats")
+	if got := r.Decide(context.Background(), Question{Caller: Caller{Method: "GET", URLExpr: `"/items/stats"`}, Candidates: []Endpoint{a, lit}}); got.Choice != lit.ID() {
+		t.Errorf("exact beats wildcard: %v", got.Choice)
+	}
+}
+
+func wrapperCall(c Caller, wrapperExpr string) Caller {
+	c.Wrapper = &WrapperSite{Param: "path", URLExpr: wrapperExpr}
+	return c
+}
+
+func TestRulesWrapperBase(t *testing.T) {
+	eps := fixtureEndpoints(t)
+	base := Caller{Ref: Ref{Member: "storefront", File: "shop/x.py", Line: 3}, Language: "python", Method: "GET", URLExpr: `"/items/7"`}
+	for name, expr := range map[string]string{
+		"unresolvable base": `SHIPPING_BASE_URL + path`,
+		"external host":     `"https://api.example.com" + path`,
+		"param not in expr": `"http://catalog-api:8080/items/7"`,
+		"param embedded":    `"http://catalog-api:8080" + str(path)`,
+	} {
+		w := wrapperCall(base, expr)
+		a := NewRules(fixtureCfg).Decide(context.Background(), Question{Caller: w, Config: fixtureCfg, Candidates: Shortlist(w, fixtureCfg, eps)})
+		if a.Choice != "none" {
+			t.Errorf("%s: %v", name, a.Choice)
+		}
+	}
+	w := wrapperCall(base, `"http://catalog-api:8080" + path`)
+	a := NewRules(fixtureCfg).Decide(context.Background(), Question{Caller: w, Config: fixtureCfg, Candidates: Shortlist(w, fixtureCfg, eps)})
+	if a.Choice != "catalog-api:main.go:10" {
+		t.Errorf("resolvable wrapper base: %v", a.Choice)
+	}
+	if _, ok := ResolvePath(Caller{URLExpr: `"/items/7"`, Wrapper: &WrapperSite{Param: "path"}}, fixtureCfg); ok {
+		t.Error("wrapper without URLExpr must be unresolved")
+	}
+}
+
+func TestRulesHostsFromOtherMembers(t *testing.T) {
+	c := Caller{Method: "GET", URLExpr: `"http://other-svc:9/items/7"`}
+	e := ep("m", "a", 1, "GET", "/items/{id}")
+	q := Question{Caller: c, Config: fixtureCfg, Candidates: []Endpoint{e}}
+	if a := NewRules(fixtureCfg).Decide(context.Background(), q); a.Choice != "none" {
+		t.Errorf("unknown host: %v", a.Choice)
+	}
+	other := append([]ConfigValue{{Member: "other", Key: "svc.other.url", Value: "http://other-svc:9"}}, fixtureCfg...)
+	if a := NewRules(other).Decide(context.Background(), q); a.Choice != e.ID() {
+		t.Errorf("host from another member's config is not external: %v", a.Choice)
+	}
+}
+
+func TestRulesShortlistKeepsUniqueMatch(t *testing.T) {
+	var all []Endpoint
+	for i := 0; i < 25; i++ {
+		all = append(all, ep("a-svc", "x.go", i+1, "GET", fmt.Sprintf("/api/invoices/{id}/sub%d", i)))
+	}
+	target := ep("y-svc", "y.go", 1, "GET", "/api/invoices/{id}")
+	all = append(all, target)
+	c := Caller{Method: "GET", URLExpr: `"/api/invoices/42"`}
+	sl := Shortlist(c, nil, all)
+	if len(sl) != ShortlistSize || sl[0].ID() != target.ID() {
+		t.Fatalf("target must lead the shortlist: %v", ids(sl)[:3])
+	}
+	if a := NewRules(nil).Decide(context.Background(), Question{Caller: c, Candidates: sl}); a.Choice != target.ID() {
+		t.Errorf("got %v", a.Choice)
+	}
+	dup := append(all, ep("z-svc", "z.go", 1, "GET", "/api/invoices/{id}"))
+	if a := NewRules(nil).Decide(context.Background(), Question{Caller: c, Candidates: Shortlist(c, nil, dup)}); a.Choice != "none" {
+		t.Errorf("lookalike tie: %v", a.Choice)
+	}
+}
+
+func TestRulesConfigBaseProbes(t *testing.T) {
+	eps := fixtureEndpoints(t)
+	c := Caller{Ref: Ref{Member: "storefront"}, Method: "GET", URLExpr: `f"{SHIPPING_BASE_URL}/items/{shipment_id}"`}
+	cfg := append([]ConfigValue{{Key: "base_url", Value: "http://billing-api:5000"}}, fixtureCfg...)
+	if a := NewRules(cfg).Decide(context.Background(), Question{Caller: c, Config: cfg, Candidates: Shortlist(c, cfg, eps)}); a.Choice != "none" {
+		t.Errorf("single-segment key attached a base: %v", a.Choice)
+	}
+	c.URLExpr = `f"{SHIPPING_URL}/items/{shipment_id}"`
+	cfg = append([]ConfigValue{{Key: "services.ship.url", Value: "http://billing-api:5000"}}, fixtureCfg...)
+	if a := NewRules(cfg).Decide(context.Background(), Question{Caller: c, Config: cfg, Candidates: Shortlist(c, cfg, eps)}); a.Choice != "none" {
+		t.Errorf("substring key attached a base: %v", a.Choice)
+	}
+}
+
+func TestShortlistHostOnlyInOtherMember(t *testing.T) {
+	var all []Endpoint
+	for i := 0; i < 25; i++ {
+		all = append(all, ep("a-svc", "x.go", i+1, "GET", fmt.Sprintf("/api/invoices/{id}/sub%d", i)))
+	}
+	target := ep("y-svc", "y.go", 1, "GET", "/api/invoices/{id}")
+	all = append(all, target)
+	c := Caller{Method: "GET", URLExpr: `"http://inv-svc/api/invoices/42"`}
+	sl := Shortlist(c, fixtureCfg, all)
+	if sl[0].ID() != target.ID() {
+		t.Fatalf("target cut from shortlist: %v", ids(sl)[:3])
+	}
+	other := []ConfigValue{{Member: "inventory", Key: "svc.inv.url", Value: "http://inv-svc"}}
+	q := Question{Caller: c, Config: fixtureCfg, Candidates: sl}
+	if a := NewRules(append(other, fixtureCfg...)).Decide(context.Background(), q); a.Choice != target.ID() {
+		t.Errorf("host in another member's config: %v", a.Choice)
+	}
+	ext := Caller{Method: "GET", URLExpr: `"https://api.example.com/api/invoices/42"`}
+	sl = Shortlist(ext, fixtureCfg, all)
+	if len(sl) != ShortlistSize || sl[0].ID() != target.ID() {
+		t.Errorf("external caller still gets a ranked shortlist: %v", ids(sl)[:2])
+	}
+	if a := NewRules(fixtureCfg).Decide(context.Background(), Question{Caller: ext, Config: fixtureCfg, Candidates: sl}); a.Choice != "none" {
+		t.Errorf("external host: %v", a.Choice)
+	}
+	var nilRules *Rules
+	if a := nilRules.Decide(context.Background(), Question{Caller: ext, Candidates: sl}); a.Choice != "none" {
+		t.Errorf("nil Rules: %v", a.Choice)
+	}
+}

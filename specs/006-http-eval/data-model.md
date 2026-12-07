@@ -18,7 +18,7 @@ In-memory only; nothing is stored. Types live in `internal/httpeval`.
 | `Ref` | `Member, File string; Line int` | `ID()` = `member:file:line`; unique per candidate |
 | `Endpoint` | `Ref; Language, Method, Template, Norm, Handler string` | `Method` empty = any; `Norm` = `Normalize(Template)`; `Handler` = enclosing symbol name or `<top-level>` |
 | `RawCall` | `Ref; Language, Method, URLExpr string; Symbol SymbolSpan; TopLevel bool` | one per client call found |
-| `WrapperSite` | `Ref; Symbol, Param, Snippet string` | the raw call a wrapper caller came through |
+| `WrapperSite` | `Ref; Symbol, Param, URLExpr, Snippet string` | the raw call a wrapper caller came through; `URLExpr` is that raw call's URL expression (redacted like `Caller.URLExpr`); a decider resolves a wrapper caller by substituting the bound argument (`Caller.URLExpr`) for `Param` in it, and the caller is unresolvable when `Param` is not a whole operand there |
 | `Caller` | `Ref; Language, Method, URLExpr, Symbol, Snippet string; Wrapper *WrapperSite` | a raw call (Wrapper nil) or a wrapper call site (URLExpr = bound argument) |
 
 `Normalize`: route-parameter forms `{id}`, `{id:int}`, `<int:id>`, `<id>`, `:id` → `{}`; scheme
@@ -31,7 +31,7 @@ and host removed; query string removed; trailing slash removed except for `/`; c
 | `Question` | `Caller Caller; Config []ConfigValue; Candidates []Endpoint` | `Candidates` ≤ 20 (`ShortlistSize`); `none` is always an extra option |
 | `Answer` | `Choice string; Probs map[string]float64; Evidence []LineRef; Latency time.Duration; Err error` | `Choice` is a candidate id or `none`; set `Err` for malformed output, an id outside the list, a timeout or a transport failure |
 | `LineRef` | `File string; Start, End int` | evidence cited by a decider |
-| `Decider` | `Name() string; Decide(ctx, Question) Answer` | `Rules`, `Qwen`, `Autotrust` |
+| `Decider` | `Name() string; Decide(ctx, Question) Answer` | `Rules`, `Qwen`, `Autotrust`. `Question.Config` is the caller member's config values (prompt scope); `Rules` resolves base variables against it, and gets every member's config hosts for the external-host rule by constructor injection (`NewRules(all []ConfigValue)`) |
 
 ## Labels
 

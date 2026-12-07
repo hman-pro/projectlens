@@ -86,7 +86,7 @@ type RawCall struct {
 // WrapperSite is the raw call a wrapper caller came through.
 type WrapperSite struct {
 	Ref
-	Symbol, Param, Snippet string
+	Symbol, Param, URLExpr, Snippet string
 }
 
 // Caller is a raw call (Wrapper nil) or a wrapper call site.
