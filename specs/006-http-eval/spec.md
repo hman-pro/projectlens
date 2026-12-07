@@ -49,6 +49,26 @@ candidates are found here is deliberately simple; the resolver spec will replace
 - Q: Is the decision model required for merge? → A: No. If it cannot be obtained or does not
   answer, the feature ships with the other two deciders and reports it unavailable.
 
+### Session 2026-12-07 (clarify, answered by Claude under the maintainer's standing rule)
+
+- Q: Are deciders asked about every caller found, or only about the callers in the cases file? →
+  A: Only the callers in the cases file. Unlabelled callers cannot be scored, and on a real
+  workspace asking models about thousands of them would take hours for nothing.
+- Q: How long may one model decision take before it counts as an error? → A: 120 seconds by
+  default, overridable per run. A 30B model on a shared GPU can take tens of seconds on a long
+  prompt; two minutes separates slow from stuck.
+- Q: What exit status does a run give? → A: Non-zero when the run cannot start or cannot finish
+  (no index, database unreachable, invalid cases file, refused output path); zero once a report is
+  produced, even when some decisions were errors or a decider was unavailable. Decider errors are
+  results, not failures of the run.
+- Q: On a large workspace, how does the maintainer get a fair 50–100 cases out of thousands of
+  callers? → A: The candidates file can be limited to a sample of N callers drawn at random with a
+  fixed, recorded seed and spread across repositories, so the labelled set is not hand-picked
+  toward easy cases and can be reproduced.
+- Q: Is each decider asked once per case, or several times to measure how much its answer varies?
+  → A: Once, with deterministic settings where the decider supports them. Variance is a later
+  question if the first results are close.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Score the rule matcher on labelled cases (Priority: P1)
@@ -82,7 +102,7 @@ cases without naming a model, and compare the table with the expected outcome of
 
 ### User Story 2 - Score model deciders on the same cases (Priority: P1)
 
-The maintainer names one or both model deciders. Each one receives, for every caller, the same
+The maintainer names one or both model deciders. Each one receives, for every labelled caller, the same
 material: the call site, the wrapper when there is one, the caller repository's URL-like
 configuration values, and a short list of candidate endpoints plus "none". Each answers with one
 choice; a decider that gives probabilities or cites source lines has those scored too. The table
@@ -129,6 +149,9 @@ fixture's known truth, and confirm the evaluation reads it and reports no stale 
    caller the evaluation would score, each with its candidate endpoints and an empty answer.
 2. **Given** a candidates file with an answer left empty, **When** used as a cases file, **Then**
    the evaluation refuses it and names the caller that has no answer.
+3. **Given** a sample size of 50 and a workspace with hundreds of callers, **When** the candidates
+   file is written twice with the recorded seed, **Then** both files list the same 50 callers,
+   drawn from every repository that has callers.
 
 ---
 
@@ -218,7 +241,7 @@ confirm neither the output nor anything the service received contains them.
 
 **Asking the deciders**
 
-- **FR-010**: For each caller, the evaluation MUST build a list of at most 20 endpoint candidates
+- **FR-010**: For each caller named in the cases file, the evaluation MUST build a list of at most 20 endpoint candidates
   from all members (including the caller's own), plus "none", ranked so that method agreement and
   shared literal route segments come first.
 - **FR-011**: Three deciders MUST be available behind one common question and answer: a rule
@@ -230,7 +253,9 @@ confirm neither the output nor anything the service received contains them.
   after FR-008 and FR-009, and the candidate list. A model only chooses among listed candidates
   or "none".
 - **FR-014**: An answer that names something outside the list, is malformed, or misses the
-  per-decision time limit MUST be recorded as an error for that case, never as "none".
+  per-decision time limit (120 seconds by default, overridable per run) MUST be recorded as an
+  error for that case, never as "none". Each decider is asked once per case, with deterministic
+  settings where it supports them.
 - **FR-015**: If a model decider's service does not offer the needed capability, the decider MUST
   be reported unavailable once and the run MUST continue with the others.
 - **FR-016**: A run MUST use only the rule matcher unless model deciders are named explicitly; a
@@ -243,7 +268,9 @@ confirm neither the output nor anything the service received contains them.
   identifier or "none", and free-form tags. A case with no expected answer MUST be rejected with
   the caller named.
 - **FR-018**: The evaluation MUST write a candidates file listing every caller with its candidate
-  list in readable form and an empty answer, which becomes a cases file once filled in.
+  list in readable form and an empty answer, which becomes a cases file once filled in. It MUST
+  accept a sample size N: then it lists N callers drawn at random with a fixed seed, spread across
+  repositories, and records the seed in the file so the sample can be reproduced.
 - **FR-019**: For each decider the evaluation MUST report: correct links, wrong links, missed
   links, false links, correct "none", errors; precision (correct links over all links made) and
   recall (correct links over cases expecting a link); calibration in the bands 0.5–0.7, 0.7–0.9
@@ -255,6 +282,9 @@ confirm neither the output nor anything the service received contains them.
   configuration values dropped or stripped.
 - **FR-021**: Results MUST be available as a text table and as JSON with the same content. The
   JSON keys are an agent-facing output and change only as allowed for `lens --json` output.
+- **FR-021a**: A run MUST exit non-zero when it cannot start or finish (no index, database
+  unreachable, invalid cases file, refused output path) and zero once a report is produced, even
+  when decisions were errors or a decider was unavailable.
 
 **Boundaries**
 
