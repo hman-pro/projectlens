@@ -101,11 +101,19 @@ brainstorm and the two cold reviews are recorded as decisions with their reason.
   connection-string password (`password`, `pwd` or `pw` then `=`, also after '_', and across
   whitespace as `password = "x"`) loses its value, one excerpt redaction each: the key keeps its
   case and prefix (`DB_PASSWORD=[REDACTED]`), a quoted value keeps its delimiters and loses only
-  its content (`Password="[REDACTED]"`, `\"[REDACTED]\"`; escapes honoured), a bare value runs to
-  ';', a quote or whitespace, and a value that is exactly `[REDACTED]` is left alone. The mask
-  never moves or removes a quote. Out of scope: a quote after a word character or '-' or '/'
-  (`x"…"`, `return"…"`), a Go backtick query that continues on the next line, a literal holding
-  only a query value (`"?key=" + "SECRETVALUE"`), and passwords containing spaces.
+  its content (`Password="[REDACTED]"`, `\"[REDACTED]\"`, `\'…\'`, backticks; escapes
+  honoured), a bare value runs to ';', whitespace or the next key, and any other value (unclosed
+  quote, bare value running into a quote) fails closed up to ';', whitespace or the next key,
+  keeping every quote and the backslashes before it. A value already in its masked form is left
+  alone. The mask never moves or removes a quote. Each token's rule runs to a fixed point (at most
+  4 rounds, else `[REDACTED]`), and the look-back sees the previous tokens both as found and as
+  redacted, so a second pass changes and counts nothing (a seeded fuzz test checks this). Out of
+  scope: a quote after a word character or '-' or '/' (`x"…"`, `return"…"`), a Go backtick query
+  that continues on the next line, a literal holding only a query value
+  (`"?key=" + "SECRETVALUE"`), a password value in a separate literal (`"Pwd=" "x"`), passwords
+  containing spaces, a key after a letter or digit (`oldpwd=x`), and ':'-style keys
+  (`password: x`, `{"password": "x"}`); the look-back over-masks code (`password = form.hint`)
+  and crosses a newline.
 - **Rationale**: The privacy lessons doc requires redaction before any model call and redaction
   counters in run output. Embeddings already send this source to the same endpoint, so excerpt
   masking is defence in depth, not a new boundary.
