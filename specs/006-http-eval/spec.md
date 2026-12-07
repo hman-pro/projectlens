@@ -231,9 +231,11 @@ confirm neither the output nor anything the service received contains them.
 
 **Configuration values**
 
-- **FR-007**: The evaluation MUST read URL-like configuration values (keys naming a URL, host,
-  endpoint, base or address) from configuration files tracked by version control in each member,
-  and MUST NOT read untracked files or environment files.
+- **FR-007**: The evaluation MUST read URL-like configuration values from configuration files
+  tracked by version control in each member, and MUST NOT read untracked files or environment
+  files. A value is URL-like when the last segment of its key path names a URL, URI, host,
+  endpoint, address, server or base, whole or as a suffix (`base_url`, `OrdersUrl`, `api_base`,
+  `ApiBase`); a key merely containing one of these words elsewhere (`database`) is not.
 - **FR-008**: Configuration keys that look like secrets (secret, password, token, key,
   credential) MUST be dropped before any use.
 - **FR-009**: Every URL MUST be stripped of user credentials and query string, and token-like
@@ -257,12 +259,15 @@ confirm neither the output nor anything the service received contains them.
 - **FR-014**: An answer that names something outside the list, is malformed, or misses the
   per-decision time limit (120 seconds by default, overridable per run) MUST be recorded as an
   error for that case, never as "none". Each decider is asked once per case, with deterministic
-  settings where it supports them.
-- **FR-015**: If a model decider's service does not offer the needed capability, the decider MUST
-  be reported unavailable once and the run MUST continue with the others.
+  settings where it supports them. After the run, each decider's errors MUST be summarised once on
+  the error output, by reason and count, without prompt or reply text.
+- **FR-015**: If a model decider's service does not answer (it lacks the needed route or model, or
+  no connection to it can be established), the decider MUST be reported unavailable once, be asked
+  nothing more, and the run MUST continue with the others. A timeout or a server error is an
+  error for that case (FR-014), not unavailability.
 - **FR-016**: A run MUST use only the rule matcher unless model deciders are named explicitly; a
   named model decider MUST send requests only to the configured model service endpoint (by
-  default the same one used for embeddings).
+  default the same one used for embeddings), and MUST NOT follow a redirect elsewhere.
 
 **Labels and scoring**
 
@@ -278,15 +283,16 @@ confirm neither the output nor anything the service received contains them.
   recall (correct links over cases expecting a link); calibration in the bands 0.5–0.7, 0.7–0.9
   and 0.9–1.0 when the decider gives probabilities, marking self-reported confidence as such;
   the share of cited source ranges that fall inside the caller or the chosen endpoint; median and
-  95th-percentile time per decision; and all of these per tag.
+  95th-percentile time per decision; and, per tag, the outcome counts.
 - **FR-020**: The evaluation MUST report run totals: cases, stale cases (excluded from every
   decider), candidate-list recall (labelled endpoint present in the list), files skipped, and
   configuration values dropped or stripped.
 - **FR-021**: Results MUST be available as a text table and as JSON with the same content. The
   JSON keys are an agent-facing output and change only as allowed for `lens --json` output.
 - **FR-021a**: A run MUST exit non-zero when it cannot start or finish (no index, database
-  unreachable, invalid cases file, refused output path) and zero once a report is produced, even
-  when decisions were errors or a decider was unavailable.
+  unreachable, invalid cases file, refused output path, interrupted) and zero once a report is
+  produced, even when decisions were errors or a decider was unavailable. An interrupted run
+  prints no report.
 
 **Boundaries**
 

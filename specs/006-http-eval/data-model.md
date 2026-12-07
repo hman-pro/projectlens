@@ -22,16 +22,18 @@ In-memory only; nothing is stored. Types live in `internal/httpeval`.
 | `Caller` | `Ref; Language, Method, URLExpr, Symbol, Snippet string; SnippetStart int; Wrapper *WrapperSite` | a raw call (Wrapper nil) or a wrapper call site (URLExpr = bound argument); `SnippetStart` as in `WrapperSite` |
 
 `Normalize`: route-parameter forms `{id}`, `{id:int}`, `<int:id>`, `<id>`, `:id` → `{}`; scheme
-and host removed; query string removed; trailing slash removed except for `/`; case kept.
+and host removed; query string removed; trailing slash removed except for `/`; case kept. Matching
+compares a C# endpoint's literal segments case-insensitively (ASP.NET routing ignores case) and
+every other endpoint's exactly.
 
 ## Questions and answers
 
 | Type | Fields | Rules |
 |---|---|---|
 | `Question` | `Caller Caller; Config []ConfigValue; Candidates []Endpoint` | `Candidates` ≤ 20 (`ShortlistSize`); `none` is always an extra option |
-| `Answer` | `Choice string; Probs map[string]float64; Evidence []LineRef; Latency time.Duration; Err error` | `Choice` is a candidate id or `none`; set `Err` for malformed output, an id outside the list, a timeout or a transport failure |
+| `Answer` | `Choice string; Probs map[string]float64; Evidence []LineRef; Latency time.Duration; Err error` | `Choice` is a candidate id or `none`; set `Err` for malformed output, an id outside the list, a timeout, a non-200 status other than the unavailable 404s, or another failed request; `ErrorReason(Err)` is its printable reason (fixed text, never prompt or reply text), summarised per decider on stderr after the run |
 | `LineRef` | `File string; Start, End int` | evidence cited by a decider |
-| `Decider` | `Name() string; Decide(ctx, Question) Answer` | `Rules`, `Qwen`, `Autotrust`. A decider reporting a confidence also implements `Kinded` (`ConfidenceKind() string`: `Qwen` → `self_reported`, `Autotrust` → `probability`); an answer wrapping `ErrUnavailable` makes the decider unavailable for the run. `Question.Config` is the caller member's config values (prompt scope); `Rules` resolves base variables against it, and gets every member's config hosts for the external-host rule by constructor injection (`NewRules(all []ConfigValue)`) |
+| `Decider` | `Name() string; Decide(ctx, Question) Answer` | `Rules`, `Qwen`, `Autotrust`. A decider reporting a confidence also implements `Kinded` (`ConfidenceKind() string`: `Qwen` → `self_reported`, `Autotrust` → `probability`); an answer wrapping `ErrUnavailable` makes the decider unavailable for the run: its service does not answer (plain-text `404 page not found` for a missing route, Ollama's JSON 404 for a missing model, a refused connection, an unreachable or unknown host), never a timeout or a 5xx. `Question.Config` is the caller member's config values (prompt scope); `Rules` resolves base variables against it, and gets every member's config hosts for the external-host rule by constructor injection (`NewRules(all []ConfigValue)`) |
 
 ## Labels
 
@@ -55,7 +57,9 @@ Outcome of one decider on one case:
 | any | no answer from an available decider | `error` |
 
 A case whose caller id or expected endpoint id is not among the extracted candidates is
-**stale**: counted in `Report.Stale`, excluded from every decider.
+**stale**: counted in `Report.Stale`, excluded from every decider and never asked about. A cases
+file naming another workspace than the run's gets a stderr warning (its cases are likely all
+stale).
 
 | Type | Fields |
 |---|---|

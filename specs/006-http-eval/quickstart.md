@@ -30,14 +30,16 @@ Expected: the table in [contracts/cli-eval-http.md](contracts/cli-eval-http.md) 
 ## 3. Live model run (opt-in, SC-004)
 
 ```bash
-local/gpu-tunnel up                                         # or use the local Ollama
-export PROJECTLENS_OLLAMA_ENDPOINT=http://localhost:11435
+# an SSH tunnel to your GPU host, or a local Ollama
+export PROJECTLENS_OLLAMA_ENDPOINT=http://localhost:11434
 PROJECTLENS_EVAL_LIVE=1 go test -tags integration ./internal/httpeval/ -run TestLive
 ./bin/lens eval-http --cases testdata/http-workspace/cases.yaml --deciders rules,qwen,autotrust
 ```
 
-Expected: three rows; `autotrust` shows `available: false` if the model or route is missing, and
-the run still exits 0.
+Expected: three rows. A model decider whose service does not answer (its route or model is
+missing, the connection is refused, the host is unknown) shows `available: false` with one stderr
+line, and the run still exits 0. Timeouts, server errors and malformed answers are per-case
+`error`s, summarised by reason on stderr after the run.
 
 ## 4. Refusals
 

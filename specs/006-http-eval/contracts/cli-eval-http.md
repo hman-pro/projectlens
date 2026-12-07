@@ -33,7 +33,7 @@ Global flags `--workspace`, `--registry`, `--db` apply as for other commands.
 | Code | When |
 |---|---|
 | 0 | A report (or candidates file) was produced, even if some decisions were errors or a decider was unavailable |
-| 1 | The run could not start or finish: registry/workspace error, database unreachable, no member ready, invalid cases file (names the caller with an empty answer), refused output path, unknown decider |
+| 1 | The run could not start or finish: registry/workspace error, database unreachable, no member ready, invalid cases file (names the caller with an empty answer), refused output path, unknown decider, interrupted (Ctrl-C or SIGTERM: `eval-http: interrupted`, no report) |
 
 ## JSON report (stdout with `--json`)
 
@@ -64,6 +64,9 @@ Global flags `--workspace`, `--registry`, `--db` apply as for other commands.
   chosen-option probability is under 0.5 (0 when `confidence_kind` is `none`).
 - `confidence_kind`: `probability` (autotrust), `self_reported` (qwen), `none` (rules).
 - An unavailable decider appears with `"available": false` and zero counts.
+- stderr, not part of the contract's JSON: one line per unavailable decider with its reason, and
+  after the run one line per decider with decision errors, each printable reason with its count
+  (for example `qwen: 3 decision errors: status 500 (2), no answer within the time limit (1)`).
 - A key-set test pins this shape.
 
 ## Cases file (YAML, input)
@@ -79,12 +82,15 @@ cases:
 
 ## Candidates file (YAML, output)
 
-The same format with `expect:` empty, each case preceded by comment lines listing its shortlist:
+The same format with `expect:` empty, each case preceded by a comment line with the caller's
+method (`?` when unknown) and redacted URL expression, then one comment line per shortlist
+endpoint: its id, method (`ANY` when any) and redacted route template as written, and handler:
 
 ```yaml
 cases:
-  # billing-api:Controllers/InvoicesController.cs:22  GET  /api/Invoices/{}  Get
-  # catalog-api:main.go:31                              GET  /items/{}        getItem
+  # call: GET f"{BILLING_BASE_URL}/invoices/{invoice_id}"
+  # billing-api:Controllers/InvoicesController.cs:22  GET    api/Invoices/{id}  Get
+  # catalog-api:main.go:31                            GET    /items/{id}  getItem
   - caller: storefront:shop/billing_client.py:18
     expect:
     tags: []

@@ -35,9 +35,15 @@ brainstorm and the two cold reviews are recorded as decisions with their reason.
   `<app>.Map<Verb>("/p", ...)`; Go `http.HandleFunc`, `<mux>.Handle(Func)`, Go 1.22
   `"<VERB> /p"`, chi `<r>.<Verb>("/p", ...)`, gorilla `.HandleFunc("/p", h).Methods("VERB")`.
   Callers: Python `requests|httpx.<verb>(`, `<x>.<verb>(` where `<x>` names a session/client;
-  C# `<x>.(Get|Post|Put|Patch|Delete|Send)(Async)?(`, `GetFromJsonAsync`, `PostAsJsonAsync`,
-  `PutAsJsonAsync`, `new HttpRequestMessage(HttpMethod.<Verb>, ...)`; Go `http.(Get|Post|Head)(`,
-  `http.NewRequest(WithContext)?(`.
+  C# `<x>.(Get|Post|Put|Patch|Delete)Async(`, `GetFromJsonAsync`, `PostAsJsonAsync`,
+  `PutAsJsonAsync`, `new HttpRequestMessage(HttpMethod.<Verb>, ...)`, and the bare synchronous
+  `<x>.(Get|Post|Put|Patch|Delete)(` only when `<x>` matches `(?i)\w*(http|client|api|rest)\w*`
+  (the bare verbs are common cache, repository and config methods: `_cache.Get<T>("k")`,
+  `_repo.Delete(id)`); Go `http.(Get|Post|Head)(`, `http.NewRequest(WithContext)?(`. In C# and
+  Python a call whose URL argument is a plain string literal (no interpolation or concatenation)
+  holding no `/` is not a caller: `session.get("user_id")`, `redis_client.get("k")`,
+  `_config.Get("Billing:Url")`. The price: a slash-less relative URL against a client base
+  address (`GetAsync("health")`) is dropped too.
 - **Rationale**: Extraction is the part the resolver spec will redo with tree-sitter; misses hit
   every decider equally, so the comparison stays fair. Keeps cgo out (`internal/httpeval` is only
   linked into `lens`, but stays cgo-free on principle).
@@ -64,10 +70,15 @@ brainstorm and the two cold reviews are recorded as decisions with their reason.
 - **Decision**: Run `git ls-files -z` in the member path through `internal/gitenv.Command`
   (scrubbed environment, read-only). Keep tracked files named `appsettings*.json`, `*.yaml`,
   `*.yml`, `*.toml`, never `.env*`, outside hidden, `vendor`, `node_modules`, `bin`, `obj`
-  directories. Flatten to key paths; keep string values whose key path matches
-  `(?i)url|host|endpoint|base|address`; drop any whose key path matches
-  `(?i)secret|password|passwd|token|key|credential`. A member path that is not a git work tree
-  yields no configuration values and one warning.
+  directories. Flatten to key paths; keep string values whose key path's last segment (array
+  indexes removed) is, case-insensitively, one of `url(s)`, `uri(s)`, `host(s)`, `hostname(s)`,
+  `endpoint(s)`, `base(s)`, `baseurl`, `base_url`, `baseaddress`, `base_address`, `address(es)`,
+  `server`, or ends in `_` or `-` plus `url`, `uri`, `host`, `endpoint`, `address` or `base`
+  (`orders_url`, `api_base`), or ends in a camel-case `Url`, `Uri`, `Host`, `Endpoint`, `Address`
+  or `Base` (`OrdersUrl`, `ApiBase`; `DataBase` excepted). A word elsewhere in the path or the
+  segment (`database`, `base_name`, `Database.Host`'s parent) does not count. Drop any whose key
+  path matches `(?i)secret|password|passwd|token|key|credential`. A member path that is not a git
+  work tree yields no configuration values and one warning.
 - **Value shape**: a kept-key value that carries a connection-string credential keyword
   (`password=`, `pwd=`, `token=`, `accountkey=` and the like) is dropped. The check runs on the raw value
   minus only the query/fragment tail that R6 stripping removes (userinfo is not removed first, so a
@@ -127,7 +138,8 @@ brainstorm and the two cold reviews are recorded as decisions with their reason.
 - **Decision**: Score every endpoint for a caller: +2 when methods agree or either is unknown, −∞
   when both known and different (excluded unless fewer than 20 remain, then appended last);
   +1 per literal path segment shared with the resolved path (or the URL expression's literals and
-  config values when unresolved). Stable sort by score, then id. Keep 20.
+  config values when unresolved). Stable sort by score, then id. Keep 20. A C# endpoint's
+  segments compare case-insensitively, as in the rules decider.
 - **Rationale**: Bounded prompt size; shortlist recall is reported separately so a cut is never
   charged to a decider.
 
@@ -136,23 +148,39 @@ brainstorm and the two cold reviews are recorded as decisions with their reason.
 - **Rules**: `ResolvePath` turns literals, f-strings, C# interpolation, `+` concatenation and a
   config base URL into a normalised path (variable parts → `{}`); exactly one endpoint with equal
   normalised template and compatible method → link; else `none`. An absolute URL whose host is not
-  a host of any workspace config value → `none`.
+  a host of any workspace config value → `none`. Literal segments compare case-insensitively for a
+  C# endpoint (ASP.NET Core routing ignores case, and `[controller]` keeps the class's PascalCase:
+  `/api/Invoices/{}` matches a call to `/api/invoices/42`) and exactly for Python and Go, whose
+  routers are case-sensitive.
 - **qwen3-coder:30b**: Ollama `POST /api/chat`, `stream:false`, `options.temperature:0`, `format`
   = JSON schema `{choice:string, confidence:number, evidence:[{file,line_start,line_end}]}`
   (structured outputs, supported by the installed Ollama 0.40.21). `Probs` = `{choice:
   confidence}`, marked self-reported.
 - **autotrust-jev:9b**: Ollama `POST /v1/systemone`, body `{model, state, questions}` with one
   `choice` question whose options are the shortlist ids plus `none`. Verified that the route
-  exists on the installed Ollama: it answers `model 'autotrust-jev:9b' not found` while an unknown
-  route answers `404 page not found`. The exact `choice` request/response shape is recorded from a
-  live call in the first implementation task and the test fake replays the recording. `404 page
-  not found` → `ErrUnavailable` once per run. `criteria` is a JSON object, and Go's encoder writes map keys
-  sorted, so the request lists the options in id order, not shortlist order; whether systemone
-  honours that order at all is unknown. The reply's `probabilities` must cover every listed option (a missing option →
+  exists on the installed Ollama: it answers `model 'autotrust-jev:9b' not found` while an
+  unknown route answers `404 page not found`. The exact `choice` request/response shape is
+  recorded from a live call in the first implementation task and the test fake replays the
+  recording. `criteria` is a JSON object, and Go's encoder writes map keys sorted, so the request
+  lists the options in id order, not shortlist order; whether systemone honours that order at
+  all is unknown. The reply's `probabilities` must cover every listed option (a missing option →
   `Answer.Err`). With no candidate, systemone would reject a one-option choice, so the decider
   answers `none` without a request and without a probability.
 - **Common**: both get `PromptMaterial(q)`; timeout 120 s per decision (flag); malformed output,
-  an id not in the shortlist, or a timeout → `Answer.Err`; each case asked once.
+  an id not in the shortlist, a timeout, a 5xx or any other non-200 status → `Answer.Err`; each
+  case asked once. Each error carries a fixed printable reason (`ErrorReason`: `status 500`,
+  `no answer within the time limit`, `choice is not a listed option`, ...), and after the run
+  stderr gets one line per decider with each reason and its count; the reasons never hold prompt
+  or reply text, and the JSON report is unchanged.
+- **Unavailable**: a service that does not answer → `ErrUnavailable`, once per run: one stderr
+  line, `available: false`, no further request. That is the plain-text `404 page not found` (no
+  route), Ollama's JSON 404 whose `error` names a model `not found`, a refused connection, an
+  unreachable network or host, and a failed name lookup (not a lookup timeout). A timeout or a
+  5xx stays a per-case error: the next decision may succeed.
+- **No redirects**: the model clients answer a 3xx as an ordinary status instead of following
+  it, so a 307/308 never re-POSTs the prompt to another address (FR-016).
+- **Interruption**: Ctrl-C or SIGTERM cancels the run; it exits 1 with `eval-http: interrupted`
+  and prints no report, rather than scoring every remaining decision as an `error`.
 - **Hosts**: `autotrust-jev:9b` requires Apple's MLX runtime (`this model requires MLX support` on
   the Linux GPU host), so each model decider has its own endpoint flag.
 - **Injection**: deciders are constructed in the command from flags and the loaded config's
