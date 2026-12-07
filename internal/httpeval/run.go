@@ -19,7 +19,8 @@ var deciderNames = []string{"rules", "qwen", "autotrust"}
 // with the reason. After a complete run, Errors (when set) is called once per
 // available decider whose answers had errors, in decider order, with each
 // distinct printable reason (ErrorReason) and its count. Timeout bounds each
-// decision (0 means none).
+// decision (0 means none). After the run, Capped (when set) is called once
+// per decider that implements CapStats() and shortened at least one question.
 type RunInput struct {
 	Workspace   string
 	Cases       CaseFile
@@ -27,6 +28,7 @@ type RunInput struct {
 	Extra       []Decider
 	Unavailable func(name string, err error)
 	Errors      func(name string, reasons []ReasonCount)
+	Capped      func(name string, s CapStats)
 	Timeout     time.Duration
 }
 
@@ -111,6 +113,15 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 	if in.Errors != nil {
 		for _, s := range summaries {
 			in.Errors(s.name, s.reasons)
+		}
+	}
+	if in.Capped != nil {
+		for _, d := range deciders {
+			if c, ok := d.(interface{ CapStats() CapStats }); ok {
+				if st := c.CapStats(); st.Capped > 0 {
+					in.Capped(d.Name(), st)
+				}
+			}
 		}
 	}
 

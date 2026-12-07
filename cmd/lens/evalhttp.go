@@ -90,7 +90,7 @@ func newEvalHTTPCmd() *cobra.Command {
 			// Whichever deadline fires first, the answer is an error.
 			in := httpeval.RunInput{Workspace: rt.Workspace.Slug, Cases: cf, Timeout: mf.timeout,
 				UseRules: useRules, Extra: extra, Unavailable: reportUnavailable(cmd.ErrOrStderr()),
-				Errors: reportErrors(cmd.ErrOrStderr())}
+				Errors: reportErrors(cmd.ErrOrStderr()), Capped: reportCap(cmd.ErrOrStderr())}
 			rep, warnings, err := httpeval.Evaluate(ctx, members, in)
 			if err != nil {
 				return err
@@ -479,5 +479,14 @@ func reportErrors(w io.Writer) func(name string, reasons []httpeval.ReasonCount)
 			noun = "decision error"
 		}
 		fmt.Fprintf(w, "%s: %d %s: %s\n", name, total, noun, strings.Join(parts, ", "))
+	}
+}
+
+// reportCap returns the RunInput.Capped callback: one stderr line saying the
+// model's option limit removed shortlist candidates. Fixed text and counts.
+func reportCap(w io.Writer) func(name string, s httpeval.CapStats) {
+	return func(name string, s httpeval.CapStats) {
+		fmt.Fprintf(w, "%s: shortlist capped at %d candidates for %d of %d questions (model limit %d options)\n",
+			name, s.Candidates, s.Capped, s.Asked, s.Limit)
 	}
 }

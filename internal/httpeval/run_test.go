@@ -393,3 +393,25 @@ func TestAssembleConnectionLostMidRun(t *testing.T) {
 		t.Errorf("summary %+v, want cannot connect (1)", summary)
 	}
 }
+
+// TestAssembleReportsCap: a decider that capped candidates is reported once
+// through RunInput.Capped; one that never capped is not.
+func TestAssembleReportsCap(t *testing.T) {
+	c := twoMemberCorpus()
+	cf := CaseFile{Cases: []Case{{Caller: "storefront:shop/c.py:5", Expect: "none"}}}
+	for _, tc := range []struct{ want int }{{1}, {0}} {
+		d := &capDecider{stats: CapStats{Asked: 1, Capped: tc.want, Candidates: 15, Limit: 16}}
+		var got []CapStats
+		mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, Extra: []Decider{d},
+			Capped: func(name string, s CapStats) { got = append(got, s) }})
+		if len(got) != tc.want {
+			t.Errorf("Capped called %d times, want %d", len(got), tc.want)
+		}
+	}
+}
+
+type capDecider struct{ stats CapStats }
+
+func (*capDecider) Name() string                            { return "capper" }
+func (*capDecider) Decide(context.Context, Question) Answer { return Answer{Choice: NoneChoice} }
+func (d *capDecider) CapStats() CapStats                    { return d.stats }

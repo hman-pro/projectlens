@@ -170,6 +170,26 @@ func rekeySystemone(rec, reqBody []byte) ([]byte, bool, error) {
 	return b, err == nil, nil
 }
 
+// criteriaCount is the largest number of criteria in the request's questions,
+// or -1 when the body has no question with criteria.
+func criteriaCount(body []byte) int {
+	var req struct {
+		Questions map[string]struct {
+			Criteria map[string]json.RawMessage `json:"criteria"`
+		} `json:"questions"`
+	}
+	n := -1
+	if json.Unmarshal(body, &req) != nil {
+		return n
+	}
+	for _, q := range req.Questions {
+		if q.Criteria != nil {
+			n = max(n, len(q.Criteria))
+		}
+	}
+	return n
+}
+
 // firstCandidate is the id a prompt lists as candidate "1." (the shortlist's
 // top-ranked one), or "" when the prompt has no such line.
 func firstCandidate(prompt string) string {
@@ -306,8 +326,15 @@ func NewFakeOllama(dim int) *FakeOllama {
 			http.Error(w, "fake ollama: read systemone recording: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
+		body, _ := io.ReadAll(r.Body)
+		// Like the real service: a choice takes 2-16 options (autotrust-jev).
+		if n := criteriaCount(body); n >= 0 && (n < 2 || n > 16) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"question 0: AutoTrust decision choice requires 2–16 options"}`))
+			return
+		}
 		if !f.SystemoneVerbatim.Load() {
-			body, _ := io.ReadAll(r.Body)
 			out, ok, err := rekeySystemone(rec, body)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)

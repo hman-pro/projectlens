@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -184,5 +187,139 @@ func TestAutotrustNoCandidates(t *testing.T) {
 	}
 	if n := s.calls.Load(); n != 0 {
 		t.Errorf("requests = %d, want 0", n)
+	}
+}
+
+// manyCandidates has n candidates with ids m:f.go:1 .. m:f.go:n, in shortlist order.
+func manyCandidates(n int) Question {
+	q := promptQuestion()
+	q.Candidates = nil
+	for i := 1; i <= n; i++ {
+		q.Candidates = append(q.Candidates, Endpoint{
+			Ref: Ref{Member: "m", File: "f.go", Line: i}, Method: "GET", Template: "/r/{}", Handler: "h",
+			ShownTemplate: "/r/{}", ShownHandler: "h"})
+	}
+	return q
+}
+
+// limitedSystemone answers like the real service for a model with 2-16
+// options: HTTP 400 outside that range, else the recorded reply.
+func limitedSystemone(t *testing.T) func(w http.ResponseWriter, r *http.Request) {
+	rec := recording(t, "systemone_choice_response.json")
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Questions map[string]struct {
+				Criteria map[string]string `json:"criteria"`
+			} `json:"questions"`
+		}
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &req)
+		for _, q := range req.Questions {
+			if n := len(q.Criteria); n < 2 || n > 16 {
+				replay([]byte(`{"error":"question 0: AutoTrust decision choice requires 2–16 options"}`), http.StatusBadRequest)(w, r)
+				return
+			}
+		}
+		replay(rec, http.StatusOK)(w, r)
+	}
+}
+
+// criteriaOf returns the request's criteria keys.
+func criteriaOf(t *testing.T, body []byte) map[string]string {
+	t.Helper()
+	var req struct {
+		Questions map[string]struct {
+			Criteria map[string]string `json:"criteria"`
+		} `json:"questions"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		t.Fatal(err)
+	}
+	return req.Questions[autotrustQuestion].Criteria
+}
+
+func TestAutotrustCapsOptionsAtModelLimit(t *testing.T) {
+	cases := []struct {
+		model      string
+		candidates int
+		wantOpts   int // criteria sent, none included
+		wantCapped bool
+	}{
+		{"autotrust-jev:9b", 20, 16, true},
+		{"autotrust-jev:9b", 15, 16, false},
+		{"nimble:9b", 25, 26, false},
+		{"nimble:9b", 26, 26, true},
+		{"nimble:9b", 20, 21, false},
+		{"foo:1b", 20, 16, true},
+		{"Nimble:latest", 30, 26, true},
+		{"TEV1", 30, 24, true},
+	}
+	for _, c := range cases {
+		t.Run(fmt.Sprintf("%s/%d", c.model, c.candidates), func(t *testing.T) {
+			s := newChatServer(t, limitedLikeModel(t))
+			d := newAutotrust(s.URL)
+			d.Model = c.model
+			q := manyCandidates(c.candidates)
+			d.Decide(context.Background(), q)
+			crit := criteriaOf(t, s.body)
+			if len(crit) != c.wantOpts {
+				t.Fatalf("%d criteria, want %d", len(crit), c.wantOpts)
+			}
+			if _, ok := crit[NoneChoice]; !ok {
+				t.Error("none option missing")
+			}
+			// the kept candidates are the first ones, in shortlist order
+			for i, e := range q.Candidates {
+				_, in := crit[e.ID()]
+				if want := i < c.wantOpts-1; in != want {
+					t.Errorf("candidate %d (%s) present=%v, want %v", i+1, e.ID(), in, want)
+				}
+			}
+			st := d.CapStats()
+			if (st.Capped == 1) != c.wantCapped || st.Asked != 1 {
+				t.Errorf("stats %+v, wantCapped %v", st, c.wantCapped)
+			}
+		})
+	}
+}
+
+// limitedLikeModel accepts any count: this test inspects the request only.
+func limitedLikeModel(t *testing.T) func(w http.ResponseWriter, r *http.Request) {
+	return replay(recording(t, "systemone_choice_response.json"), http.StatusOK)
+}
+
+// TestAutotrustFakeRefusesTooManyOptions: the fake guards the limit, so an
+// uncapped request would fail like the real service did.
+func TestAutotrustFakeRefusesTooManyOptions(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(limitedSystemone(t)))
+	t.Cleanup(s.Close)
+	q := manyCandidates(20)
+	if a := newAutotrust(s.URL).Decide(context.Background(), q); a.Err != nil && strings.Contains(a.Err.Error(), "requires 2–16") {
+		t.Fatalf("capped request refused: %v", a.Err)
+	}
+	// raw 17 criteria
+	crit := map[string]string{}
+	for i := 0; i < 17; i++ {
+		crit[fmt.Sprint(i)] = "x"
+	}
+	body, _ := json.Marshal(map[string]any{"questions": map[string]any{"endpoint": map[string]any{"criteria": crit}}})
+	resp, err := http.Post(s.URL+"/v1/systemone", "application/json", strings.NewReader(string(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("status %d, want 400", resp.StatusCode)
+	}
+}
+
+func TestAutotrustCapStatsCountQuestions(t *testing.T) {
+	s := newChatServer(t, limitedLikeModel(t))
+	d := newAutotrust(s.URL)
+	d.Decide(context.Background(), manyCandidates(20))
+	d.Decide(context.Background(), manyCandidates(3))
+	d.Decide(context.Background(), manyCandidates(0)) // no request, not a question asked
+	if st := d.CapStats(); st != (CapStats{Asked: 2, Capped: 1, Candidates: 15, Limit: 16}) {
+		t.Errorf("stats %+v", st)
 	}
 }

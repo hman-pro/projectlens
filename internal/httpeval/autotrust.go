@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -21,6 +22,28 @@ const (
 	autotrustNone = "No endpoint in this workspace"
 )
 
+// Option limits of the decision model's choice question, by model base name.
+// autotrust-jev: measured (HTTP 400 above 16); nimble and tev1: model pages.
+var autotrustLimits = map[string]int{"autotrust-jev": 16, "nimble": 26, "tev1": 24}
+
+// autotrustDefaultLimit applies to an unknown model: the smallest measured
+// limit, since a too-low cap costs a candidate and a too-high one every case.
+const autotrustDefaultLimit = 16
+
+// optionLimit is the most options (candidates plus none) model accepts.
+func optionLimit(model string) int {
+	base, _, _ := strings.Cut(strings.ToLower(model), ":")
+	if n, ok := autotrustLimits[base]; ok {
+		return n
+	}
+	return autotrustDefaultLimit
+}
+
+// CapStats says how often the option limit removed candidates: Asked is the
+// questions sent to the model, Capped those that lost candidates, Candidates
+// the most candidates one question keeps, Limit the model's option limit.
+type CapStats struct{ Asked, Capped, Candidates, Limit int }
+
 // Autotrust asks Ollama's systemone choice endpoint (research R8): POST
 // /v1/systemone with one choice question whose options are the candidate ids
 // plus none; its probabilities are calibrated per option. It cites no
@@ -31,6 +54,13 @@ type Autotrust struct {
 	Timeout         time.Duration
 
 	gone, answered atomic.Bool
+	asked, capped  atomic.Int64
+}
+
+// CapStats reports how many questions the option limit shortened so far.
+func (d *Autotrust) CapStats() CapStats {
+	l := optionLimit(d.Model)
+	return CapStats{Asked: int(d.asked.Load()), Capped: int(d.capped.Load()), Candidates: l - 1, Limit: l}
 }
 
 // Name returns the decider name used in --deciders and reports.
@@ -49,6 +79,14 @@ func (*Autotrust) ConfidenceKind() string { return "probability" }
 func (d *Autotrust) Decide(ctx context.Context, q Question) Answer {
 	if len(q.Candidates) == 0 {
 		return Answer{Choice: NoneChoice}
+	}
+	// The model accepts a limited number of options (none included): keep the
+	// first candidates, the shortlist being ranked best-first. A dropped one
+	// is not in the request, so it cannot be chosen.
+	d.asked.Add(1)
+	if keep := optionLimit(d.Model) - 1; len(q.Candidates) > keep {
+		d.capped.Add(1)
+		q.Candidates = q.Candidates[:keep]
 	}
 	opts := options(q)
 	// criteria is a JSON object: the request lists the options in sorted key

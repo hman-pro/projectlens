@@ -170,7 +170,10 @@ brainstorm and the two cold reviews are recorded as decisions with their reason.
   lists the options in id order, not shortlist order; whether systemone honours that order at
   all is unknown. The reply's `probabilities` must cover every listed option (a missing option →
   `Answer.Err`). With no candidate, systemone would reject a one-option choice, so the decider
-  answers `none` without a request and without a probability.
+  answers `none` without a request and without a probability. The model accepts a limited number
+  of options (autotrust-jev 2–16, measured: HTTP 400 above; nimble 2–26 and tev1 2–24 per their
+  model pages), so the decider sends the first `limit-1` candidates plus `none` and the run
+  prints one stderr line when that dropped any.
 - **Common**: both get `PromptMaterial(q)`; timeout 120 s per decision (flag); malformed output,
   an id not in the shortlist, a timeout, a 5xx or any other non-200 status → `Answer.Err`; each
   case asked once. Each error carries a fixed printable reason (`ErrorReason`: `status 500`,
