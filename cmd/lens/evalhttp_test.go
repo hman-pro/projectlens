@@ -123,3 +123,39 @@ func TestRefuseInsideMemberOutPath(t *testing.T) {
 		t.Errorf("a fresh path outside every member: %v", err)
 	}
 }
+
+// On a case-insensitive file system (macOS default) a differently cased path
+// names the same directory; the refusal compares by identity, not by text.
+func TestRefuseInsideMemberCaseInsensitive(t *testing.T) {
+	base := t.TempDir()
+	member := filepath.Join(base, "Orders")
+	if err := os.Mkdir(member, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(base, "ORDERS")); err != nil {
+		t.Skip("temp file system is case-sensitive")
+	}
+	ms := []workspace.Member{{Slug: "orders", Path: member}}
+	for _, p := range []string{
+		filepath.Join(base, "orders", "cases.yaml"),
+		filepath.Join(base, "ORDERS", "x", "cases.yaml"),
+		filepath.Join(base, "oRdErS"),
+	} {
+		if err := refuseInsideMember(p, ms); err == nil || !strings.Contains(err.Error(), "orders") {
+			t.Errorf("%s: want a refusal naming orders, got %v", p, err)
+		}
+	}
+	if err := refuseInsideMember(filepath.Join(base, "Ordersx", "cases.yaml"), ms); err != nil {
+		t.Errorf("a sibling directory: %v", err)
+	}
+}
+
+// A member whose checkout is missing still refuses paths under its declared
+// root: the root resolves like any other path.
+func TestRefuseInsideMissingMember(t *testing.T) {
+	base := t.TempDir()
+	ms := []workspace.Member{{Slug: "gone", Path: filepath.Join(base, "gone")}}
+	if err := refuseInsideMember(filepath.Join(base, "gone", "c.yaml"), ms); err == nil || !strings.Contains(err.Error(), "gone") {
+		t.Errorf("want a refusal naming gone, got %v", err)
+	}
+}

@@ -131,22 +131,49 @@ func notReadyReason(s string) string {
 // land in a repo. Every path flag (--cases, and --out of eval-http candidates)
 // goes through it twice: against the registry members before the path is read
 // or written, and against the catalog member paths once workspace.Open ran.
+//
+// Paths are compared by identity as well as by text: on a case-insensitive
+// file system (macOS default) `…/orders` names the member root `…/Orders`, so
+// each existing ancestor of the resolved path is matched with os.SameFile
+// against every member root. A member root that does not exist yet is
+// resolved like any other path and still refuses by text.
 func refuseInsideMember(path string, members []workspace.Member) error {
 	p, err := resolveAllowMissing(path)
 	if err != nil {
 		return fmt.Errorf("resolve %s: %w", path, err)
 	}
+	refuse := func(m workspace.Member) error {
+		return fmt.Errorf("%s is inside member repository %s (%s); keep it outside every repository", path, m.Slug, m.Path)
+	}
+	type memberRoot struct {
+		m  workspace.Member
+		fi os.FileInfo // nil when the root does not exist
+	}
+	roots := make([]memberRoot, 0, len(members))
 	for _, m := range members {
-		root, err := filepath.EvalSymlinks(m.Path)
+		root, err := resolveAllowMissing(m.Path)
 		if err != nil {
 			continue
 		}
 		rel, err := filepath.Rel(root, p)
 		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return fmt.Errorf("%s is inside member repository %s (%s); keep it outside every repository", path, m.Slug, m.Path)
+			return refuse(m)
+		}
+		fi, _ := os.Stat(root)
+		roots = append(roots, memberRoot{m: m, fi: fi})
+	}
+	for a := p; ; a = filepath.Dir(a) {
+		if fi, err := os.Stat(a); err == nil {
+			for _, r := range roots {
+				if r.fi != nil && os.SameFile(fi, r.fi) {
+					return refuse(r.m)
+				}
+			}
+		}
+		if filepath.Dir(a) == a {
+			return nil
 		}
 	}
-	return nil
 }
 
 // maxLinkHops bounds symlink expansion, as the OS does (ELOOP).
