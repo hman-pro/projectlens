@@ -127,7 +127,10 @@ func notReadyReason(s string) string {
 }
 
 // refuseInsideMember rejects a path that resolves inside any member
-// repository: the cases file holds private paths and must not land in a repo.
+// repository: the cases and candidates files hold private paths and must not
+// land in a repo. Every path flag (--cases, and --out of eval-http candidates)
+// goes through it twice: against the registry members before the path is read
+// or written, and against the catalog member paths once workspace.Open ran.
 func refuseInsideMember(path string, members []workspace.Member) error {
 	p, err := resolveAllowMissing(path)
 	if err != nil {
@@ -146,22 +149,59 @@ func refuseInsideMember(path string, members []workspace.Member) error {
 	return nil
 }
 
-// resolveAllowMissing makes path absolute and resolves symlinks in its
-// longest existing prefix, so a not-yet-written output path resolves too.
+// maxLinkHops bounds symlink expansion, as the OS does (ELOOP).
+const maxLinkHops = 40
+
+// resolveAllowMissing returns path made absolute with every symlink resolved
+// the way the OS resolves it on open or create: ".." after a symlink climbs
+// from the link's target, not lexically, and a dangling symlink resolves to the
+// target that writing it would create. Missing components are kept as they
+// are, so a not-yet-written output path (--out) resolves too.
 func resolveAllowMissing(path string) (string, error) {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	rest := ""
-	for p := abs; ; p = filepath.Dir(p) {
-		if r, err := filepath.EvalSymlinks(p); err == nil {
-			return filepath.Join(r, rest), nil
-		} else if !os.IsNotExist(err) || filepath.Dir(p) == p {
+	sep := string(filepath.Separator)
+	if !filepath.IsAbs(path) {
+		wd, err := os.Getwd()
+		if err != nil {
 			return "", err
 		}
-		rest = filepath.Join(filepath.Base(p), rest)
+		path = wd + sep + path // no filepath.Join: it would clean ".." lexically
 	}
+	todo := strings.Split(path, sep)
+	resolved, hops := sep, 0
+	for len(todo) > 0 {
+		c := todo[0]
+		todo = todo[1:]
+		switch c {
+		case "", ".":
+			continue
+		case "..":
+			resolved = filepath.Dir(resolved) // resolved holds no symlink
+			continue
+		}
+		next := filepath.Join(resolved, c)
+		fi, err := os.Lstat(next)
+		switch {
+		case os.IsNotExist(err):
+			resolved = next
+		case err != nil:
+			return "", err
+		case fi.Mode()&os.ModeSymlink != 0:
+			if hops++; hops > maxLinkHops {
+				return "", fmt.Errorf("too many levels of symbolic links in %s", path)
+			}
+			target, err := os.Readlink(next)
+			if err != nil {
+				return "", err
+			}
+			if filepath.IsAbs(target) {
+				resolved = sep
+			}
+			todo = append(strings.Split(target, sep), todo...)
+		default:
+			resolved = next
+		}
+	}
+	return resolved, nil
 }
 
 // reportUnavailable says on stderr which named deciders cannot run, so an

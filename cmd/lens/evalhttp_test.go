@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -66,5 +68,58 @@ func TestUnavailableLines(t *testing.T) {
 	reportUnavailable(&b, []string{"qwen", "autotrust"})
 	if got := b.String(); got != "qwen: not available in this build\nautotrust: not available in this build\n" {
 		t.Errorf("got %q", got)
+	}
+}
+
+// An --out path (eval-http candidates) does not exist yet; writing it follows
+// a dangling symlink, so the refusal must follow one too.
+func TestRefuseInsideMemberOutPath(t *testing.T) {
+	member := t.TempDir()
+	ms := []workspace.Member{{Slug: "orders", Path: member}}
+	outside := t.TempDir()
+
+	dirLink := filepath.Join(outside, "dirlink")
+	if err := os.Symlink(member, dirLink); err != nil {
+		t.Fatal(err)
+	}
+	fileLink := filepath.Join(outside, "candidates.yaml")
+	if err := os.Symlink(filepath.Join(member, "new", "candidates.yaml"), fileLink); err != nil {
+		t.Fatal(err)
+	}
+	relLink := filepath.Join(outside, "rel.yaml")
+	rel, err := filepath.Rel(outside, filepath.Join(member, "c.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(rel, relLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(member, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	subLink := filepath.Join(outside, "sublink")
+	if err := os.Symlink(filepath.Join(member, "sub"), subLink); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{
+		filepath.Join(dirLink, "sub", "candidates.yaml"), // missing file under a linked dir
+		subLink + "/../candidates.yaml",                  // ".." climbs from the link target, not lexically
+		fileLink,                                         // dangling link whose target is inside the member
+		relLink,                                          // dangling relative link
+	} {
+		if err := refuseInsideMember(p, ms); err == nil || !strings.Contains(err.Error(), "orders") {
+			t.Errorf("%s: want a refusal naming orders, got %v", p, err)
+		}
+	}
+
+	loop := filepath.Join(outside, "loop.yaml")
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Fatal(err)
+	}
+	if err := refuseInsideMember(loop, ms); err == nil {
+		t.Error("a symlink loop must be an error, not accepted")
+	}
+	if err := refuseInsideMember(filepath.Join(outside, "fresh", "candidates.yaml"), ms); err != nil {
+		t.Errorf("a fresh path outside every member: %v", err)
 	}
 }
