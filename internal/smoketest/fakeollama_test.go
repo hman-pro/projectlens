@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -174,5 +175,25 @@ func TestFakeOllamaRecordReadError(t *testing.T) {
 	}
 	if got := f.Requests(); len(got) != 1 || got[0].Path != "/api/chat" {
 		t.Errorf("recorded %+v, want the failed request", got)
+	}
+}
+
+// With SystemoneMissing set, /v1/systemone answers like an Ollama without the
+// route: 404 with the plain-text body "404 page not found". It is still recorded.
+func TestFakeOllamaSystemoneMissing(t *testing.T) {
+	srv := NewFakeOllama(8)
+	defer srv.Close()
+	srv.SystemoneMissing.Store(true)
+	resp, err := http.Post(srv.URL+"/v1/systemone", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusNotFound || strings.TrimSpace(string(body)) != "404 page not found" {
+		t.Errorf("status %d body %q, want 404 page not found", resp.StatusCode, body)
+	}
+	if n := srv.Calls("/v1/systemone"); n != 1 {
+		t.Errorf("Calls(/v1/systemone) = %d, want 1", n)
 	}
 }

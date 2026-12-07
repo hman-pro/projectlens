@@ -2,6 +2,7 @@ package httpeval
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -12,15 +13,16 @@ import (
 var deciderNames = []string{"rules", "qwen", "autotrust"}
 
 // RunInput is what Assemble needs besides the corpus. UseRules adds the rules
-// decider, built over every member's config values. Extra holds model deciders
-// that are ready; Unavailable names deciders that cannot run (they appear in
-// the report as unavailable). Timeout bounds each decision (0 means none).
+// decider, built over every member's config values. Extra holds the model
+// deciders. A decider answering ErrUnavailable is asked nothing more, appears
+// in the report as unavailable, and is passed once to Unavailable (when set)
+// with the reason. Timeout bounds each decision (0 means none).
 type RunInput struct {
 	Workspace   string
 	Cases       CaseFile
 	UseRules    bool
 	Extra       []Decider
-	Unavailable []string
+	Unavailable func(name string, err error)
 	Timeout     time.Duration
 }
 
@@ -84,11 +86,15 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) Report {
 	deciders = append(deciders, in.Extra...)
 	var inputs []DeciderInput
 	for _, d := range deciders {
-		inputs = append(inputs, DeciderInput{Name: d.Name(), Available: true, Kind: kindOf(d),
-			Answers: decideAll(ctx, d, questions, in.Timeout)})
-	}
-	for _, n := range in.Unavailable {
-		inputs = append(inputs, DeciderInput{Name: n, Available: false, Kind: kindFor(n)})
+		answers, gone := decideAll(ctx, d, questions, in.Timeout)
+		di := DeciderInput{Name: d.Name(), Available: gone == nil, Kind: kindOf(d), Answers: answers}
+		if gone != nil {
+			di.Answers = nil
+			if in.Unavailable != nil {
+				in.Unavailable(d.Name(), gone)
+			}
+		}
+		inputs = append(inputs, di)
 	}
 
 	return Score(ScoreInput{
@@ -116,7 +122,9 @@ func callerSpans(c *Corpus, cl Caller) []Span {
 	return out
 }
 
-func decideAll(ctx context.Context, d Decider, qs []Question, timeout time.Duration) map[string]Answer {
+// decideAll asks d every question once. An answer wrapping ErrUnavailable
+// stops it: the error is returned and no further question is asked.
+func decideAll(ctx context.Context, d Decider, qs []Question, timeout time.Duration) (map[string]Answer, error) {
 	out := make(map[string]Answer, len(qs))
 	for _, q := range qs {
 		dctx, cancel := ctx, context.CancelFunc(func() {})
@@ -126,16 +134,19 @@ func decideAll(ctx context.Context, d Decider, qs []Question, timeout time.Durat
 		start := time.Now()
 		a := d.Decide(dctx, q)
 		cancel()
+		if errors.Is(a.Err, ErrUnavailable) {
+			return nil, a.Err
+		}
 		if a.Latency == 0 {
 			a.Latency = time.Since(start)
 		}
 		out[q.Caller.ID()] = a
 	}
-	return out
+	return out, nil
 }
 
-// kindOf is the decider's confidence kind. Only the model deciders report
-// one; they implement Kinded.
+// kindOf is the decider's own confidence kind. Only the model deciders
+// report one; they implement Kinded.
 func kindOf(d Decider) string {
 	if k, ok := d.(Kinded); ok {
 		return k.ConfidenceKind()
@@ -143,18 +154,9 @@ func kindOf(d Decider) string {
 	return "none"
 }
 
-// Kinded is implemented by deciders that report a confidence.
+// Kinded is implemented by deciders that report a confidence
+// ("probability" or "self_reported").
 type Kinded interface{ ConfidenceKind() string }
-
-func kindFor(name string) string {
-	switch name {
-	case "qwen":
-		return "self_reported"
-	case "autotrust":
-		return "probability"
-	}
-	return "none"
-}
 
 // Evaluate loads the corpus of every member and runs Assemble. The returned
 // warnings come from the corpus load.

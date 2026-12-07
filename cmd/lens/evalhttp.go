@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,11 +21,9 @@ import (
 // writes nothing to either.
 func newEvalHTTPCmd() *cobra.Command {
 	var (
-		cases, deciders                 string
-		qwenEndpoint, autotrustEndpoint string
-		qwenModel, autotrustModel       string
-		timeout                         time.Duration
-		asJSON                          bool
+		cases, deciders string
+		mf              modelFlags
+		asJSON          bool
 	)
 	cmd := &cobra.Command{
 		Use:    "eval-http",
@@ -82,17 +81,22 @@ func newEvalHTTPCmd() *cobra.Command {
 				return fmt.Errorf("eval-http: no member of workspace %s is ready", rt.Workspace.Slug)
 			}
 
-			in := httpeval.RunInput{Workspace: rt.Workspace.Slug, Cases: cf, Timeout: timeout}
-			for _, n := range names {
-				if n == "rules" {
-					in.UseRules = true
-				} else {
-					// qwen and autotrust are recognised but not wired yet: they
-					// report as unavailable and no model request is made.
-					in.Unavailable = append(in.Unavailable, n)
+			// Model endpoints default to the embeddings endpoint of the
+			// workspace config, after PROJECTLENS_OLLAMA_ENDPOINT (config.Load
+			// applies the override); the config is read only when needed.
+			embeddingsEndpoint := func() (string, error) {
+				cfg, err := sc.Workspace.LoadConfig()
+				if err != nil {
+					return "", err
 				}
+				return cfg.Embeddings.Endpoint, nil
 			}
-			reportUnavailable(cmd.ErrOrStderr(), in.Unavailable)
+			useRules, extra, err := buildDeciders(names, mf, embeddingsEndpoint)
+			if err != nil {
+				return err
+			}
+			in := httpeval.RunInput{Workspace: rt.Workspace.Slug, Cases: cf, Timeout: mf.timeout,
+				UseRules: useRules, Extra: extra, Unavailable: reportUnavailable(cmd.ErrOrStderr())}
 			rep, warnings, err := httpeval.Evaluate(ctx, members, in)
 			if err != nil {
 				return err
@@ -109,14 +113,59 @@ func newEvalHTTPCmd() *cobra.Command {
 	f := cmd.Flags()
 	f.StringVar(&cases, "cases", "", "labelled cases file (required; must be outside every member repository)")
 	f.StringVar(&deciders, "deciders", "rules", "comma list of deciders: rules, qwen, autotrust")
-	f.StringVar(&qwenEndpoint, "qwen-endpoint", "", "Ollama host for qwen (default: the embeddings endpoint)")
-	f.StringVar(&qwenModel, "qwen-model", "qwen3-coder:30b", "model for the qwen decider")
-	f.StringVar(&autotrustEndpoint, "autotrust-endpoint", "", "Ollama host for autotrust (default: the embeddings endpoint)")
-	f.StringVar(&autotrustModel, "autotrust-model", "autotrust-jev:9b", "model for the autotrust decider")
-	f.DurationVar(&timeout, "timeout", 120*time.Second, "time limit per decision")
+	f.StringVar(&mf.qwenEndpoint, "qwen-endpoint", "", "Ollama host for qwen (default: the embeddings endpoint)")
+	f.StringVar(&mf.qwenModel, "qwen-model", httpeval.DefaultQwenModel, "model for the qwen decider")
+	f.StringVar(&mf.autotrustEndpoint, "autotrust-endpoint", "", "Ollama host for autotrust (default: the embeddings endpoint)")
+	f.StringVar(&mf.autotrustModel, "autotrust-model", httpeval.DefaultAutotrustModel, "model for the autotrust decider")
+	f.DurationVar(&mf.timeout, "timeout", 120*time.Second, "time limit per decision")
 	f.BoolVar(&asJSON, "json", false, "print the report as JSON")
 	_ = cmd.MarkFlagRequired("cases")
 	return cmd
+}
+
+// modelFlags are the model decider flags of eval-http.
+type modelFlags struct {
+	qwenEndpoint, qwenModel           string
+	autotrustEndpoint, autotrustModel string
+	timeout                           time.Duration
+}
+
+// buildDeciders turns the --deciders names into the rules switch and the
+// model deciders. A model decider without its endpoint flag gets
+// defaultEndpoint, which is called only then. No model decider is built, and
+// so no model request made, unless it is named.
+func buildDeciders(names []string, f modelFlags, defaultEndpoint func() (string, error)) (bool, []httpeval.Decider, error) {
+	useRules := false
+	var extra []httpeval.Decider
+	endpoint := func(flag string) (string, error) {
+		if flag != "" {
+			return flag, nil
+		}
+		ep, err := defaultEndpoint()
+		if err != nil {
+			return "", fmt.Errorf("eval-http: model endpoint: %w", err)
+		}
+		return ep, nil
+	}
+	for _, n := range names {
+		switch n {
+		case "rules":
+			useRules = true
+		case "qwen":
+			ep, err := endpoint(f.qwenEndpoint)
+			if err != nil {
+				return false, nil, err
+			}
+			extra = append(extra, &httpeval.Qwen{Endpoint: ep, Model: f.qwenModel, HTTP: &http.Client{}, Timeout: f.timeout})
+		case "autotrust":
+			ep, err := endpoint(f.autotrustEndpoint)
+			if err != nil {
+				return false, nil, err
+			}
+			extra = append(extra, &httpeval.Autotrust{Endpoint: ep, Model: f.autotrustModel, HTTP: &http.Client{}, Timeout: f.timeout})
+		}
+	}
+	return useRules, extra, nil
 }
 
 func notReadyReason(s string) string {
@@ -232,10 +281,16 @@ func resolveAllowMissing(path string) (string, error) {
 	return resolved, nil
 }
 
-// reportUnavailable says on stderr which named deciders cannot run, so an
-// available:false entry in the report is never silent.
-func reportUnavailable(w io.Writer, names []string) {
-	for _, n := range names {
-		fmt.Fprintf(w, "%s: not available in this build\n", n)
+// reportUnavailable returns the RunInput.Unavailable callback: one stderr
+// line per decider that turned out unavailable, with the reason, so an
+// available:false entry in the report is never silent. The line starts with
+// the decider name; a model decider's error already does.
+func reportUnavailable(w io.Writer) func(name string, err error) {
+	return func(name string, err error) {
+		line := err.Error()
+		if !strings.HasPrefix(line, name+": ") {
+			line = name + ": " + line
+		}
+		fmt.Fprintln(w, line)
 	}
 }

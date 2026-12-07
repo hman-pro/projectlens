@@ -2,6 +2,7 @@ package httpeval
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -53,11 +54,72 @@ func TestAssembleStaleAndTopLevelSpan(t *testing.T) {
 	}
 }
 
+// goneDecider answers every question ErrUnavailable, like a model endpoint
+// without the route it needs.
+type goneDecider struct{ asked int }
+
+func (*goneDecider) Name() string           { return "autotrust" }
+func (*goneDecider) ConfidenceKind() string { return "probability" }
+func (g *goneDecider) Decide(context.Context, Question) Answer {
+	g.asked++
+	return Answer{Err: fmt.Errorf("autotrust: %w: route missing", ErrUnavailable)}
+}
+
+// TestAssembleUnavailableDecider: a decider whose first answer is
+// ErrUnavailable is asked nothing more, reported once through Unavailable, and
+// scored unavailable with zero counts and its own confidence kind.
 func TestAssembleUnavailableDecider(t *testing.T) {
 	c := twoMemberCorpus()
-	rep := Assemble(context.Background(), c, RunInput{Workspace: "w", Unavailable: []string{"qwen"}, UseRules: true})
-	if len(rep.Deciders) != 2 || rep.Deciders[1].Name != "qwen" || rep.Deciders[1].Available {
+	c.Files = append(c.Files, memFile("storefront", "shop/top.py", "python",
+		"import requests\nrequests.get(\"http://catalog-api:8080/items/7\")\n"))
+	cf := CaseFile{Cases: []Case{
+		{Caller: "storefront:shop/c.py:5", Expect: "catalog-api:main.go:4"},
+		{Caller: "storefront:shop/top.py:2", Expect: "none"},
+	}}
+	g := &goneDecider{}
+	var reported []string
+	rep := Assemble(context.Background(), c, RunInput{Workspace: "w", Cases: cf, UseRules: true, Extra: []Decider{g},
+		Unavailable: func(name string, err error) { reported = append(reported, name+": "+err.Error()) }})
+	if g.asked != 1 {
+		t.Errorf("asked %d questions, want 1 (none after unavailable)", g.asked)
+	}
+	if len(reported) != 1 || !strings.HasPrefix(reported[0], "autotrust: ") || !strings.Contains(reported[0], "route missing") {
+		t.Errorf("reported %q, want one line for autotrust with the reason", reported)
+	}
+	if len(rep.Deciders) != 2 || !rep.Deciders[0].Available {
 		t.Fatalf("deciders %+v", rep.Deciders)
+	}
+	d := rep.Deciders[1]
+	if d.Name != "autotrust" || d.Available || d.ConfidenceKind != "probability" || len(d.Calibration) != 3 {
+		t.Errorf("decider %+v, want autotrust unavailable, probability, three buckets", d)
+	}
+	for o, n := range d.Counts {
+		if n != 0 {
+			t.Errorf("count %s = %d, want 0", o, n)
+		}
+	}
+	for _, b := range d.Calibration {
+		if b.N != 0 || b.Correct != 0 {
+			t.Errorf("bucket %+v, want empty", b)
+		}
+	}
+}
+
+// kindedDecider reports a confidence kind of its own.
+type kindedDecider struct{ recordingDecider }
+
+func (*kindedDecider) ConfidenceKind() string { return "self_reported" }
+
+func TestAssembleKindFromDecider(t *testing.T) {
+	c := twoMemberCorpus()
+	cf := CaseFile{Cases: []Case{{Caller: "storefront:shop/c.py:5", Expect: "none"}}}
+	rep := Assemble(context.Background(), c, RunInput{Workspace: "w", Cases: cf, UseRules: true,
+		Extra: []Decider{&kindedDecider{}}})
+	if k := rep.Deciders[0].ConfidenceKind; k != "none" {
+		t.Errorf("rules kind %q, want none", k)
+	}
+	if d := rep.Deciders[1]; d.ConfidenceKind != "self_reported" || !d.Available {
+		t.Errorf("decider %+v, want available self_reported", d)
 	}
 }
 

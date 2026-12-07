@@ -25,10 +25,12 @@ type cliEvalHTTP struct {
 		ExcerptRedactions   int     `json:"excerpt_redactions"`
 	} `json:"totals"`
 	Deciders []struct {
-		Name      string                    `json:"name"`
-		Available bool                      `json:"available"`
-		Counts    map[string]int            `json:"counts"`
-		ByTag     map[string]map[string]int `json:"by_tag"`
+		Name           string                    `json:"name"`
+		Available      bool                      `json:"available"`
+		Counts         map[string]int            `json:"counts"`
+		ConfidenceKind string                    `json:"confidence_kind"`
+		Calibration    []map[string]float64      `json:"calibration"`
+		ByTag          map[string]map[string]int `json:"by_tag"`
 	} `json:"deciders"`
 }
 
@@ -127,6 +129,7 @@ func TestSmoke_HTTPEval(t *testing.T) {
 		t.Errorf("rules-only eval-http made %d requests to the fake, want 0: first %s %s", len(after), after[0].Method, after[0].Path)
 	}
 
+	chatBefore, soBefore := ollama.Calls("/api/chat"), ollama.Calls("/v1/systemone")
 	// (b, c, d) With every decider named, no secret, URL credential, query
 	// token or untracked config URL reaches stdout, stderr or any request
 	// body the fake records (model deciders send their prompts here: their
@@ -135,7 +138,59 @@ func TestSmoke_HTTPEval(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("eval-http --deciders rules,qwen,autotrust exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout3, stderr3)
 	}
-	seen := map[string]string{"stdout (rules)": stdout, "stderr (rules)": stderr, "stdout (all deciders)": stdout3, "stderr (all deciders)": stderr3}
+	t.Logf("eval-http --deciders rules,qwen,autotrust --json:\n%s", stdout3)
+	chat3, so3 := ollama.Calls("/api/chat"), ollama.Calls("/v1/systemone")
+
+	// A systemone route the endpoint lacks makes autotrust unavailable after
+	// one request: reported once on stderr, available:false with zero counts,
+	// exit 0, and qwen and rules unaffected.
+	ollama.SystemoneMissing.Store(true)
+	stdout404, stderr404, code := runLensCode(t, env, lens("eval-http", "--cases", casesPath, "--deciders", "rules,qwen,autotrust", "--json")...)
+	ollama.SystemoneMissing.Store(false)
+	if code != 0 {
+		t.Fatalf("eval-http with systemone 404 exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout404, stderr404)
+	}
+	t.Logf("eval-http with systemone 404, stderr:\n%s", stderr404)
+	if n := strings.Count(stderr404, "autotrust: unavailable"); n != 1 || !strings.Contains(stderr404, "404 page not found") {
+		t.Errorf("stderr %q, want one autotrust unavailable line naming 404 page not found", stderr404)
+	}
+	if strings.Contains(stderr404, "qwen: unavailable") || strings.Contains(stderr3, "unavailable") {
+		t.Errorf("only autotrust with a missing route is unavailable; stderr (all) %q, stderr (404) %q", stderr3, stderr404)
+	}
+	if n := ollama.Calls("/v1/systemone") - so3; n != 1 {
+		t.Errorf("systemone requests in the 404 run = %d, want 1 (none after the 404)", n)
+	}
+	if n := ollama.Calls("/api/chat") - chat3; n != 9 {
+		t.Errorf("chat requests in the 404 run = %d, want 9 (one per case)", n)
+	}
+	var rep404 cliEvalHTTP
+	if err := json.Unmarshal([]byte(stdout404), &rep404); err != nil {
+		t.Fatalf("decode 404 report: %v\n%s", err, stdout404)
+	}
+	for _, d := range rep404.Deciders {
+		if d.Name != "autotrust" {
+			if !d.Available {
+				t.Errorf("404 run: %s unavailable", d.Name)
+			}
+			continue
+		}
+		if d.Available || d.ConfidenceKind != "probability" || len(d.Calibration) != 3 {
+			t.Errorf("404 run autotrust %+v, want unavailable, probability, three buckets", d)
+		}
+		for o, n := range d.Counts {
+			if n != 0 {
+				t.Errorf("404 run autotrust %s = %d, want 0", o, n)
+			}
+		}
+		for _, b := range d.Calibration {
+			if b["n"] != 0 || b["correct"] != 0 {
+				t.Errorf("404 run autotrust bucket %v, want empty", b)
+			}
+		}
+	}
+
+	seen := map[string]string{"stdout (rules)": stdout, "stderr (rules)": stderr, "stdout (all deciders)": stdout3,
+		"stderr (all deciders)": stderr3, "stdout (systemone 404)": stdout404, "stderr (systemone 404)": stderr404}
 	for i, r := range ollama.Requests()[mark:] {
 		seen[fmt.Sprintf("request %d %s %s body", i, r.Method, r.Path)] = string(r.Body)
 	}
@@ -158,15 +213,39 @@ func TestSmoke_HTTPEval(t *testing.T) {
 		t.Errorf("all-decider totals %+v, want config_dropped and urls_stripped >= 1", tt)
 	}
 	if len(rep3.Deciders) != 3 {
-		t.Errorf("all-decider report lists %d deciders, want 3", len(rep3.Deciders))
+		t.Fatalf("all-decider report lists %d deciders, want 3", len(rep3.Deciders))
 	}
 	// An available model decider must have reached the fake, so the body scan
-	// above covers its prompts (vacuous while qwen and autotrust are not wired).
+	// above covers its prompts.
 	routes := map[string]string{"qwen": "/api/chat", "autotrust": "/v1/systemone"}
 	for _, d := range rep3.Deciders {
 		if route, ok := routes[d.Name]; ok && d.Available && ollama.Calls(route) < 1 {
 			t.Errorf("decider %s is available but sent nothing to %s", d.Name, route)
 		}
+	}
+	// Every decider is available against the fake and asked each case once.
+	// The fake's qwen reply is always none (2 correct_none, 7 missed); the
+	// replayed systemone recording chooses an id from another shortlist, so
+	// every autotrust answer is an error.
+	wantCounts := map[string]map[string]int{
+		"rules":     {"correct_link": 5, "missed": 2, "correct_none": 2},
+		"qwen":      {"missed": 7, "correct_none": 2},
+		"autotrust": {"error": 9},
+	}
+	wantKind := map[string]string{"rules": "none", "qwen": "self_reported", "autotrust": "probability"}
+	for i, name := range []string{"rules", "qwen", "autotrust"} {
+		d := rep3.Deciders[i]
+		if d.Name != name || !d.Available || d.ConfidenceKind != wantKind[name] {
+			t.Errorf("decider %d: %s available %v kind %q, want %s available %s", i, d.Name, d.Available, d.ConfidenceKind, name, wantKind[name])
+		}
+		for _, o := range []string{"correct_link", "wrong_link", "missed", "false_link", "correct_none", "error"} {
+			if got, ok := d.Counts[o]; !ok || got != wantCounts[name][o] {
+				t.Errorf("%s %s = %d (present %v), want %d", name, o, got, ok, wantCounts[name][o])
+			}
+		}
+	}
+	if chat3-chatBefore != 9 || so3-soBefore != 9 {
+		t.Errorf("all-decider run sent %d chat and %d systemone requests, want 9 each", chat3-chatBefore, so3-soBefore)
 	}
 
 	// An empty expect is an invalid cases file: exit 1, naming the caller.

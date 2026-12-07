@@ -2,12 +2,15 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/hman-pro/projectlens/internal/httpeval"
 	"github.com/hman-pro/projectlens/internal/workspace"
 )
 
@@ -65,9 +68,57 @@ func TestRefuseInsideMember(t *testing.T) {
 
 func TestUnavailableLines(t *testing.T) {
 	var b bytes.Buffer
-	reportUnavailable(&b, []string{"qwen", "autotrust"})
-	if got := b.String(); got != "qwen: not available in this build\nautotrust: not available in this build\n" {
-		t.Errorf("got %q", got)
+	report := reportUnavailable(&b)
+	report("autotrust", fmt.Errorf("autotrust: %w: POST http://h/v1/systemone answered 404 page not found", httpeval.ErrUnavailable))
+	report("qwen", httpeval.ErrUnavailable)
+	want := "autotrust: unavailable: POST http://h/v1/systemone answered 404 page not found\nqwen: unavailable\n"
+	if got := b.String(); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestBuildDeciders(t *testing.T) {
+	loads := 0
+	def := func() (string, error) { loads++; return "http://embeddings:11434", nil }
+	f := modelFlags{qwenModel: "q:1", autotrustModel: "a:1", timeout: 7 * time.Second}
+
+	useRules, extra, err := buildDeciders([]string{"rules"}, f, def)
+	if err != nil || !useRules || len(extra) != 0 || loads != 0 {
+		t.Errorf("rules only: rules %v extra %d err %v loads %d, want rules, no model decider, no config load", useRules, len(extra), err, loads)
+	}
+
+	useRules, extra, err = buildDeciders([]string{"rules", "qwen", "autotrust"}, f, def)
+	if err != nil || !useRules || len(extra) != 2 {
+		t.Fatalf("all: rules %v extra %d err %v", useRules, len(extra), err)
+	}
+	q, ok1 := extra[0].(*httpeval.Qwen)
+	a, ok2 := extra[1].(*httpeval.Autotrust)
+	if !ok1 || !ok2 {
+		t.Fatalf("extra = %T, %T, want *Qwen, *Autotrust", extra[0], extra[1])
+	}
+	if q.Endpoint != "http://embeddings:11434" || q.Model != "q:1" || q.Timeout != 7*time.Second || q.HTTP == nil {
+		t.Errorf("qwen %+v, want the embeddings endpoint, q:1, 7s and a client", q)
+	}
+	if a.Endpoint != "http://embeddings:11434" || a.Model != "a:1" || a.Timeout != 7*time.Second || a.HTTP == nil {
+		t.Errorf("autotrust %+v, want the embeddings endpoint, a:1, 7s and a client", a)
+	}
+
+	f.qwenEndpoint, f.autotrustEndpoint = "http://gpu:11435", "http://mac:11434"
+	loads = 0
+	_, extra, err = buildDeciders([]string{"qwen", "autotrust"}, f, def)
+	if err != nil || loads != 0 {
+		t.Fatalf("explicit endpoints: err %v loads %d, want no config load", err, loads)
+	}
+	if e := extra[0].(*httpeval.Qwen).Endpoint; e != "http://gpu:11435" {
+		t.Errorf("qwen endpoint %q", e)
+	}
+	if e := extra[1].(*httpeval.Autotrust).Endpoint; e != "http://mac:11434" {
+		t.Errorf("autotrust endpoint %q", e)
+	}
+
+	_, _, err = buildDeciders([]string{"qwen"}, modelFlags{}, func() (string, error) { return "", errors.New("bad config") })
+	if err == nil || !strings.Contains(err.Error(), "bad config") {
+		t.Errorf("config load error: %v, want it returned", err)
 	}
 }
 

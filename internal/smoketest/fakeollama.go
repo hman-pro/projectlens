@@ -51,10 +51,13 @@ type embedResponse struct {
 }
 
 // FakeOllama is an httptest server that counts the /api/embed requests it
-// serves and records every request it receives, on any route.
+// serves and records every request it receives, on any route. With
+// SystemoneMissing set, /v1/systemone answers like an Ollama without that
+// route: 404 "404 page not found".
 type FakeOllama struct {
 	*httptest.Server
-	embedCalls atomic.Int64
+	SystemoneMissing atomic.Bool
+	embedCalls       atomic.Int64
 
 	mu       sync.Mutex
 	requests []Request
@@ -120,6 +123,10 @@ func NewFakeOllama(dim int) *FakeOllama {
 		})
 	})
 	mux.HandleFunc("POST /v1/systemone", func(w http.ResponseWriter, r *http.Request) {
+		if f.SystemoneMissing.Load() {
+			http.NotFound(w, r)
+			return
+		}
 		rec, err := os.ReadFile(systemoneRecording())
 		if err != nil {
 			http.Error(w, "fake ollama: read systemone recording: "+err.Error(), http.StatusInternalServerError)
