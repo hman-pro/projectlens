@@ -360,3 +360,12 @@ func TestCandidatesOutDirCheckedBeforeOpen(t *testing.T) {
 		t.Fatalf("err = %v, want the --out directory refusal", err)
 	}
 }
+
+func TestCapLine(t *testing.T) {
+	var b bytes.Buffer
+	reportCap(&b)("autotrust", httpeval.CapStats{Asked: 40, Capped: 40, Candidates: 15, Limit: 16})
+	want := "autotrust: shortlist capped at 15 candidates for 40 of 40 questions (model limit 16 options)\n"
+	if got := b.String(); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}

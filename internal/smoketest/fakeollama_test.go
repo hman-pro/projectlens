@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -360,5 +361,31 @@ func TestFakeAnswers500WhenPromptLayoutNotRecognised(t *testing.T) {
 	// No enum / no criteria: not a choice request, answered as before.
 	if code, _ := post("/api/chat", `{"messages":[]}`); code != 200 {
 		t.Errorf("chat without enum: %d, want 200", code)
+	}
+}
+
+// The fake refuses a choice outside 2-16 options with the real service's 400.
+func TestFakeOllamaSystemoneOptionLimit(t *testing.T) {
+	srv := NewFakeOllama(8)
+	defer srv.Close()
+	srv.SystemoneVerbatim.Store(true) // the state has no prompt layout to rekey
+	for n, want := range map[int]int{1: 400, 2: 200, 16: 200, 17: 400} {
+		crit := make([]string, n)
+		for i := range crit {
+			crit[i] = fmt.Sprintf(`"o%d":"x"`, i)
+		}
+		body := `{"state":"","questions":{"endpoint":{"type":"choice","criteria":{` + strings.Join(crit, ",") + `}}}}`
+		resp, err := http.Post(srv.URL+"/v1/systemone", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("%d options: status %d, want %d", n, resp.StatusCode, want)
+		}
+		if want == 400 && !strings.Contains(string(b), "requires 2–16 options") {
+			t.Errorf("%d options: body %q", n, b)
+		}
 	}
 }

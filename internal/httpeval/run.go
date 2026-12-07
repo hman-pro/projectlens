@@ -19,7 +19,8 @@ var deciderNames = []string{"rules", "qwen", "autotrust"}
 // with the reason. After a complete run, Errors (when set) is called once per
 // available decider whose answers had errors, in decider order, with each
 // distinct printable reason (ErrorReason) and its count. Timeout bounds each
-// decision (0 means none).
+// decision (0 means none). After the run, Capped (when set) is called once
+// per decider that implements CapStats() and shortened at least one question.
 type RunInput struct {
 	Workspace   string
 	Cases       CaseFile
@@ -27,8 +28,12 @@ type RunInput struct {
 	Extra       []Decider
 	Unavailable func(name string, err error)
 	Errors      func(name string, reasons []ReasonCount)
+	Capped      func(name string, s CapStats)
 	Timeout     time.Duration
 }
+
+// capReporter is a decider that can say how often an option limit shortened a question.
+type capReporter interface{ CapStats() CapStats }
 
 // wholeFile is the span of a file's lines, used for code outside every symbol.
 func wholeFile(f FileText) Span { return Span{File: f.Path, Start: 1, End: len(f.Lines)} }
@@ -91,6 +96,11 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 		reasons []ReasonCount
 	}
 	var summaries []errSummary
+	type capSummary struct {
+		name  string
+		stats CapStats
+	}
+	var caps []capSummary
 	for _, d := range deciders {
 		answers, gone, err := decideAll(ctx, d, questions, in.Timeout)
 		if err != nil {
@@ -103,6 +113,12 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 				in.Unavailable(d.Name(), gone)
 			}
 		}
+		// An unavailable decider decided nothing, so its cap is not reported.
+		if c, ok := d.(capReporter); ok && gone == nil {
+			if st := c.CapStats(); st.Capped > 0 {
+				caps = append(caps, capSummary{d.Name(), st})
+			}
+		}
 		if rs := errorReasons(di.Answers); len(rs) > 0 {
 			summaries = append(summaries, errSummary{d.Name(), rs})
 		}
@@ -111,6 +127,11 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 	if in.Errors != nil {
 		for _, s := range summaries {
 			in.Errors(s.name, s.reasons)
+		}
+	}
+	if in.Capped != nil {
+		for _, c := range caps {
+			in.Capped(c.name, c.stats)
 		}
 	}
 
