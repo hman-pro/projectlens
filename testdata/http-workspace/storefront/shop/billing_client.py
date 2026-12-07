@@ -12,11 +12,11 @@ def show_invoice():
 
 
 def invoice_from_config(invoice_id):
-    return requests.get(f"{BILLING_BASE_URL}/api/invoices/{invoice_id}").json()
+    return requests.get(f"{BILLING_BASE_URL}/invoices/{invoice_id}").json()
 
 
 def shipment_status(shipment_id):
-    return requests.get(f"{SHIPPING_BASE_URL}/shipments/{shipment_id}").json()
+    return requests.get(f"{SHIPPING_BASE_URL}/items/{shipment_id}").json()
 
 
 def billing_health():
@@ -24,4 +24,4 @@ def billing_health():
 
 
 def exchange_rate():
-    return requests.get("https://api.example.com/rates/usd").json()
+    return requests.get("https://api.example.com/items/7").json()
