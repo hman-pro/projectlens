@@ -298,8 +298,10 @@ func TestFixtureExtraction(t *testing.T) {
 // TestExtractCallsSkipsNonHTTP: a bare synchronous Get/Post/Put/Patch/Delete
 // in C# is an HTTP call only on an HTTP-like receiver, and in either language
 // a call whose URL is a plain string literal with no "/" (a cache key, a
-// session field, a config key) is not one. Async verbs and URLs built from
-// variables, interpolation or concatenation are kept.
+// session field, a config key) is not one, except in C# on an HTTP-like
+// receiver, through a *JsonAsync extension or in a new HttpRequestMessage.
+// Async verbs and URLs built from variables, interpolation or concatenation
+// are kept.
 func TestExtractCallsSkipsNonHTTP(t *testing.T) {
 	tests := []struct {
 		name string
@@ -318,13 +320,23 @@ func TestExtractCallsSkipsNonHTTP(t *testing.T) {
   await _repo.DeleteAsync(id);
   await client.GetAsync($"{key}");
   await client.GetAsync("http://billing-api");
+  await _cache.GetAsync("k");
+  await client.GetAsync("health");
+  var x = await c.GetFromJsonAsync<Item>("health");
+  rapidCache.Get(u);
+  _apiRepository.Delete(id);
+  restoreStore.Put(x);
  }
 }`), []callWant{
+			{"GET", `"user_id"`, 6},
+			{"GET", `"health"`, 7},
 			{"DELETE", "url", 8},
 			{"GET", `"api/items"`, 9},
 			{"DELETE", "id", 10},
 			{"GET", `$"{key}"`, 11},
 			{"GET", `"http://billing-api"`, 12},
+			{"GET", `"health"`, 14},
+			{"GET", `"health"`, 15},
 		}},
 		{"python", ft("python", "c.py", `def f(key):
     uid = session.get("user_id")
@@ -348,5 +360,23 @@ func TestExtractCallsSkipsNonHTTP(t *testing.T) {
 				t.Fatalf("got %+v\nwant %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestHTTPReceiver: a C# receiver is HTTP-like when its last name segment
+// (split on "_", digits and camel case) is http, client, api or rest, or any
+// segment is http; a word merely containing one of them is not.
+func TestHTTPReceiver(t *testing.T) {
+	for name, want := range map[string]bool{
+		"client": true, "_client": true, "httpClient": true, "_httpClient": true, "HttpClient": true,
+		"HTTPClient": true, "http": true, "_http": true, "_http_client": true, "apiClient": true,
+		"_apiClient": true, "restClient": true, "billingApi": true, "ordersClient": true, "client2": true,
+		"api": true, "rest": true, "_httpService": true,
+		"rapidCache": false, "_apiRepository": false, "restoreStore": false, "_cache": false, "_repo": false,
+		"_config": false, "clientele": false, "restaurant": false, "capital": false, "_httpish": false,
+	} {
+		if got := httpReceiver(name); got != want {
+			t.Errorf("httpReceiver(%q) = %v, want %v", name, got, want)
+		}
 	}
 }

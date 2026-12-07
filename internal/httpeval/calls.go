@@ -2,8 +2,10 @@ package httpeval
 
 import (
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/hman-pro/projectlens/internal/classifier"
 )
@@ -34,8 +36,9 @@ func snippetBounds(f FileText, line int) (lo, hi int) {
 // ExtractCalls finds HTTP client calls in one file by pattern. Line is the
 // line where the call starts; Method is empty when it cannot be read. In C#
 // and Python a call whose URL is a plain string literal without "/" is not
-// kept (notURL), and in C# a bare synchronous verb counts only on an
-// HTTP-like receiver (csHTTPReceiver).
+// kept (notURL), except in C# on an HTTP-like receiver, through a *JsonAsync
+// extension or in a new HttpRequestMessage; in C# a bare synchronous verb
+// counts only on an HTTP-like receiver (httpReceiver).
 func ExtractCalls(f FileText) []RawCall {
 	s := newSrcText(f)
 	var out []RawCall
@@ -74,16 +77,64 @@ func callAt(s srcText, start, open, urlIdx int, method string) (RawCall, bool) {
 }
 
 var (
-	pyCallRe = regexp.MustCompile(`\b(requests|httpx|(?i:\w*(?:session|client)\w*))\.(get|post|put|patch|delete|head|options|request)\(`)
-	csCallRe = regexp.MustCompile(`\b(\w+)\.(GetFromJsonAsync|PostAsJsonAsync|PutAsJsonAsync|PatchAsJsonAsync|GetStringAsync|GetStreamAsync|GetByteArrayAsync|Get|Post|Put|Patch|Delete)(Async)?\s*(?:<[^()]*>)?\s*\(`)
-	// csHTTPReceiver is a receiver a bare synchronous Get/Post/Put/Patch/Delete
-	// must be called on to count: the verbs alone are common cache, repository
-	// and config methods (_cache.Get<T>("k"), _repo.Delete(id)).
-	csHTTPReceiver = regexp.MustCompile(`(?i)^\w*(http|client|api|rest)\w*$`)
-	csRequestRe    = regexp.MustCompile(`new\s+HttpRequestMessage\(\s*HttpMethod\.(\w+)\s*,`)
-	goCallRe       = regexp.MustCompile(`\bhttp\.(Get|Post|PostForm|Head)\(`)
-	goRequestRe    = regexp.MustCompile(`\bhttp\.NewRequest(WithContext)?\(`)
+	pyCallRe    = regexp.MustCompile(`\b(requests|httpx|(?i:\w*(?:session|client)\w*))\.(get|post|put|patch|delete|head|options|request)\(`)
+	csCallRe    = regexp.MustCompile(`\b(\w+)\.(GetFromJsonAsync|PostAsJsonAsync|PutAsJsonAsync|PatchAsJsonAsync|GetStringAsync|GetStreamAsync|GetByteArrayAsync|Get|Post|Put|Patch|Delete)(Async)?\s*(?:<[^()]*>)?\s*\(`)
+	csRequestRe = regexp.MustCompile(`new\s+HttpRequestMessage\(\s*HttpMethod\.(\w+)\s*,`)
+	goCallRe    = regexp.MustCompile(`\bhttp\.(Get|Post|PostForm|Head)\(`)
+	goRequestRe = regexp.MustCompile(`\bhttp\.NewRequest(WithContext)?\(`)
 )
+
+// httpReceiver reports whether a C# receiver name looks like an HTTP client:
+// its last name segment (split on "_", digits and camel case) is http,
+// client, api or rest, or any segment is http (httpClient, _apiClient,
+// billingApi, _httpService). A bare synchronous Get/Post/Put/Patch/Delete
+// counts only on such a receiver: the verbs alone are common cache,
+// repository and config methods (_cache.Get<T>("k"), _repo.Delete(id)), and a
+// word merely containing one of them (rapidCache, _apiRepository) is not one.
+func httpReceiver(name string) bool {
+	segs := nameSegments(name)
+	if len(segs) == 0 {
+		return false
+	}
+	switch segs[len(segs)-1] {
+	case "http", "client", "api", "rest":
+		return true
+	}
+	return slices.Contains(segs, "http")
+}
+
+// nameSegments splits an identifier into lowercase words on "_", digits and
+// camel case; an acronym run ends before its last capital when a lowercase
+// letter follows (HTTPClient → http, client).
+func nameSegments(name string) []string {
+	var segs []string
+	rs := []rune(name)
+	start := -1
+	flush := func(end int) {
+		if start >= 0 && end > start {
+			segs = append(segs, strings.ToLower(string(rs[start:end])))
+		}
+		start = -1
+	}
+	for i, r := range rs {
+		if !unicode.IsLetter(r) {
+			flush(i)
+			continue
+		}
+		if start >= 0 && unicode.IsUpper(r) {
+			prev := rs[i-1]
+			nextLower := i+1 < len(rs) && unicode.IsLower(rs[i+1])
+			if unicode.IsLower(prev) || unicode.IsUpper(prev) && nextLower {
+				flush(i)
+			}
+		}
+		if start < 0 {
+			start = i
+		}
+	}
+	flush(len(rs))
+	return segs
+}
 
 // notURL reports whether a URL argument is a plain string literal (no
 // interpolation or concatenation) holding neither "/" nor "://": a session
@@ -131,7 +182,8 @@ func csharpCalls(s srcText) []RawCall {
 	var out []RawCall
 	for _, m := range csCallRe.FindAllStringSubmatchIndex(s.text, -1) {
 		verb := s.text[m[4]:m[5]]
-		if !strings.HasSuffix(verb, "Async") && m[6] < 0 && !csHTTPReceiver.MatchString(s.text[m[2]:m[3]]) {
+		httpRecv := httpReceiver(s.text[m[2]:m[3]])
+		if !strings.HasSuffix(verb, "Async") && m[6] < 0 && !httpRecv {
 			continue // a bare sync verb on a receiver that does not look like an HTTP client
 		}
 		method := "GET"
@@ -141,13 +193,20 @@ func csharpCalls(s srcText) []RawCall {
 			}
 		}
 		if c, ok := callAt(s, m[0], m[1]-1, 0, method); ok {
-			out = keepCall(out, c)
+			// On an HTTP-like receiver or through an HttpClient-only *JsonAsync
+			// extension, a slash-less literal is a relative URL against the
+			// client's base address ("health"), not a key.
+			if httpRecv || strings.HasSuffix(verb, "JsonAsync") {
+				out = append(out, c)
+			} else {
+				out = keepCall(out, c)
+			}
 		}
 	}
 	for _, m := range csRequestRe.FindAllStringSubmatchIndex(s.text, -1) {
 		open := strings.IndexByte(s.text[m[0]:], '(') + m[0]
 		if c, ok := callAt(s, m[0], open, 1, strings.ToUpper(s.text[m[2]:m[3]])); ok {
-			out = keepCall(out, c)
+			out = append(out, c) // an HttpRequestMessage URI is a URL even without "/"
 		}
 	}
 	sortCalls(out)
