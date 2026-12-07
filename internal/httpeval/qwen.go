@@ -31,7 +31,7 @@ type Qwen struct {
 	HTTP            *http.Client
 	Timeout         time.Duration
 
-	gone atomic.Bool
+	gone, answered atomic.Bool
 }
 
 // Name returns the decider name used in --deciders and reports.
@@ -91,7 +91,7 @@ func (d *Qwen) Decide(ctx context.Context, q Question) Answer {
 			{"role": "user", "content": PromptMaterial(q)},
 		},
 	}
-	call := modelCall{client: d.HTTP, url: endpointURL(d.Endpoint, "/api/chat"), model: d.Model, timeout: d.Timeout, gone: &d.gone}
+	call := modelCall{client: d.HTTP, url: endpointURL(d.Endpoint, "/api/chat"), model: d.Model, timeout: d.Timeout, gone: &d.gone, answered: &d.answered}
 	raw, err := call.post(ctx, body)
 	if err != nil {
 		return Answer{Err: fmt.Errorf("qwen: %w", err)}

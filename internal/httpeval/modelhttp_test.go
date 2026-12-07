@@ -6,8 +6,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -163,4 +165,66 @@ func TestModelClientDoesNotFollowRedirects(t *testing.T) {
 	if n := target.Load(); n != 0 {
 		t.Errorf("redirect target got %d requests, want 0", n)
 	}
+}
+
+// refusedAfter is a transport that dials the real server for the first n
+// connections and refuses every later one, as a model host going away
+// mid-run would. Keep-alives are off, so every request dials.
+func refusedAfter(n int64) *countingTransport {
+	var dials atomic.Int64
+	d := &net.Dialer{}
+	return &countingTransport{base: &http.Transport{DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if dials.Add(1) > n {
+				return nil, &net.OpError{Op: "dial", Net: network, Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
+			}
+			return d.DialContext(ctx, network, addr)
+		}}}
+}
+
+// TestModelLostAfterAnswering: once the service has answered, a refused
+// connection or a missing model is an error for that case (reason "cannot
+// connect" / "model not found"), not unavailability: the decider keeps asking.
+func TestModelLostAfterAnswering(t *testing.T) {
+	ok := `{"choice":"none","confidence":0.5,"evidence":[]}`
+	t.Run("connection refused", func(t *testing.T) {
+		s := newChatServer(t, chatContent(ok))
+		tr := refusedAfter(1)
+		decide := modelDeciders(s.URL, &http.Client{Transport: tr})["qwen"]
+		if a := decide(); a.Err != nil {
+			t.Fatalf("first answer: %v", a.Err)
+		}
+		for i := 0; i < 2; i++ {
+			a := decide()
+			if a.Err == nil || errors.Is(a.Err, ErrUnavailable) || ErrorReason(a.Err) != "cannot connect" {
+				t.Errorf("call %d after an answer: %v (reason %q), want a cannot connect error", i, a.Err, ErrorReason(a.Err))
+			}
+		}
+		if n := tr.trips.Load(); n != 3 {
+			t.Errorf("requests = %d, want 3 (still asking)", n)
+		}
+	})
+	t.Run("model not found", func(t *testing.T) {
+		var n atomic.Int64
+		s := newChatServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if n.Add(1) == 1 {
+				chatContent(ok)(w, r)
+				return
+			}
+			replay([]byte(`{"error":"model \"x:1\" not found"}`), http.StatusNotFound)(w, r)
+		})
+		decide := modelDeciders(s.URL, &http.Client{})["qwen"]
+		if a := decide(); a.Err != nil {
+			t.Fatalf("first answer: %v", a.Err)
+		}
+		for i := 0; i < 2; i++ {
+			a := decide()
+			if a.Err == nil || errors.Is(a.Err, ErrUnavailable) || ErrorReason(a.Err) != "model not found" {
+				t.Errorf("call %d after an answer: %v (reason %q), want a model not found error", i, a.Err, ErrorReason(a.Err))
+			}
+		}
+		if got := s.calls.Load(); got != 3 {
+			t.Errorf("requests = %d, want 3", got)
+		}
+	})
 }

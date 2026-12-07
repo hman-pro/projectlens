@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -362,5 +363,33 @@ func TestAssembleErrorSummary(t *testing.T) {
 	want := []summary{{"qwen", []ReasonCount{{"status 500", 2}, {"no answer within the time limit", 1}}}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("summaries %+v, want %+v", got, want)
+	}
+}
+
+// TestAssembleConnectionLostMidRun: a model host lost after it answered
+// leaves the decider available with its earlier answers scored; the later
+// cases are errors, summarised as "cannot connect".
+func TestAssembleConnectionLostMidRun(t *testing.T) {
+	c := twoMemberCorpus()
+	c.Files = append(c.Files, memFile("storefront", "shop/top.py", "python",
+		"import requests\nrequests.get(\"http://catalog-api:8080/items/7\")\n"))
+	cf := CaseFile{Cases: []Case{
+		{Caller: "storefront:shop/c.py:5", Expect: "none"},
+		{Caller: "storefront:shop/top.py:2", Expect: "none"},
+	}}
+	s := newChatServer(t, chatContent(`{"choice":"none","confidence":0.5,"evidence":[]}`))
+	q := newQwen(s.URL)
+	q.HTTP = &http.Client{Transport: refusedAfter(1)}
+	var unavailable []string
+	var summary []ReasonCount
+	rep := mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, Extra: []Decider{q},
+		Unavailable: func(name string, err error) { unavailable = append(unavailable, name) },
+		Errors:      func(_ string, rs []ReasonCount) { summary = rs }})
+	d := rep.Deciders[0]
+	if !d.Available || d.Counts[CorrectNone] != 1 || d.Counts[ErrorOutcome] != 1 || len(unavailable) != 0 {
+		t.Errorf("decider %+v (unavailable %v), want available with one correct_none and one error", d, unavailable)
+	}
+	if !reflect.DeepEqual(summary, []ReasonCount{{"cannot connect", 1}}) {
+		t.Errorf("summary %+v, want cannot connect (1)", summary)
 	}
 }
