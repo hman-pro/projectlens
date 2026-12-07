@@ -294,3 +294,59 @@ func TestFixtureExtraction(t *testing.T) {
 		t.Errorf("want 9 calls, got %d", len(calls))
 	}
 }
+
+// TestExtractCallsSkipsNonHTTP: a bare synchronous Get/Post/Put/Patch/Delete
+// in C# is an HTTP call only on an HTTP-like receiver, and in either language
+// a call whose URL is a plain string literal with no "/" (a cache key, a
+// session field, a config key) is not one. Async verbs and URLs built from
+// variables, interpolation or concatenation are kept.
+func TestExtractCallsSkipsNonHTTP(t *testing.T) {
+	tests := []struct {
+		name string
+		f    FileText
+		want []callWant
+	}{
+		{"csharp", ft("csharp", "c.cs", `class C {
+ void F(int id) {
+  var o = _cache.Get<Order>("k");
+  _repo.Delete(id);
+  var u = _config.Get("Billing:Url");
+  await _apiClient.GetAsync("user_id");
+  var r = new HttpRequestMessage(HttpMethod.Get, "health");
+  restClient.Delete(url);
+  _httpClient.Get("api/items");
+  await _repo.DeleteAsync(id);
+  await client.GetAsync($"{key}");
+  await client.GetAsync("http://billing-api");
+ }
+}`), []callWant{
+			{"DELETE", "url", 8},
+			{"GET", `"api/items"`, 9},
+			{"DELETE", "id", 10},
+			{"GET", `$"{key}"`, 11},
+			{"GET", `"http://billing-api"`, 12},
+		}},
+		{"python", ft("python", "c.py", `def f(key):
+    uid = session.get("user_id")
+    v = redis_client.get('k')
+    w = session.get(key)
+    x = requests.request("GET", "health")
+    y = client.get("/items")
+    z = session.get(f"user_{key}")
+    requests.get("http://catalog-api" + "")
+`), []callWant{
+			{"GET", "key", 4},
+			{"GET", `"/items"`, 6},
+			{"GET", `f"user_{key}"`, 7},
+			{"GET", `"http://catalog-api" + ""`, 8},
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := gotCalls(ExtractCalls(tc.f))
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got %+v\nwant %+v", got, tc.want)
+			}
+		})
+	}
+}

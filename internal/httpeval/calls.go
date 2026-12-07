@@ -32,7 +32,10 @@ func snippetBounds(f FileText, line int) (lo, hi int) {
 }
 
 // ExtractCalls finds HTTP client calls in one file by pattern. Line is the
-// line where the call starts; Method is empty when it cannot be read.
+// line where the call starts; Method is empty when it cannot be read. In C#
+// and Python a call whose URL is a plain string literal without "/" is not
+// kept (notURL), and in C# a bare synchronous verb counts only on an
+// HTTP-like receiver (csHTTPReceiver).
 func ExtractCalls(f FileText) []RawCall {
 	s := newSrcText(f)
 	var out []RawCall
@@ -71,12 +74,32 @@ func callAt(s srcText, start, open, urlIdx int, method string) (RawCall, bool) {
 }
 
 var (
-	pyCallRe    = regexp.MustCompile(`\b(requests|httpx|(?i:\w*(?:session|client)\w*))\.(get|post|put|patch|delete|head|options|request)\(`)
-	csCallRe    = regexp.MustCompile(`\b\w+\.(GetFromJsonAsync|PostAsJsonAsync|PutAsJsonAsync|PatchAsJsonAsync|GetStringAsync|GetStreamAsync|GetByteArrayAsync|Get|Post|Put|Patch|Delete)(Async)?\s*(?:<[^()]*>)?\s*\(`)
-	csRequestRe = regexp.MustCompile(`new\s+HttpRequestMessage\(\s*HttpMethod\.(\w+)\s*,`)
-	goCallRe    = regexp.MustCompile(`\bhttp\.(Get|Post|PostForm|Head)\(`)
-	goRequestRe = regexp.MustCompile(`\bhttp\.NewRequest(WithContext)?\(`)
+	pyCallRe = regexp.MustCompile(`\b(requests|httpx|(?i:\w*(?:session|client)\w*))\.(get|post|put|patch|delete|head|options|request)\(`)
+	csCallRe = regexp.MustCompile(`\b(\w+)\.(GetFromJsonAsync|PostAsJsonAsync|PutAsJsonAsync|PatchAsJsonAsync|GetStringAsync|GetStreamAsync|GetByteArrayAsync|Get|Post|Put|Patch|Delete)(Async)?\s*(?:<[^()]*>)?\s*\(`)
+	// csHTTPReceiver is a receiver a bare synchronous Get/Post/Put/Patch/Delete
+	// must be called on to count: the verbs alone are common cache, repository
+	// and config methods (_cache.Get<T>("k"), _repo.Delete(id)).
+	csHTTPReceiver = regexp.MustCompile(`(?i)^\w*(http|client|api|rest)\w*$`)
+	csRequestRe    = regexp.MustCompile(`new\s+HttpRequestMessage\(\s*HttpMethod\.(\w+)\s*,`)
+	goCallRe       = regexp.MustCompile(`\bhttp\.(Get|Post|PostForm|Head)\(`)
+	goRequestRe    = regexp.MustCompile(`\bhttp\.NewRequest(WithContext)?\(`)
 )
+
+// notURL reports whether a URL argument is a plain string literal (no
+// interpolation or concatenation) holding neither "/" nor "://": a session
+// field, cache or config key ("user_id", "k", "Billing:Url"), not a URL.
+func notURL(expr string) bool {
+	lit, ok := literal(strings.TrimPrefix(expr, "@"))
+	return ok && !strings.Contains(lit, "/")
+}
+
+// keepCall appends c unless its URL argument is notURL.
+func keepCall(out []RawCall, c RawCall) []RawCall {
+	if notURL(c.URLExpr) {
+		return out
+	}
+	return append(out, c)
+}
 
 func pythonCalls(s srcText) []RawCall {
 	var out []RawCall
@@ -93,12 +116,12 @@ func pythonCalls(s srcText) []RawCall {
 				method = strings.ToUpper(lit)
 			}
 			if c, ok := callAt(s, m[0], m[1]-1, 1, method); ok {
-				out = append(out, c)
+				out = keepCall(out, c)
 			}
 			continue
 		}
 		if c, ok := callAt(s, m[0], m[1]-1, 0, strings.ToUpper(verb)); ok {
-			out = append(out, c)
+			out = keepCall(out, c)
 		}
 	}
 	return out
@@ -107,7 +130,10 @@ func pythonCalls(s srcText) []RawCall {
 func csharpCalls(s srcText) []RawCall {
 	var out []RawCall
 	for _, m := range csCallRe.FindAllStringSubmatchIndex(s.text, -1) {
-		verb := s.text[m[2]:m[3]]
+		verb := s.text[m[4]:m[5]]
+		if !strings.HasSuffix(verb, "Async") && m[6] < 0 && !csHTTPReceiver.MatchString(s.text[m[2]:m[3]]) {
+			continue // a bare sync verb on a receiver that does not look like an HTTP client
+		}
 		method := "GET"
 		for _, v := range []string{"Post", "Put", "Patch", "Delete"} {
 			if strings.HasPrefix(verb, v) {
@@ -115,13 +141,13 @@ func csharpCalls(s srcText) []RawCall {
 			}
 		}
 		if c, ok := callAt(s, m[0], m[1]-1, 0, method); ok {
-			out = append(out, c)
+			out = keepCall(out, c)
 		}
 	}
 	for _, m := range csRequestRe.FindAllStringSubmatchIndex(s.text, -1) {
 		open := strings.IndexByte(s.text[m[0]:], '(') + m[0]
 		if c, ok := callAt(s, m[0], open, 1, strings.ToUpper(s.text[m[2]:m[3]])); ok {
-			out = append(out, c)
+			out = keepCall(out, c)
 		}
 	}
 	sortCalls(out)
