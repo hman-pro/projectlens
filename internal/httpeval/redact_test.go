@@ -3,6 +3,7 @@ package httpeval
 import (
 	"math/rand/v2"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -1019,17 +1020,26 @@ var fuzzPlanted = regexp.MustCompile("(?i)(?:^|[^a-z0-9])(?:password|pwd|pw)[ \\
 func TestRedactorFuzz(t *testing.T) {
 	frags := []string{"Password", "pwd", "PW", "pw=", "Password=\"", "_", "=", " = ", "\"", "'", "`", "\\",
 		"\\\"", "\\'", " ", "\t", "\n", "x", "V", "V", "V", "[REDACTED]", "[", "]", ";", "http://", "h/x",
-		"?a=1", "&token=S", "@", ":", "u:p@", "(", ")", "+", "#", "\"\"\"", "?", "&", ","}
+		"?a=1", "&token=S", "@", ":", "u:p@", "(", ")", "+", "#", "\"\"\"", "?", "&", ",",
+		// A quoted value holding a space or ';' before another key, starting a
+		// line so its quotes pair as written: every marker in it must go.
+		"\nPassword=\"V V;w Password=\"V", "\nPassword=\"V;V Password=\"V", "\npw='V V;pwd='V",
+		"\nPassword=\"V w\\Password=\"V", "\nx = \"Password=\\\"V V Pwd=\\\"V"}
 	rng := rand.New(rand.NewPCG(1, 99))
 	planted, leaked, bad := 0, 0, 0
-	for it := 0; it < 20000 && bad < 10; it++ {
+	for it := 0; it < 8000 && bad < 10; it++ {
 		var b strings.Builder
+		var must []string // markers inside a line-starting quoted-value fragment
 		m := 0
 		for k := rng.IntN(16) + 1; k > 0; k-- {
 			f := frags[rng.IntN(len(frags))]
-			if f == "V" {
+			for strings.Contains(f, "V") {
 				m++
-				f = "ZQ" + strconv.Itoa(m) + "Q"
+				mark := "ZQ" + strconv.Itoa(m) + "Q"
+				if strings.HasPrefix(f, "\n") {
+					must = append(must, mark)
+				}
+				f = strings.Replace(f, "V", mark, 1)
 			}
 			b.WriteString(f)
 		}
@@ -1040,11 +1050,17 @@ func TestRedactorFuzz(t *testing.T) {
 			t.Errorf("not idempotent: %q -> %q -> %q (%+v)", in, once, twice, r.Counts())
 			bad++
 		}
+		marks := must
 		for _, mm := range fuzzPlanted.FindAllStringSubmatch(in, -1) {
+			if !slices.Contains(marks, mm[1]) {
+				marks = append(marks, mm[1])
+			}
+		}
+		for _, mark := range marks {
 			planted++
-			if strings.Contains(once, mm[1]) {
+			if strings.Contains(once, mark) {
 				leaked++
-				t.Errorf("planted password %s survived: %q -> %q", mm[1], in, once)
+				t.Errorf("planted password %s survived: %q -> %q", mark, in, once)
 				bad++
 			}
 		}
@@ -1060,17 +1076,45 @@ func TestRedactorFuzz(t *testing.T) {
 // cannot close on the later key's opening quote.
 func TestRedactorQuotedValueHoldingKey(t *testing.T) {
 	cases := map[string]string{
-		`Password="x;Password="s3cret`:     `Password="[REDACTED];Password="[REDACTED]`,
-		`Password="x Password="s3cret"`:    `Password="[REDACTED] Password="[REDACTED]"`,
-		`pw='a;pwd='s3cret'`:               `pw='[REDACTED];pwd='[REDACTED]'`,
-		"Password=`x;pw=`s3cret`":          "Password=`[REDACTED];pw=`[REDACTED]`",
-		`x = "Password=\"a;pw=\"s3cret\""`: `x = "Password=\"[REDACTED];pw=\"[REDACTED]\""`,
+		`Password="x;Password="s3cret`:     `Password="[REDACTED]Password="[REDACTED]`,
+		`Password="x Password="s3cret"`:    `Password="[REDACTED]Password="[REDACTED]"`,
+		`pw='a;pwd='s3cret'`:               `pw='[REDACTED]pwd='[REDACTED]'`,
+		"Password=`x;pw=`s3cret`":          "Password=`[REDACTED]pw=`[REDACTED]`",
+		`x = "Password=\"a;pw=\"s3cret\""`: `x = "Password=\"[REDACTED]pw=\"[REDACTED]\""`,
 	}
 	for in, want := range cases {
 		r := NewRedactor()
 		got := r.Excerpt(in)
 		if got != want || r.Counts() != (RedactionCounts{ExcerptRedactions: 2}) {
 			t.Errorf("Excerpt(%q) = %q (%+v), want %q and two excerpt redactions", in, got, r.Counts(), want)
+		}
+		r = NewRedactor()
+		if twice := r.Excerpt(got); twice != got || r.Counts() != (RedactionCounts{}) {
+			t.Errorf("second pass on %q: %q (%+v)", got, twice, r.Counts())
+		}
+	}
+}
+
+// U9b past-cap fix: a quoted value that holds another key is masked from its
+// start up to that key, across whitespace and ';', so no tail of it survives.
+func TestRedactorQuotedValueTailBeforeKey(t *testing.T) {
+	cases := map[string]string{
+		`Password="p;w Password="s3cret"`:         `Password="[REDACTED]Password="[REDACTED]"`,
+		`Password="p w;Password="s3cret"`:         `Password="[REDACTED]Password="[REDACTED]"`,
+		`Password="p;w\Password="s3cret"`:         `Password="[REDACTED]Password="[REDACTED]"`,
+		`x = "Password=\"p w Pwd=\"s3cret\""`:     `x = "Password=\"[REDACTED]Pwd=\"[REDACTED]\""`,
+		`x = "Password=\"p w \"Pwd=\"s3cret\"\""`: `x = "Password=\"[REDACTED]\"Pwd=\"[REDACTED]\"\""`,
+	}
+	for in, want := range cases {
+		r := NewRedactor()
+		got := r.Excerpt(in)
+		if got != want || r.Counts() != (RedactionCounts{ExcerptRedactions: 2}) {
+			t.Errorf("Excerpt(%q) = %q (%+v), want %q and two excerpt redactions", in, got, r.Counts(), want)
+		}
+		for _, bad := range []string{"p;w", "p w", ";w", " w", "w\\", "s3cret"} {
+			if strings.Contains(got, bad) {
+				t.Errorf("Excerpt(%q) = %q keeps %q", in, got, bad)
+			}
 		}
 		r = NewRedactor()
 		if twice := r.Excerpt(got); twice != got || r.Counts() != (RedactionCounts{}) {

@@ -167,6 +167,10 @@ func stripValue(s string) string {
 //     inner quote), "…", '…' (backslash escapes) or `…` holding no other
 //     password key and "=": the content becomes "[REDACTED]" between the kept
 //     delimiters;
+//   - a quoted value that reaches another password key and "=" before it
+//     closes is masked from its start up to that key, across whitespace and
+//     ';', keeping every quote and the backslashes right before it; the key
+//     then gets its own turn;
 //   - a bare value up to ';', whitespace, the next key or the end becomes
 //     "[REDACTED]";
 //   - anything else (an unclosed quote, a bare value that runs into a quote)
@@ -271,7 +275,9 @@ func maskValue(s string, vs int) (string, int) {
 				}
 				return s[vs:vs+2] + redacted + s[k:k+2], k + 2
 			case keyEqAt(s, k):
-				return failClosed(s, vs) // another key: this value cannot close past it
+				// Another key: this value cannot close past it, so mask all of
+				// it up to that key, across whitespace and ';'.
+				return maskRange(s, vs, k), k
 			default:
 				k++
 			}
@@ -281,7 +287,7 @@ func maskValue(s string, vs int) (string, int) {
 			switch {
 			case s[k] == '\\' && c != '`':
 				if k+1 < len(s) && keyEqAt(s, k+1) {
-					return failClosed(s, vs) // a key behind the escape counts too
+					return maskRange(s, vs, k+1), k + 1 // a key behind the escape counts too
 				}
 				k++
 			case s[k] == c:
@@ -290,7 +296,9 @@ func maskValue(s string, vs int) (string, int) {
 				}
 				return s[vs:vs+1] + redacted + s[k:k+1], k + 1
 			case keyEqAt(s, k):
-				return failClosed(s, vs) // another key: this value cannot close past it
+				// Another key: this value cannot close past it, so mask all of
+				// it up to that key, across whitespace and ';'.
+				return maskRange(s, vs, k), k
 			}
 		}
 	default:
@@ -331,6 +339,13 @@ func failClosed(s string, vs int) (string, int) {
 		}
 		re++
 	}
+	return maskRange(s, vs, re), re
+}
+
+// maskRange masks s[vs:re], keeping every quote and the run of backslashes
+// right before it, and collapsing each stretch between them to one
+// [REDACTED].
+func maskRange(s string, vs, re int) string {
 	var b strings.Builder
 	run := false
 	for k := vs; k < re; {
@@ -353,7 +368,7 @@ func failClosed(s string, vs int) (string, int) {
 			k = bs
 		}
 	}
-	return b.String(), re
+	return b.String()
 }
 
 // maskTokenPassword masks the passwords in one token, and also the token as a
