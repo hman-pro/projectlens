@@ -51,8 +51,8 @@ func (d *Autotrust) Decide(ctx context.Context, q Question) Answer {
 		return Answer{Choice: NoneChoice}
 	}
 	opts := options(q)
-	// criteria is a JSON object: systemone sees the options in key order, not
-	// shortlist order (research R8).
+	// criteria is a JSON object: the request lists the options in sorted key
+	// order, not shortlist order (research R8).
 	criteria := make(map[string]string, len(opts))
 	for _, e := range q.Candidates {
 		criteria[e.ID()] = fmt.Sprintf("%s %s, handler %s", methodText(e.Method, "any method"), e.ShownTemplate, shownHandler(e))

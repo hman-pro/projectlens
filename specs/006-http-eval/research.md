@@ -146,9 +146,9 @@ brainstorm and the two cold reviews are recorded as decisions with their reason.
   exists on the installed Ollama: it answers `model 'autotrust-jev:9b' not found` while an unknown
   route answers `404 page not found`. The exact `choice` request/response shape is recorded from a
   live call in the first implementation task and the test fake replays the recording. `404 page
-  not found` → `ErrUnavailable` once per run. `criteria` is a JSON object, so the option order
-  systemone sees is the encoder's key order (sorted ids), not shortlist order; it cannot be
-  controlled. The reply's `probabilities` must cover every listed option (a missing option →
+  not found` → `ErrUnavailable` once per run. `criteria` is a JSON object, and Go's encoder writes map keys
+  sorted, so the request lists the options in id order, not shortlist order; whether systemone
+  honours that order at all is unknown. The reply's `probabilities` must cover every listed option (a missing option →
   `Answer.Err`). With no candidate, systemone would reject a one-option choice, so the decider
   answers `none` without a request and without a probability.
 - **Common**: both get `PromptMaterial(q)`; timeout 120 s per decision (flag); malformed output,
