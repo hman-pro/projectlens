@@ -83,16 +83,20 @@ type RawCall struct {
 	TopLevel                  bool
 }
 
-// WrapperSite is the raw call a wrapper caller came through.
+// WrapperSite is the raw call a wrapper caller came through. SnippetStart is
+// the line number of Snippet's first line.
 type WrapperSite struct {
 	Ref
 	Symbol, Param, URLExpr, Snippet string
+	SnippetStart                    int
 }
 
-// Caller is a raw call (Wrapper nil) or a wrapper call site.
+// Caller is a raw call (Wrapper nil) or a wrapper call site. SnippetStart is
+// the line number of Snippet's first line.
 type Caller struct {
 	Ref
 	Language, Method, URLExpr, Symbol, Snippet string
+	SnippetStart                               int
 	Wrapper                                    *WrapperSite
 }
 

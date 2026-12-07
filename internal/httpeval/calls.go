@@ -14,15 +14,21 @@ const snippetRadius = 20
 // Snippet returns the lines within snippetRadius of line, clipped to the
 // enclosing symbol (or to the file for top-level code).
 func Snippet(f FileText, line int) string {
-	lo, hi := line-snippetRadius, line+snippetRadius
-	if s, ok := f.Enclosing(line); ok {
-		lo, hi = max(lo, s.Start), min(hi, s.End)
-	}
-	lo, hi = max(lo, 1), min(hi, len(f.Lines))
+	lo, hi := snippetBounds(f, line)
 	if lo > hi {
 		return ""
 	}
 	return strings.Join(f.Lines[lo-1:hi], "\n")
+}
+
+// snippetBounds is the line range (1-based, inclusive) Snippet returns; lo is
+// the first line's number. lo > hi means an empty snippet.
+func snippetBounds(f FileText, line int) (lo, hi int) {
+	lo, hi = line-snippetRadius, line+snippetRadius
+	if s, ok := f.Enclosing(line); ok {
+		lo, hi = max(lo, s.Start), min(hi, s.End)
+	}
+	return max(lo, 1), min(hi, len(f.Lines))
 }
 
 // ExtractCalls finds HTTP client calls in one file by pattern. Line is the

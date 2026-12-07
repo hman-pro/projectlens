@@ -299,12 +299,13 @@ func rawCaller(c *Corpus, rc RawCall) Caller {
 	if !rc.TopLevel {
 		name = rc.Symbol.Name
 	}
-	snip := ""
+	snip, start := "", 0
 	if f, ok := c.file(rc.Member, rc.File); ok {
 		snip = c.Redactor.Excerpt(Snippet(f, rc.Line))
+		start, _ = snippetBounds(f, rc.Line)
 	}
 	return Caller{Ref: rc.Ref, Language: rc.Language, Method: rc.Method,
-		URLExpr: c.Redactor.Excerpt(rc.URLExpr), Symbol: name, Snippet: snip}
+		URLExpr: c.Redactor.Excerpt(rc.URLExpr), Symbol: name, Snippet: snip, SnippetStart: start}
 }
 
 // wrapperCallers returns the callers of a wrapper raw call; handled is false
@@ -321,6 +322,7 @@ func wrapperCallers(c *Corpus, rc RawCall) (out []Caller, handled bool) {
 	site := &WrapperSite{Ref: rc.Ref, Symbol: rc.Symbol.Name, Param: param,
 		URLExpr: c.Redactor.Excerpt(rc.URLExpr),
 		Snippet: c.Redactor.Excerpt(Snippet(wf, rc.Line))}
+	site.SnippetStart, _ = snippetBounds(wf, rc.Line)
 	seen := map[int64]bool{}
 	for _, cs := range c.CallersOf(rc.Member, rc.Symbol.ID) {
 		if seen[cs.Caller.ID] {
@@ -337,11 +339,12 @@ func wrapperCallers(c *Corpus, rc RawCall) (out []Caller, handled bool) {
 		seen[cs.Caller.ID] = true
 		handled = true
 		w := *site
+		start, _ := snippetBounds(cf, line)
 		out = append(out, Caller{
 			Ref:      Ref{Member: cs.Member, File: cs.File, Line: line},
 			Language: cf.Language, Method: rc.Method,
 			URLExpr: c.Redactor.Excerpt(expr), Symbol: cs.Caller.Name,
-			Snippet: c.Redactor.Excerpt(Snippet(cf, line)), Wrapper: &w,
+			Snippet: c.Redactor.Excerpt(Snippet(cf, line)), SnippetStart: start, Wrapper: &w,
 		})
 	}
 	return out, handled
