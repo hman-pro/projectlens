@@ -46,7 +46,7 @@ func newEvalHTTPCmd() *cobra.Command {
 			}
 			declared, err := sc.Workspace.Members()
 			if err != nil {
-				return err
+				return fmt.Errorf("eval-http: members of %s: %w", sc.Workspace.Slug, err)
 			}
 			if err := refuseInsideMember(cases, declared); err != nil {
 				return err
@@ -60,6 +60,14 @@ func newEvalHTTPCmd() *cobra.Command {
 				return err
 			}
 			defer rt.Close()
+			// A member dropped from the registry can still have a checkout the
+			// catalog knows about; refuse those paths too.
+			for _, slug := range rt.Order {
+				m := rt.Members[slug]
+				if err := refuseInsideMember(cases, []workspace.Member{{Slug: slug, Path: m.Path}}); err != nil {
+					return err
+				}
+			}
 
 			var members []httpeval.MemberSource
 			for _, slug := range rt.Order {
