@@ -183,6 +183,9 @@ func newEvalHTTPCandidatesCmd() *cobra.Command {
 			if err := refuseInsideMember(out, declared); err != nil {
 				return err
 			}
+			if err := requireOutDir(out); err != nil {
+				return err
+			}
 			if err := refuseExisting(out); err != nil {
 				return err
 			}
@@ -217,17 +220,8 @@ func newEvalHTTPCandidatesCmd() *cobra.Command {
 			if err := httpeval.WriteCandidates(&buf, rt.Workspace.Slug, callers, shortlists, seedp); err != nil {
 				return err
 			}
-			// O_EXCL: the file is created only if absent, private to the user.
-			f, err := os.OpenFile(out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-			if err != nil {
-				return fmt.Errorf("eval-http candidates: create %s: %w", out, err)
-			}
-			if _, err := f.Write(buf.Bytes()); err != nil {
-				_ = f.Close()
-				return fmt.Errorf("eval-http candidates: write %s: %w", out, err)
-			}
-			if err := f.Close(); err != nil {
-				return fmt.Errorf("eval-http candidates: close %s: %w", out, err)
+			if err := writeNew(out, buf.Bytes(), createPrivate); err != nil {
+				return err
 			}
 			fmt.Fprintf(cmd.ErrOrStderr(), "wrote %d callers to %s\n", len(callers), out)
 			return nil
@@ -248,6 +242,47 @@ func refuseExisting(path string) error {
 		return fmt.Errorf("eval-http candidates: %s exists; remove it or choose another --out", path)
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("eval-http candidates: check %s: %w", path, err)
+	}
+	return nil
+}
+
+// createPrivate creates path only if absent (O_EXCL), private to the user.
+func createPrivate(path string) (io.WriteCloser, error) {
+	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+}
+
+// writeNew writes data to the new file create makes at path. A failed write
+// or close removes the partial file: left in place, the existing-file refusal
+// would block the next run.
+func writeNew(path string, data []byte, create func(string) (io.WriteCloser, error)) error {
+	f, err := create(path)
+	if err != nil {
+		return fmt.Errorf("eval-http candidates: create %s: %w", path, err)
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return fmt.Errorf("eval-http candidates: write %s: %w", path, err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return fmt.Errorf("eval-http candidates: close %s: %w", path, err)
+	}
+	return nil
+}
+
+// requireOutDir checks that the directory --out is written into exists, so a
+// mistyped path fails before the corpus loads rather than after.
+func requireOutDir(path string) error {
+	dir := filepath.Dir(path)
+	fi, err := os.Stat(dir)
+	switch {
+	case os.IsNotExist(err):
+		return fmt.Errorf("eval-http candidates: directory %s of --out does not exist", dir)
+	case err != nil:
+		return fmt.Errorf("eval-http candidates: check directory %s of --out: %w", dir, err)
+	case !fi.IsDir():
+		return fmt.Errorf("eval-http candidates: %s (directory of --out) is not a directory", dir)
 	}
 	return nil
 }

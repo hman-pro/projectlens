@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -223,5 +224,97 @@ func TestRefuseInsideMemberUnresolvableRoot(t *testing.T) {
 	err := refuseInsideMember(filepath.Join(t.TempDir(), "cases.yaml"), ms)
 	if err == nil || !strings.Contains(err.Error(), "resolve member orders") {
 		t.Errorf("want an error naming the unresolvable member, got %v", err)
+	}
+}
+
+// failingFile is a real created file whose Write or Close fails, standing in
+// for a full disk or a failed flush.
+type failingFile struct {
+	f                    *os.File
+	failWrite, failClose bool
+}
+
+func (w failingFile) Write(p []byte) (int, error) {
+	if w.failWrite {
+		_, _ = w.f.Write(p[:len(p)/2]) // a partial write reaches the disk
+		return len(p) / 2, errors.New("disk full")
+	}
+	return w.f.Write(p)
+}
+
+func (w failingFile) Close() error {
+	err := w.f.Close()
+	if w.failClose {
+		return errors.New("flush failed")
+	}
+	return err
+}
+
+// A write or close that fails must not leave a partial candidates file: the
+// existing-file refusal would then block the next run.
+func TestWriteNewRemovesPartialFile(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		failWrite, failClose bool
+		want                 string
+	}{
+		{"write", true, false, "disk full"},
+		{"close", false, true, "flush failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "candidates.yaml")
+			create := func(p string) (io.WriteCloser, error) {
+				f, err := createPrivate(p)
+				if err != nil {
+					return nil, err
+				}
+				return failingFile{f: f.(*os.File), failWrite: tc.failWrite, failClose: tc.failClose}, nil
+			}
+			err := writeNew(out, []byte("version: 1\ncallers: []\n"), create)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err %v, want one naming %q", err, tc.want)
+			}
+			if _, err := os.Lstat(out); !os.IsNotExist(err) {
+				t.Errorf("partial file left at --out (lstat err %v)", err)
+			}
+			if err := refuseExisting(out); err != nil {
+				t.Errorf("the next run is blocked: %v", err)
+			}
+		})
+	}
+
+	out := filepath.Join(t.TempDir(), "candidates.yaml")
+	if err := writeNew(out, []byte("x\n"), createPrivate); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	fi, err := os.Stat(out)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("stat %v, mode %v, want 0600", err, fi.Mode().Perm())
+	}
+	if err := writeNew(out, []byte("y\n"), createPrivate); err == nil {
+		t.Error("an existing file must not be overwritten")
+	}
+	if b, _ := os.ReadFile(out); string(b) != "x\n" {
+		t.Errorf("existing file changed to %q", b)
+	}
+}
+
+// --out's directory is checked before the corpus loads, with a clear error.
+func TestRequireOutDir(t *testing.T) {
+	dir := t.TempDir()
+	if err := requireOutDir(filepath.Join(dir, "candidates.yaml")); err != nil {
+		t.Errorf("existing directory: %v", err)
+	}
+	err := requireOutDir(filepath.Join(dir, "missing", "candidates.yaml"))
+	if err == nil || !strings.Contains(err.Error(), "does not exist") || !strings.Contains(err.Error(), "missing") {
+		t.Errorf("missing directory: %v, want an error naming it and saying it does not exist", err)
+	}
+	file := filepath.Join(dir, "plain")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = requireOutDir(filepath.Join(file, "candidates.yaml"))
+	if err == nil || !strings.Contains(err.Error(), "not a directory") {
+		t.Errorf("file as directory: %v, want a not-a-directory error", err)
 	}
 }
