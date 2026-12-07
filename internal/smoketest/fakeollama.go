@@ -13,6 +13,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 )
@@ -30,9 +33,142 @@ func systemoneRecording() string {
 	return filepath.Join(filepath.Dir(file), "..", "httpeval", "testdata", "systemone_choice_response.json")
 }
 
-// chatReply is the canned /api/chat answer: a qwen-style structured reply
-// (research R8) choosing "none", which is an option of every shortlist.
+// chatReply is the canned /api/chat answer to a request without a choice
+// enum: a qwen-style structured reply (research R8) choosing "none".
 const chatReply = `{"choice":"none","confidence":0.5,"evidence":[]}`
+
+// chatConfidence is the fake qwen's confidence in its choice.
+const chatConfidence = 0.8
+
+type chatRequest struct {
+	Model    string `json:"model"`
+	Messages []struct {
+		Role    string `json:"role"`
+		Content string `json:"content"`
+	} `json:"messages"`
+	Format struct {
+		Properties struct {
+			Choice struct {
+				Enum []string `json:"enum"`
+			} `json:"choice"`
+		} `json:"properties"`
+	} `json:"format"`
+}
+
+// chatAnswer is the fake qwen's reply: the first option of the request's
+// choice enum (the top-ranked candidate) at chatConfidence, citing the
+// caller's file and line as the prompt's Caller section states them; without
+// an enum, chatReply.
+func chatAnswer(req chatRequest) string {
+	enum := req.Format.Properties.Choice.Enum
+	if len(enum) == 0 {
+		return chatReply
+	}
+	type evidence struct {
+		File      string `json:"file"`
+		LineStart int    `json:"line_start"`
+		LineEnd   int    `json:"line_end"`
+	}
+	ev := []evidence{}
+	for _, m := range req.Messages {
+		if m.Role != "user" {
+			continue
+		}
+		file, line := callerSite(m.Content)
+		if file != "" && line > 0 {
+			ev = append(ev, evidence{File: file, LineStart: line, LineEnd: line})
+		}
+	}
+	out, _ := json.Marshal(map[string]any{"choice": enum[0], "confidence": chatConfidence, "evidence": ev})
+	return string(out)
+}
+
+// callerSite reads the first "  file: " and "  line: " lines of a prompt,
+// which belong to its Caller section.
+func callerSite(prompt string) (string, int) {
+	file, line := "", 0
+	for _, l := range strings.Split(prompt, "\n") {
+		switch {
+		case file == "" && strings.HasPrefix(l, "  file: "):
+			file = strings.TrimPrefix(l, "  file: ")
+		case line == 0 && strings.HasPrefix(l, "  line: "):
+			line, _ = strconv.Atoi(strings.TrimPrefix(l, "  line: "))
+		}
+	}
+	return file, line
+}
+
+// rekeySystemone moves the recorded answer onto the request's own options
+// when the recorded choice is not one of them: the recorded top probability
+// goes to the first non-none option in the request's key order (the chosen
+// one), the recorded none probability to none, and the remaining mass is
+// split evenly over the other options. ok is false (replay verbatim) when the
+// request has no criteria, no non-none option, or lists the recorded choice.
+func rekeySystemone(rec, reqBody []byte) ([]byte, bool) {
+	var req struct {
+		Questions map[string]struct {
+			Criteria json.RawMessage `json:"criteria"`
+		} `json:"questions"`
+	}
+	if json.Unmarshal(reqBody, &req) != nil {
+		return nil, false
+	}
+	var resp map[string]any
+	if json.Unmarshal(rec, &resp) != nil {
+		return nil, false
+	}
+	answers, _ := resp["answers"].(map[string]any)
+	for name, q := range req.Questions {
+		keys := objectKeys(q.Criteria)
+		var opts []string
+		for _, k := range keys {
+			if k != "none" {
+				opts = append(opts, k)
+			}
+		}
+		recAns, _ := answers[name].(map[string]any)
+		if recAns == nil || len(opts) == 0 {
+			return nil, false
+		}
+		choice, _ := recAns["choice"].(string)
+		if slices.Contains(keys, choice) {
+			return nil, false
+		}
+		probs, _ := recAns["probabilities"].(map[string]any)
+		top, _ := probs[choice].(float64)
+		none, _ := probs["none"].(float64)
+		rest := 1 - top - none
+		out := map[string]float64{opts[0]: top, "none": none}
+		for _, k := range opts[1:] {
+			out[k] = rest / float64(len(opts)-1)
+		}
+		recAns["choice"], recAns["probabilities"] = opts[0], out
+	}
+	b, err := json.Marshal(resp)
+	return b, err == nil
+}
+
+// objectKeys returns the keys of a JSON object in document order.
+func objectKeys(raw json.RawMessage) []string {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return nil
+	}
+	var keys []string
+	for dec.More() {
+		t, err := dec.Token()
+		if err != nil {
+			return keys
+		}
+		k, _ := t.(string)
+		keys = append(keys, k)
+		var skip json.RawMessage
+		if dec.Decode(&skip) != nil {
+			return keys
+		}
+	}
+	return keys
+}
 
 // Request is one HTTP request the fake received.
 type Request struct {
@@ -53,11 +189,13 @@ type embedResponse struct {
 // FakeOllama is an httptest server that counts the /api/embed requests it
 // serves and records every request it receives, on any route. With
 // SystemoneMissing set, /v1/systemone answers like an Ollama without that
-// route: 404 "404 page not found".
+// route: 404 "404 page not found". With SystemoneVerbatim set, /v1/systemone
+// replays the recording unchanged even when its choice is not an option.
 type FakeOllama struct {
 	*httptest.Server
-	SystemoneMissing atomic.Bool
-	embedCalls       atomic.Int64
+	SystemoneMissing  atomic.Bool
+	SystemoneVerbatim atomic.Bool
+	embedCalls        atomic.Int64
 
 	mu       sync.Mutex
 	requests []Request
@@ -111,14 +249,12 @@ func NewFakeOllama(dim int) *FakeOllama {
 		_, _ = w.Write([]byte(`{"models":[{"name":"` + fakeModelName + `"}]}`))
 	})
 	mux.HandleFunc("POST /api/chat", func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Model string `json:"model"`
-		}
+		var req chatRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"model":   req.Model,
-			"message": map[string]string{"role": "assistant", "content": chatReply},
+			"message": map[string]string{"role": "assistant", "content": chatAnswer(req)},
 			"done":    true,
 		})
 	})
@@ -131,6 +267,12 @@ func NewFakeOllama(dim int) *FakeOllama {
 		if err != nil {
 			http.Error(w, "fake ollama: read systemone recording: "+err.Error(), http.StatusInternalServerError)
 			return
+		}
+		if !f.SystemoneVerbatim.Load() {
+			body, _ := io.ReadAll(r.Body)
+			if out, ok := rekeySystemone(rec, body); ok {
+				rec = out
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(rec)

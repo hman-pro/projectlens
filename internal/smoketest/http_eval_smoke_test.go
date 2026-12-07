@@ -30,6 +30,8 @@ type cliEvalHTTP struct {
 		Counts         map[string]int            `json:"counts"`
 		ConfidenceKind string                    `json:"confidence_kind"`
 		Calibration    []map[string]float64      `json:"calibration"`
+		EvidenceValid  int                       `json:"evidence_valid"`
+		EvidenceTotal  int                       `json:"evidence_total"`
 		ByTag          map[string]map[string]int `json:"by_tag"`
 	} `json:"deciders"`
 }
@@ -141,6 +143,27 @@ func TestSmoke_HTTPEval(t *testing.T) {
 	t.Logf("eval-http --deciders rules,qwen,autotrust --json:\n%s", stdout3)
 	chat3, so3 := ollama.Calls("/api/chat"), ollama.Calls("/v1/systemone")
 
+	// A systemone reply choosing an id outside the shortlist is an error for
+	// every case: the recording replayed verbatim names an endpoint of no
+	// fixture shortlist.
+	ollama.SystemoneVerbatim.Store(true)
+	stdoutVerb, stderrVerb, code := runLensCode(t, env, lens("eval-http", "--cases", casesPath, "--deciders", "autotrust", "--json")...)
+	ollama.SystemoneVerbatim.Store(false)
+	if code != 0 {
+		t.Fatalf("eval-http verbatim systemone exit %d\nstdout:\n%s\nstderr:\n%s", code, stdoutVerb, stderrVerb)
+	}
+	var repVerb cliEvalHTTP
+	if err := json.Unmarshal([]byte(stdoutVerb), &repVerb); err != nil {
+		t.Fatalf("decode verbatim report: %v\n%s", err, stdoutVerb)
+	}
+	if len(repVerb.Deciders) != 1 || !repVerb.Deciders[0].Available || repVerb.Deciders[0].Counts["error"] != 9 {
+		t.Errorf("verbatim systemone: deciders %+v, want autotrust available with 9 errors", repVerb.Deciders)
+	}
+	if n := ollama.Calls("/v1/systemone") - so3; n != 9 {
+		t.Errorf("systemone requests in the verbatim run = %d, want 9", n)
+	}
+	soVerb := ollama.Calls("/v1/systemone")
+
 	// A systemone route the endpoint lacks makes autotrust unavailable after
 	// one request: reported once on stderr, available:false with zero counts,
 	// exit 0, and qwen and rules unaffected.
@@ -157,7 +180,7 @@ func TestSmoke_HTTPEval(t *testing.T) {
 	if strings.Contains(stderr404, "qwen: unavailable") || strings.Contains(stderr3, "unavailable") {
 		t.Errorf("only autotrust with a missing route is unavailable; stderr (all) %q, stderr (404) %q", stderr3, stderr404)
 	}
-	if n := ollama.Calls("/v1/systemone") - so3; n != 1 {
+	if n := ollama.Calls("/v1/systemone") - soVerb; n != 1 {
 		t.Errorf("systemone requests in the 404 run = %d, want 1 (none after the 404)", n)
 	}
 	if n := ollama.Calls("/api/chat") - chat3; n != 9 {
@@ -190,7 +213,8 @@ func TestSmoke_HTTPEval(t *testing.T) {
 	}
 
 	seen := map[string]string{"stdout (rules)": stdout, "stderr (rules)": stderr, "stdout (all deciders)": stdout3,
-		"stderr (all deciders)": stderr3, "stdout (systemone 404)": stdout404, "stderr (systemone 404)": stderr404}
+		"stderr (all deciders)": stderr3, "stdout (systemone 404)": stdout404, "stderr (systemone 404)": stderr404,
+		"stdout (verbatim systemone)": stdoutVerb, "stderr (verbatim systemone)": stderrVerb}
 	for i, r := range ollama.Requests()[mark:] {
 		seen[fmt.Sprintf("request %d %s %s body", i, r.Method, r.Path)] = string(r.Body)
 	}
@@ -224,13 +248,24 @@ func TestSmoke_HTTPEval(t *testing.T) {
 		}
 	}
 	// Every decider is available against the fake and asked each case once.
-	// The fake's qwen reply is always none (2 correct_none, 7 missed); the
-	// replayed systemone recording chooses an id from another shortlist, so
-	// every autotrust answer is an error.
+	// The fake qwen picks the top-ranked shortlist id at 0.8 citing the
+	// caller's line. Per cases.yaml that is the expected endpoint for direct,
+	// wrapper, config, lookalike, top-level and prefix (6 correct_link), an
+	// Invoices route for wrapper-chain (1 wrong_link), and catalog
+	// main.go:10 for the two none cases (2 false_link). The fake systemone
+	// re-keys the recording onto the first non-none criteria key, which in the
+	// sorted JSON object is billing-api:Controllers/InvoicesController.cs:15
+	// for every caller and expected by no case: 7 wrong_link, 2 false_link,
+	// all at the recorded 0.968.
 	wantCounts := map[string]map[string]int{
 		"rules":     {"correct_link": 5, "missed": 2, "correct_none": 2},
-		"qwen":      {"missed": 7, "correct_none": 2},
-		"autotrust": {"error": 9},
+		"qwen":      {"correct_link": 6, "wrong_link": 1, "false_link": 2},
+		"autotrust": {"wrong_link": 7, "false_link": 2},
+	}
+	// Calibration buckets [0.5,0.7) [0.7,0.9) [0.9,1.0] as {n, correct}.
+	wantCal := map[string][3][2]float64{
+		"qwen":      {{0, 0}, {9, 6}, {0, 0}},
+		"autotrust": {{0, 0}, {0, 0}, {9, 0}},
 	}
 	wantKind := map[string]string{"rules": "none", "qwen": "self_reported", "autotrust": "probability"}
 	for i, name := range []string{"rules", "qwen", "autotrust"} {
@@ -243,6 +278,21 @@ func TestSmoke_HTTPEval(t *testing.T) {
 				t.Errorf("%s %s = %d (present %v), want %d", name, o, got, ok, wantCounts[name][o])
 			}
 		}
+		if want, ok := wantCal[name]; ok {
+			if len(d.Calibration) != 3 {
+				t.Errorf("%s calibration %v, want three buckets", name, d.Calibration)
+				continue
+			}
+			for i, b := range d.Calibration {
+				if b["n"] != want[i][0] || b["correct"] != want[i][1] {
+					t.Errorf("%s bucket %d = %v, want n %v correct %v", name, i, b, want[i][0], want[i][1])
+				}
+			}
+		}
+	}
+	// Each qwen answer cites the caller's own line, inside the caller's span.
+	if q := rep3.Deciders[1]; q.EvidenceTotal != 9 || q.EvidenceValid != 9 {
+		t.Errorf("qwen evidence valid/total = %d/%d, want 9/9", q.EvidenceValid, q.EvidenceTotal)
 	}
 	if chat3-chatBefore != 9 || so3-soBefore != 9 {
 		t.Errorf("all-decider run sent %d chat and %d systemone requests, want 9 each", chat3-chatBefore, so3-soBefore)

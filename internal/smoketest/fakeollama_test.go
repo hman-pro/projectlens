@@ -197,3 +197,83 @@ func TestFakeOllamaSystemoneMissing(t *testing.T) {
 		t.Errorf("Calls(/v1/systemone) = %d, want 1", n)
 	}
 }
+
+func postJSON(t *testing.T, url, body string) map[string]any {
+	t.Helper()
+	resp, err := http.Post(url, "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	return out
+}
+
+// A chat request with a choice enum gets the first option at 0.8, citing the
+// caller's file and line from the prompt.
+func TestFakeOllamaChatChoosesFirstOption(t *testing.T) {
+	srv := NewFakeOllama(8)
+	defer srv.Close()
+	prompt := "Caller\n  member: storefront\n  file: shop/c.py\n  line: 13\n  symbol: f\n\nWrapper\n  file: shop/w.py\n  line: 4\n"
+	req, _ := json.Marshal(map[string]any{
+		"model": "q", "stream": false,
+		"messages": []map[string]string{{"role": "system", "content": "s"}, {"role": "user", "content": prompt}},
+		"format":   map[string]any{"properties": map[string]any{"choice": map[string]any{"enum": []string{"b:y.go:2", "a:x.go:1", "none"}}}},
+	})
+	out := postJSON(t, srv.URL+"/api/chat", string(req))
+	msg, _ := out["message"].(map[string]any)
+	content, _ := msg["content"].(string)
+	var got struct {
+		Choice     string  `json:"choice"`
+		Confidence float64 `json:"confidence"`
+		Evidence   []struct {
+			File      string `json:"file"`
+			LineStart int    `json:"line_start"`
+			LineEnd   int    `json:"line_end"`
+		} `json:"evidence"`
+	}
+	if err := json.Unmarshal([]byte(content), &got); err != nil {
+		t.Fatalf("content %q: %v", content, err)
+	}
+	if got.Choice != "b:y.go:2" || got.Confidence != 0.8 || len(got.Evidence) != 1 ||
+		got.Evidence[0].File != "shop/c.py" || got.Evidence[0].LineStart != 13 || got.Evidence[0].LineEnd != 13 {
+		t.Errorf("reply %+v, want b:y.go:2 at 0.8 citing shop/c.py:13", got)
+	}
+}
+
+// A systemone request whose options do not hold the recorded choice gets the
+// recording re-keyed onto its own options; one that does, or with
+// SystemoneVerbatim set, gets the recording verbatim.
+func TestFakeOllamaSystemoneRekeys(t *testing.T) {
+	srv := NewFakeOllama(8)
+	defer srv.Close()
+	const req = `{"model":"a","state":"s","questions":{"endpoint":{"type":"choice","instructions":"i",` +
+		`"criteria":{"c:z.go:3":"x","b:y.go:2":"y","a:x.go:1":"z","none":"n"}}}}`
+	out := postJSON(t, srv.URL+"/v1/systemone", req)
+	ans := out["answers"].(map[string]any)["endpoint"].(map[string]any)
+	probs := ans["probabilities"].(map[string]any)
+	if ans["choice"] != "c:z.go:3" || probs["c:z.go:3"] != 0.9682350407518616 || probs["none"] != 0.03168506057859045 {
+		t.Errorf("answer %v, want c:z.go:3 (first option) with the recorded top and none probabilities", ans)
+	}
+	top, none := 0.9682350407518616, 0.03168506057859045 // float64 arithmetic, as the fake does
+	rest := 1 - top - none
+	if len(probs) != 4 || probs["b:y.go:2"] != rest/2 || probs["a:x.go:1"] != rest/2 {
+		t.Errorf("probabilities %v, want the remaining mass %v split over the other two options", probs, rest)
+	}
+
+	want, _ := os.ReadFile(systemoneRecording())
+	var wantJSON map[string]any
+	_ = json.Unmarshal(want, &wantJSON)
+	recorded := `{"model":"a","state":"s","questions":{"endpoint":{"type":"choice","instructions":"i",` +
+		`"criteria":{"billing-api:Controllers/InvoicesController.cs:31":"x","none":"n"}}}}`
+	if out := postJSON(t, srv.URL+"/v1/systemone", recorded); !reflect.DeepEqual(out, wantJSON) {
+		t.Errorf("recorded choice listed: %v, want the recording verbatim", out)
+	}
+	srv.SystemoneVerbatim.Store(true)
+	if out := postJSON(t, srv.URL+"/v1/systemone", req); !reflect.DeepEqual(out, wantJSON) {
+		t.Errorf("SystemoneVerbatim: %v, want the recording verbatim", out)
+	}
+}
