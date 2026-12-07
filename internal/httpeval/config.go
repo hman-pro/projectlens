@@ -87,7 +87,7 @@ func ReadConfig(ctx context.Context, member, root string, red *Redactor) ([]Conf
 		}
 		for _, l := range leaves {
 			switch {
-			case secretKey.MatchString(l.key), credentialValue.MatchString(l.value) && keptKey(l.key):
+			case secretKey.MatchString(l.key), credentialValue.MatchString(stripValue(l.value)) && keptKey(l.key):
 				dropped++
 			case keptKey(l.key):
 				vals = append(vals, ConfigValue{Member: member, File: rel, Line: l.line, Key: l.key, Value: red.configValue(l.value)})

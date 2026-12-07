@@ -278,3 +278,26 @@ func TestReadConfigMasksBeforeCap(t *testing.T) {
 		t.Errorf("counts = %+v", c)
 	}
 }
+
+// A URL whose credentials sit only in userinfo or query is kept stripped; a
+// value still credential-shaped after stripping is dropped. One strip counts.
+func TestReadConfigCredentialCheckAfterStripping(t *testing.T) {
+	root := t.TempDir()
+	gitRun(t, root, "init", "-q")
+	writeFile(t, root, "a.yaml", "svc:\n  url: http://user:pass@catalog-api:8080/v1?token=abc123\n  conn_url: \"Server=db;Password=x\"\n")
+	gitRun(t, root, "add", "-A")
+	red := NewRedactor()
+	vals, dropped, err := ReadConfig(context.Background(), "m", root, red)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(vals) != 1 || vals[0].Key != "svc.url" || vals[0].Value != "http://catalog-api:8080/v1" {
+		t.Errorf("vals = %+v, want svc.url kept stripped", vals)
+	}
+	if dropped != 1 {
+		t.Errorf("dropped = %d, want 1 (the connection string)", dropped)
+	}
+	if n := red.Counts().URLsStripped; n != 1 {
+		t.Errorf("URLsStripped = %d, want 1", n)
+	}
+}
