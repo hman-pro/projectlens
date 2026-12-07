@@ -807,6 +807,24 @@ func TestRedactorQuotedLiteralLinearTime(t *testing.T) {
 			t.Errorf("stripTokens(%s) kept a query", name)
 		}
 	}
+	// Password-dense input: one mask every 15 to 32 bytes, each a regexp
+	// submatch. About 50 ms without -race; -race instruments the regexp
+	// engine and slows it near a second, so the bound here is 2 s.
+	for name, in := range map[string]string{
+		"password literals":  strings.Repeat(`c("Server=h;Password=p@ss w;x") `, mb/32),
+		"password key = val": strings.Repeat(`password = "x" `, mb/15),
+	} {
+		start := time.Now()
+		out, _, red := stripTokens(in)
+		d := time.Since(start)
+		t.Logf("stripTokens(%s, %d bytes) took %v", name, len(in), d)
+		if d > 2*time.Second {
+			t.Errorf("stripTokens(%s) took %v", name, d)
+		}
+		if strings.Contains(out, "p@ss") || strings.Contains(out, `"x"`) || red == 0 {
+			t.Errorf("stripTokens(%s) kept a password (%d masked)", name, red)
+		}
+	}
 }
 
 // U9b: connection-string passwords are masked in excerpts, before the
@@ -819,9 +837,17 @@ func TestRedactorConnectionStringPassword(t *testing.T) {
 		`u = 'host=h pw=abc'`:                             `u = 'host=h pw=[REDACTED]'`,
 		"DB_PASSWORD=s3cret":                              "DB_PASSWORD=[REDACTED]",
 		"db_pwd=s3cret":                                   "db_pwd=[REDACTED]",
-		`c = "Server=h;Password='s3cret'"`:                `c = "Server=h;Password=[REDACTED]"`,
-		`c = "Server=h;Password=\"s3cret\""`:              `c = "Server=h;Password=[REDACTED]"`,
-		`connect(Password="s3cret", Host=h)`:              `connect(Password=[REDACTED], Host=h)`,
+		"Password=[x]s3cret":                              "Password=[REDACTED]", // only exactly [REDACTED] is skipped
+		// A quoted value keeps its delimiters; only its content goes.
+		`c = "Server=h;Password='s3cret'"`:   `c = "Server=h;Password='[REDACTED]'"`,
+		`c = "Server=h;Password=\"s3cret\""`: `c = "Server=h;Password=\"[REDACTED]\""`,
+		`connect(Password="s3cret", Host=h)`: `connect(Password="[REDACTED]", Host=h)`,
+		`connect(password="p\"w0rd")`:        `connect(password="[REDACTED]")`, // escapes honoured
+		// key = value across tokens outside a literal.
+		`password = "s3cret"`: `password = "[REDACTED]"`,
+		`PWD = s3cret`:        `PWD = [REDACTED]`,
+		`PWD= s3cret;`:        `PWD= [REDACTED];`,
+		`PWD =s3cret`:         `PWD =[REDACTED]`,
 	}
 	for in, want := range cases {
 		r := NewRedactor()
@@ -829,7 +855,7 @@ func TestRedactorConnectionStringPassword(t *testing.T) {
 		if got != want || r.Counts() != (RedactionCounts{ExcerptRedactions: 1}) {
 			t.Errorf("Excerpt(%q) = %q (%+v), want %q and one excerpt redaction", in, got, r.Counts(), want)
 		}
-		for _, bad := range []string{"x@y", "y?z", "ssw0rd", "s3cret", "abc"} {
+		for _, bad := range []string{"x@y", "y?z", "ssw0rd", "s3cret", "abc", "w0rd", "[x]"} {
 			if strings.Contains(got, bad) {
 				t.Errorf("Excerpt(%q) = %q leaks %q", in, got, bad)
 			}
@@ -842,10 +868,36 @@ func TestRedactorConnectionStringPassword(t *testing.T) {
 	for _, in := range []string{
 		"pwd := os.Getwd()", "password_hint = form.hint", "if password == confirm {",
 		`password := r.FormValue("password")`, "oldpwd=x", "passwords = load()",
+		"Password=[REDACTED]", `Password="[REDACTED]"`, `Password='[REDACTED]'`, `x = "Password=\"[REDACTED]\""`,
 	} {
 		r := NewRedactor()
 		if got := r.Excerpt(in); got != in || r.Counts() != (RedactionCounts{}) {
 			t.Errorf("Excerpt(%q) = %q (%+v), want unchanged", in, got, r.Counts())
+		}
+	}
+}
+
+// U9b round 3: the password mask never moves or removes a quote, so it cannot
+// re-pair the literals after it and bring back a whitespace query leak.
+func TestRedactorPasswordMaskKeepsLiterals(t *testing.T) {
+	for _, in := range []string{
+		`x = "Password=\"abc" + "http://h/x?a=1 &token=SECRET"`,
+		`var cs = "Server=h;Password=\"" + pw + "\";"; var u = "http://h/x?a=1 &token=SECRET";`,
+		`cs = "Server=h;Password='" + pw + "';" + "http://h/x?a=1 &token=SECRET"`,
+		`cs = "Server=h;Password=\"" + pw + "\"; Url=http://h/x?a=1 &token=SECRET"`,
+		`cs = "Server=h;Password="+pw+";Url="+"http://h/x?a=1 &token=SECRET"`,
+		`cs = "Password=" + "http://h/x?a=1 &token=SECRET"`,
+		`cs = "Password=\"s3cret\"" + "http://h/x?a=1 &token=SECRET"`,
+	} {
+		got := NewRedactor().Excerpt(in)
+		for _, bad := range []string{"SECRET", "token=", "a=1"} {
+			if strings.Contains(got, bad) {
+				t.Errorf("Excerpt(%q) = %q leaks %q", in, got, bad)
+			}
+		}
+		r := NewRedactor()
+		if twice := r.Excerpt(got); twice != got || r.Counts() != (RedactionCounts{}) {
+			t.Errorf("second pass on %q: %q (%+v)", got, twice, r.Counts())
 		}
 	}
 }

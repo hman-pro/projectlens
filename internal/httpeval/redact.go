@@ -40,11 +40,12 @@ var (
 	privateKey = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----(?:.*?-----END [A-Z ]*PRIVATE KEY-----|.*)`)
 	bearer     = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+`)
 	jwtShaped  = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
-	// connPassword is a connection-string password (`Password=…;`, also after
-	// '_' as in DB_PASSWORD=). A quoted value ('…', "…", \"…\") goes whole;
-	// a bare one runs to ';', a quote or whitespace and may not start with '='
-	// (`password == x` is code) or '[' (an already masked value).
-	connPassword = regexp.MustCompile(`(?i)(\b|_)(password|pwd|pw)\s*=\s*(?:\\?"[^"\\\n]*\\?"|'[^'\n]*'|[^=\[;"'\s][^;"'\s]*)`)
+	// connPassword is a connection-string password (`Password=…`, also after
+	// '_' as in DB_PASSWORD=). Value groups: 3 \"…\", 4 "…", 5 '…' (escapes
+	// honoured, so \"…" pairs with nothing), 6 a bare value up to ';', a
+	// quote or whitespace that does not start with '=' (`password == x` is
+	// code) and holds no backslash before a quote.
+	connPassword = regexp.MustCompile(`(?i)(\b|_)(password|pwd|pw)\s*=\s*(?:\\"((?:[^"\\\n]|\\[^"\n])+)\\"|"((?:[^"\\\n]|\\.)+)"|'((?:[^'\\\n]|\\.)+)'|((?:[^=;"'\x60\s\\]|\\[^;"'\x60\s])(?:[^;"'\x60\s\\]|\\[^;"'\x60\s])*))`)
 	quotedToken  = regexp.MustCompile("\"[A-Za-z0-9+/=_-]{32,}\"|'[A-Za-z0-9+/=_-]{32,}'|`[A-Za-z0-9+/=_-]{32,}`")
 )
 
@@ -79,23 +80,16 @@ func (r *Redactor) URL(s string) string {
 // first. Code such as `x?.Foo()`, `cond?a:b`, `#include` or `"#fff"` stays.
 // Everything after the start goes, so a later URL in the same token goes too.
 //
-// Before any of that, a connection-string password (`Password=`, `Pwd=` or
-// `Pw=`, also after '_', with a quoted value or one up to ';', a quote or
-// whitespace) becomes `Password=[REDACTED]`, so the userinfo rule never cuts inside a password
-// holding an '@'. A quoted literal is one token: whitespace inside '…', "…"
-// or `…` does not end it (see tokenEnd).
+// Before any of that, in each token, a connection-string password
+// (maskPasswords) loses its value, so the userinfo rule never cuts inside a
+// password holding an '@'. A quoted literal is one token: whitespace inside
+// '…', "…" or `…` does not end it (see tokenEnd).
 //
 // Private-key blocks (also truncated), Bearer tokens, JWT-shaped tokens and
 // quoted strings of 32 or more base64/hex characters are then replaced by
 // [REDACTED]. The result is capped at 65536 bytes plus "[TRUNCATED]", after
 // redaction.
 func (r *Redactor) Excerpt(s string) string {
-	if mayHoldPassword(s) {
-		s = connPassword.ReplaceAllStringFunc(s, func(m string) string {
-			r.counts.ExcerptRedactions++
-			return connPassword.ReplaceAllString(m, "${1}${2}="+redacted)
-		})
-	}
 	out, n, amb := stripTokens(s)
 	r.counts.URLsStripped += n
 	r.counts.ExcerptRedactions += amb
@@ -103,10 +97,11 @@ func (r *Redactor) Excerpt(s string) string {
 }
 
 // mayHoldPassword reports whether s has a "pw" or "pa" (any case), which
-// every connPassword keyword starts with; a byte scan spares the regexp most
-// text.
+// every connPassword keyword starts with, before its last "="; a byte scan
+// spares the regexp most text.
 func mayHoldPassword(s string) bool {
-	for i := 0; i+1 < len(s); i++ {
+	eq := strings.LastIndexByte(s, '=')
+	for i := 0; i+1 < eq; i++ {
 		if s[i]|0x20 == 'p' && (s[i+1]|0x20 == 'w' || s[i+1]|0x20 == 'a') {
 			return true
 		}
@@ -167,9 +162,95 @@ func stripValue(s string) string {
 	return out
 }
 
+// maskPasswords replaces the value of every connection-string password in s
+// (connPassword) by "[REDACTED]" and returns the result and how many it
+// replaced. A quoted value keeps its delimiters and loses only its content,
+// so no quote ever moves or goes; the text before it is kept as `<key>=`. A
+// value that is exactly "[REDACTED]" is left alone, so a second pass changes
+// and counts nothing.
+func maskPasswords(s string) (string, int) {
+	if !mayHoldPassword(s) {
+		return s, 0
+	}
+	var b strings.Builder
+	last, n := 0, 0
+	for _, m := range connPassword.FindAllStringSubmatchIndex(s, -1) {
+		for g, d := range [4]int{2, 1, 1, 0} { // value groups 3..6 and their delimiter widths
+			vs, ve := m[2*(g+3)], m[2*(g+3)+1]
+			if vs < 0 {
+				continue
+			}
+			if s[vs:ve] != redacted {
+				b.WriteString(s[last:m[0]])
+				b.WriteString(s[m[2]:m[5]])
+				b.WriteByte('=')
+				b.WriteString(s[vs-d : vs])
+				b.WriteString(redacted)
+				b.WriteString(s[ve : ve+d])
+				last = m[1]
+				n++
+			}
+			break
+		}
+	}
+	if n == 0 {
+		return s, 0
+	}
+	b.WriteString(s[last:])
+	return b.String(), n
+}
+
+// maskTokenPassword masks the passwords in one token, and also the token as a
+// value when the tokens before it make `key = value` across whitespace
+// (`password = "x"`, `PWD= x`, `PWD =x`): the value is masked as if written
+// `pw=<token>`.
+func maskTokenPassword(tok, prev1, prev2 string) (string, int) {
+	out, n := maskPasswords(tok)
+	pre := ""
+	switch {
+	case endsWithPasswordKey(prev1, true):
+		pre = "pw="
+	case prev1 == "=" && endsWithPasswordKey(prev2, false):
+		pre = "pw="
+	case strings.HasPrefix(tok, "=") && endsWithPasswordKey(prev1, false):
+		pre = "pw"
+	}
+	if pre != "" {
+		if o, k := maskPasswords(pre + out); k > 0 {
+			return o[len(pre):], n + k
+		}
+	}
+	return out, n
+}
+
+// endsWithPasswordKey reports whether tok ends with password, pwd or pw (any
+// case) that no letter or digit precedes, followed by "=" when eq is set.
+func endsWithPasswordKey(tok string, eq bool) bool {
+	if eq {
+		if !strings.HasSuffix(tok, "=") {
+			return false
+		}
+		tok = strings.TrimRightFunc(tok[:len(tok)-1], unicode.IsSpace)
+	}
+	for _, k := range [3]string{"password", "pwd", "pw"} {
+		i := len(tok) - len(k)
+		if i >= 0 && strings.EqualFold(tok[i:], k) && (i == 0 || !isAlnum(tok[i-1])) {
+			return true
+		}
+	}
+	return false
+}
+
+func isAlnum(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9'
+}
+
 // stripTokens applies Excerpt's per-token rule in one linear walk and returns
-// the result, the number of tokens it stripped and the number of ambiguous
-// tokens it replaced by "[REDACTED]". Tokens are found by tokenEnd, so a
+// the result, the number of tokens it stripped, and the number of excerpt
+// redactions it made (ambiguous tokens replaced by "[REDACTED]" and masked
+// passwords). Each non-ambiguous token first has its passwords masked
+// (maskTokenPassword, on the tokens as found in s), then loses query-only
+// literals and goes through the userinfo, query and fragment rule. Tokens are found by tokenEnd, so a
 // quoted literal holding whitespace is one token.
 //
 // A changed token whose result would not scan back as one token ending in the
@@ -180,6 +261,7 @@ func stripTokens(s string) (string, int, int) {
 	var b strings.Builder
 	b.Grow(len(s))
 	n, amb := 0, 0
+	prev1, prev2 := "", ""
 	for i := 0; i < len(s); {
 		c, w := utf8.DecodeRuneInString(s[i:])
 		if unicode.IsSpace(c) {
@@ -190,25 +272,34 @@ func stripTokens(s string) (string, int, int) {
 		j, open := tokenEnd(s, i)
 		tok := s[i:j]
 		var out string
+		stripped, counted := false, false
 		switch {
 		case ambiguousAt(tok):
 			out = redacted + giveBack(tok)
 			amb++
+			counted = true
 		default:
-			if out = stripToken(stripQueryLiterals(tok)); out != tok {
+			masked, k := maskTokenPassword(tok, prev1, prev2)
+			amb += k
+			counted = k > 0
+			if out = stripToken(stripQueryLiterals(masked)); out != masked {
 				n++
+				stripped = true
 			}
 		}
 		if out != tok {
 			if e, o := tokenEnd(out, 0); e != len(out) || (o && !open) || (!o && open && j < len(s) && !isLineBreak(s[j])) {
-				if !ambiguousAt(tok) {
+				if stripped {
 					n--
+				}
+				if !counted {
 					amb++
 				}
 				out = redacted
 			}
 		}
 		b.WriteString(out)
+		prev2, prev1 = prev1, tok
 		i = j
 	}
 	return b.String(), n, amb
