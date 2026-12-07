@@ -95,6 +95,10 @@ func newEvalHTTPCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// --timeout bounds each decision twice with the same value: the
+			// model decider's own Timeout bounds its HTTP request (its error
+			// names the limit), RunInput.Timeout bounds the whole Decide call.
+			// Whichever deadline fires first, the answer is an error.
 			in := httpeval.RunInput{Workspace: rt.Workspace.Slug, Cases: cf, Timeout: mf.timeout,
 				UseRules: useRules, Extra: extra, Unavailable: reportUnavailable(cmd.ErrOrStderr())}
 			rep, warnings, err := httpeval.Evaluate(ctx, members, in)

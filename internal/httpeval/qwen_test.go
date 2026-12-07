@@ -158,13 +158,27 @@ func TestQwenErrors(t *testing.T) {
 			}
 		})
 	}
-	t.Run("http 500", func(t *testing.T) {
+	t.Run("model not found 404", func(t *testing.T) {
 		s := newChatServer(t, func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, `{"error":"model 'qwen3-coder:30b' not found"}`, http.StatusNotFound)
 		})
 		a := newQwen(s.URL).Decide(context.Background(), promptQuestion())
 		if a.Err == nil || errors.Is(a.Err, ErrUnavailable) {
 			t.Errorf("a model-not-found 404 is an error, not unavailable: %+v", a)
+		}
+	})
+	t.Run("server error 500", func(t *testing.T) {
+		s := newChatServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, `{"error":"llama runner process has terminated"}`, http.StatusInternalServerError)
+		})
+		qw := newQwen(s.URL)
+		for i := 0; i < 2; i++ {
+			if a := qw.Decide(context.Background(), promptQuestion()); a.Err == nil || errors.Is(a.Err, ErrUnavailable) {
+				t.Errorf("call %d: a 500 is an error, not unavailable: %+v", i, a)
+			}
+		}
+		if n := s.calls.Load(); n != 2 {
+			t.Errorf("requests = %d, want 2 (a 500 does not stop the decider)", n)
 		}
 	})
 	t.Run("route missing", func(t *testing.T) {
