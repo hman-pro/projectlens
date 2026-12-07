@@ -256,7 +256,7 @@ func TestAutotrustCapsOptionsAtModelLimit(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(fmt.Sprintf("%s/%d", c.model, c.candidates), func(t *testing.T) {
-			s := newChatServer(t, limitedLikeModel(t))
+			s := newChatServer(t, acceptAnyOptions(t))
 			d := newAutotrust(s.URL)
 			d.Model = c.model
 			q := manyCandidates(c.candidates)
@@ -283,8 +283,8 @@ func TestAutotrustCapsOptionsAtModelLimit(t *testing.T) {
 	}
 }
 
-// limitedLikeModel accepts any count: this test inspects the request only.
-func limitedLikeModel(t *testing.T) func(w http.ResponseWriter, r *http.Request) {
+// acceptAnyOptions accepts any count: this test inspects the request only.
+func acceptAnyOptions(t *testing.T) func(w http.ResponseWriter, r *http.Request) {
 	return replay(recording(t, "systemone_choice_response.json"), http.StatusOK)
 }
 
@@ -314,7 +314,7 @@ func TestAutotrustFakeRefusesTooManyOptions(t *testing.T) {
 }
 
 func TestAutotrustCapStatsCountQuestions(t *testing.T) {
-	s := newChatServer(t, limitedLikeModel(t))
+	s := newChatServer(t, acceptAnyOptions(t))
 	d := newAutotrust(s.URL)
 	d.Decide(context.Background(), manyCandidates(20))
 	d.Decide(context.Background(), manyCandidates(3))

@@ -66,7 +66,9 @@ Global flags `--workspace`, `--registry`, `--db` apply as for other commands.
 - An unavailable decider appears with `"available": false` and zero counts.
 - stderr, not part of the contract's JSON: one line per unavailable decider with its reason, and
   after the run one line per decider with decision errors, each printable reason with its count
-  (for example `qwen: 3 decision errors: status 500 (2), no answer within the time limit (1)`).
+  (for example `qwen: 3 decision errors: status 500 (2), no answer within the time limit (1)`), and
+  one line when autotrust's shortlist was capped at the model's option limit (`autotrust: shortlist
+  capped at 15 candidates for 40 of 40 questions (model limit 16 options)`).
 - A key-set test pins this shape.
 
 ## Cases file (YAML, input)

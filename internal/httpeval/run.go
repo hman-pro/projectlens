@@ -32,6 +32,9 @@ type RunInput struct {
 	Timeout     time.Duration
 }
 
+// capReporter is a decider that can say how often an option limit shortened a question.
+type capReporter interface{ CapStats() CapStats }
+
 // wholeFile is the span of a file's lines, used for code outside every symbol.
 func wholeFile(f FileText) Span { return Span{File: f.Path, Start: 1, End: len(f.Lines)} }
 
@@ -93,6 +96,11 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 		reasons []ReasonCount
 	}
 	var summaries []errSummary
+	type capSummary struct {
+		name  string
+		stats CapStats
+	}
+	var caps []capSummary
 	for _, d := range deciders {
 		answers, gone, err := decideAll(ctx, d, questions, in.Timeout)
 		if err != nil {
@@ -103,6 +111,12 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 			di.Answers = nil
 			if in.Unavailable != nil {
 				in.Unavailable(d.Name(), gone)
+			}
+		}
+		// An unavailable decider decided nothing, so its cap is not reported.
+		if c, ok := d.(capReporter); ok && gone == nil {
+			if st := c.CapStats(); st.Capped > 0 {
+				caps = append(caps, capSummary{d.Name(), st})
 			}
 		}
 		if rs := errorReasons(di.Answers); len(rs) > 0 {
@@ -116,12 +130,8 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 		}
 	}
 	if in.Capped != nil {
-		for _, d := range deciders {
-			if c, ok := d.(interface{ CapStats() CapStats }); ok {
-				if st := c.CapStats(); st.Capped > 0 {
-					in.Capped(d.Name(), st)
-				}
-			}
+		for _, c := range caps {
+			in.Capped(c.name, c.stats)
 		}
 	}
 

@@ -410,8 +410,30 @@ func TestAssembleReportsCap(t *testing.T) {
 	}
 }
 
-type capDecider struct{ stats CapStats }
+// An unavailable decider is not reported as capped, even when it counted a cap
+// before the service answered.
+func TestAssembleNoCapLineForUnavailable(t *testing.T) {
+	c := twoMemberCorpus()
+	cf := CaseFile{Cases: []Case{{Caller: "storefront:shop/c.py:5", Expect: "none"}}}
+	d := &capDecider{stats: CapStats{Asked: 1, Capped: 1, Candidates: 15, Limit: 16}, gone: true}
+	called := false
+	mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, Extra: []Decider{d},
+		Capped: func(string, CapStats) { called = true }})
+	if called {
+		t.Error("Capped called for an unavailable decider")
+	}
+}
 
-func (*capDecider) Name() string                            { return "capper" }
-func (*capDecider) Decide(context.Context, Question) Answer { return Answer{Choice: NoneChoice} }
-func (d *capDecider) CapStats() CapStats                    { return d.stats }
+type capDecider struct {
+	stats CapStats
+	gone  bool
+}
+
+func (*capDecider) Name() string { return "capper" }
+func (d *capDecider) Decide(context.Context, Question) Answer {
+	if d.gone {
+		return Answer{Err: fmt.Errorf("capper: %w", ErrUnavailable)}
+	}
+	return Answer{Choice: NoneChoice}
+}
+func (d *capDecider) CapStats() CapStats { return d.stats }

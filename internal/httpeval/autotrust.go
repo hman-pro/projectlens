@@ -22,10 +22,6 @@ const (
 	autotrustNone = "No endpoint in this workspace"
 )
 
-// Option limits of the decision model's choice question, by model base name.
-// autotrust-jev: measured (HTTP 400 above 16); nimble and tev1: model pages.
-var autotrustLimits = map[string]int{"autotrust-jev": 16, "nimble": 26, "tev1": 24}
-
 // autotrustDefaultLimit applies to an unknown model: the smallest measured
 // limit, since a too-low cap costs a candidate and a too-high one every case.
 const autotrustDefaultLimit = 16
@@ -33,8 +29,14 @@ const autotrustDefaultLimit = 16
 // optionLimit is the most options (candidates plus none) model accepts.
 func optionLimit(model string) int {
 	base, _, _ := strings.Cut(strings.ToLower(model), ":")
-	if n, ok := autotrustLimits[base]; ok {
-		return n
+	// autotrust-jev: measured (HTTP 400 above 16); nimble and tev1: model pages.
+	switch base {
+	case "autotrust-jev":
+		return 16
+	case "nimble":
+		return 26
+	case "tev1":
+		return 24
 	}
 	return autotrustDefaultLimit
 }
