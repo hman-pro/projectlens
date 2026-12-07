@@ -301,3 +301,40 @@ func TestReadConfigCredentialCheckAfterStripping(t *testing.T) {
 		t.Errorf("URLsStripped = %d, want 1", n)
 	}
 }
+
+// A password containing '@' must not leave a tail behind: the credential check
+// sees the raw value minus only the stripped query/fragment tail.
+func TestReadConfigAtSignPasswordsDropped(t *testing.T) {
+	root := t.TempDir()
+	gitRun(t, root, "init", "-q")
+	writeFile(t, root, "a.yaml", "db:\n"+
+		"  a_url: \"Server=tcp:db,1433;User ID=u;Password=p@ssw0rd\"\n"+
+		"  b_url: \"sqlserver://db:1433;user=u;password=se@cret;database=x\"\n"+
+		"  c_url: \"mongodb://db/x;password=a@bcdef\"\n"+
+		"  d_url: \"host:1?password=p@ss\"\n"+
+		"  e_url: \"jdbc:postgresql://h/db?user=u&password=s\"\n"+
+		"  f_url: \"http://h/x#frag?token=abc\"\n"+
+		"  g_url: http://user:pass@catalog-api:8080/v1?token=abc123\n")
+	gitRun(t, root, "add", "-A")
+	vals, dropped, err := ReadConfig(context.Background(), "m", root, NewRedactor())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dropped != 4 {
+		t.Errorf("dropped = %d, want 4", dropped)
+	}
+	want := map[string]string{"db.e_url": "jdbc:postgresql://h/db", "db.f_url": "http://h/x", "db.g_url": "http://catalog-api:8080/v1"}
+	if len(vals) != len(want) {
+		t.Errorf("kept %+v, want %v", vals, want)
+	}
+	for _, v := range vals {
+		if want[v.Key] != v.Value {
+			t.Errorf("%s = %q, want %q", v.Key, v.Value, want[v.Key])
+		}
+		for _, frag := range []string{"ssw0rd", "cret", "bcdef", "ss"} {
+			if strings.Contains(v.Value, frag) {
+				t.Errorf("%s keeps password fragment %q: %q", v.Key, frag, v.Value)
+			}
+		}
+	}
+}

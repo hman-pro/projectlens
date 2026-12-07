@@ -87,7 +87,7 @@ func ReadConfig(ctx context.Context, member, root string, red *Redactor) ([]Conf
 		}
 		for _, l := range leaves {
 			switch {
-			case secretKey.MatchString(l.key), credentialValue.MatchString(stripValue(l.value)) && keptKey(l.key):
+			case secretKey.MatchString(l.key), credentialShaped(l.value) && keptKey(l.key):
 				dropped++
 			case keptKey(l.key):
 				vals = append(vals, ConfigValue{Member: member, File: rel, Line: l.line, Key: l.key, Value: red.configValue(l.value)})
@@ -319,4 +319,18 @@ func underRoot(realRoot, full string) bool {
 	}
 	r, err := filepath.Rel(realRoot, real)
 	return err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator))
+}
+
+// credentialShaped reports whether a value carries a credential keyword once
+// only the query/fragment tail that URL stripping removes is set aside.
+// Userinfo is not removed for the check: dropUserinfo cuts up to the last '@',
+// which would cut a password containing '@' in the middle and keep its tail.
+// The cut tail is always a suffix of raw, so whatever is kept was checked.
+func credentialShaped(raw string) bool {
+	u, _ := dropUserinfo(raw)
+	tail := ""
+	if q := strings.IndexAny(u, "?#"); q >= 0 {
+		tail = u[q:]
+	}
+	return credentialValue.MatchString(raw[:len(raw)-len(tail)])
 }
