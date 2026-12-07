@@ -1,0 +1,222 @@
+package httpeval
+
+import (
+	"errors"
+	"testing"
+	"time"
+)
+
+const (
+	epA = "billing-api:Controllers/InvoicesController.cs:22"
+	epB = "catalog-api:main.go:31"
+	cl1 = "storefront:shop/billing_client.py:18"
+	cl2 = "storefront:shop/items_client.py:9"
+)
+
+func scoreFixture() ScoreInput {
+	return ScoreInput{
+		Workspace: "http-demo",
+		Callers: map[string]CallerInfo{
+			cl1: {Shortlist: []string{epA, epB}, Spans: []Span{{File: "shop/billing_client.py", Start: 10, End: 30}}},
+			cl2: {Shortlist: []string{epB}, Spans: []Span{{File: "shop/items_client.py", Start: 1, End: 20}}},
+		},
+		Endpoints: map[string]Span{
+			epA: {File: "Controllers/InvoicesController.cs", Start: 20, End: 40},
+			epB: {File: "main.go", Start: 30, End: 50},
+		},
+	}
+}
+
+func score1(t *testing.T, in ScoreInput, d DeciderInput) DeciderScore {
+	t.Helper()
+	in.Deciders = []DeciderInput{d}
+	r := Score(in)
+	if len(r.Deciders) != 1 {
+		t.Fatalf("deciders = %d", len(r.Deciders))
+	}
+	return r.Deciders[0]
+}
+
+func TestScoreEachOutcome(t *testing.T) {
+	in := scoreFixture()
+	in.Cases = []Case{
+		{Caller: cl1, Expect: epA},
+		{Caller: cl2, Expect: epB},
+		{Caller: "storefront:a.py:1", Expect: epA}, // stale
+	}
+	// build five non-stale cases by reusing callers under different ids
+	for i, id := range []string{"c3", "c4", "c5", "c6"} {
+		_ = i
+		in.Callers["storefront:"+id+":1"] = CallerInfo{}
+	}
+	in.Cases = []Case{
+		{Caller: cl1, Expect: epA},                  // correct_link
+		{Caller: cl2, Expect: epA},                  // wrong_link
+		{Caller: "storefront:c3:1", Expect: epA},    // missed
+		{Caller: "storefront:c4:1", Expect: "none"}, // false_link
+		{Caller: "storefront:c5:1", Expect: "none"}, // correct_none
+		{Caller: "storefront:c6:1", Expect: epA},    // error
+	}
+	ans := map[string]Answer{
+		cl1:               {Choice: epA},
+		cl2:               {Choice: epB},
+		"storefront:c3:1": {Choice: "none"},
+		"storefront:c4:1": {Choice: epB},
+		"storefront:c5:1": {Choice: "none"},
+		"storefront:c6:1": {Err: errors.New("boom")},
+	}
+	s := score1(t, in, DeciderInput{Name: "rules", Available: true, Kind: "none", Answers: ans})
+	for o, want := range map[Outcome]int{CorrectLink: 1, WrongLink: 1, Missed: 1, FalseLink: 1, CorrectNone: 1, ErrorOutcome: 1} {
+		if s.Counts[o] != want {
+			t.Errorf("%s = %d, want %d", o, s.Counts[o], want)
+		}
+	}
+	// precision 1/(1+1+1); recall 1/4 link-expecting cases
+	if s.Precision != 1.0/3 || s.Recall != 0.25 {
+		t.Errorf("precision %v recall %v", s.Precision, s.Recall)
+	}
+}
+
+func TestScoreStaleExcluded(t *testing.T) {
+	in := scoreFixture()
+	in.Cases = []Case{
+		{Caller: "storefront:gone.py:1", Expect: epA, Tags: []string{"x"}},
+		{Caller: cl1, Expect: "billing-api:gone.cs:1", Tags: []string{"x"}},
+		{Caller: cl2, Expect: epB},
+	}
+	in.Stats = CorpusStats{FilesSkippedChanged: 1, FilesSkippedMissing: 2, ConfigDropped: 3}
+	in.Redaction = RedactionCounts{URLsStripped: 4, ExcerptRedactions: 5}
+	in.Deciders = []DeciderInput{{Name: "rules", Available: true, Kind: "none",
+		Answers: map[string]Answer{cl2: {Choice: epB}, cl1: {Choice: epA}}}}
+	r := Score(in)
+	if r.Totals.Cases != 3 || r.Totals.Stale != 2 {
+		t.Errorf("totals %+v", r.Totals)
+	}
+	tt := r.Totals
+	if tt.FilesSkippedChanged != 1 || tt.FilesSkippedMissing != 2 || tt.ConfigDropped != 3 || tt.URLsStripped != 4 || tt.ExcerptRedactions != 5 {
+		t.Errorf("totals pass-through %+v", tt)
+	}
+	d := r.Deciders[0]
+	n := 0
+	for _, c := range d.Counts {
+		n += c
+	}
+	if n != 1 || d.Counts[CorrectLink] != 1 {
+		t.Errorf("counts %v", d.Counts)
+	}
+	if len(d.ByTag) != 0 {
+		t.Errorf("stale cases leaked into by-tag: %v", d.ByTag)
+	}
+	if tt.ShortlistRecall != 1 {
+		t.Errorf("recall %v", tt.ShortlistRecall)
+	}
+}
+
+func TestScoreZeroDenominators(t *testing.T) {
+	in := scoreFixture()
+	in.Cases = []Case{{Caller: cl1, Expect: "none"}}
+	s := score1(t, in, DeciderInput{Name: "rules", Available: true, Kind: "none",
+		Answers: map[string]Answer{cl1: {Choice: "none"}}})
+	if s.Precision != 0 || s.Recall != 0 {
+		t.Errorf("precision %v recall %v", s.Precision, s.Recall)
+	}
+	if r := Score(in); r.Totals.ShortlistRecall != 0 {
+		t.Errorf("shortlist recall %v", r.Totals.ShortlistRecall)
+	}
+}
+
+func TestScoreShortlistRecall(t *testing.T) {
+	in := scoreFixture()
+	in.Cases = []Case{{Caller: cl1, Expect: epA}, {Caller: cl2, Expect: epA}} // cl2 shortlist lacks epA
+	if r := Score(in); r.Totals.ShortlistRecall != 0.5 {
+		t.Errorf("shortlist recall %v", r.Totals.ShortlistRecall)
+	}
+}
+
+func TestScoreCalibrationBuckets(t *testing.T) {
+	in := scoreFixture()
+	ids := []string{}
+	probs := []float64{0.3, 0.5, 0.69, 0.7, 0.89, 0.9, 1.0}
+	ans := map[string]Answer{}
+	for i, p := range probs {
+		id := "storefront:p" + string(rune('a'+i)) + ":1"
+		in.Callers[id] = CallerInfo{}
+		ids = append(ids, id)
+		in.Cases = append(in.Cases, Case{Caller: id, Expect: epA})
+		choice := epA
+		if i == 2 { // wrong, in the first band
+			choice = epB
+		}
+		ans[id] = Answer{Choice: choice, Probs: map[string]float64{choice: p}}
+	}
+	s := score1(t, in, DeciderInput{Name: "autotrust", Available: true, Kind: "probability", Answers: ans})
+	if s.CalibrationBelow != 1 {
+		t.Errorf("below = %d", s.CalibrationBelow)
+	}
+	want := []Bucket{{Lo: 0.5, Hi: 0.7, N: 2, Correct: 1}, {Lo: 0.7, Hi: 0.9, N: 2, Correct: 2}, {Lo: 0.9, Hi: 1.0, N: 2, Correct: 2}}
+	if len(s.Calibration) != 3 {
+		t.Fatalf("calibration %v", s.Calibration)
+	}
+	for i, b := range want {
+		if s.Calibration[i] != b {
+			t.Errorf("bucket %d = %+v, want %+v", i, s.Calibration[i], b)
+		}
+	}
+	_ = ids
+}
+
+func TestScoreNoConfidenceNoCalibration(t *testing.T) {
+	in := scoreFixture()
+	in.Cases = []Case{{Caller: cl1, Expect: epA}}
+	s := score1(t, in, DeciderInput{Name: "rules", Available: true, Kind: "none",
+		Answers: map[string]Answer{cl1: {Choice: epA, Probs: map[string]float64{epA: 0.1}}}})
+	if len(s.Calibration) != 0 || s.CalibrationBelow != 0 || s.ConfidenceKind != "none" {
+		t.Errorf("%+v", s)
+	}
+}
+
+func TestScoreEvidenceValidity(t *testing.T) {
+	in := scoreFixture()
+	in.Cases = []Case{{Caller: cl1, Expect: epA}}
+	ev := []LineRef{
+		{File: "shop/billing_client.py", Start: 12, End: 15},            // in caller symbol
+		{File: "Controllers/InvoicesController.cs", Start: 22, End: 25}, // in endpoint symbol
+		{File: "shop/billing_client.py", Start: 25, End: 35},            // spills out
+		{File: "other.py", Start: 12, End: 15},                          // wrong file
+		{File: "Controllers/InvoicesController.cs", Start: 41, End: 42}, // outside
+	}
+	s := score1(t, in, DeciderInput{Name: "m", Available: true, Kind: "self_reported",
+		Answers: map[string]Answer{cl1: {Choice: epA, Evidence: ev}}})
+	if s.EvidenceTotal != 5 || s.EvidenceValid != 2 {
+		t.Errorf("evidence %d/%d", s.EvidenceValid, s.EvidenceTotal)
+	}
+}
+
+func TestScoreLatencyPercentiles(t *testing.T) {
+	in := scoreFixture()
+	ans := map[string]Answer{}
+	for i := 1; i <= 10; i++ {
+		id := "storefront:l" + string(rune('a'+i)) + ":1"
+		in.Callers[id] = CallerInfo{}
+		in.Cases = append(in.Cases, Case{Caller: id, Expect: "none"})
+		ans[id] = Answer{Choice: "none", Latency: time.Duration(i) * time.Second}
+	}
+	s := score1(t, in, DeciderInput{Name: "m", Available: true, Kind: "none", Answers: ans})
+	if s.LatencyP50 != 5*time.Second || s.LatencyP95 != 10*time.Second {
+		t.Errorf("p50 %v p95 %v", s.LatencyP50, s.LatencyP95)
+	}
+}
+
+func TestScoreByTagAndUnavailable(t *testing.T) {
+	in := scoreFixture()
+	in.Cases = []Case{{Caller: cl1, Expect: epA, Tags: []string{"wrapper", "lookalike"}}, {Caller: cl2, Expect: "none", Tags: []string{"wrapper"}}}
+	s := score1(t, in, DeciderInput{Name: "rules", Available: true, Kind: "none",
+		Answers: map[string]Answer{cl1: {Choice: epA}, cl2: {Choice: epB}}})
+	if s.ByTag["wrapper"][CorrectLink] != 1 || s.ByTag["wrapper"][FalseLink] != 1 || s.ByTag["lookalike"][CorrectLink] != 1 {
+		t.Errorf("by tag %v", s.ByTag)
+	}
+	u := score1(t, in, DeciderInput{Name: "qwen", Available: false, Kind: "self_reported"})
+	if u.Available || u.Counts[CorrectLink] != 0 || len(u.Counts) != 6 || len(u.Calibration) != 0 {
+		t.Errorf("unavailable %+v", u)
+	}
+}

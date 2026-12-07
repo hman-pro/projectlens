@@ -1,0 +1,278 @@
+package httpeval
+
+import (
+	"math"
+	"sort"
+	"time"
+)
+
+// Outcome is the result of one decider on one case.
+type Outcome string
+
+// The outcomes of a decider on a non-stale case.
+const (
+	CorrectLink  Outcome = "correct_link"
+	WrongLink    Outcome = "wrong_link"
+	Missed       Outcome = "missed"
+	FalseLink    Outcome = "false_link"
+	CorrectNone  Outcome = "correct_none"
+	ErrorOutcome Outcome = "error"
+)
+
+// AllOutcomes lists every outcome in report order.
+var AllOutcomes = []Outcome{CorrectLink, WrongLink, Missed, FalseLink, CorrectNone, ErrorOutcome}
+
+// NoneChoice is the answer and expectation meaning "no endpoint".
+const NoneChoice = "none"
+
+// Span is a file line range (1-based, inclusive), e.g. an enclosing symbol.
+type Span struct {
+	File       string
+	Start, End int
+}
+
+// CallerInfo is what Score needs to know about one extracted caller.
+// Shortlist holds the candidate endpoint ids shown to deciders; Spans holds
+// the enclosing symbol spans of the caller and, for a wrapper call, its wrapper.
+type CallerInfo struct {
+	Shortlist []string
+	Spans     []Span
+}
+
+// DeciderInput is one decider's answers keyed by caller id. Kind is the
+// decider's ConfidenceKind ("probability", "self_reported" or "none"). A
+// decider reporting a single confidence puts it in Probs keyed by its Choice.
+type DeciderInput struct {
+	Name      string
+	Available bool
+	Kind      string
+	Answers   map[string]Answer
+}
+
+// ScoreInput is everything Score needs; it takes plain values, not a Corpus.
+// Callers and Endpoints are keyed by candidate id (member:file:line); a case
+// naming an id absent from them is stale. Endpoints holds each endpoint's
+// enclosing symbol span.
+type ScoreInput struct {
+	Workspace string
+	Cases     []Case
+	Callers   map[string]CallerInfo
+	Endpoints map[string]Span
+	Stats     CorpusStats
+	Redaction RedactionCounts
+	Deciders  []DeciderInput
+}
+
+// Bucket is one calibration band on the chosen option's probability.
+type Bucket struct {
+	Lo, Hi  float64
+	N       int
+	Correct int
+}
+
+// DeciderScore is one decider's scores.
+type DeciderScore struct {
+	Name             string
+	Available        bool
+	Counts           map[Outcome]int
+	Precision        float64
+	Recall           float64
+	ConfidenceKind   string
+	Calibration      []Bucket
+	CalibrationBelow int
+	EvidenceValid    int
+	EvidenceTotal    int // cited line ranges, not answers
+	LatencyP50       time.Duration
+	LatencyP95       time.Duration
+	ByTag            map[string]map[Outcome]int
+}
+
+// Totals are the run-wide figures.
+type Totals struct {
+	Cases, Stale                                   int
+	FilesSkippedChanged, FilesSkippedMissing       int
+	ConfigDropped, URLsStripped, ExcerptRedactions int
+	ShortlistRecall                                float64
+}
+
+// Report is the full result of a run.
+type Report struct {
+	Workspace string
+	Totals    Totals
+	Deciders  []DeciderScore
+}
+
+// Score scores every decider over the non-stale cases. A non-stale case with
+// no answer from a decider counts as an error.
+func Score(in ScoreInput) Report {
+	var live []Case
+	stale := 0
+	for _, c := range in.Cases {
+		if _, ok := in.Callers[c.Caller]; !ok {
+			stale++
+			continue
+		}
+		if c.Expect != NoneChoice {
+			if _, ok := in.Endpoints[c.Expect]; !ok {
+				stale++
+				continue
+			}
+		}
+		live = append(live, c)
+	}
+
+	links, hits := 0, 0
+	for _, c := range live {
+		if c.Expect == NoneChoice {
+			continue
+		}
+		links++
+		for _, id := range in.Callers[c.Caller].Shortlist {
+			if id == c.Expect {
+				hits++
+				break
+			}
+		}
+	}
+	t := Totals{
+		Cases: len(in.Cases), Stale: stale,
+		FilesSkippedChanged: in.Stats.FilesSkippedChanged, FilesSkippedMissing: in.Stats.FilesSkippedMissing,
+		ConfigDropped: in.Stats.ConfigDropped,
+		URLsStripped:  in.Redaction.URLsStripped, ExcerptRedactions: in.Redaction.ExcerptRedactions,
+	}
+	if links > 0 {
+		t.ShortlistRecall = float64(hits) / float64(links)
+	}
+
+	rep := Report{Workspace: in.Workspace, Totals: t}
+	for _, d := range in.Deciders {
+		rep.Deciders = append(rep.Deciders, scoreDecider(in, live, d))
+	}
+	return rep
+}
+
+func outcomeOf(c Case, a Answer, answered bool) Outcome {
+	switch {
+	case !answered || a.Err != nil:
+		return ErrorOutcome
+	case c.Expect == NoneChoice && a.Choice == NoneChoice:
+		return CorrectNone
+	case c.Expect == NoneChoice:
+		return FalseLink
+	case a.Choice == c.Expect:
+		return CorrectLink
+	case a.Choice == NoneChoice:
+		return Missed
+	default:
+		return WrongLink
+	}
+}
+
+func scoreDecider(in ScoreInput, live []Case, d DeciderInput) DeciderScore {
+	s := DeciderScore{
+		Name: d.Name, Available: d.Available, ConfidenceKind: d.Kind,
+		Counts: map[Outcome]int{}, ByTag: map[string]map[Outcome]int{},
+	}
+	for _, o := range AllOutcomes {
+		s.Counts[o] = 0
+	}
+	if d.Kind == "" {
+		s.ConfidenceKind = "none"
+	}
+	withConf := s.ConfidenceKind != "none"
+	if withConf && d.Available {
+		s.Calibration = []Bucket{{Lo: 0.5, Hi: 0.7}, {Lo: 0.7, Hi: 0.9}, {Lo: 0.9, Hi: 1.0}}
+	}
+	if !d.Available {
+		return s
+	}
+
+	var lats []time.Duration
+	links := 0
+	for _, c := range live {
+		a, answered := d.Answers[c.Caller]
+		o := outcomeOf(c, a, answered)
+		s.Counts[o]++
+		for _, tag := range c.Tags {
+			if s.ByTag[tag] == nil {
+				s.ByTag[tag] = map[Outcome]int{}
+			}
+			s.ByTag[tag][o]++
+		}
+		if c.Expect != NoneChoice {
+			links++
+		}
+		if !answered {
+			continue
+		}
+		lats = append(lats, a.Latency)
+		if a.Err != nil {
+			continue
+		}
+		if withConf {
+			if p, ok := a.Probs[a.Choice]; ok {
+				correct := o == CorrectLink || o == CorrectNone
+				if p < 0.5 {
+					s.CalibrationBelow++
+				} else {
+					i := 0
+					if p >= 0.9 {
+						i = 2
+					} else if p >= 0.7 {
+						i = 1
+					}
+					s.Calibration[i].N++
+					if correct {
+						s.Calibration[i].Correct++
+					}
+				}
+			}
+		}
+		for _, ev := range a.Evidence {
+			s.EvidenceTotal++
+			if evidenceValid(ev, in.Callers[c.Caller].Spans, a.Choice, in.Endpoints) {
+				s.EvidenceValid++
+			}
+		}
+	}
+	cl := s.Counts[CorrectLink]
+	if den := cl + s.Counts[WrongLink] + s.Counts[FalseLink]; den > 0 {
+		s.Precision = float64(cl) / float64(den)
+	}
+	if links > 0 {
+		s.Recall = float64(cl) / float64(links)
+	}
+	s.LatencyP50, s.LatencyP95 = percentile(lats, 0.5), percentile(lats, 0.95)
+	return s
+}
+
+// evidenceValid reports whether ev lies inside one of the caller's spans or
+// the chosen endpoint's enclosing symbol.
+func evidenceValid(ev LineRef, callerSpans []Span, choice string, eps map[string]Span) bool {
+	in := func(sp Span) bool {
+		return sp.File == ev.File && ev.Start >= sp.Start && ev.End <= sp.End && ev.Start <= ev.End
+	}
+	for _, sp := range callerSpans {
+		if in(sp) {
+			return true
+		}
+	}
+	if sp, ok := eps[choice]; ok {
+		return in(sp)
+	}
+	return false
+}
+
+// percentile is the nearest-rank percentile; 0 for no samples.
+func percentile(ds []time.Duration, p float64) time.Duration {
+	if len(ds) == 0 {
+		return 0
+	}
+	s := append([]time.Duration(nil), ds...)
+	sort.Slice(s, func(i, j int) bool { return s[i] < s[j] })
+	i := int(math.Ceil(p*float64(len(s)))) - 1
+	if i < 0 {
+		i = 0
+	}
+	return s[i]
+}
