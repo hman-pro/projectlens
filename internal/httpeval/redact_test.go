@@ -32,7 +32,7 @@ func TestRedactorExcerpt(t *testing.T) {
 	jwt := "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcDEF123_-xyz"
 	hex := strings.Repeat("a1b2c3d4", 5)
 	cases := map[string]string{
-		"-----BEGIN RSA PRIVATE KEY-----\nMIIabc\n-----END RSA PRIVATE KEY-----": "[REDACTED]",
+		"-----BEGIN RSA PRIVATE KEY-----\nMIIabc\n-----END RSA PRIVATE KEY-----": "[REDACTED]\n\n",
 		`h := "Authorization: Bearer abc.def-123"`:                               `h := "Authorization: [REDACTED]"`,
 		"tok = " + jwt:      "tok = [REDACTED]",
 		`k = "` + hex + `"`: `k = "[REDACTED]"`,
@@ -116,7 +116,7 @@ func TestRedactorExcerptAnyScheme(t *testing.T) {
 func TestRedactorTruncatedPrivateKey(t *testing.T) {
 	r := NewRedactor()
 	got := r.Excerpt("k := `-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\nabcdef")
-	if got != "k := `[REDACTED]" || r.Counts().ExcerptRedactions != 1 {
+	if got != "k := `[REDACTED]\n\n" || r.Counts().ExcerptRedactions != 1 {
 		t.Fatalf("got %q, %+v", got, r.Counts())
 	}
 }
@@ -1120,5 +1120,25 @@ func TestRedactorQuotedValueTailBeforeKey(t *testing.T) {
 		if twice := r.Excerpt(got); twice != got || r.Counts() != (RedactionCounts{}) {
 			t.Errorf("second pass on %q: %q (%+v)", got, twice, r.Counts())
 		}
+	}
+}
+
+// A masked private key keeps its newlines, so excerpt line numbers after it
+// stay right (evidence is scored by line).
+func TestRedactorPrivateKeyKeepsLines(t *testing.T) {
+	in := "def f():\n    k = \"\"\"-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\nkgkqhkiG9w0B\n-----END PRIVATE KEY-----\"\"\"\n    return requests.get(URL)"
+	r := NewRedactor()
+	got := r.Excerpt(in)
+	if strings.Count(got, "\n") != strings.Count(in, "\n") {
+		t.Errorf("lines %d → %d:\n%s", strings.Count(in, "\n")+1, strings.Count(got, "\n")+1, got)
+	}
+	if strings.Contains(got, "MIIEvQ") || strings.Contains(got, "kgkqhk") || r.Counts().ExcerptRedactions != 1 {
+		t.Errorf("got %q, %+v", got, r.Counts())
+	}
+	if lines := strings.Split(got, "\n"); len(lines) != 6 || lines[5] != "    return requests.get(URL)" {
+		t.Errorf("lines %q, want the return line last of 6", lines)
+	}
+	if again := NewRedactor().Excerpt(got); again != got {
+		t.Errorf("not idempotent: %q → %q", got, again)
 	}
 }

@@ -632,10 +632,14 @@ func literalOpens(s string, start, j int) bool {
 	return k < j && (k == start || strings.IndexByte(openerPrev, s[k-1]) >= 0)
 }
 
-// maskAll replaces private keys, Bearer tokens, JWT-shaped tokens and quoted
-// 32+ character base64/hex strings, counting each.
+// maskAll replaces private keys (keeping their newlines), Bearer tokens,
+// JWT-shaped tokens and quoted 32+ character base64/hex strings, counting each.
 func (r *Redactor) maskAll(s string) string {
-	s = r.mask(privateKey, s)
+	// A private key keeps its newlines so excerpt line numbers stay right.
+	s = privateKey.ReplaceAllStringFunc(s, func(m string) string {
+		r.counts.ExcerptRedactions++
+		return redacted + strings.Repeat("\n", strings.Count(m, "\n"))
+	})
 	s = r.mask(bearer, s)
 	s = r.mask(jwtShaped, s)
 	return quotedToken.ReplaceAllStringFunc(s, func(m string) string {
