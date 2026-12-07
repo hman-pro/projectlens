@@ -159,3 +159,18 @@ func TestRefuseInsideMissingMember(t *testing.T) {
 		t.Errorf("want a refusal naming gone, got %v", err)
 	}
 }
+
+// A member root that cannot be resolved (a symlink loop, no permission) is an
+// error naming the member, never skipped.
+func TestRefuseInsideMemberUnresolvableRoot(t *testing.T) {
+	base := t.TempDir()
+	loop := filepath.Join(base, "loop")
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Fatal(err)
+	}
+	ms := []workspace.Member{{Slug: "orders", Path: loop}}
+	err := refuseInsideMember(filepath.Join(t.TempDir(), "cases.yaml"), ms)
+	if err == nil || !strings.Contains(err.Error(), "resolve member orders") {
+		t.Errorf("want an error naming the unresolvable member, got %v", err)
+	}
+}

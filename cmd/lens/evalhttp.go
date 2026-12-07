@@ -136,7 +136,8 @@ func notReadyReason(s string) string {
 // file system (macOS default) `…/orders` names the member root `…/Orders`, so
 // each existing ancestor of the resolved path is matched with os.SameFile
 // against every member root. A member root that does not exist yet is
-// resolved like any other path and still refuses by text.
+// resolved like any other path and still refuses by text; one that cannot be
+// resolved at all (a symlink loop, no permission) is an error, never skipped.
 func refuseInsideMember(path string, members []workspace.Member) error {
 	p, err := resolveAllowMissing(path)
 	if err != nil {
@@ -153,7 +154,7 @@ func refuseInsideMember(path string, members []workspace.Member) error {
 	for _, m := range members {
 		root, err := resolveAllowMissing(m.Path)
 		if err != nil {
-			continue
+			return fmt.Errorf("resolve member %s: %w", m.Slug, err)
 		}
 		rel, err := filepath.Rel(root, p)
 		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
