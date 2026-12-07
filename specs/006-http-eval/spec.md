@@ -236,8 +236,10 @@ confirm neither the output nor anything the service received contains them.
   and MUST NOT read untracked files or environment files.
 - **FR-008**: Configuration keys that look like secrets (secret, password, token, key,
   credential) MUST be dropped before any use.
-- **FR-009**: Every URL MUST be stripped of user credentials and query string before it reaches a
-  model or any output; the run MUST report the number of values dropped and stripped.
+- **FR-009**: Every URL MUST be stripped of user credentials and query string, and token-like
+  strings in excerpts (private keys, bearer and JWT-shaped tokens, long random literals) MUST be
+  masked, before anything reaches a model or any output; the run MUST report how many values were
+  dropped, stripped and masked.
 
 **Asking the deciders**
 

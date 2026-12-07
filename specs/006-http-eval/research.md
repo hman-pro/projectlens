@@ -1,0 +1,133 @@
+# Research: HTTP Cross-Service Evaluation
+
+All decisions below resolve the Technical Context of [plan.md](plan.md). Rulings from the
+brainstorm and the two cold reviews are recorded as decisions with their reason.
+
+## R1. Where the evaluation lives
+
+- **Decision**: New cgo-free package `internal/httpeval`, plus a hidden `lens eval-http` command
+  with a `candidates` subcommand in `cmd/lens/evalhttp.go`.
+- **Rationale**: The deciders, their prompt material and the scoring are what the HTTP resolver
+  will keep; they belong in the codebase with tests (maintainer's pick).
+- **Alternatives**: private scripts against the database (nothing carries over); tree-sitter
+  extraction stored by the indexer (that is the resolver itself and needs its own spec).
+
+## R2. Input layer: index for the file list, checkout for the text
+
+- **Decision**: For each member, list files from `files` (skip `is_test`, `is_generated`) and
+  symbol spans from `symbols` (name, signature, line range); read text from
+  `<member path>/<files.path>`. Compare `sha256(content)` with `files.checksum` (the census stores
+  the hex SHA-256 of the raw file, `internal/census/census.go`); a mismatch or a missing file is
+  skipped and counted.
+- **Rationale**: `chunks` exist only for symbols, so top-level code (C# minimal APIs in
+  `Program.cs`, a typed client's `BaseAddress`, Python module-level `add_url_rule`) would be
+  invisible, and chunk text is doc comment + signature + body rather than raw source. The checksum
+  guard keeps index line numbers valid.
+- **Alternatives**: chunks only (misses top-level code); walking the checkout (ignores the index's
+  exclusions and test/generated classification).
+
+## R3. Pattern extraction instead of tree-sitter
+
+- **Decision**: Regular expressions over the whole file text (multi-line aware), offsets mapped to
+  lines. Endpoints: Python `@<obj>.route("/p", methods=[...])`, `@<obj>.<verb>("/p")`, Django
+  `path("p", view)` / `re_path` skipped; C# `[Http<Verb>("p")]` combined with the class
+  `[Route("p")]` (`[controller]` → class name minus `Controller`; `[action]` → method name),
+  `<app>.Map<Verb>("/p", ...)`; Go `http.HandleFunc`, `<mux>.Handle(Func)`, Go 1.22
+  `"<VERB> /p"`, chi `<r>.<Verb>("/p", ...)`, gorilla `.HandleFunc("/p", h).Methods("VERB")`.
+  Callers: Python `requests|httpx.<verb>(`, `<x>.<verb>(` where `<x>` names a session/client;
+  C# `<x>.(Get|Post|Put|Patch|Delete|Send)(Async)?(`, `GetFromJsonAsync`, `PostAsJsonAsync`,
+  `PutAsJsonAsync`, `new HttpRequestMessage(HttpMethod.<Verb>, ...)`; Go `http.(Get|Post|Head)(`,
+  `http.NewRequest(WithContext)?(`.
+- **Rationale**: Extraction is the part the resolver spec will redo with tree-sitter; misses hit
+  every decider equally, so the comparison stays fair. Keeps cgo out (`internal/httpeval` is only
+  linked into `lens`, but stays cgo-free on principle).
+- **Alternatives**: reuse the tree-sitter extractors (cgo, and they drop decorator arguments).
+
+## R4. Wrappers one hop up
+
+- **Decision**: A raw call whose URL expression contains an identifier equal to a parameter name
+  of its enclosing symbol is a wrapper site. Its callers come from a new read method
+  `storage.(*DB).CallSitesInto(ctx, ids []int64) ([]CallEdgeRow, error)`: every `calls` edge into
+  the ids, any provenance and confidence class (Go `callgraph`, C#/Python `syntax` `inferred` and
+  `ambiguous`). `properties.line` is the first call site; when 0, the first `name(` inside the
+  caller's span is used. The argument bound to the parameter (positional index or `name=`) becomes
+  the caller's URL expression. Parameter names come from `symbols.signature`.
+- **Rationale**: The real path lives at the wrapper's call sites (maintainer's pick). The existing
+  `CallersOf` is limited to syntax/inferred, which would drop Go and ambiguous callers.
+- **Alternatives**: several expected endpoints per raw call (changes the case format and scoring;
+  rejected); expected miss (drops the most common real pattern).
+- **Limits**: one hop; edges exist only inside one member, so a wrapper in another member is an
+  expected miss (`wrapper-cross-repo`); spec 004's outbound rows could close that later.
+
+## R5. Configuration values and secrets
+
+- **Decision**: Run `git ls-files -z` in the member path through `internal/gitenv.Command`
+  (scrubbed environment, read-only). Keep tracked files named `appsettings*.json`, `*.yaml`,
+  `*.yml`, `*.toml`, never `.env*`, outside hidden, `vendor`, `node_modules`, `bin`, `obj`
+  directories. Flatten to key paths; keep string values whose key path matches
+  `(?i)url|host|endpoint|base|address`; drop any whose key path matches
+  `(?i)secret|password|passwd|token|key|credential`. A member path that is not a git work tree
+  yields no configuration values and one warning.
+- **Rationale**: Untracked local overrides are where real credentials live (cold review 1). Key
+  filtering alone misses credentials inside URLs, so R6 strips those.
+- **Line numbers**: YAML via `yaml.Node.Line`; JSON and TOML by locating the value text in the
+  file (first occurrence after the last key segment).
+
+## R6. Redaction before any prompt or output
+
+- **Decision**: One `Redactor` applied to everything that reaches a prompt or output: URLs lose
+  userinfo and query string; excerpts have private-key blocks, `Bearer <token>`, JWT-shaped tokens
+  (`eyJ…\.…\.…`) and quoted strings of 32+ base64/hex characters replaced by `[REDACTED]`. Counts
+  per kind are reported in run totals.
+- **Rationale**: The privacy lessons doc requires redaction before any model call and redaction
+  counters in run output. Embeddings already send this source to the same endpoint, so excerpt
+  masking is defence in depth, not a new boundary.
+- **Spec impact**: FR-009 extended to cover token-like strings in excerpts (ruling made after the
+  spec was confirmed; strengthens, does not change scope).
+
+## R7. Shortlist
+
+- **Decision**: Score every endpoint for a caller: +2 when methods agree or either is unknown, −∞
+  when both known and different (excluded unless fewer than 20 remain, then appended last);
+  +1 per literal path segment shared with the resolved path (or the URL expression's literals and
+  config values when unresolved). Stable sort by score, then id. Keep 20.
+- **Rationale**: Bounded prompt size; shortlist recall is reported separately so a cut is never
+  charged to a decider.
+
+## R8. Deciders
+
+- **Rules**: `ResolvePath` turns literals, f-strings, C# interpolation, `+` concatenation and a
+  config base URL into a normalised path (variable parts → `{}`); exactly one endpoint with equal
+  normalised template and compatible method → link; else `none`. An absolute URL whose host is not
+  a host of any workspace config value → `none`.
+- **qwen3-coder:30b**: Ollama `POST /api/chat`, `stream:false`, `options.temperature:0`, `format`
+  = JSON schema `{choice:string, confidence:number, evidence:[{file,line_start,line_end}]}`
+  (structured outputs, supported by the installed Ollama 0.40.21). `Probs` = `{choice:
+  confidence}`, marked self-reported.
+- **autotrust-jev:9b**: Ollama `POST /v1/systemone`, body `{model, state, questions}` with one
+  `choice` question whose options are the shortlist ids plus `none`. Verified that the route
+  exists on the installed Ollama: it answers `model 'autotrust-jev:9b' not found` while an unknown
+  route answers `404 page not found`. The exact `choice` request/response shape is recorded from a
+  live call in the first implementation task and the test fake replays the recording. `404 page
+  not found` → `ErrUnavailable` once per run.
+- **Common**: both get `PromptMaterial(q)`; timeout 120 s per decision (flag); malformed output,
+  an id not in the shortlist, or a timeout → `Answer.Err`; each case asked once.
+- **Injection**: deciders are constructed in the command from flags and the loaded config's
+  embeddings endpoint (after `PROJECTLENS_OLLAMA_ENDPOINT`) and passed in (principle II).
+
+## R9. Workspace access
+
+- **Decision**: `workspace.Open(ctx, reg, ws)` opens every member's scoped pool (as `lens-mcp`
+  does); members not ready are skipped with a warning. Output and cases paths are rejected when
+  they resolve (symlinks evaluated) inside any member path.
+
+## R10. Fixture and smoke test
+
+- **Decision**: `testdata/http-workspace/` with members `catalog-api` (Go), `billing-api` (C#),
+  `storefront` (Python), its own `workspaces.yaml` and committed `cases.yaml`. The smoke test
+  copies members into temporary git repositories and commits them (as the existing smoke tests
+  do), so `git ls-files` sees the config, plus one untracked config file holding a URL that must
+  not be read. A fake Ollama (extending `internal/smoketest/fakeollama.go`) records every body it
+  receives so the test can assert the fixture's secret, URL credentials and query token never
+  arrive.
+- **Rationale**: Mirrors `TestSmoke_DataContainers`; `make smoke` already runs in CI.
