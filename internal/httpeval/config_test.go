@@ -338,3 +338,41 @@ func TestReadConfigAtSignPasswordsDropped(t *testing.T) {
 		}
 	}
 }
+
+// Cloud and signed-URL credential keywords in a connection string drop the
+// value; ordinary base_url= and path= text does not.
+func TestReadConfigMoreCredentialKeywords(t *testing.T) {
+	root := t.TempDir()
+	gitRun(t, root, "init", "-q")
+	writeFile(t, root, "a.yaml", "s:\n"+
+		"  a_url: \"s3://bucket;region=x;secret_access_key=AbC123\"\n"+
+		"  b_url: \"s3://bucket;access_key=AKIAFIXTURE\"\n"+
+		"  c_url: \"Endpoint=h;AccessKey=AbC123\"\n"+
+		"  d_url: \"Server=db;Uid=u;Pw=AbC123\"\n"+
+		"  e_url: \"https://h/x;sig=AbC123\"\n"+
+		"  f_url: \"https://h/x;Signature=AbC123\"\n"+
+		"  g_url: \"Host=h;Auth=AbC123\"\n"+
+		"  h_url: \"Host=h;Authorization = AbC123\"\n"+
+		"  i_url: \"Host=h;base_url=http://h/x\"\n"+
+		"  j_url: \"Host=h;path=/api/items\"\n")
+	gitRun(t, root, "add", "-A")
+	vals, dropped, err := ReadConfig(context.Background(), "m", root, NewRedactor())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dropped != 8 {
+		t.Errorf("dropped = %d, want 8", dropped)
+	}
+	want := map[string]string{"s.i_url": "Host=h;base_url=http://h/x", "s.j_url": "Host=h;path=/api/items"}
+	if len(vals) != len(want) {
+		t.Errorf("kept %+v, want %v", vals, want)
+	}
+	for _, v := range vals {
+		if want[v.Key] != v.Value {
+			t.Errorf("%s = %q, want %q", v.Key, v.Value, want[v.Key])
+		}
+		if strings.Contains(v.Value, "AbC123") || strings.Contains(v.Value, "AKIA") {
+			t.Errorf("%s keeps a credential: %q", v.Key, v.Value)
+		}
+	}
+}
