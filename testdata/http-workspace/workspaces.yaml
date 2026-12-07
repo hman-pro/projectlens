@@ -1,0 +1,16 @@
+# Fixture workspace for the HTTP cross-service evaluation (spec 006).
+# Relative paths resolve against this file's directory. The smoke test copies the
+# members into temporary git repositories and rewrites these paths.
+database_url: postgres://projectlens:projectlens@localhost:5433/projectlens?sslmode=disable
+default_workspace: http-demo
+
+workspaces:
+  - slug: http-demo
+    config_path: index.yaml
+    repos:
+      - slug: catalog-api
+        path: catalog-api
+      - slug: billing-api
+        path: billing-api
+      - slug: storefront
+        path: storefront

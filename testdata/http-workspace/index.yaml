@@ -1,0 +1,3 @@
+# Workspace index config for the HTTP evaluation fixture (spec 006).
+resolution:
+  ambiguity_cap: 5
