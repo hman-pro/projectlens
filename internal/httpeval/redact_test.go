@@ -3,6 +3,7 @@ package httpeval
 import (
 	"math/rand/v2"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1003,29 +1004,34 @@ func TestRedactorRound4FuzzShapes(t *testing.T) {
 	}
 }
 
-// fuzzPlanted finds a planted password: a key (password, pwd, pw; no letter or
-// digit before it) then "=" or " = " then s3cret. A key after a letter or
-// digit is no key by R6 (oldpwd=x), so it plants nothing.
-var fuzzPlanted = regexp.MustCompile(`(?i)(^|[^a-z0-9])(password|pwd|pw)(=| = )s3cret`)
+// fuzzPlanted finds a planted password in a fuzz input: a key (password, pwd
+// or pw, no letter or digit before it), spaces, "=", spaces, an optional
+// opening \", \', ", ' or backtick, then a unique marker ZQ<n>Q. The R6
+// out-of-scope shapes plant nothing: a key after a letter or digit (oldpwd=x)
+// fails the first group, a ':'-style key has no "=", and a value in a separate
+// literal or after a space inside quotes does not start with the marker.
+var fuzzPlanted = regexp.MustCompile("(?i)(?:^|[^a-z0-9])(?:password|pwd|pw)[ \\t]*=[ \\t]*(?:\\\\?[\"'`])?(ZQ[0-9]+Q)")
 
-// fuzzLeaked reports whether out holds more s3cret than in holds unplanted.
-func fuzzLeaked(in, out string) bool {
-	planted := len(fuzzPlanted.FindAllStringIndex(in, -1))
-	return planted > 0 && strings.Count(out, "s3cret") > strings.Count(in, "s3cret")-planted
-}
-
-// TestRedactorFuzz runs 20000 seeded random fragment strings through Excerpt:
-// a second pass changes and counts nothing, and no planted password survives.
+// TestRedactorFuzz runs seeded random fragment strings through Excerpt. Each
+// "V" fragment becomes a unique marker; every marker planted as a password
+// value must be gone from the output, and a second pass must change and
+// count nothing.
 func TestRedactorFuzz(t *testing.T) {
-	frags := []string{"Password", "pwd", "PW", "_", "=", " = ", "\"", "'", "`", "\\", "\\\"", " ", "\n",
-		"x", "s3cret", "[REDACTED]", "[", "]", ";", "http://", "h/x", "?a=1", "&token=S", "@", ":", "u:p@",
-		"(", ")", "+", "#", "\"\"\"", "?", "&"}
-	rng := rand.New(rand.NewPCG(1, 2))
-	bad := 0
+	frags := []string{"Password", "pwd", "PW", "pw=", "Password=\"", "_", "=", " = ", "\"", "'", "`", "\\",
+		"\\\"", "\\'", " ", "\t", "\n", "x", "V", "V", "V", "[REDACTED]", "[", "]", ";", "http://", "h/x",
+		"?a=1", "&token=S", "@", ":", "u:p@", "(", ")", "+", "#", "\"\"\"", "?", "&", ","}
+	rng := rand.New(rand.NewPCG(1, 99))
+	planted, leaked, bad := 0, 0, 0
 	for it := 0; it < 20000 && bad < 10; it++ {
 		var b strings.Builder
-		for k := rng.IntN(12) + 1; k > 0; k-- {
-			b.WriteString(frags[rng.IntN(len(frags))])
+		m := 0
+		for k := rng.IntN(16) + 1; k > 0; k-- {
+			f := frags[rng.IntN(len(frags))]
+			if f == "V" {
+				m++
+				f = "ZQ" + strconv.Itoa(m) + "Q"
+			}
+			b.WriteString(f)
 		}
 		in := b.String()
 		once := NewRedactor().Excerpt(in)
@@ -1034,10 +1040,18 @@ func TestRedactorFuzz(t *testing.T) {
 			t.Errorf("not idempotent: %q -> %q -> %q (%+v)", in, once, twice, r.Counts())
 			bad++
 		}
-		if fuzzLeaked(in, once) {
-			t.Errorf("planted password survived: %q -> %q", in, once)
-			bad++
+		for _, mm := range fuzzPlanted.FindAllStringSubmatch(in, -1) {
+			planted++
+			if strings.Contains(once, mm[1]) {
+				leaked++
+				t.Errorf("planted password %s survived: %q -> %q", mm[1], in, once)
+				bad++
+			}
 		}
+	}
+	t.Logf("planted %d, leaked %d", planted, leaked)
+	if planted < 300 {
+		t.Errorf("only %d passwords planted: the generator no longer exercises the mask", planted)
 	}
 }
 
