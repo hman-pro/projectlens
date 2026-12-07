@@ -245,7 +245,8 @@ func TestFakeOllamaChatChoosesFirstOption(t *testing.T) {
 }
 
 // A systemone request whose options do not hold the recorded choice gets the
-// recording re-keyed onto its own options; one that does, or with
+// recording re-keyed onto its own options (top probability to the state's
+// "1." candidate, else the first non-none key); one that does, or with
 // SystemoneVerbatim set, gets the recording verbatim.
 func TestFakeOllamaSystemoneRekeys(t *testing.T) {
 	srv := NewFakeOllama(8)
@@ -262,6 +263,14 @@ func TestFakeOllamaSystemoneRekeys(t *testing.T) {
 	rest := 1 - top - none
 	if len(probs) != 4 || probs["b:y.go:2"] != rest/2 || probs["a:x.go:1"] != rest/2 {
 		t.Errorf("probabilities %v, want the remaining mass %v split over the other two options", probs, rest)
+	}
+
+	// The state's "1." candidate (the top-ranked one) gets the top probability.
+	ranked := strings.Replace(req, `"state":"s"`, `"state":"Candidates (answer with one id, or none)\n  1. a:x.go:1\n     GET /x\n  2. c:z.go:3\n"`, 1)
+	ans = postJSON(t, srv.URL+"/v1/systemone", ranked)["answers"].(map[string]any)["endpoint"].(map[string]any)
+	probs = ans["probabilities"].(map[string]any)
+	if ans["choice"] != "a:x.go:1" || probs["a:x.go:1"] != top || probs["c:z.go:3"] != rest/2 || probs["b:y.go:2"] != rest/2 {
+		t.Errorf("answer %v, want a:x.go:1 (the state's 1.) with the recorded top probability", ans)
 	}
 
 	want, _ := os.ReadFile(systemoneRecording())

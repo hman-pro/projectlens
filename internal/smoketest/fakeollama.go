@@ -100,12 +100,14 @@ func callerSite(prompt string) (string, int) {
 
 // rekeySystemone moves the recorded answer onto the request's own options
 // when the recorded choice is not one of them: the recorded top probability
-// goes to the first non-none option in the request's key order (the chosen
-// one), the recorded none probability to none, and the remaining mass is
-// split evenly over the other options. ok is false (replay verbatim) when the
+// goes to the state's "1." candidate (the top-ranked one, as the fake qwen
+// picks), else to the first non-none option in the request's key order, and
+// that option is the choice; the recorded none probability goes to none, and
+// the remaining mass is split evenly over the other options. ok is false (replay verbatim) when the
 // request has no criteria, no non-none option, or lists the recorded choice.
 func rekeySystemone(rec, reqBody []byte) ([]byte, bool) {
 	var req struct {
+		State     string `json:"state"`
 		Questions map[string]struct {
 			Criteria json.RawMessage `json:"criteria"`
 		} `json:"questions"`
@@ -138,14 +140,31 @@ func rekeySystemone(rec, reqBody []byte) ([]byte, bool) {
 		top, _ := probs[choice].(float64)
 		none, _ := probs["none"].(float64)
 		rest := 1 - top - none
-		out := map[string]float64{opts[0]: top, "none": none}
-		for _, k := range opts[1:] {
-			out[k] = rest / float64(len(opts)-1)
+		chosen := opts[0]
+		if first := firstCandidate(req.State); slices.Contains(opts, first) {
+			chosen = first
 		}
-		recAns["choice"], recAns["probabilities"] = opts[0], out
+		out := map[string]float64{chosen: top, "none": none}
+		for _, k := range opts {
+			if k != chosen {
+				out[k] = rest / float64(len(opts)-1)
+			}
+		}
+		recAns["choice"], recAns["probabilities"] = chosen, out
 	}
 	b, err := json.Marshal(resp)
 	return b, err == nil
+}
+
+// firstCandidate is the id a prompt lists as candidate "1." (the shortlist's
+// top-ranked one), or "" when the prompt has no such line.
+func firstCandidate(prompt string) string {
+	for _, l := range strings.Split(prompt, "\n") {
+		if id, ok := strings.CutPrefix(l, "  1. "); ok {
+			return strings.TrimSpace(id)
+		}
+	}
+	return ""
 }
 
 // objectKeys returns the keys of a JSON object in document order.

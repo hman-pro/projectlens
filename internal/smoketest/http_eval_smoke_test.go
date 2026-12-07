@@ -253,19 +253,18 @@ func TestSmoke_HTTPEval(t *testing.T) {
 	// wrapper, config, lookalike, top-level and prefix (6 correct_link), an
 	// Invoices route for wrapper-chain (1 wrong_link), and catalog
 	// main.go:10 for the two none cases (2 false_link). The fake systemone
-	// re-keys the recording onto the first non-none criteria key, which in the
-	// sorted JSON object is billing-api:Controllers/InvoicesController.cs:15
-	// for every caller and expected by no case: 7 wrong_link, 2 false_link,
-	// all at the recorded 0.968.
+	// re-keys the recording onto the prompt's candidate "1.", the same
+	// top-ranked id, so autotrust links the same way, all at the recorded
+	// 0.968.
 	wantCounts := map[string]map[string]int{
 		"rules":     {"correct_link": 5, "missed": 2, "correct_none": 2},
 		"qwen":      {"correct_link": 6, "wrong_link": 1, "false_link": 2},
-		"autotrust": {"wrong_link": 7, "false_link": 2},
+		"autotrust": {"correct_link": 6, "wrong_link": 1, "false_link": 2},
 	}
 	// Calibration buckets [0.5,0.7) [0.7,0.9) [0.9,1.0] as {n, correct}.
 	wantCal := map[string][3][2]float64{
 		"qwen":      {{0, 0}, {9, 6}, {0, 0}},
-		"autotrust": {{0, 0}, {0, 0}, {9, 0}},
+		"autotrust": {{0, 0}, {0, 0}, {9, 6}},
 	}
 	wantKind := map[string]string{"rules": "none", "qwen": "self_reported", "autotrust": "probability"}
 	for i, name := range []string{"rules", "qwen", "autotrust"} {
