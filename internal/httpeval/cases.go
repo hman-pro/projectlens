@@ -119,11 +119,13 @@ func yamlScalar(s string) (string, error) {
 }
 
 // WriteCandidates writes the labelling file: every caller, in the order
-// given, with empty expect and tags: [], each preceded by one comment line per
-// shortlist endpoint. The comment lines show the endpoints' display fields
-// (ShownTemplate, ShownHandler), never the raw Template or Handler: the file
-// leaves the process, so it holds only text redacted upstream. seed is
-// written when the callers were sampled.
+// given, with empty expect and tags: [], each preceded by one comment line
+// with the caller's method ("?" when unknown) and URL expression, then one per
+// shortlist endpoint. The comment lines show the caller's URLExpr (redacted
+// where callers are built) and the endpoints' display fields (ShownTemplate,
+// ShownHandler), never raw source, Template or Handler: the file leaves the
+// process, so it holds only text redacted upstream. seed is written when the
+// callers were sampled.
 func WriteCandidates(w io.Writer, workspace string, callers []Caller, shortlists map[string][]Endpoint, seed *int64) error {
 	var b strings.Builder
 	if workspace != "" {
@@ -138,6 +140,11 @@ func WriteCandidates(w io.Writer, workspace string, callers []Caller, shortlists
 	}
 	b.WriteString("cases:\n")
 	for _, c := range callers {
+		method := oneLine(c.Method)
+		if method == "" {
+			method = "?"
+		}
+		fmt.Fprintf(&b, "  # call: %s %s\n", method, oneLine(c.URLExpr))
 		eps := shortlists[c.ID()]
 		width := 0
 		for _, e := range eps {

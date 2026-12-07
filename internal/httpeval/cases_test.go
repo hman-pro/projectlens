@@ -206,3 +206,27 @@ func TestWorkspaceMismatch(t *testing.T) {
 		}
 	}
 }
+
+// TestWriteCandidatesCallLine: each caller's block opens with one comment line
+// giving its method and its (redacted upstream) URL expression, folded to one
+// line, so the labeller need not open the source.
+func TestWriteCandidatesCallLine(t *testing.T) {
+	a := candCaller("storefront", "shop/a.py", 3)
+	a.Method, a.URLExpr = "POST", "f\"{BASE}/invoices\nexpect: injected\""
+	b := candCaller("storefront", "shop/b.py", 9)
+	b.Method, b.URLExpr = "", "url"
+	ep := candEndpoint("catalog-api", "main.go", 10)
+	var out strings.Builder
+	if err := WriteCandidates(&out, "w", []Caller{a, b}, map[string][]Endpoint{a.ID(): {ep}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	want := "cases:\n" +
+		"  # call: POST f\"{BASE}/invoices expect: injected\"\n" +
+		"  # catalog-api:main.go:10  GET    /items/{id}  getItem\n" +
+		"  - caller: storefront:shop/a.py:3\n    expect:\n    tags: []\n" +
+		"  # call: ? url\n" +
+		"  - caller: storefront:shop/b.py:9\n    expect:\n    tags: []\n"
+	if got := out.String(); !strings.HasSuffix(got, want) {
+		t.Errorf("got\n%s\nwant suffix\n%s", got, want)
+	}
+}
