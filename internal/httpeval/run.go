@@ -1,0 +1,211 @@
+package httpeval
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+)
+
+// DeciderNames are the recognised --deciders names, in report order.
+var DeciderNames = []string{"rules", "qwen", "autotrust"}
+
+// RunInput is what Assemble needs besides the corpus. UseRules adds the rules
+// decider, built over every member's config values. Extra holds model deciders
+// that are ready; Unavailable names deciders that cannot run (they appear in
+// the report as unavailable). Timeout bounds each decision (0 means none).
+type RunInput struct {
+	Workspace   string
+	Cases       CaseFile
+	UseRules    bool
+	Extra       []Decider
+	Unavailable []string
+	Timeout     time.Duration
+}
+
+// wholeFile is the span of a file's lines, used for code outside every symbol.
+func wholeFile(f FileText) Span { return Span{File: f.Path, Start: 1, End: len(f.Lines)} }
+
+// spanOf is the innermost symbol span around line, else the whole file.
+func spanOf(f FileText, line int) Span {
+	if s, ok := f.Enclosing(line); ok {
+		return Span{File: f.Path, Start: s.Start, End: s.End}
+	}
+	return wholeFile(f)
+}
+
+// Assemble extracts endpoints and callers from the corpus, keeps the callers
+// named in the cases, builds each one's shortlist and Question (Config is the
+// caller member's own config values), runs the deciders and scores them.
+// Stale detection is the scorer's: it gets every extracted caller and endpoint.
+func Assemble(ctx context.Context, c *Corpus, in RunInput) Report {
+	var eps []Endpoint
+	var raw []RawCall
+	epSpans := map[string]Span{}
+	for _, f := range c.Files {
+		for _, e := range ExtractEndpoints(f) {
+			eps = append(eps, e)
+			epSpans[e.ID()] = spanOf(f, e.Line)
+		}
+		raw = append(raw, ExtractCalls(f)...)
+	}
+	callers := BuildCallers(c, raw)
+
+	cfgOf := map[string][]ConfigValue{}
+	for _, v := range c.Config {
+		cfgOf[v.Member] = append(cfgOf[v.Member], v)
+	}
+	named := map[string]bool{}
+	for _, cs := range in.Cases.Cases {
+		named[cs.Caller] = true
+	}
+
+	infos := make(map[string]CallerInfo, len(callers))
+	var questions []Question
+	for _, cl := range callers {
+		id := cl.ID()
+		info := CallerInfo{Spans: callerSpans(c, cl)}
+		if named[id] {
+			cfg := cfgOf[cl.Member]
+			cands := Shortlist(cl, cfg, eps)
+			for _, e := range cands {
+				info.Shortlist = append(info.Shortlist, e.ID())
+			}
+			questions = append(questions, Question{Caller: cl, Config: cfg, Candidates: cands})
+		}
+		infos[id] = info
+	}
+
+	var deciders []Decider
+	if in.UseRules {
+		deciders = append(deciders, NewRules(c.Config))
+	}
+	deciders = append(deciders, in.Extra...)
+	var inputs []DeciderInput
+	for _, d := range deciders {
+		inputs = append(inputs, DeciderInput{Name: d.Name(), Available: true, Kind: kindOf(d),
+			Answers: decideAll(ctx, d, questions, in.Timeout)})
+	}
+	for _, n := range in.Unavailable {
+		inputs = append(inputs, DeciderInput{Name: n, Available: false, Kind: kindFor(n)})
+	}
+
+	return Score(ScoreInput{
+		Workspace: in.Workspace, Cases: in.Cases.Cases, Callers: infos, Endpoints: epSpans,
+		Stats: c.Stats, Redaction: c.Redactor.Counts(), Deciders: inputs,
+	})
+}
+
+// callerSpans are the enclosing symbol spans of the caller and, for a wrapper
+// call, of its wrapper raw call. Top-level code gets the whole file.
+func callerSpans(c *Corpus, cl Caller) []Span {
+	var out []Span
+	if f, ok := c.file(cl.Member, cl.File); ok {
+		if cl.Symbol == TopLevel {
+			out = append(out, wholeFile(f))
+		} else {
+			out = append(out, spanOf(f, cl.Line))
+		}
+	}
+	if w := cl.Wrapper; w != nil {
+		if f, ok := c.file(w.Member, w.File); ok {
+			out = append(out, spanOf(f, w.Line))
+		}
+	}
+	return out
+}
+
+func decideAll(ctx context.Context, d Decider, qs []Question, timeout time.Duration) map[string]Answer {
+	out := make(map[string]Answer, len(qs))
+	for _, q := range qs {
+		dctx, cancel := ctx, context.CancelFunc(func() {})
+		if timeout > 0 {
+			dctx, cancel = context.WithTimeout(ctx, timeout)
+		}
+		start := time.Now()
+		a := d.Decide(dctx, q)
+		cancel()
+		if a.Latency == 0 {
+			a.Latency = time.Since(start)
+		}
+		out[q.Caller.ID()] = a
+	}
+	return out
+}
+
+// kindOf is the decider's confidence kind. Only the model deciders report
+// one; they implement Kinded.
+func kindOf(d Decider) string {
+	if k, ok := d.(Kinded); ok {
+		return k.ConfidenceKind()
+	}
+	return "none"
+}
+
+// Kinded is implemented by deciders that report a confidence.
+type Kinded interface{ ConfidenceKind() string }
+
+func kindFor(name string) string {
+	switch name {
+	case "qwen":
+		return "self_reported"
+	case "autotrust":
+		return "probability"
+	}
+	return "none"
+}
+
+// Evaluate loads the corpus of every member and runs Assemble. The returned
+// warnings come from the corpus load.
+func Evaluate(ctx context.Context, members []MemberSource, in RunInput) (Report, []string, error) {
+	c, err := LoadCorpus(ctx, members, NewRedactor())
+	if err != nil {
+		return Report{}, nil, fmt.Errorf("eval-http: %w", err)
+	}
+	return Assemble(ctx, c, in), c.Warnings, nil
+}
+
+// ParseDeciders splits a comma list into recognised names, rejecting unknown
+// ones with an error that lists the valid names.
+func ParseDeciders(list string) ([]string, error) {
+	seen := map[string]bool{}
+	var out []string
+	for _, n := range splitComma(list) {
+		if !contains(DeciderNames, n) {
+			return nil, fmt.Errorf("unknown decider %q (valid: %s)", n, joinComma(DeciderNames))
+		}
+		if !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no decider named (valid: %s)", joinComma(DeciderNames))
+	}
+	sort.SliceStable(out, func(i, j int) bool { return idx(DeciderNames, out[i]) < idx(DeciderNames, out[j]) })
+	return out, nil
+}
+
+func splitComma(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func joinComma(s []string) string { return strings.Join(s, ", ") }
+
+func contains(s []string, v string) bool { return idx(s, v) >= 0 }
+
+func idx(s []string, v string) int {
+	for i, x := range s {
+		if x == v {
+			return i
+		}
+	}
+	return -1
+}
