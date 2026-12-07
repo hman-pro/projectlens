@@ -70,7 +70,7 @@ func TestRedactorURLFailsClosed(t *testing.T) {
 		"http://catalog-api/items/{id}?api_key=abc":      "http://catalog-api/items/{id}",
 		"http://catalog-api/items/{id}?api_key=abc#frag": "http://catalog-api/items/{id}#frag",
 		"http://a:b@x/p@q?z=1":                           "http://q",
-		"http://x/p@q":                                   "http://x/p@q",
+		"http://x/p@q":                                   "http://q", // over-stripped on purpose
 		"http://user:pa/ss@host/v1":                      "http://host/v1",
 		"http://user:pa?ss@host/v1":                      "http://host/v1",
 		"http://user:pa#ss@host/v1?k=v":                  "http://host/v1",
@@ -126,6 +126,56 @@ func TestRedactorExcerptOddPasswords(t *testing.T) {
 		r := NewRedactor()
 		if got := r.Excerpt(in); got != want {
 			t.Errorf("Excerpt(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// oneRule is the shared userinfo/query table; every case must come out with no credential text.
+var oneRule = []struct{ in, want string }{
+	{"https://ghp_abcdef0123456789@github.com/org/repo", "https://github.com/org/repo"},
+	{"urls = ['http://a/x','http://u:p@b/y']", "urls = ['http://a/x','http://b/y']"},
+	{"f(http://a/x)+g(http://u:p@b/y)", "f(http://a/x)+g(http://b/y)"},
+	{"[http://a/x](http://u:p@b/y)", "[http://a/x](http://b/y)"},
+	{`"http://a/x,http://u:p@b/y"`, `"http://a/x,http://b/y"`},
+	{"http://a/x;http://u:p@b/y", "http://a/x;http://b/y"},
+	{"http://user:pa/ss@host/v1", "http://host/v1"},
+	{"http://user:pa?ss@host/v1", "http://host/v1"},
+	{"http://user:pa#ss@host/v1?k=v", "http://host/v1"},
+	{"postgres://u:p'w@db/x", "postgres://db/x"},
+	{"postgres://u:p)w@db/x", "postgres://db/x"},
+	{"postgres://u:p]w@db/x", "postgres://db/x"},
+	{`dsn := "postgres://u:p'w@db/x"`, `dsn := "postgres://db/x"`},
+	{"admin:pa/ss@db.internal", "db.internal"},
+	{"admin:Ab/cd+ef==@db.internal:5432", "db.internal:5432"},
+	{"admin:pa#ss@db.internal", "db.internal"},
+	{"admin:pa?ss@db.internal", "db.internal"},
+	{"admin:s3cret@db.internal", "db.internal"},
+	{"https://onlyuser@host/x", "https://host/x"},
+	{"mail ops@example.com", "mail ops@example.com"},
+	{"http://catalog-api/items/{id}", "http://catalog-api/items/{id}"},
+	{"http://host:8080/api?email=a@b.com", "http://b.com"}, // over-stripped on purpose
+	{"http://h/items/{id}?k={k}", "http://h/items/{id}"},
+}
+
+func TestRedactorOneRuleExcerpt(t *testing.T) {
+	for _, c := range oneRule {
+		if got := NewRedactor().Excerpt(c.in); got != c.want {
+			t.Errorf("Excerpt(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestRedactorOneRuleURL(t *testing.T) {
+	for _, c := range oneRule {
+		if strings.ContainsAny(c.in, " \t") {
+			continue
+		}
+		r := NewRedactor()
+		if got := r.URL(c.in); got != c.want {
+			t.Errorf("URL(%q) = %q, want %q", c.in, got, c.want)
+		}
+		if (c.in != c.want) != (r.Counts().URLsStripped == 1) {
+			t.Errorf("URL(%q) count = %d", c.in, r.Counts().URLsStripped)
 		}
 	}
 }

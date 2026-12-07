@@ -28,7 +28,7 @@ var (
 	// keepKey names whole last key segments; keepCamel catches OrdersUrl, CatalogHost.
 	keepKey         = regexp.MustCompile(`(?i)^(urls?|uris?|hosts?|hostnames?|endpoints?|baseurl|base_url|baseaddress|base_address|addresses|address|server)$|(^|[_-])(url|uri|host|endpoint|address)s?$`)
 	keepCamel       = regexp.MustCompile(`[a-z0-9](Url|Uri|Host|Endpoint|Address)s?$`)
-	credentialValue = regexp.MustCompile(`(?i)(password|passwd|pwd|pass|secret|accountkey|sharedaccesskey|sharedaccesssignature|apikey|api_key|token)\s*=`)
+	credentialValue = regexp.MustCompile(`(?i)(password|passwd|pwd|pass|credential|secret|accountkey|sharedaccesskey|sharedaccesssignature|apikey|api_key|token)\s*=`)
 	secretKey       = regexp.MustCompile(`(?i)secret|password|passwd|token|key|credential`)
 	skipDirs        = map[string]bool{"vendor": true, "node_modules": true, "bin": true, "obj": true}
 )

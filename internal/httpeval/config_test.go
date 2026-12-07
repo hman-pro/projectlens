@@ -201,3 +201,20 @@ func TestReadConfigSymlinkedParentDir(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+func TestReadConfigSchemelessAndTokenUserinfo(t *testing.T) {
+	root := t.TempDir()
+	gitRun(t, root, "init", "-q")
+	writeFile(t, root, "a.yaml", "db:\n  host: \"admin:Ab/cd+ef==@db.internal:5432\"\n  address: \"admin:pa#ss@db.internal\"\n  gh_url: https://ghp_x@github.com/o/r\n  cred_url: \"Server=a;Credential=b\"\n")
+	gitRun(t, root, "add", "-A")
+	got, dropped := readKeys(t, root)
+	want := map[string]string{"db.host": "db.internal:5432", "db.address": "db.internal", "db.gh_url": "https://github.com/o/r"}
+	for k, w := range want {
+		if got[k].Value != w {
+			t.Errorf("%s = %q, want %q", k, got[k].Value, w)
+		}
+	}
+	if _, ok := got["db.cred_url"]; ok || dropped != 1 {
+		t.Errorf("credential value kept or not counted: dropped=%d", dropped)
+	}
+}
