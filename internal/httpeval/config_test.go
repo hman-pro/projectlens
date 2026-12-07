@@ -457,3 +457,26 @@ func TestReadConfigQueryBeforeCutAtDropped(t *testing.T) {
 		t.Errorf("counts = %+v, want one strip", c)
 	}
 }
+
+// TestReadConfigBaseKeys: a key path whose last segment is base, ends in
+// _base or -base, or ends in a camel-case Base names a URL base and is kept;
+// a segment merely ending in "base" (database) is not.
+func TestReadConfigBaseKeys(t *testing.T) {
+	root := t.TempDir()
+	gitRun(t, root, "init", "-q")
+	writeFile(t, root, "a.yaml", "svc:\n  base: http://a\n  api_base: http://b\n  ApiBase: http://c\n  orders-base: http://d\n"+
+		"  BASE: http://e\n  database: http://f\n  Database: http://g\n  DataBase: http://h\n  baseline: http://i\n"+
+		"  base_name: http://j\n")
+	gitRun(t, root, "add", "-A")
+	got, _ := readKeys(t, root)
+	for _, k := range []string{"svc.base", "svc.api_base", "svc.ApiBase", "svc.orders-base", "svc.BASE"} {
+		if _, ok := got[k]; !ok {
+			t.Errorf("missing %s in %+v", k, got)
+		}
+	}
+	for _, k := range []string{"svc.database", "svc.Database", "svc.DataBase", "svc.baseline", "svc.base_name"} {
+		if _, ok := got[k]; ok {
+			t.Errorf("kept %s", k)
+		}
+	}
+}

@@ -25,9 +25,10 @@ const maxConfigBytes = 1 << 20
 var ErrNotWorkTree = errors.New("httpeval: not a git work tree")
 
 var (
-	// keepKey names whole last key segments; keepCamel catches OrdersUrl, CatalogHost.
-	keepKey         = regexp.MustCompile(`(?i)^(urls?|uris?|hosts?|hostnames?|endpoints?|baseurl|base_url|baseaddress|base_address|addresses|address|server)$|(^|[_-])(url|uri|host|endpoint|address)s?$`)
-	keepCamel       = regexp.MustCompile(`[a-z0-9](Url|Uri|Host|Endpoint|Address)s?$`)
+	// keepKey names whole last key segments and their _x/-x suffixes (api_base);
+	// keepCamel catches OrdersUrl, CatalogHost, ApiBase.
+	keepKey         = regexp.MustCompile(`(?i)^(urls?|uris?|hosts?|hostnames?|endpoints?|bases?|baseurl|base_url|baseaddress|base_address|addresses|address|server)$|(^|[_-])(url|uri|host|endpoint|address|base)s?$`)
+	keepCamel       = regexp.MustCompile(`[a-z0-9](Url|Uri|Host|Endpoint|Address|Base)s?$`)
 	credentialValue = regexp.MustCompile(`(?i)(password|passwd|pwd|pass|pw|credential|secret|secret_access_key|access_key|accesskey|accountkey|sharedaccesskey|sharedaccesssignature|apikey|api_key|token|sig|signature|auth|authorization|key)\s*=`)
 	secretKey       = regexp.MustCompile(`(?i)secret|password|passwd|token|key|credential`)
 	skipDirs        = map[string]bool{"vendor": true, "node_modules": true, "bin": true, "obj": true}
@@ -238,7 +239,9 @@ func tomlLine(text, lastKey, value string) int {
 	return strings.Count(text[:from+i], "\n") + 1
 }
 
-// keptKey reports whether the key path's last segment names a URL-like value.
+// keptKey reports whether the key path's last segment names a URL-like value
+// (url, uri, host, endpoint, address, server, base and their suffixed forms).
+// DataBase is a camel-case Base that names a database, not a URL base.
 func keptKey(key string) bool {
 	last := key
 	if i := strings.LastIndexByte(last, '.'); i >= 0 {
@@ -250,6 +253,9 @@ func keptKey(key string) bool {
 			break
 		}
 		last = last[:i]
+	}
+	if strings.EqualFold(last, "database") || strings.EqualFold(last, "databases") {
+		return false
 	}
 	return keepKey.MatchString(last) || keepCamel.MatchString(last)
 }
