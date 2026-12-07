@@ -1,0 +1,98 @@
+package httpeval
+
+import (
+	"fmt"
+	"testing"
+)
+
+func ep(member, file string, line int, method, tmpl string) Endpoint {
+	return Endpoint{Ref: Ref{Member: member, File: file, Line: line}, Method: method, Template: tmpl, Norm: Normalize(tmpl)}
+}
+
+func ids(es []Endpoint) []string {
+	var out []string
+	for _, e := range es {
+		out = append(out, e.ID())
+	}
+	return out
+}
+
+func TestShortlistOrdering(t *testing.T) {
+	all := []Endpoint{
+		ep("m", "a.go", 5, "POST", "/items/{id}"),
+		ep("m", "a.go", 4, "GET", "/other"),
+		ep("m", "a.go", 3, "GET", "/items/{id}/reviews"),
+		ep("m", "a.go", 2, "GET", "/items/{id}"),
+		ep("m", "a.go", 1, "", "/items"),
+	}
+	c := Caller{Method: "GET", URLExpr: `f"http://h/items/{x}"`}
+	got := ids(Shortlist(c, nil, all))
+	want := []string{"m:a.go:2", "m:a.go:1", "m:a.go:3", "m:a.go:4", "m:a.go:5"}
+	// the segment-matching GET /items/{id} leads (the host check is off in Shortlist);
+	// then by shared segments (/items, reviews), /other, and the POST filler last.
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("got %v want %v", got, want)
+	}
+}
+
+func TestShortlistCapsAndFiller(t *testing.T) {
+	var all []Endpoint
+	for i := 0; i < 30; i++ {
+		all = append(all, ep("m", "f.go", i+1, "POST", "/items/{id}"))
+	}
+	all = append(all, ep("n", "g.go", 1, "GET", "/zzz"))
+	got := Shortlist(Caller{Method: "GET", URLExpr: `"/items/7"`}, nil, all)
+	if len(got) != ShortlistSize {
+		t.Fatalf("len %d", len(got))
+	}
+	if got[0].ID() != "n:g.go:1" {
+		t.Errorf("method-agreeing endpoint must come first, got %v", ids(got)[:2])
+	}
+	if got[1].Method != "POST" {
+		t.Errorf("mismatched methods are filler after: %v", got[1])
+	}
+	few := Shortlist(Caller{Method: "GET", URLExpr: `"/items/7"`}, nil, all[:3])
+	if len(few) != 3 {
+		t.Errorf("filler fills when fewer than 20: %d", len(few))
+	}
+}
+
+func TestShortlistOwnMemberAndStable(t *testing.T) {
+	all := []Endpoint{ep("self", "s.py", 1, "GET", "/items/{id}"), ep("other", "o.go", 1, "GET", "/items/{id}")}
+	c := Caller{Ref: Ref{Member: "self"}, Method: "GET", URLExpr: `"/items/7"`}
+	a, b := ids(Shortlist(c, nil, all)), ids(Shortlist(c, nil, []Endpoint{all[1], all[0]}))
+	if len(a) != 2 || fmt.Sprint(a) != fmt.Sprint(b) {
+		t.Errorf("not stable/complete: %v vs %v", a, b)
+	}
+}
+
+func TestShortlistUnresolvedUsesLiteralsAndConfig(t *testing.T) {
+	all := []Endpoint{ep("m", "a", 1, "GET", "/zzz"), ep("m", "a", 2, "GET", "/api/invoices/{id}"), ep("m", "a", 3, "GET", "/x/{id}")}
+	c := Caller{Method: "GET", URLExpr: `f"{UNKNOWN}/invoices/{i}"`}
+	got := Shortlist(c, nil, all)
+	if got[0].ID() != "m:a:2" {
+		t.Errorf("literal segment overlap should rank first: %v", ids(got))
+	}
+}
+
+// TestShortlistCSharpSegmentsIgnoreCase: a C# route's literal segments score
+// against the caller's regardless of case, so the PascalCase controller route
+// outranks an endpoint sharing fewer segments; a Python route keeps case.
+func TestShortlistCSharpSegmentsIgnoreCase(t *testing.T) {
+	cs := ep("billing-api", "Controllers/InvoicesController.cs", 5, "GET", "/api/Invoices/{id}")
+	cs.Language = "csharp"
+	py := ep("a-orders", "orders.py", 1, "GET", "/api/orders")
+	py.Language = "python"
+	pyUpper := ep("a-orders", "orders.py", 2, "GET", "/api/Invoices")
+	pyUpper.Language = "python"
+	c := Caller{Method: "GET", URLExpr: `f"{UNKNOWN_BASE}/api/invoices/{x}"`}
+	got := ids(Shortlist(c, nil, []Endpoint{py, pyUpper, cs}))
+	if want := []string{cs.ID(), py.ID(), pyUpper.ID()}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("shortlist %v, want %v", got, want)
+	}
+	// A resolved path segment-matches the C# route regardless of case.
+	c = Caller{Method: "GET", URLExpr: `"/api/invoices/7"`}
+	if got := ids(Shortlist(c, nil, []Endpoint{py, cs})); got[0] != cs.ID() {
+		t.Errorf("resolved shortlist %v, want the C# route first", got)
+	}
+}

@@ -305,16 +305,19 @@ go test -tags 'integration perf' -count=1 -timeout 30m -run TestDataLinksPerf -v
 **C compiler prerequisite.** `lens` links the tree-sitter C# and Python grammars through cgo, so building it (`make build`, `make build-lens`, `make install`, or `go install ./cmd/lens`) needs a C compiler: Xcode Command Line Tools on macOS (`xcode-select --install`), `build-essential` or `gcc` on Debian/Ubuntu, `gcc musl-dev` on Alpine. `make build-lens` checks for one first and prints this hint if it is missing. `lens-mcp` and `lens-tui` stay pure Go (`CGO_ENABLED=0`) and need no compiler; the reason is in [`architecture.md`](architecture.md#parser-seam-and-cgo-boundary). Indexing a C#/Python repository needs no .NET or Python toolchain, and the target is never built or restored.
 
 `make smoke` is the end-to-end check: it builds `bin/lens` and `bin/lens-mcp`,
-creates a throwaway database, and runs two scenarios against a deterministic
+creates a throwaway database, and runs its scenarios against a deterministic
 fake Ollama. The first indexes the fixture repo in `testdata/smoke-repo/` as a
 one-member workspace and calls every MCP tool. The second builds a workspace of
 three git repositories under one root and covers `index-all`, `status`, a
 broken member, `repo` scoping, non-home member queries, workspace knowledge, and
-`workspace sync`/`prune`. It needs a reachable Postgres (`make docker-up` locally) and takes a few
-seconds. The database comes from `PROJECTLENS_SMOKE_DATABASE_URL`, falling back
-to `PROJECTLENS_DATABASE_URL`; the test fails (not skips) if neither is set. CI
-runs it as the `smoke` job. An interrupted run (Ctrl-C or timeout) can leave a
-`smoke_<hex>` database behind; drop it with
+`workspace sync`/`prune`. The third indexes `testdata/data-workspace/` for the
+data containers; the fourth runs `lens eval-http` and `eval-http candidates` on
+`testdata/http-workspace/`. It needs a reachable Postgres (`make docker-up`
+locally) and takes a few seconds. The database comes from
+`PROJECTLENS_SMOKE_DATABASE_URL`, falling back to `PROJECTLENS_DATABASE_URL`;
+the test fails (not skips) if neither is set. CI runs it as the `smoke` job. An
+interrupted run (Ctrl-C or timeout) can leave a `smoke_<hex>` database behind;
+drop it with
 `DROP DATABASE smoke_<hex> WITH (FORCE);`. Source: `internal/smoketest/`.
 
 ### Index
@@ -532,6 +535,32 @@ For docs, pair a Gephi screenshot with a small legend:
 | `file -> file` | `co_changes` |
 | `symbol -> table` | `reads_table`, `writes_table` |
 | `knowledge -> target` | `knowledge_about` |
+
+### HTTP evaluation (experimental)
+
+`lens eval-http` scores ways of linking an HTTP client call in one member to the endpoint it reaches in another, against cases labelled by hand, so the HTTP cross-service resolver can pick a decider on evidence (spec 006). It is hidden from `lens --help`. It reads the index and the member checkouts and stores nothing: no ProjectLens table, no file in a member repository, no migration.
+
+```bash
+./bin/lens eval-http candidates --out ~/eval/http-cases.yaml --sample 60
+# set each case's expect: to an endpoint id from the comment lines above it, or none
+./bin/lens eval-http --cases ~/eval/http-cases.yaml
+./bin/lens eval-http --cases ~/eval/http-cases.yaml --deciders rules,qwen,autotrust --json
+```
+
+- **`eval-http candidates`** writes a labelling file: every HTTP caller the workspace shows, each with a comment line giving its method and redacted URL expression, its shortlist of at most 20 endpoints as comment lines, and an empty `expect:`. `--sample N` lists N callers drawn at random, spread across members; the seed (`--seed`, else random) is written into the file. No decider runs and no model is asked.
+- **`eval-http`** runs the deciders on every case of `--cases` and prints, per decider, correct, wrong, missed and false links, correct `none`, errors, precision, recall, latency, valid evidence and calibration; `--json` prints the same as JSON. A case with an empty `expect:` stops the run with an error naming its caller. A stale case (its caller or expected endpoint no longer found) is counted and not asked about; a cases file labelled for another workspace gets a stderr warning. Ctrl-C or SIGTERM stops the run with `eval-http: interrupted`, exit 1 and no report.
+- **Deciders.** `--deciders` defaults to `rules`, a matcher that needs no model; no model request is made unless `qwen` or `autotrust` is named. `qwen` (`--qwen-model`, default `qwen3-coder:30b`) and `autotrust` (`--autotrust-model`, default `autotrust-jev:9b`) are asked once per case. `--qwen-endpoint` and `--autotrust-endpoint` default to `PROJECTLENS_OLLAMA_ENDPOINT`, else the `embeddings.endpoint` of the workspace's `config_path` (`http://localhost:11434` when unset); they are separate because `autotrust-jev` needs Apple's MLX runtime and may run on another host. `--timeout` (default `120s`) bounds each decision. Model requests go only to those endpoints: a redirect is not followed.
+- **Unavailable decider.** When a model decider's service does not answer, the decider is asked nothing more, one stderr line names it with the reason, the report shows it unavailable (`"available": false`, zero counts), and the run still exits 0. Not answering means: the route is missing (Ollama answers `404 page not found`), or, before the service's first reply, the model is missing (Ollama's JSON 404 `model … not found`), the connection is refused or the host unreachable, or the host name does not resolve. A model or host lost after the first reply makes the remaining cases `error`s (`model not found`, `cannot connect`) and keeps the answers already given; nothing is retried.
+- **Decision errors.** A timeout, a server error (5xx) or another status, and a malformed answer or one naming an option not listed are an `error` for that case only. After the run, stderr gets one line per decider with errors, each reason with its count (`qwen: 3 decision errors: status 500 (2), no answer within the time limit (1)`); the reasons are fixed text, never prompt or reply text.
+- **Fresh index.** Source text comes from the indexed files that are not test or generated code, read from the checkout; a file whose content no longer matches its indexed checksum is skipped and counted, so reindex first. Members not ready are skipped with a stderr line.
+
+Flags, exit codes, JSON keys and both file formats: [`contracts/cli-eval-http.md`](../specs/006-http-eval/contracts/cli-eval-http.md). The JSON keys and exit codes are an agent-facing contract. The fixture workspace [`testdata/http-workspace/`](../testdata/http-workspace/) with its labelled `cases.yaml` is a worked example; `make smoke` runs it.
+
+**What is read and masked.** Configuration values come only from files git tracks in each member (`appsettings*.json`, `*.yaml`, `*.yml`, `*.toml`, outside hidden, `vendor`, `node_modules`, `bin` and `obj` directories); `.env*`, untracked files and symlinks are never read. Only values under URL-like keys are kept (the key path's last segment names a URL, URI, host, endpoint, address, server or base, such as `url`, `base_url`, `OrdersUrl`, `api_base`), and a key that looks like a secret (`secret`, `password`, `passwd`, `token`, `key`, `credential`) or a value carrying a connection-string credential or an ambiguous `@` is dropped. Every URL loses its userinfo, query and fragment, and code excerpts lose private-key blocks, `Bearer` tokens, JWT-shaped strings, quoted 32+ character base64/hex strings, and connection-string password values, before anything reaches a prompt, the report or a file; the report counts each (`config_dropped`, `urls_stripped`, `excerpt_redactions`). The exact rules, and the shapes the excerpt masking does not cover: research [R5](../specs/006-http-eval/research.md#r5-configuration-values-and-secrets) and [R6](../specs/006-http-eval/research.md#r6-redaction-before-any-prompt-or-output).
+
+**Keep the files private.** The cases file, the candidates file and saved JSON reports hold private paths and URLs: keep them outside every member repository and do not commit or share them. `--cases` and `--out` are refused (exit 1) when they resolve inside a member repository (one the registry declares or the catalog still knows), with symlinks followed and directories compared by identity, so on a case-insensitive file system `…/orders` is refused for a member at `…/Orders`. `candidates` creates its file with mode `0600` in a directory that must exist, and never overwrites one: remove it or choose another `--out`.
+
+**Live model test.** `PROJECTLENS_EVAL_LIVE=1 go test -tags integration ./internal/httpeval/ -run TestLive` asks both model deciders two fixture-shaped questions on real endpoints and checks the answers are well formed. The endpoints come from `PROJECTLENS_EVAL_QWEN_ENDPOINT` and `PROJECTLENS_EVAL_AUTOTRUST_ENDPOINT`, each falling back to `PROJECTLENS_OLLAMA_ENDPOINT`, then `http://localhost:11434`. Without `PROJECTLENS_EVAL_LIVE=1` the test skips, so `make test-int` and CI never call a model.
 
 ### Agent Setup
 

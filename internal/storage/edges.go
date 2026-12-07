@@ -442,3 +442,10 @@ func (db *DB) CountByLanguage(ctx context.Context) (map[string]LanguageCount, er
 	}
 	return out, nil
 }
+
+// CallSitesInto returns every calls edge into the given symbols, whatever its
+// provenance or confidence class (Go callgraph, C#/Python syntax inferred and
+// ambiguous). Other is the caller; Line is properties.line, 0 when absent.
+func (db *DB) CallSitesInto(ctx context.Context, ids []int64) ([]CallEdgeRow, error) {
+	return db.callEdgesWhere(ctx, "call sites into", "e.target_id", "e.source_id", "", ids)
+}

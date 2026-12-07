@@ -1,0 +1,62 @@
+package httpeval
+
+import (
+	"context"
+	"errors"
+	"fmt"
+)
+
+// ErrUnavailable marks a decider that cannot run: its model service does not
+// answer (no route or no model there, or no connection to it).
+var ErrUnavailable = errors.New("unavailable")
+
+// Decider picks the endpoint a caller reaches, or "none".
+type Decider interface {
+	Name() string
+	Decide(ctx context.Context, q Question) Answer
+}
+
+// ReasonCount is one distinct printable decision-error reason and how many
+// answers had it.
+type ReasonCount struct {
+	Reason string
+	N      int
+}
+
+// reasonError gives a decision error a printable reason: fixed text of this
+// package that holds no prompt or reply text, unlike the error message (a
+// non-200 reply's body, a malformed answer). Only the reason is printed.
+type reasonError struct {
+	reason string
+	err    error
+}
+
+func (e *reasonError) Error() string { return e.err.Error() }
+func (e *reasonError) Unwrap() error { return e.err }
+
+// withReason attaches a printable reason to err.
+func withReason(reason string, err error) error { return &reasonError{reason: reason, err: err} }
+
+// reasonf is withReason over a formatted error.
+func reasonf(reason, format string, a ...any) error {
+	return withReason(reason, fmt.Errorf(format, a...))
+}
+
+// reasonTimeout is the reason of a decision that ran out of time.
+const reasonTimeout = "no answer within the time limit"
+
+// ErrorReason is the printable reason of a decision error: the reason this
+// package attached to it, else "no answer within the time limit" for a
+// deadline, else "other error". It never returns the error's message, which
+// may quote the model's reply.
+func ErrorReason(err error) string {
+	var r *reasonError
+	switch {
+	case errors.As(err, &r):
+		return r.reason
+	case errors.Is(err, context.DeadlineExceeded):
+		return reasonTimeout
+	default:
+		return "other error"
+	}
+}

@@ -363,6 +363,12 @@ func (db *DB) CalleesOf(ctx context.Context, symbolIDs []int64) ([]CallEdgeRow, 
 }
 
 func (db *DB) callEdges(ctx context.Context, what, askCol, otherCol string, ids []int64) ([]CallEdgeRow, error) {
+	return db.callEdgesWhere(ctx, what, askCol, otherCol, `e.provenance = 'syntax' AND e.confidence_class = 'inferred'`, ids)
+}
+
+// callEdgesWhere runs the call-edge query with a caller-supplied trust filter
+// (a constant SQL fragment, never user input; empty means any trust).
+func (db *DB) callEdgesWhere(ctx context.Context, what, askCol, otherCol, trust string, ids []int64) ([]CallEdgeRow, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -371,7 +377,7 @@ func (db *DB) callEdges(ctx context.Context, what, askCol, otherCol string, ids 
 		FROM edges e
 		JOIN symbols s ON s.id = `+otherCol+`
 		JOIN files f ON f.id = s.file_id
-		WHERE e.edge_type = 'calls' AND e.provenance = 'syntax' AND e.confidence_class = 'inferred'
+		WHERE e.edge_type = 'calls' `+andTrust(trust)+`
 		  AND e.source_type = 'symbol' AND e.target_type = 'symbol'
 		  AND `+askCol+` = ANY($1)
 		ORDER BY f.path COLLATE "C", s.id, e.source_id, e.target_id`, ids)
@@ -391,4 +397,11 @@ func (db *DB) callEdges(ctx context.Context, what, askCol, otherCol string, ids 
 		return nil, fmt.Errorf("storage: %s: %w", what, err)
 	}
 	return out, nil
+}
+
+func andTrust(trust string) string {
+	if trust == "" {
+		return ""
+	}
+	return "AND " + trust
 }

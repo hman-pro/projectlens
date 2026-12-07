@@ -1,0 +1,6 @@
+services:
+  billing:
+    base_url: http://billing-api:5000/api
+    api_key: sk-fixture-0123456789abcdef0123456789abcdef
+  catalog:
+    url: http://user:pass@catalog-api:8080/v1?token=abc123

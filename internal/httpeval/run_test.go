@@ -1,0 +1,395 @@
+package httpeval
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func memFile(member, path, lang, src string, syms ...SymbolSpan) FileText {
+	return FileText{Member: member, Path: path, Language: lang, Lines: strings.Split(src, "\n"), Symbols: syms}
+}
+
+// twoMemberCorpus has a Go route in catalog-api, a Python caller in storefront
+// with an absolute URL, and the catalog host known only to billing-api's config.
+func twoMemberCorpus() *Corpus {
+	goSrc := "package main\n\nfunc main() {\n\tmux.HandleFunc(\"GET /items/{id}\", getItem)\n}\n"
+	pySrc := "import requests\n\n\ndef show():\n    return requests.get(\"http://catalog-api:8080/items/7\").json()\n"
+	return &Corpus{
+		Redactor: NewRedactor(),
+		Files: []FileText{
+			memFile("catalog-api", "main.go", "go", goSrc, SymbolSpan{ID: 1, Name: "main", Start: 3, End: 5}),
+			memFile("storefront", "shop/c.py", "python", pySrc, SymbolSpan{ID: 2, Name: "show", Start: 4, End: 5}),
+		},
+		Config: []ConfigValue{{Member: "billing-api", File: "appsettings.json", Line: 4,
+			Key: "Services.Catalog.BaseAddress", Value: "http://catalog-api:8080/"}},
+	}
+}
+
+// TestAssembleRulesSeeAllMembersConfig: a host known only to another member's
+// config is a workspace host, so the caller links instead of reading external.
+func TestAssembleRulesSeeAllMembersConfig(t *testing.T) {
+	c := twoMemberCorpus()
+	cf := CaseFile{Cases: []Case{{Caller: "storefront:shop/c.py:5", Expect: "catalog-api:main.go:4", Tags: []string{"x"}}}}
+	rep := mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, UseRules: true})
+	if rep.Totals.Stale != 0 || len(rep.Deciders) != 1 {
+		t.Fatalf("report %+v", rep)
+	}
+	if got := rep.Deciders[0].Counts[CorrectLink]; got != 1 {
+		t.Fatalf("counts %v, want one correct_link", rep.Deciders[0].Counts)
+	}
+}
+
+func TestAssembleStaleAndTopLevelSpan(t *testing.T) {
+	c := twoMemberCorpus()
+	cf := CaseFile{Cases: []Case{{Caller: "storefront:shop/gone.py:1", Expect: "none"}}}
+	rep := mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, UseRules: true})
+	if rep.Totals.Stale != 1 {
+		t.Fatalf("stale = %d, want 1", rep.Totals.Stale)
+	}
+	f := c.Files[0]
+	if sp := wholeFile(f); sp.Start != 1 || sp.End != len(f.Lines) || sp.File != "main.go" {
+		t.Fatalf("whole-file span %+v", sp)
+	}
+}
+
+// goneDecider answers every question ErrUnavailable, like a model endpoint
+// without the route it needs.
+type goneDecider struct{ asked int }
+
+func (*goneDecider) Name() string           { return "autotrust" }
+func (*goneDecider) ConfidenceKind() string { return "probability" }
+func (g *goneDecider) Decide(context.Context, Question) Answer {
+	g.asked++
+	return Answer{Err: fmt.Errorf("autotrust: %w: route missing", ErrUnavailable)}
+}
+
+// TestAssembleUnavailableDecider: a decider whose first answer is
+// ErrUnavailable is asked nothing more, reported once through Unavailable, and
+// scored unavailable with zero counts and its own confidence kind.
+func TestAssembleUnavailableDecider(t *testing.T) {
+	c := twoMemberCorpus()
+	c.Files = append(c.Files, memFile("storefront", "shop/top.py", "python",
+		"import requests\nrequests.get(\"http://catalog-api:8080/items/7\")\n"))
+	cf := CaseFile{Cases: []Case{
+		{Caller: "storefront:shop/c.py:5", Expect: "catalog-api:main.go:4"},
+		{Caller: "storefront:shop/top.py:2", Expect: "none"},
+	}}
+	g := &goneDecider{}
+	var reported []string
+	rep := mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, UseRules: true, Extra: []Decider{g},
+		Unavailable: func(name string, err error) { reported = append(reported, name+": "+err.Error()) }})
+	if g.asked != 1 {
+		t.Errorf("asked %d questions, want 1 (none after unavailable)", g.asked)
+	}
+	if len(reported) != 1 || !strings.HasPrefix(reported[0], "autotrust: ") || !strings.Contains(reported[0], "route missing") {
+		t.Errorf("reported %q, want one line for autotrust with the reason", reported)
+	}
+	if len(rep.Deciders) != 2 || !rep.Deciders[0].Available {
+		t.Fatalf("deciders %+v", rep.Deciders)
+	}
+	d := rep.Deciders[1]
+	if d.Name != "autotrust" || d.Available || d.ConfidenceKind != "probability" || len(d.Calibration) != 3 {
+		t.Errorf("decider %+v, want autotrust unavailable, probability, three buckets", d)
+	}
+	for o, n := range d.Counts {
+		if n != 0 {
+			t.Errorf("count %s = %d, want 0", o, n)
+		}
+	}
+	for _, b := range d.Calibration {
+		if b.N != 0 || b.Correct != 0 {
+			t.Errorf("bucket %+v, want empty", b)
+		}
+	}
+}
+
+// kindedDecider reports a confidence kind of its own.
+type kindedDecider struct{ recordingDecider }
+
+func (*kindedDecider) ConfidenceKind() string { return "self_reported" }
+
+func TestAssembleKindFromDecider(t *testing.T) {
+	c := twoMemberCorpus()
+	cf := CaseFile{Cases: []Case{{Caller: "storefront:shop/c.py:5", Expect: "none"}}}
+	rep := mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, UseRules: true,
+		Extra: []Decider{&kindedDecider{}}})
+	if k := rep.Deciders[0].ConfidenceKind; k != "none" {
+		t.Errorf("rules kind %q, want none", k)
+	}
+	if d := rep.Deciders[1]; d.ConfidenceKind != "self_reported" || !d.Available {
+		t.Errorf("decider %+v, want available self_reported", d)
+	}
+}
+
+type recordingDecider struct {
+	qs []Question
+	ev []LineRef
+}
+
+func (*recordingDecider) Name() string { return "fake" }
+func (r *recordingDecider) Decide(_ context.Context, q Question) Answer {
+	r.qs = append(r.qs, q)
+	return Answer{Choice: "none", Evidence: r.ev}
+}
+
+// TestAssembleExtraDecider pins Question.Config to the caller member's config
+// and counts evidence on a top-level line as valid (whole-file span).
+func TestAssembleExtraDecider(t *testing.T) {
+	c := twoMemberCorpus()
+	top := "import requests\nrequests.get(\"http://catalog-api:8080/items/7\")\n"
+	c.Files = append(c.Files, memFile("storefront", "shop/top.py", "python", top))
+	c.Config = append(c.Config, ConfigValue{Member: "storefront", File: "c.yaml", Line: 1, Key: "svc.url", Value: "http://x:1"})
+	fake := &recordingDecider{ev: []LineRef{{File: "shop/top.py", Start: 1, End: 2}, {File: "shop/other.py", Start: 1, End: 1}}}
+	cf := CaseFile{Cases: []Case{{Caller: "storefront:shop/top.py:2", Expect: "none"}}}
+	rep := mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, Extra: []Decider{fake}})
+	if len(fake.qs) != 1 {
+		t.Fatalf("questions = %d, want 1", len(fake.qs))
+	}
+	for _, v := range fake.qs[0].Config {
+		if v.Member != "storefront" {
+			t.Errorf("Question.Config holds %s's value %s", v.Member, v.Key)
+		}
+	}
+	if len(fake.qs[0].Config) != 1 {
+		t.Errorf("config = %+v, want the one storefront value", fake.qs[0].Config)
+	}
+	d := rep.Deciders[0]
+	if d.EvidenceTotal != 2 || d.EvidenceValid != 1 {
+		t.Errorf("evidence valid/total = %d/%d, want 1/2", d.EvidenceValid, d.EvidenceTotal)
+	}
+}
+
+// TestAssembleShownEndpointFields: an endpoint's display forms are redacted
+// once, where endpoints are extracted; matching keeps the raw template; and
+// the redaction counts grow by one per endpoint however many questions and
+// deciders see it.
+func TestAssembleShownEndpointFields(t *testing.T) {
+	run := func(route string) (Report, []Question) {
+		c := twoMemberCorpus()
+		c.Files[0] = memFile("catalog-api", "main.go", "go",
+			"package main\n\nfunc main() {\n\tmux.HandleFunc(\"GET "+route+"\", getItem)\n}\n",
+			SymbolSpan{ID: 1, Name: "main", Start: 3, End: 5})
+		c.Files = append(c.Files, memFile("storefront", "shop/top.py", "python",
+			"import requests\nrequests.get(\"http://catalog-api:8080/items/8\")\n"))
+		cf := CaseFile{Cases: []Case{
+			{Caller: "storefront:shop/c.py:5", Expect: "catalog-api:main.go:4"},
+			{Caller: "storefront:shop/top.py:2", Expect: "catalog-api:main.go:4"},
+		}}
+		fake := &recordingDecider{}
+		rep := mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, UseRules: true, Extra: []Decider{fake}})
+		before := c.Redactor.Counts()
+		for _, q := range fake.qs {
+			PromptMaterial(q)
+			PromptMaterial(q)
+		}
+		if after := c.Redactor.Counts(); after != before {
+			t.Errorf("building prompts changed redaction counts %+v → %+v", before, after)
+		}
+		return rep, fake.qs
+	}
+	plain, _ := run("/items/{id}")
+	rep, qs := run("/items/{id}?token=abc123")
+	if len(qs) != 2 {
+		t.Fatalf("questions = %d, want 2", len(qs))
+	}
+	for _, q := range qs {
+		if len(q.Candidates) != 1 {
+			t.Fatalf("candidates %+v, want the one route", q.Candidates)
+		}
+		e := q.Candidates[0]
+		if e.Template != "/items/{id}?token=abc123" || e.ShownTemplate != "/items/{id}" || e.ShownHandler != e.Handler || e.Handler == "" {
+			t.Errorf("endpoint template %q shown %q handler %q, want raw template kept and shown forms redacted",
+				e.Template, e.ShownTemplate, e.ShownHandler)
+		}
+		if p := PromptMaterial(q); strings.Contains(p, "abc123") || strings.Contains(p, "token=") || !strings.Contains(p, "GET /items/{id}\n") {
+			t.Errorf("prompt shows the raw template:\n%s", p)
+		}
+	}
+	if got := rep.Deciders[0].Counts[CorrectLink]; got != 2 {
+		t.Errorf("rules correct_link = %d, want 2 (matching uses the raw template)", got)
+	}
+	if d := rep.Totals.URLsStripped - plain.Totals.URLsStripped; d != 1 {
+		t.Errorf("urls_stripped grew by %d, want 1 (once per endpoint)", d)
+	}
+	if d := rep.Totals.ExcerptRedactions - plain.Totals.ExcerptRedactions; d != 0 {
+		t.Errorf("excerpt_redactions grew by %d, want 0", d)
+	}
+}
+
+// TestShortlistsListEveryCaller: every extracted caller is listed, each with
+// its shortlist of display-ready endpoints, in id order, and no model is asked.
+func TestShortlistsListEveryCaller(t *testing.T) {
+	c := twoMemberCorpus()
+	c.Files = append(c.Files, memFile("storefront", "shop/top.py", "python",
+		"import requests\nrequests.get(\"http://catalog-api:8080/items/7\")\n"))
+	callers, short := Shortlists(c)
+	got := callerIDs(callers)
+	if want := []string{"storefront:shop/c.py:5", "storefront:shop/top.py:2"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("callers %v, want %v", got, want)
+	}
+	for _, id := range got {
+		if len(short[id]) != 1 || short[id][0].ID() != "catalog-api:main.go:4" || short[id][0].ShownTemplate == "" {
+			t.Errorf("shortlist of %s = %+v, want the catalog route with a display template", id, short[id])
+		}
+	}
+}
+
+// cancelDecider cancels the run on its first question, as Ctrl-C would, and
+// answers that question and every later one with the context's error.
+type cancelDecider struct {
+	cancel context.CancelFunc
+	asked  int
+}
+
+func (*cancelDecider) Name() string { return "qwen" }
+func (d *cancelDecider) Decide(ctx context.Context, _ Question) Answer {
+	d.asked++
+	d.cancel()
+	return Answer{Err: fmt.Errorf("qwen: %w", ctx.Err())}
+}
+
+// TestAssembleInterrupted: a run cancelled mid-way is an error, not a report
+// whose remaining cases count as errors (FR-021a); no question follows the
+// cancellation.
+func TestAssembleInterrupted(t *testing.T) {
+	c := twoMemberCorpus()
+	c.Files = append(c.Files, memFile("storefront", "shop/top.py", "python",
+		"import requests\nrequests.get(\"http://catalog-api:8080/items/7\")\n"))
+	cf := CaseFile{Cases: []Case{
+		{Caller: "storefront:shop/c.py:5", Expect: "catalog-api:main.go:4"},
+		{Caller: "storefront:shop/top.py:2", Expect: "none"},
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	d := &cancelDecider{cancel: cancel}
+	rep, err := Assemble(ctx, c, RunInput{Workspace: "w", Cases: cf, UseRules: true, Extra: []Decider{d}})
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "eval-http: interrupted") {
+		t.Fatalf("err = %v, want eval-http: interrupted wrapping context.Canceled", err)
+	}
+	if d.asked != 1 {
+		t.Errorf("asked %d questions, want 1 (none after the cancellation)", d.asked)
+	}
+	if rep.Workspace != "" || len(rep.Deciders) != 0 {
+		t.Errorf("report %+v, want none", rep)
+	}
+}
+
+// TestAssembleCancelledBeforeRun: a context cancelled before any decider runs
+// asks nothing and is an interruption.
+func TestAssembleCancelledBeforeRun(t *testing.T) {
+	c := twoMemberCorpus()
+	cf := CaseFile{Cases: []Case{{Caller: "storefront:shop/c.py:5", Expect: "none"}}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	fake := &recordingDecider{}
+	if _, err := Assemble(ctx, c, RunInput{Workspace: "w", Cases: cf, Extra: []Decider{fake}}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if len(fake.qs) != 0 {
+		t.Errorf("asked %d questions after cancellation", len(fake.qs))
+	}
+}
+
+// TestAssembleSkipsStaleCases: a case whose expected endpoint is gone is
+// stale; its caller is not asked about (no model request for it).
+func TestAssembleSkipsStaleCases(t *testing.T) {
+	c := twoMemberCorpus()
+	cf := CaseFile{Cases: []Case{{Caller: "storefront:shop/c.py:5", Expect: "catalog-api:main.go:99"}}}
+	fake := &recordingDecider{}
+	rep, err := Assemble(context.Background(), c, RunInput{Workspace: "w", Cases: cf, Extra: []Decider{fake}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.qs) != 0 {
+		t.Errorf("asked %d questions for a stale case, want 0", len(fake.qs))
+	}
+	if rep.Totals.Stale != 1 {
+		t.Errorf("stale = %d, want 1", rep.Totals.Stale)
+	}
+}
+
+func mustAssemble(t *testing.T, ctx context.Context, c *Corpus, in RunInput) Report {
+	t.Helper()
+	rep, err := Assemble(ctx, c, in)
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	return rep
+}
+
+// errDecider answers each question with the next error of errs (nil: none).
+type errDecider struct {
+	errs []error
+	i    int
+}
+
+func (*errDecider) Name() string { return "qwen" }
+func (d *errDecider) Decide(context.Context, Question) Answer {
+	err := d.errs[d.i%len(d.errs)]
+	d.i++
+	if err == nil {
+		return Answer{Choice: NoneChoice}
+	}
+	return Answer{Err: err}
+}
+
+// TestAssembleErrorSummary: after the run each decider with decision errors
+// is summarised once: each distinct printable reason with its count, most
+// frequent first. A decider without errors is not.
+func TestAssembleErrorSummary(t *testing.T) {
+	c := twoMemberCorpus()
+	for _, f := range []string{"a", "b", "d"} {
+		c.Files = append(c.Files, memFile("storefront", "shop/"+f+".py", "python",
+			"import requests\nrequests.get(\"http://catalog-api:8080/items/7\")\n"))
+	}
+	cf := CaseFile{Cases: []Case{
+		{Caller: "storefront:shop/c.py:5", Expect: "none"}, {Caller: "storefront:shop/a.py:2", Expect: "none"},
+		{Caller: "storefront:shop/b.py:2", Expect: "none"}, {Caller: "storefront:shop/d.py:2", Expect: "none"},
+	}}
+	status := withReason("status 500", errors.New("POST x: status 500: REPLY"))
+	d := &errDecider{errs: []error{status, fmt.Errorf("qwen: %w", context.DeadlineExceeded), status, nil}}
+	type summary struct {
+		name    string
+		reasons []ReasonCount
+	}
+	var got []summary
+	mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, UseRules: true, Extra: []Decider{d},
+		Errors: func(name string, rs []ReasonCount) { got = append(got, summary{name, rs}) }})
+	want := []summary{{"qwen", []ReasonCount{{"status 500", 2}, {"no answer within the time limit", 1}}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("summaries %+v, want %+v", got, want)
+	}
+}
+
+// TestAssembleConnectionLostMidRun: a model host lost after it answered
+// leaves the decider available with its earlier answers scored; the later
+// cases are errors, summarised as "cannot connect".
+func TestAssembleConnectionLostMidRun(t *testing.T) {
+	c := twoMemberCorpus()
+	c.Files = append(c.Files, memFile("storefront", "shop/top.py", "python",
+		"import requests\nrequests.get(\"http://catalog-api:8080/items/7\")\n"))
+	cf := CaseFile{Cases: []Case{
+		{Caller: "storefront:shop/c.py:5", Expect: "none"},
+		{Caller: "storefront:shop/top.py:2", Expect: "none"},
+	}}
+	s := newChatServer(t, chatContent(`{"choice":"none","confidence":0.5,"evidence":[]}`))
+	q := newQwen(s.URL)
+	q.HTTP = &http.Client{Transport: refusedAfter(1)}
+	var unavailable []string
+	var summary []ReasonCount
+	rep := mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, Extra: []Decider{q},
+		Unavailable: func(name string, err error) { unavailable = append(unavailable, name) },
+		Errors:      func(_ string, rs []ReasonCount) { summary = rs }})
+	d := rep.Deciders[0]
+	if !d.Available || d.Counts[CorrectNone] != 1 || d.Counts[ErrorOutcome] != 1 || len(unavailable) != 0 {
+		t.Errorf("decider %+v (unavailable %v), want available with one correct_none and one error", d, unavailable)
+	}
+	if !reflect.DeepEqual(summary, []ReasonCount{{"cannot connect", 1}}) {
+		t.Errorf("summary %+v, want cannot connect (1)", summary)
+	}
+}

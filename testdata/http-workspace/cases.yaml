@@ -1,0 +1,29 @@
+workspace: http-demo
+cases:
+  - caller: storefront:shop/catalog_client.py:13
+    expect: catalog-api:main.go:10
+    tags: [direct]
+  - caller: storefront:shop/billing_client.py:11
+    expect: billing-api:Controllers/InvoicesController.cs:9
+    tags: [wrapper]
+  - caller: storefront:shop/catalog_client.py:9
+    expect: catalog-api:main.go:10
+    tags: [wrapper-chain]
+  - caller: storefront:shop/billing_client.py:15
+    expect: billing-api:Controllers/InvoicesController.cs:9
+    tags: [config]
+  - caller: storefront:shop/billing_client.py:19
+    expect: none
+    tags: [missing-config]
+  - caller: storefront:shop/catalog_client.py:17
+    expect: catalog-api:main.go:11
+    tags: [lookalike]
+  - caller: storefront:shop/billing_client.py:23
+    expect: billing-api:Program.cs:6
+    tags: [top-level]
+  - caller: storefront:shop/billing_client.py:27
+    expect: none
+    tags: [external]
+  - caller: storefront:shop/catalog_client.py:21
+    expect: catalog-api:admin.go:8
+    tags: [prefix]

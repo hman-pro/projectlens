@@ -1,0 +1,312 @@
+package httpeval
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+)
+
+// deciderNames are the recognised --deciders names, in report order.
+var deciderNames = []string{"rules", "qwen", "autotrust"}
+
+// RunInput is what Assemble needs besides the corpus. UseRules adds the rules
+// decider, built over every member's config values. Extra holds the model
+// deciders. A decider answering ErrUnavailable is asked nothing more, appears
+// in the report as unavailable, and is passed once to Unavailable (when set)
+// with the reason. After a complete run, Errors (when set) is called once per
+// available decider whose answers had errors, in decider order, with each
+// distinct printable reason (ErrorReason) and its count. Timeout bounds each
+// decision (0 means none).
+type RunInput struct {
+	Workspace   string
+	Cases       CaseFile
+	UseRules    bool
+	Extra       []Decider
+	Unavailable func(name string, err error)
+	Errors      func(name string, reasons []ReasonCount)
+	Timeout     time.Duration
+}
+
+// wholeFile is the span of a file's lines, used for code outside every symbol.
+func wholeFile(f FileText) Span { return Span{File: f.Path, Start: 1, End: len(f.Lines)} }
+
+// spanOf is the innermost symbol span around line, else the whole file.
+func spanOf(f FileText, line int) Span {
+	if s, ok := f.Enclosing(line); ok {
+		return Span{File: f.Path, Start: s.Start, End: s.End}
+	}
+	return wholeFile(f)
+}
+
+// Assemble extracts endpoints (with their redacted display forms) and callers
+// from the corpus, keeps the callers named in the live cases, builds each
+// one's shortlist and Question (Config is the caller member's own config
+// values), runs the deciders and scores them. Stale detection is the
+// scorer's: it gets every extracted caller and endpoint. A cancelled ctx is
+// an error and no report.
+func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
+	eps, epSpans, callers := extractAll(c)
+
+	cfgOf := map[string][]ConfigValue{}
+	for _, v := range c.Config {
+		cfgOf[v.Member] = append(cfgOf[v.Member], v)
+	}
+	// A caller is asked about only for a live case: a case whose expected
+	// endpoint is gone is stale and excluded from scoring, so asking a model
+	// about it would cost a request for nothing.
+	named := map[string]bool{}
+	for _, cs := range in.Cases.Cases {
+		if _, ok := epSpans[cs.Expect]; ok || cs.Expect == NoneChoice {
+			named[cs.Caller] = true
+		}
+	}
+
+	infos := make(map[string]CallerInfo, len(callers))
+	var questions []Question
+	for _, cl := range callers {
+		id := cl.ID()
+		info := CallerInfo{Spans: callerSpans(c, cl)}
+		if named[id] {
+			cfg := cfgOf[cl.Member]
+			cands := Shortlist(cl, cfg, eps)
+			for _, e := range cands {
+				info.Shortlist = append(info.Shortlist, e.ID())
+			}
+			questions = append(questions, Question{Caller: cl, Config: cfg, Candidates: cands})
+		}
+		infos[id] = info
+	}
+
+	var deciders []Decider
+	if in.UseRules {
+		deciders = append(deciders, NewRules(c.Config))
+	}
+	deciders = append(deciders, in.Extra...)
+	var inputs []DeciderInput
+	type errSummary struct {
+		name    string
+		reasons []ReasonCount
+	}
+	var summaries []errSummary
+	for _, d := range deciders {
+		answers, gone, err := decideAll(ctx, d, questions, in.Timeout)
+		if err != nil {
+			return Report{}, err
+		}
+		di := DeciderInput{Name: d.Name(), Available: gone == nil, Kind: kindOf(d), Answers: answers}
+		if gone != nil {
+			di.Answers = nil
+			if in.Unavailable != nil {
+				in.Unavailable(d.Name(), gone)
+			}
+		}
+		if rs := errorReasons(di.Answers); len(rs) > 0 {
+			summaries = append(summaries, errSummary{d.Name(), rs})
+		}
+		inputs = append(inputs, di)
+	}
+	if in.Errors != nil {
+		for _, s := range summaries {
+			in.Errors(s.name, s.reasons)
+		}
+	}
+
+	return Score(ScoreInput{
+		Workspace: in.Workspace, Cases: in.Cases.Cases, Callers: infos, Endpoints: epSpans,
+		Stats: c.Stats, Redaction: c.Redactor.Counts(), Deciders: inputs,
+	}), nil
+}
+
+// extractAll extracts the corpus's endpoints (with their redacted display
+// forms, redacted once per endpoint so the counts do not grow with every
+// prompt or file that shows it), each endpoint's span, and every caller.
+func extractAll(c *Corpus) ([]Endpoint, map[string]Span, []Caller) {
+	var eps []Endpoint
+	var raw []RawCall
+	epSpans := map[string]Span{}
+	for _, f := range c.Files {
+		for _, e := range ExtractEndpoints(f) {
+			e.ShownTemplate, e.ShownHandler = c.Redactor.Excerpt(e.Template), c.Redactor.Excerpt(e.Handler)
+			eps = append(eps, e)
+			epSpans[e.ID()] = spanOf(f, e.Line)
+		}
+		raw = append(raw, ExtractCalls(f)...)
+	}
+	return eps, epSpans, BuildCallers(c, raw)
+}
+
+// Shortlists lists every caller of the corpus in id order, each with its
+// shortlist (against the caller member's own config values), for the
+// candidates file. No decider runs.
+func Shortlists(c *Corpus) ([]Caller, map[string][]Endpoint) {
+	eps, _, callers := extractAll(c)
+	cfgOf := map[string][]ConfigValue{}
+	for _, v := range c.Config {
+		cfgOf[v.Member] = append(cfgOf[v.Member], v)
+	}
+	sort.SliceStable(callers, func(i, j int) bool { return callers[i].ID() < callers[j].ID() })
+	short := make(map[string][]Endpoint, len(callers))
+	for _, cl := range callers {
+		short[cl.ID()] = Shortlist(cl, cfgOf[cl.Member], eps)
+	}
+	return callers, short
+}
+
+// LoadShortlists loads the corpus of every member and runs Shortlists. The
+// returned warnings come from the corpus load.
+func LoadShortlists(ctx context.Context, members []MemberSource) ([]Caller, map[string][]Endpoint, []string, error) {
+	c, err := LoadCorpus(ctx, members, NewRedactor())
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("eval-http: %w", err)
+	}
+	callers, short := Shortlists(c)
+	return callers, short, c.Warnings, nil
+}
+
+// callerSpans are the enclosing symbol spans of the caller and, for a wrapper
+// call, of its wrapper raw call. Top-level code gets the whole file.
+func callerSpans(c *Corpus, cl Caller) []Span {
+	var out []Span
+	if f, ok := c.file(cl.Member, cl.File); ok {
+		if cl.Symbol == TopLevel {
+			out = append(out, wholeFile(f))
+		} else {
+			out = append(out, spanOf(f, cl.Line))
+		}
+	}
+	if w := cl.Wrapper; w != nil {
+		if f, ok := c.file(w.Member, w.File); ok {
+			out = append(out, spanOf(f, w.Line))
+		}
+	}
+	return out
+}
+
+// decideAll asks d every question once. An answer wrapping ErrUnavailable
+// stops it: that error is returned as gone and no further question is asked.
+// A cancelled ctx (Ctrl-C, SIGTERM) stops the whole run: err says it was
+// interrupted, and the answers so far are dropped rather than scored, since
+// every remaining decision would fail with "context canceled" (FR-021a).
+func decideAll(ctx context.Context, d Decider, qs []Question, timeout time.Duration) (answers map[string]Answer, gone, err error) {
+	interrupted := func() error { return fmt.Errorf("eval-http: interrupted: %w", ctx.Err()) }
+	out := make(map[string]Answer, len(qs))
+	for _, q := range qs {
+		if ctx.Err() != nil {
+			return nil, nil, interrupted()
+		}
+		dctx, cancel := ctx, context.CancelFunc(func() {})
+		if timeout > 0 {
+			dctx, cancel = context.WithTimeout(ctx, timeout)
+		}
+		start := time.Now()
+		a := d.Decide(dctx, q)
+		cancel()
+		if ctx.Err() != nil {
+			return nil, nil, interrupted()
+		}
+		if errors.Is(a.Err, ErrUnavailable) {
+			return nil, a.Err, nil
+		}
+		if a.Latency == 0 {
+			a.Latency = time.Since(start)
+		}
+		out[q.Caller.ID()] = a
+	}
+	return out, nil, nil
+}
+
+// errorReasons counts the answers' decision errors by printable reason, most
+// frequent first, then by reason.
+func errorReasons(answers map[string]Answer) []ReasonCount {
+	n := map[string]int{}
+	for _, a := range answers {
+		if a.Err != nil {
+			n[ErrorReason(a.Err)]++
+		}
+	}
+	out := make([]ReasonCount, 0, len(n))
+	for r, c := range n {
+		out = append(out, ReasonCount{Reason: r, N: c})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].N != out[j].N {
+			return out[i].N > out[j].N
+		}
+		return out[i].Reason < out[j].Reason
+	})
+	return out
+}
+
+// kindOf is the decider's own confidence kind. Only the model deciders
+// report one; they implement Kinded.
+func kindOf(d Decider) string {
+	if k, ok := d.(Kinded); ok {
+		return k.ConfidenceKind()
+	}
+	return "none"
+}
+
+// Kinded is implemented by deciders that report a confidence
+// ("probability" or "self_reported").
+type Kinded interface{ ConfidenceKind() string }
+
+// Evaluate loads the corpus of every member and runs Assemble. The returned
+// warnings come from the corpus load.
+func Evaluate(ctx context.Context, members []MemberSource, in RunInput) (Report, []string, error) {
+	c, err := LoadCorpus(ctx, members, NewRedactor())
+	if err != nil {
+		return Report{}, nil, fmt.Errorf("eval-http: %w", err)
+	}
+	rep, err := Assemble(ctx, c, in)
+	if err != nil {
+		return Report{}, nil, err
+	}
+	return rep, c.Warnings, nil
+}
+
+// ParseDeciders splits a comma list into recognised names, rejecting unknown
+// ones with an error that lists the valid names.
+func ParseDeciders(list string) ([]string, error) {
+	seen := map[string]bool{}
+	var out []string
+	for _, n := range splitComma(list) {
+		if !contains(deciderNames, n) {
+			return nil, fmt.Errorf("unknown decider %q (valid: %s)", n, joinComma(deciderNames))
+		}
+		if !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no decider named (valid: %s)", joinComma(deciderNames))
+	}
+	sort.SliceStable(out, func(i, j int) bool { return idx(deciderNames, out[i]) < idx(deciderNames, out[j]) })
+	return out, nil
+}
+
+func splitComma(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func joinComma(s []string) string { return strings.Join(s, ", ") }
+
+func contains(s []string, v string) bool { return idx(s, v) >= 0 }
+
+func idx(s []string, v string) int {
+	for i, x := range s {
+		if x == v {
+			return i
+		}
+	}
+	return -1
+}
