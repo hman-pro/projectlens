@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,11 +40,18 @@ func newEvalHTTPCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			cf, err := httpeval.LoadCases(cases)
+			sc, err := loadScope(cmd)
 			if err != nil {
 				return err
 			}
-			sc, err := loadScope(cmd)
+			declared, err := sc.Workspace.Members()
+			if err != nil {
+				return err
+			}
+			if err := refuseInsideMember(cases, declared); err != nil {
+				return err
+			}
+			cf, err := httpeval.LoadCases(cases)
 			if err != nil {
 				return err
 			}
@@ -54,10 +62,8 @@ func newEvalHTTPCmd() *cobra.Command {
 			defer rt.Close()
 
 			var members []httpeval.MemberSource
-			var roots []string
 			for _, slug := range rt.Order {
 				m := rt.Members[slug]
-				roots = append(roots, m.Path)
 				if m.DB == nil || m.NotReady != "" {
 					fmt.Fprintf(cmd.ErrOrStderr(), "member %s skipped: %s\n", slug, notReadyReason(m.NotReady))
 					continue
@@ -66,9 +72,6 @@ func newEvalHTTPCmd() *cobra.Command {
 			}
 			if len(members) == 0 {
 				return fmt.Errorf("eval-http: no member of workspace %s is ready", rt.Workspace.Slug)
-			}
-			if err := refuseInsideMember(cases, roots); err != nil {
-				return err
 			}
 
 			in := httpeval.RunInput{Workspace: rt.Workspace.Slug, Cases: cf, Timeout: timeout}
@@ -81,6 +84,7 @@ func newEvalHTTPCmd() *cobra.Command {
 					in.Unavailable = append(in.Unavailable, n)
 				}
 			}
+			reportUnavailable(cmd.ErrOrStderr(), in.Unavailable)
 			rep, warnings, err := httpeval.Evaluate(ctx, members, in)
 			if err != nil {
 				return err
@@ -116,19 +120,19 @@ func notReadyReason(s string) string {
 
 // refuseInsideMember rejects a path that resolves inside any member
 // repository: the cases file holds private paths and must not land in a repo.
-func refuseInsideMember(path string, roots []string) error {
+func refuseInsideMember(path string, members []workspace.Member) error {
 	p, err := resolveAllowMissing(path)
 	if err != nil {
 		return fmt.Errorf("resolve %s: %w", path, err)
 	}
-	for _, r := range roots {
-		root, err := filepath.EvalSymlinks(r)
+	for _, m := range members {
+		root, err := filepath.EvalSymlinks(m.Path)
 		if err != nil {
 			continue
 		}
 		rel, err := filepath.Rel(root, p)
 		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return fmt.Errorf("%s is inside member repository %s; keep it outside every repository", path, r)
+			return fmt.Errorf("%s is inside member repository %s (%s); keep it outside every repository", path, m.Slug, m.Path)
 		}
 	}
 	return nil
@@ -149,5 +153,13 @@ func resolveAllowMissing(path string) (string, error) {
 			return "", err
 		}
 		rest = filepath.Join(filepath.Base(p), rest)
+	}
+}
+
+// reportUnavailable says on stderr which named deciders cannot run, so an
+// available:false entry in the report is never silent.
+func reportUnavailable(w io.Writer, names []string) {
+	for _, n := range names {
+		fmt.Fprintf(w, "%s: not available in this build\n", n)
 	}
 }

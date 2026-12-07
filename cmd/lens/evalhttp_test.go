@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hman-pro/projectlens/internal/workspace"
 )
 
 func TestEvalHTTPFlags(t *testing.T) {
@@ -49,10 +51,20 @@ func TestEvalHTTPFlags(t *testing.T) {
 
 func TestRefuseInsideMember(t *testing.T) {
 	root := t.TempDir()
-	if err := refuseInsideMember(root+"/new/cases.yaml", []string{root}); err == nil {
-		t.Error("a path under a member root must be refused")
+	ms := []workspace.Member{{Slug: "orders", Path: root}}
+	err := refuseInsideMember(root+"/new/cases.yaml", ms)
+	if err == nil || !strings.Contains(err.Error(), "orders") {
+		t.Errorf("a path under a member root must be refused naming the slug, got %v", err)
 	}
-	if err := refuseInsideMember(t.TempDir()+"/cases.yaml", []string{root}); err != nil {
+	if err := refuseInsideMember(t.TempDir()+"/cases.yaml", ms); err != nil {
 		t.Errorf("a path outside every member: %v", err)
+	}
+}
+
+func TestUnavailableLines(t *testing.T) {
+	var b bytes.Buffer
+	reportUnavailable(&b, []string{"qwen", "autotrust"})
+	if got := b.String(); got != "qwen: not available in this build\nautotrust: not available in this build\n" {
+		t.Errorf("got %q", got)
 	}
 }
