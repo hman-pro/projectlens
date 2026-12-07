@@ -74,3 +74,25 @@ func TestShortlistUnresolvedUsesLiteralsAndConfig(t *testing.T) {
 		t.Errorf("literal segment overlap should rank first: %v", ids(got))
 	}
 }
+
+// TestShortlistCSharpSegmentsIgnoreCase: a C# route's literal segments score
+// against the caller's regardless of case, so the PascalCase controller route
+// outranks an endpoint sharing fewer segments; a Python route keeps case.
+func TestShortlistCSharpSegmentsIgnoreCase(t *testing.T) {
+	cs := ep("billing-api", "Controllers/InvoicesController.cs", 5, "GET", "/api/Invoices/{id}")
+	cs.Language = "csharp"
+	py := ep("a-orders", "orders.py", 1, "GET", "/api/orders")
+	py.Language = "python"
+	pyUpper := ep("a-orders", "orders.py", 2, "GET", "/api/Invoices")
+	pyUpper.Language = "python"
+	c := Caller{Method: "GET", URLExpr: `f"{UNKNOWN_BASE}/api/invoices/{x}"`}
+	got := ids(Shortlist(c, nil, []Endpoint{py, pyUpper, cs}))
+	if want := []string{cs.ID(), py.ID(), pyUpper.ID()}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("shortlist %v, want %v", got, want)
+	}
+	// A resolved path segment-matches the C# route regardless of case.
+	c = Caller{Method: "GET", URLExpr: `"/api/invoices/7"`}
+	if got := ids(Shortlist(c, nil, []Endpoint{py, cs})); got[0] != cs.ID() {
+		t.Errorf("resolved shortlist %v, want the C# route first", got)
+	}
+}

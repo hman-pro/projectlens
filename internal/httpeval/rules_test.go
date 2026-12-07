@@ -3,6 +3,7 @@ package httpeval
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -206,5 +207,59 @@ func TestShortlistHostOnlyInOtherMember(t *testing.T) {
 	var nilRules *Rules
 	if a := nilRules.Decide(context.Background(), Question{Caller: ext, Candidates: sl}); a.Choice != "none" {
 		t.Errorf("nil Rules: %v", a.Choice)
+	}
+}
+
+// controllerEndpoints are the endpoints of an ASP.NET controller whose route
+// takes the [controller] token: the class name keeps its PascalCase.
+func controllerEndpoints() []Endpoint {
+	f := FileText{Member: "billing-api", Path: "Controllers/InvoicesController.cs", Language: "csharp",
+		Lines: strings.Split(`[ApiController]
+[Route("api/[controller]")]
+public class InvoicesController : ControllerBase
+{
+    [HttpGet("{id}")]
+    public IActionResult Get(int id) { }
+
+    [HttpPost]
+    public IActionResult Create() { }
+}`, "\n")}
+	return ExtractEndpoints(f)
+}
+
+// TestRulesCSharpRoutesIgnoreCase: ASP.NET matches routes case-insensitively,
+// so a lowercase client path reaches the PascalCase controller route, both
+// through a {} segment and outright.
+func TestRulesCSharpRoutesIgnoreCase(t *testing.T) {
+	eps := controllerEndpoints()
+	if len(eps) != 2 || eps[0].Norm != "/api/Invoices/{}" || eps[1].Norm != "/api/Invoices" {
+		t.Fatalf("endpoints %+v", eps)
+	}
+	for _, tc := range []struct {
+		method, expr, want string
+	}{
+		{"GET", `"http://billing-api:5000/api/invoices/42"`, eps[0].ID()},
+		{"POST", `"http://billing-api:5000/api/INVOICES"`, eps[1].ID()},
+	} {
+		c := Caller{Ref: Ref{Member: "storefront", File: "c.py", Line: 1}, Language: "python", Method: tc.method, URLExpr: tc.expr}
+		q := Question{Caller: c, Config: fixtureCfg, Candidates: Shortlist(c, fixtureCfg, eps)}
+		if a := NewRules(fixtureCfg).Decide(context.Background(), q); a.Choice != tc.want {
+			t.Errorf("%s %s: choice %q, want %s", tc.method, tc.expr, a.Choice, tc.want)
+		}
+	}
+}
+
+// TestRulesPythonAndGoRoutesKeepCase: Flask, FastAPI, Django and Go routers
+// match case-sensitively, so a path differing in case does not link.
+func TestRulesPythonAndGoRoutesKeepCase(t *testing.T) {
+	for _, lang := range []string{"python", "go"} {
+		e := ep("catalog-api", "x", 1, "GET", "/Items/{id}")
+		e.Language = lang
+		c := Caller{Ref: Ref{Member: "storefront", File: "c.py", Line: 1}, Language: "python", Method: "GET",
+			URLExpr: `"http://catalog-api:8080/items/7"`}
+		q := Question{Caller: c, Config: fixtureCfg, Candidates: []Endpoint{e}}
+		if a := NewRules(fixtureCfg).Decide(context.Background(), q); a.Choice != NoneChoice {
+			t.Errorf("%s: choice %q, want none", lang, a.Choice)
+		}
 	}
 }

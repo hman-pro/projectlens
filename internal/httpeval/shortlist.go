@@ -50,12 +50,17 @@ func methodsCompatible(a, b string) bool {
 
 // Shortlist picks at most ShortlistSize endpoints for a caller: method-
 // compatible endpoints first, ranked by literal path segments shared with the
-// caller (then by id), then mismatched methods as filler. all is not modified.
+// caller (then by id), then mismatched methods as filler. A C# endpoint's
+// segments compare case-insensitively (foldsCase). all is not modified.
 func Shortlist(c Caller, cfg []ConfigValue, all []Endpoint) []Endpoint {
 	// The shortlist only ranks: the external-host rule is Rules' job, and the
 	// other members' hosts are not known here, so the host check is off.
 	resolved, resolvedOK := resolvePath(c, cfg, nil)
 	segs := callerSegments(c, cfg, resolved, resolvedOK)
+	folded := make(map[string]bool, len(segs))
+	for s := range segs {
+		folded[strings.ToLower(s)] = true
+	}
 	type scored struct {
 		e     Endpoint
 		match bool // template segment-matches the resolved path
@@ -69,12 +74,13 @@ func Shortlist(c Caller, cfg []ConfigValue, all []Endpoint) []Endpoint {
 			norm = Normalize(e.Template)
 		}
 		s := scored{e: e, id: e.ID()}
+		fold := foldsCase(e)
 		for seg := range literalSegments(norm) {
-			if segs[seg] {
+			if segs[seg] || fold && folded[strings.ToLower(seg)] {
 				s.score++
 			}
 		}
-		s.match = resolvedOK && segmentsMatch(resolved, norm)
+		s.match = resolvedOK && segmentsMatch(resolved, norm, fold)
 		if methodsCompatible(c.Method, e.Method) {
 			ok = append(ok, s)
 		} else {

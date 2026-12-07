@@ -3,6 +3,8 @@ package httpeval
 import (
 	"context"
 	"strings"
+
+	"github.com/hman-pro/projectlens/internal/classifier"
 )
 
 // Rules is the rule-based decider: it resolves the caller's URL to a path and
@@ -20,7 +22,9 @@ func (*Rules) Name() string { return "rules" }
 
 // Decide links the caller to the one method-compatible candidate whose
 // normalised template matches the resolved path. A literal caller segment
-// matches a {} template segment; a {} caller segment matches only {}. When
+// matches a {} template segment; a {} caller segment matches only {}. Literal
+// segments compare case-insensitively for a C# endpoint (ASP.NET routing
+// ignores case) and exactly otherwise (foldsCase). When
 // several candidates match, those equal to the resolved path outright win; a
 // remaining tie, no match or an unresolvable path answers none.
 func (r *Rules) Decide(_ context.Context, q Question) Answer {
@@ -44,10 +48,11 @@ func (r *Rules) Decide(_ context.Context, q Question) Answer {
 		if norm == "" {
 			norm = Normalize(e.Template)
 		}
-		if norm == path {
+		fold := foldsCase(e)
+		if norm == path || fold && strings.EqualFold(norm, path) {
 			exact = append(exact, e)
 		}
-		if segmentsMatch(path, norm) {
+		if segmentsMatch(path, norm, fold) {
 			matches = append(matches, e)
 		}
 	}
@@ -60,16 +65,22 @@ func (r *Rules) Decide(_ context.Context, q Question) Answer {
 	return Answer{Choice: "none"}
 }
 
-// segmentsMatch compares a resolved caller path with a normalised template.
-func segmentsMatch(path, tmpl string) bool {
+// segmentsMatch compares a resolved caller path with a normalised template;
+// fold compares literal segments case-insensitively.
+func segmentsMatch(path, tmpl string, fold bool) bool {
 	a, b := strings.Split(path, "/"), strings.Split(tmpl, "/")
 	if len(a) != len(b) {
 		return false
 	}
 	for i := range a {
-		if a[i] != b[i] && b[i] != "{}" {
+		if a[i] != b[i] && b[i] != "{}" && !(fold && strings.EqualFold(a[i], b[i])) {
 			return false
 		}
 	}
 	return true
 }
+
+// foldsCase reports whether an endpoint's route matches case-insensitively:
+// ASP.NET Core routing ignores case (and a [controller] token keeps the
+// class's PascalCase), while Flask, FastAPI, Django and Go routers do not.
+func foldsCase(e Endpoint) bool { return e.Language == classifier.LangCSharp }
