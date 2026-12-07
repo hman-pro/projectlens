@@ -1,8 +1,8 @@
 package httpeval
 
 import (
-	"net/url"
 	"regexp"
+	"strings"
 )
 
 const redacted = "[REDACTED]"
@@ -27,25 +27,46 @@ func NewRedactor() *Redactor { return &Redactor{} }
 func (r *Redactor) Counts() RedactionCounts { return r.counts }
 
 var (
-	embeddedURL = regexp.MustCompile("https?://[^\\s\"'`<>)\\]]+")
-	privateKey  = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`)
+	embeddedURL = regexp.MustCompile("[A-Za-z][A-Za-z0-9+.-]*://[^\\s\"'`<>)\\]]+")
+	privateKey  = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----(?:.*?-----END [A-Z ]*PRIVATE KEY-----|.*)`)
 	bearer      = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+`)
 	jwtShaped   = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
 	quotedToken = regexp.MustCompile("\"[A-Za-z0-9+/=_-]{32,}\"|'[A-Za-z0-9+/=_-]{32,}'|`[A-Za-z0-9+/=_-]{32,}`")
 )
 
-// URL drops userinfo and the query string from s. A string with neither, or
-// one that does not parse as a URL, is returned unchanged.
+// URL drops userinfo and the query string from s by string surgery, never by
+// parsing, so a value that does not parse (placeholders, bad escapes) is still
+// stripped and nothing is re-encoded. The query runs from the first "?" to a
+// following "#" or the end; userinfo is the text up to the last "@" in the
+// authority, or in a scheme-less "user:pw@host". A string with neither is
+// returned unchanged.
 func (r *Redactor) URL(s string) string {
-	u, err := url.Parse(s)
-	if err != nil || (u.User == nil && u.RawQuery == "" && !u.ForceQuery) {
-		return s
+	out := s
+	if q := strings.IndexAny(out, "?#"); q >= 0 && out[q] == '?' {
+		rest := ""
+		if h := strings.IndexByte(out[q:], '#'); h >= 0 {
+			rest = out[q+h:]
+		}
+		out = out[:q] + rest
 	}
-	u.User = nil
-	u.RawQuery = ""
-	u.ForceQuery = false
-	r.counts.URLsStripped++
-	return u.String()
+	start := 0
+	scheme := false
+	if i := strings.Index(out, "://"); i >= 0 {
+		start, scheme = i+3, true
+	}
+	end := len(out)
+	if i := strings.IndexAny(out[start:], "/#"); i >= 0 {
+		end = start + i
+	}
+	if at := strings.LastIndexByte(out[start:end], '@'); at >= 0 {
+		if scheme || strings.Contains(out[start:start+at], ":") {
+			out = out[:start] + out[start+at+1:]
+		}
+	}
+	if out != s {
+		r.counts.URLsStripped++
+	}
+	return out
 }
 
 // Excerpt strips userinfo and queries from URLs inside s and replaces

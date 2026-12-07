@@ -3,6 +3,7 @@ package httpeval
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -20,10 +21,16 @@ import (
 
 const maxConfigBytes = 1 << 20
 
+// ErrNotWorkTree is returned by ReadConfig when the path is not a git work tree.
+var ErrNotWorkTree = errors.New("httpeval: not a git work tree")
+
 var (
-	keepKey   = regexp.MustCompile(`(?i)url|host|endpoint|base|address`)
-	secretKey = regexp.MustCompile(`(?i)secret|password|passwd|token|key|credential`)
-	skipDirs  = map[string]bool{"vendor": true, "node_modules": true, "bin": true, "obj": true}
+	// keepKey names whole last key segments; keepCamel catches OrdersUrl, CatalogHost.
+	keepKey         = regexp.MustCompile(`(?i)^(urls?|uris?|hosts?|hostnames?|endpoints?|baseurl|base_url|baseaddress|base_address|addresses|address|server)$|(^|[_-])(url|uri|host|endpoint|address)s?$`)
+	keepCamel       = regexp.MustCompile(`[a-z0-9](Url|Uri|Host|Endpoint|Address)s?$`)
+	credentialValue = regexp.MustCompile(`(?i)(password|pwd|secret|accountkey|sharedaccesskey|apikey|api_key|token)\s*=`)
+	secretKey       = regexp.MustCompile(`(?i)secret|password|passwd|token|key|credential`)
+	skipDirs        = map[string]bool{"vendor": true, "node_modules": true, "bin": true, "obj": true}
 )
 
 // ReadConfig returns the URL-like string values of the git-tracked
@@ -33,25 +40,30 @@ var (
 // a git work tree yields no values and no error. Values are not URL-stripped;
 // the Redactor does that.
 func ReadConfig(ctx context.Context, member, root string) ([]ConfigValue, int, error) {
+	if err := checkWorkTree(ctx, root); err != nil {
+		return nil, 0, err
+	}
 	cmd := gitenv.Command(ctx, root, "ls-files", "-z")
 	out, err := cmd.Output()
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, 0, fmt.Errorf("httpeval: list tracked files in %s: %w", root, ctx.Err())
-		}
-		return nil, 0, nil // not a git work tree (or git unusable): no configuration
+		return nil, 0, fmt.Errorf("httpeval: list tracked files in %s: %w", root, err)
 	}
+	red := NewRedactor()
 	var vals []ConfigValue
 	dropped := 0
 	for _, rel := range strings.Split(string(out), "\x00") {
 		if !isConfigFile(rel) {
 			continue
 		}
-		fi, err := os.Stat(filepath.Join(root, rel))
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if r, err := filepath.Rel(root, full); err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+			continue
+		}
+		fi, err := os.Lstat(full) // never follow a tracked symlink
 		if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxConfigBytes {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(root, rel))
+		data, err := os.ReadFile(full)
 		if err != nil {
 			continue
 		}
@@ -59,14 +71,17 @@ func ReadConfig(ctx context.Context, member, root string) ([]ConfigValue, int, e
 		if strings.EqualFold(path.Ext(rel), ".toml") {
 			leaves = tomlLeaves(data)
 		} else {
+			if strings.EqualFold(path.Ext(rel), ".json") {
+				data = stripJSONComments(data)
+			}
 			leaves = yamlLeaves(data) // JSON is YAML
 		}
 		for _, l := range leaves {
 			switch {
-			case secretKey.MatchString(l.key):
+			case secretKey.MatchString(l.key), credentialValue.MatchString(l.value) && keptKey(l.key):
 				dropped++
-			case keepKey.MatchString(l.key):
-				vals = append(vals, ConfigValue{Member: member, File: rel, Line: l.line, Key: l.key, Value: l.value})
+			case keptKey(l.key):
+				vals = append(vals, ConfigValue{Member: member, File: rel, Line: l.line, Key: l.key, Value: red.Excerpt(l.value)})
 			}
 		}
 	}
@@ -211,4 +226,76 @@ func tomlLine(text, lastKey, value string) int {
 		from = 0
 	}
 	return strings.Count(text[:from+i], "\n") + 1
+}
+
+// keptKey reports whether the key path's last segment names a URL-like value.
+func keptKey(key string) bool {
+	last := key
+	if i := strings.LastIndexByte(last, '.'); i >= 0 {
+		last = last[i+1:]
+	}
+	for strings.HasSuffix(last, "]") {
+		i := strings.LastIndexByte(last, '[')
+		if i < 0 {
+			break
+		}
+		last = last[:i]
+	}
+	return keepKey.MatchString(last) || keepCamel.MatchString(last)
+}
+
+func checkWorkTree(ctx context.Context, root string) error {
+	cmd := gitenv.Command(ctx, root, "rev-parse", "--is-inside-work-tree")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err == nil {
+		if strings.TrimSpace(string(out)) == "true" {
+			return nil
+		}
+		return ErrNotWorkTree
+	}
+	if strings.Contains(stderr.String(), "not a git repository") {
+		return ErrNotWorkTree
+	}
+	return fmt.Errorf("httpeval: check git work tree %s: %w: %s", root, err, strings.TrimSpace(stderr.String()))
+}
+
+// stripJSONComments removes // line comments and /* */ blocks outside strings
+// (appsettings.json commonly carries them); newlines are kept so line numbers hold.
+func stripJSONComments(b []byte) []byte {
+	out := make([]byte, 0, len(b))
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		switch {
+		case c == '"':
+			out = append(out, c)
+			for i++; i < len(b); i++ {
+				out = append(out, b[i])
+				if b[i] == '\\' && i+1 < len(b) {
+					i++
+					out = append(out, b[i])
+				} else if b[i] == '"' {
+					break
+				}
+			}
+		case c == '/' && i+1 < len(b) && b[i+1] == '/':
+			for i < len(b) && b[i] != '\n' {
+				i++
+			}
+			if i < len(b) {
+				out = append(out, '\n')
+			}
+		case c == '/' && i+1 < len(b) && b[i+1] == '*':
+			for i += 2; i < len(b) && !(b[i] == '*' && i+1 < len(b) && b[i+1] == '/'); i++ {
+				if b[i] == '\n' {
+					out = append(out, '\n')
+				}
+			}
+			i++
+		default:
+			out = append(out, c)
+		}
+	}
+	return out
 }

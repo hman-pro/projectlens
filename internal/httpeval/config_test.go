@@ -2,10 +2,13 @@ package httpeval
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/hman-pro/projectlens/internal/gitenv"
 )
 
 func writeFile(t *testing.T, root, rel, body string) {
@@ -22,6 +25,7 @@ func writeFile(t *testing.T, root, rel, body string) {
 func gitRun(t *testing.T, root string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", root, "-c", "user.email=t@example.com", "-c", "user.name=t"}, args...)...)
+	cmd.Env = append(gitenv.ScrubStrict(os.Environ()), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
@@ -73,7 +77,90 @@ func TestReadConfig(t *testing.T) {
 	plain := t.TempDir()
 	writeFile(t, plain, "a.yaml", "base_url: http://x\n")
 	vals, dropped, err = ReadConfig(context.Background(), "m", plain)
-	if err != nil || len(vals) != 0 || dropped != 0 {
+	if !errors.Is(err, ErrNotWorkTree) || len(vals) != 0 || dropped != 0 {
 		t.Fatalf("non-git = %+v, %d, %v", vals, dropped, err)
+	}
+}
+
+func readKeys(t *testing.T, root string) (map[string]ConfigValue, int) {
+	t.Helper()
+	vals, dropped, err := ReadConfig(context.Background(), "m", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]ConfigValue{}
+	for _, v := range vals {
+		got[v.Key] = v
+	}
+	return got, dropped
+}
+
+func TestReadConfigSkipsSymlinks(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	gitRun(t, root, "init", "-q")
+	writeFile(t, root, "untracked-target.yaml", "a_url: http://secret-host\n")
+	writeFile(t, outside, "o.yaml", "b_url: http://outside-host\n")
+	if err := os.Symlink("untracked-target.yaml", filepath.Join(root, "link1.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "o.yaml"), filepath.Join(root, "link2.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, root, "real.yaml", "real_url: http://real-host\n")
+	gitRun(t, root, "add", "link1.yaml", "link2.yaml", "real.yaml")
+	got, _ := readKeys(t, root)
+	if len(got) != 1 || got["real_url"].File != "real.yaml" {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestReadConfigGitFailureIsWrapped(t *testing.T) {
+	_, _, err := ReadConfig(context.Background(), "m", filepath.Join(t.TempDir(), "missing"))
+	if err == nil || errors.Is(err, ErrNotWorkTree) {
+		t.Fatalf("err = %v, want a non-sentinel error", err)
+	}
+}
+
+func TestReadConfigKeyAnchoringAndCredentialValues(t *testing.T) {
+	root := t.TempDir()
+	gitRun(t, root, "init", "-q")
+	writeFile(t, root, "a.yaml", "Database:\n  Host: \"Server=db;User Id=sa;Password=x\"\n  Name: plain\n  Ghost: http://ghost\n"+
+		"svc:\n  OrdersUrl: http://orders\n  base_url: http://b\n  token_url: \"x\"\n"+
+		"auth:\n  endpoint: \"Bearer abc.def-123 and eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig_-x\"\n"+
+		"net:\n  address: \"https://u:pw@h/p?k=1\"\n  cs_host: \"Server=a;AccountKey=zzz\"\n")
+	gitRun(t, root, "add", "-A")
+	got, dropped := readKeys(t, root)
+	for _, k := range []string{"svc.OrdersUrl", "svc.base_url", "auth.endpoint", "net.address"} {
+		if _, ok := got[k]; !ok {
+			t.Errorf("missing %s in %+v", k, got)
+		}
+	}
+	for _, k := range []string{"Database.Host", "Database.Name", "Database.Ghost", "net.cs_host"} {
+		if _, ok := got[k]; ok {
+			t.Errorf("kept %s", k)
+		}
+	}
+	// Database.Host and net.cs_host (credential values) + svc.token_url (secret key).
+	if dropped != 3 {
+		t.Errorf("dropped = %d, want 3", dropped)
+	}
+	if v := got["auth.endpoint"].Value; v != "[REDACTED] and [REDACTED]" {
+		t.Errorf("auth.endpoint = %q", v)
+	}
+	if v := got["net.address"].Value; v != "https://h/p" {
+		t.Errorf("net.address = %q", v)
+	}
+}
+
+func TestReadConfigCommentedJSON(t *testing.T) {
+	root := t.TempDir()
+	gitRun(t, root, "init", "-q")
+	writeFile(t, root, "appsettings.json", "{\n  // services\n  /* block\n  comment */\n  \"Services\": {\n    \"CatalogUrl\": \"http://catalog-api//v1\" // trailing\n  }\n}\n")
+	gitRun(t, root, "add", "-A")
+	got, _ := readKeys(t, root)
+	v, ok := got["Services.CatalogUrl"]
+	if !ok || v.Value != "http://catalog-api//v1" || v.Line != 6 {
+		t.Fatalf("got %+v", got)
 	}
 }

@@ -60,3 +60,52 @@ func TestRedactorZeroValue(t *testing.T) {
 		t.Fatal("zero value unusable")
 	}
 }
+
+func TestRedactorURLFailsClosed(t *testing.T) {
+	cases := map[string]string{
+		"https://admin:s3cret@${HOST}:${PORT}/v1":        "https://${HOST}:${PORT}/v1",
+		"https://admin:hunter2@{host}/api?key={k}":       "https://{host}/api",
+		"http://user:pa%zz@billing-api/v1":               "http://billing-api/v1",
+		"admin:s3cret@db.internal":                       "db.internal",
+		"http://catalog-api/items/{id}?api_key=abc":      "http://catalog-api/items/{id}",
+		"http://catalog-api/items/{id}?api_key=abc#frag": "http://catalog-api/items/{id}#frag",
+		"http://a:b@x/p@q?z=1":                           "http://x/p@q",
+		"http://catalog-api/items/{id}":                  "http://catalog-api/items/{id}",
+		"user@example.com":                               "user@example.com",
+	}
+	for in, want := range cases {
+		r := NewRedactor()
+		if got := r.URL(in); got != want {
+			t.Errorf("URL(%q) = %q, want %q", in, got, want)
+		}
+		wantN := 1
+		if in == want {
+			wantN = 0
+		}
+		if r.Counts().URLsStripped != wantN {
+			t.Errorf("URL(%q) count = %d, want %d", in, r.Counts().URLsStripped, wantN)
+		}
+	}
+}
+
+func TestRedactorExcerptAnyScheme(t *testing.T) {
+	cases := map[string]string{
+		`dsn := "postgres://u:pw@db/x?sslmode=disable"`: `dsn := "postgres://db/x"`,
+		`url = amqp://guest:guest@rabbit/vh`:            `url = amqp://rabbit/vh`,
+		`c := redis://:pw@host:6379/0`:                  `c := redis://host:6379/0`,
+	}
+	for in, want := range cases {
+		r := NewRedactor()
+		if got := r.Excerpt(in); got != want || r.Counts().URLsStripped != 1 {
+			t.Errorf("Excerpt(%q) = %q (%+v), want %q", in, got, r.Counts(), want)
+		}
+	}
+}
+
+func TestRedactorTruncatedPrivateKey(t *testing.T) {
+	r := NewRedactor()
+	got := r.Excerpt("k := `-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\nabcdef")
+	if got != "k := `[REDACTED]" || r.Counts().ExcerptRedactions != 1 {
+		t.Fatalf("got %q, %+v", got, r.Counts())
+	}
+}
