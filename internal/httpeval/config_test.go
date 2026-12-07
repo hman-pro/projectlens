@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/hman-pro/projectlens/internal/gitenv"
@@ -216,5 +217,29 @@ func TestReadConfigSchemelessAndTokenUserinfo(t *testing.T) {
 	}
 	if _, ok := got["db.cred_url"]; ok || dropped != 1 {
 		t.Errorf("credential value kept or not counted: dropped=%d", dropped)
+	}
+}
+
+func TestReadConfigRound4Shapes(t *testing.T) {
+	root := t.TempDir()
+	gitRun(t, root, "init", "-q")
+	body := "svc:\n  orders_url: \"https://o/x?a=1;sig=SECRET\"\n  hosts:\n"
+	for _, p := range schemelessPasswords {
+		body += "    - \"" + p + "\"\n"
+	}
+	writeFile(t, root, "a.yaml", body)
+	gitRun(t, root, "add", "-A")
+	got, dropped := readKeys(t, root)
+	if v := got["svc.orders_url"].Value; v != "https://o/x" {
+		t.Errorf("orders_url = %q", v)
+	}
+	for i, p := range schemelessPasswords {
+		k := "svc.hosts[" + strconv.Itoa(i) + "]"
+		if v := got[k].Value; v != "db.internal" || !noCreds(v) {
+			t.Errorf("%s (%q) = %q", k, p, v)
+		}
+	}
+	if dropped != 0 || len(got) != 1+len(schemelessPasswords) {
+		t.Errorf("dropped = %d, got %+v", dropped, got)
 	}
 }
