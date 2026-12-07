@@ -2,7 +2,11 @@ package httpeval
 
 import (
 	"fmt"
+	"io"
+	"math/rand/v2"
 	"os"
+	"sort"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -37,4 +41,116 @@ func LoadCases(path string) (CaseFile, error) {
 		}
 	}
 	return cf, nil
+}
+
+// Sample draws n callers, deterministic for a seed and spread across members:
+// every member with callers is represented when n is at least their number
+// (one random caller each first, then the rest drawn from what is left); a
+// smaller n takes n distinct members, drawn at random. n <= 0 or n at least
+// len(callers) returns every caller. The result is in id order.
+func Sample(callers []Caller, n int, seed int64) []Caller {
+	all := append([]Caller(nil), callers...)
+	sort.SliceStable(all, func(i, j int) bool { return all[i].ID() < all[j].ID() })
+	if n <= 0 || n >= len(all) {
+		return all
+	}
+	rng := rand.New(rand.NewPCG(uint64(seed), 0x6c656e73))
+	var members []string
+	byMember := map[string][]int{} // member -> indexes into all
+	for i, c := range all {
+		if _, ok := byMember[c.Member]; !ok {
+			members = append(members, c.Member)
+		}
+		byMember[c.Member] = append(byMember[c.Member], i)
+	}
+	sort.Strings(members)
+	rng.Shuffle(len(members), func(i, j int) { members[i], members[j] = members[j], members[i] })
+	taken := map[int]bool{}
+	for _, m := range members {
+		if len(taken) == n {
+			break
+		}
+		idxs := byMember[m]
+		taken[idxs[rng.IntN(len(idxs))]] = true
+	}
+	var rest []int
+	for i := range all {
+		if !taken[i] {
+			rest = append(rest, i)
+		}
+	}
+	rng.Shuffle(len(rest), func(i, j int) { rest[i], rest[j] = rest[j], rest[i] })
+	for _, i := range rest[:n-len(taken)] {
+		taken[i] = true
+	}
+	out := make([]Caller, 0, n)
+	for i, c := range all {
+		if taken[i] {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// oneLine folds line breaks to spaces so a display field stays inside its
+// YAML comment line.
+func oneLine(s string) string {
+	return strings.Join(strings.Fields(strings.NewReplacer("\r", " ", "\n", " ").Replace(s)), " ")
+}
+
+// yamlScalar is s as a YAML scalar (quoted only when it must be).
+func yamlScalar(s string) (string, error) {
+	b, err := yaml.Marshal(s)
+	if err != nil {
+		return "", fmt.Errorf("encode %q: %w", s, err)
+	}
+	return strings.TrimRight(string(b), "\n"), nil
+}
+
+// WriteCandidates writes the labelling file: every caller, in the order
+// given, with empty expect and tags: [], each preceded by one comment line per
+// shortlist endpoint. The comment lines show the endpoints' display fields
+// (ShownTemplate, ShownHandler), never the raw Template or Handler: the file
+// leaves the process, so it holds only text redacted upstream. seed is
+// written when the callers were sampled.
+func WriteCandidates(w io.Writer, workspace string, callers []Caller, shortlists map[string][]Endpoint, seed *int64) error {
+	var b strings.Builder
+	if workspace != "" {
+		ws, err := yamlScalar(workspace)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(&b, "workspace: %s\n", ws)
+	}
+	if seed != nil {
+		fmt.Fprintf(&b, "seed: %d\n", *seed)
+	}
+	b.WriteString("cases:\n")
+	for _, c := range callers {
+		eps := shortlists[c.ID()]
+		width := 0
+		for _, e := range eps {
+			width = max(width, len(oneLine(e.ID())))
+		}
+		for _, e := range eps {
+			method := oneLine(e.Method)
+			if method == "" {
+				method = "ANY"
+			}
+			handler := oneLine(e.ShownHandler)
+			if handler == "" {
+				handler = "(unknown)"
+			}
+			fmt.Fprintf(&b, "  # %-*s  %-6s %s  %s\n", width, oneLine(e.ID()), method, oneLine(e.ShownTemplate), handler)
+		}
+		id, err := yamlScalar(c.ID())
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(&b, "  - caller: %s\n    expect:\n    tags: []\n", id)
+	}
+	if _, err := io.WriteString(w, b.String()); err != nil {
+		return fmt.Errorf("write candidates: %w", err)
+	}
+	return nil
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -59,26 +60,12 @@ func newEvalHTTPCmd() *cobra.Command {
 				return err
 			}
 			defer rt.Close()
-			// A member dropped from the registry can still have a checkout the
-			// catalog knows about; refuse those paths too.
-			for _, slug := range rt.Order {
-				m := rt.Members[slug]
-				if err := refuseInsideMember(cases, []workspace.Member{{Slug: slug, Path: m.Path}}); err != nil {
-					return err
-				}
+			if err := refuseCatalogMembers(cases, rt); err != nil {
+				return err
 			}
-
-			var members []httpeval.MemberSource
-			for _, slug := range rt.Order {
-				m := rt.Members[slug]
-				if m.DB == nil || m.NotReady != "" {
-					fmt.Fprintf(cmd.ErrOrStderr(), "member %s skipped: %s\n", slug, notReadyReason(m.NotReady))
-					continue
-				}
-				members = append(members, httpeval.MemberSource{Slug: slug, Root: m.Path, DB: m.DB})
-			}
-			if len(members) == 0 {
-				return fmt.Errorf("eval-http: no member of workspace %s is ready", rt.Workspace.Slug)
+			members, err := readyMembers(cmd, rt)
+			if err != nil {
+				return err
 			}
 
 			// Model endpoints default to the embeddings endpoint of the
@@ -124,7 +111,145 @@ func newEvalHTTPCmd() *cobra.Command {
 	f.DurationVar(&mf.timeout, "timeout", 120*time.Second, "time limit per decision")
 	f.BoolVar(&asJSON, "json", false, "print the report as JSON")
 	_ = cmd.MarkFlagRequired("cases")
+	cmd.AddCommand(newEvalHTTPCandidatesCmd())
 	return cmd
+}
+
+// refuseCatalogMembers refuses path when it is inside a member the catalog
+// knows about. A member dropped from the registry can still have a checkout
+// there, so this runs once workspace.Open ran, after the registry check.
+func refuseCatalogMembers(path string, rt *workspace.Runtime) error {
+	for _, slug := range rt.Order {
+		m := rt.Members[slug]
+		if err := refuseInsideMember(path, []workspace.Member{{Slug: slug, Path: m.Path}}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// readyMembers are the opened members with a database, as corpus sources;
+// the others are reported on stderr and skipped.
+func readyMembers(cmd *cobra.Command, rt *workspace.Runtime) ([]httpeval.MemberSource, error) {
+	var members []httpeval.MemberSource
+	for _, slug := range rt.Order {
+		m := rt.Members[slug]
+		if m.DB == nil || m.NotReady != "" {
+			fmt.Fprintf(cmd.ErrOrStderr(), "member %s skipped: %s\n", slug, notReadyReason(m.NotReady))
+			continue
+		}
+		members = append(members, httpeval.MemberSource{Slug: slug, Root: m.Path, DB: m.DB})
+	}
+	if len(members) == 0 {
+		return nil, fmt.Errorf("eval-http: no member of workspace %s is ready", rt.Workspace.Slug)
+	}
+	return members, nil
+}
+
+// newEvalHTTPCandidatesCmd is `lens eval-http candidates`: it writes a
+// labelling file listing every caller with its shortlist and an empty expect.
+// No decider runs and no model request is made. The file holds only text
+// redacted upstream and the endpoints' display forms.
+func newEvalHTTPCandidatesCmd() *cobra.Command {
+	var (
+		out    string
+		sample int
+		seed   int64
+	)
+	cmd := &cobra.Command{
+		Use:   "candidates",
+		Short: "Write a labelling file: every caller with its shortlist (experimental)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx := cmd.Context()
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			if sample < 0 {
+				return fmt.Errorf("eval-http candidates: --sample must not be negative")
+			}
+			if cmd.Flags().Changed("seed") && sample == 0 {
+				return fmt.Errorf("eval-http candidates: --seed needs --sample")
+			}
+			sc, err := loadScope(cmd)
+			if err != nil {
+				return err
+			}
+			declared, err := sc.Workspace.Members()
+			if err != nil {
+				return fmt.Errorf("eval-http candidates: members of %s: %w", sc.Workspace.Slug, err)
+			}
+			// Every refusal comes before the file is created or truncated.
+			if err := refuseInsideMember(out, declared); err != nil {
+				return err
+			}
+			if err := refuseExisting(out); err != nil {
+				return err
+			}
+			rt, err := workspace.Open(ctx, sc.Registry, sc.Workspace)
+			if err != nil {
+				return err
+			}
+			defer rt.Close()
+			if err := refuseCatalogMembers(out, rt); err != nil {
+				return err
+			}
+			members, err := readyMembers(cmd, rt)
+			if err != nil {
+				return err
+			}
+			callers, shortlists, warnings, err := httpeval.LoadShortlists(ctx, members)
+			if err != nil {
+				return err
+			}
+			for _, w := range warnings {
+				fmt.Fprintln(cmd.ErrOrStderr(), "warning:", w)
+			}
+			var seedp *int64
+			if sample > 0 {
+				if !cmd.Flags().Changed("seed") {
+					seed = time.Now().UnixNano()
+				}
+				seedp = &seed
+				callers = httpeval.Sample(callers, sample, seed)
+			}
+			var buf bytes.Buffer
+			if err := httpeval.WriteCandidates(&buf, rt.Workspace.Slug, callers, shortlists, seedp); err != nil {
+				return err
+			}
+			// O_EXCL: the file is created only if absent, private to the user.
+			f, err := os.OpenFile(out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+			if err != nil {
+				return fmt.Errorf("eval-http candidates: create %s: %w", out, err)
+			}
+			if _, err := f.Write(buf.Bytes()); err != nil {
+				_ = f.Close()
+				return fmt.Errorf("eval-http candidates: write %s: %w", out, err)
+			}
+			if err := f.Close(); err != nil {
+				return fmt.Errorf("eval-http candidates: close %s: %w", out, err)
+			}
+			fmt.Fprintf(cmd.ErrOrStderr(), "wrote %d callers to %s\n", len(callers), out)
+			return nil
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&out, "out", "", "candidates file to write (required; must not exist; outside every member repository)")
+	f.IntVar(&sample, "sample", 0, "list only N callers, drawn at random, spread across repositories (0 = all)")
+	f.Int64Var(&seed, "seed", 0, "sampling seed (default: random, written into the file); needs --sample")
+	_ = cmd.MarkFlagRequired("out")
+	return cmd
+}
+
+// refuseExisting refuses to overwrite: the candidates file may hold labels
+// the maintainer already filled in. A dangling symlink counts as existing.
+func refuseExisting(path string) error {
+	if _, err := os.Lstat(path); err == nil {
+		return fmt.Errorf("eval-http candidates: %s exists; remove it or choose another --out", path)
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("eval-http candidates: check %s: %w", path, err)
+	}
+	return nil
 }
 
 // modelFlags are the model decider flags of eval-http.

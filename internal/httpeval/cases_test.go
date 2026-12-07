@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -66,5 +67,128 @@ func TestLoadCasesEmptyExpect(t *testing.T) {
 func TestLoadCasesMissingFile(t *testing.T) {
 	if _, err := LoadCases(filepath.Join(t.TempDir(), "nope.yaml")); err == nil {
 		t.Fatal("want error")
+	}
+}
+
+func candCaller(member, file string, line int) Caller {
+	return Caller{Ref: Ref{Member: member, File: file, Line: line}, Language: "python", Method: "GET"}
+}
+
+func candEndpoint(member, file string, line int) Endpoint {
+	return Endpoint{Ref: Ref{Member: member, File: file, Line: line}, Method: "GET",
+		Template: "/RAW/{id}", Handler: "RawHandler", ShownTemplate: "/items/{id}", ShownHandler: "getItem"}
+}
+
+func TestWriteCandidatesRoundTripsOnceFilled(t *testing.T) {
+	callers := []Caller{candCaller("storefront", "shop/a.py", 3), candCaller("storefront", "shop/b.py", 9)}
+	ep := candEndpoint("catalog-api", "main.go", 10)
+	short := map[string][]Endpoint{callers[0].ID(): {ep}}
+	var b strings.Builder
+	if err := WriteCandidates(&b, "http-demo", callers, short, nil); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	if !strings.Contains(out, "# catalog-api:main.go:10") || !strings.Contains(out, "GET") ||
+		!strings.Contains(out, "/items/{id}") || !strings.Contains(out, "getItem") {
+		t.Errorf("shortlist comment line missing:\n%s", out)
+	}
+	for _, raw := range []string{"/RAW/", "RawHandler"} {
+		if strings.Contains(out, raw) {
+			t.Errorf("output holds raw %q, want display forms only:\n%s", raw, out)
+		}
+	}
+	if strings.Contains(out, "seed:") {
+		t.Errorf("seed written without a seed:\n%s", out)
+	}
+	if n := strings.Count(out, "    tags: []"); n != 2 {
+		t.Errorf("tags: [] written %d times, want 2:\n%s", n, out)
+	}
+	if _, err := LoadCases(writeCases(t, out)); err == nil || !strings.Contains(err.Error(), callers[0].ID()) {
+		t.Errorf("unfilled file: err %v, want an empty-expect error naming the first caller", err)
+	}
+	filled := strings.ReplaceAll(out, "    expect:\n", "    expect: none\n")
+	cf, err := LoadCases(writeCases(t, filled))
+	if err != nil {
+		t.Fatalf("filled file: %v\n%s", err, filled)
+	}
+	if cf.Workspace != "http-demo" || len(cf.Cases) != 2 || cf.Cases[1].Caller != callers[1].ID() || cf.Cases[0].Expect != "none" {
+		t.Errorf("parsed %+v", cf)
+	}
+}
+
+func TestWriteCandidatesSeedAndOneLineComments(t *testing.T) {
+	c := candCaller("storefront", "shop/a.py", 3)
+	ep := candEndpoint("catalog-api", "main.go", 10)
+	ep.ShownTemplate = "/items\nexpect: injected"
+	seed := int64(7)
+	var b strings.Builder
+	if err := WriteCandidates(&b, "w", []Caller{c}, map[string][]Endpoint{c.ID(): {ep}}, &seed); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "seed: 7\n") {
+		t.Errorf("seed missing:\n%s", b.String())
+	}
+	for _, l := range strings.Split(b.String(), "\n") {
+		if strings.Contains(l, "injected") && !strings.HasPrefix(strings.TrimSpace(l), "#") {
+			t.Errorf("a newline in a display field escaped the comment: %q", l)
+		}
+	}
+	if _, err := LoadCases(writeCases(t, strings.ReplaceAll(b.String(), "    expect:\n", "    expect: none\n"))); err != nil {
+		t.Errorf("seeded file does not load once filled: %v", err)
+	}
+}
+
+func sampleCallers() []Caller {
+	var cs []Caller
+	for _, m := range []string{"billing-api", "catalog-api", "storefront"} {
+		for i := 1; i <= 6; i++ {
+			cs = append(cs, candCaller(m, "f.py", i))
+		}
+	}
+	return cs
+}
+
+func callerIDs(cs []Caller) []string {
+	var out []string
+	for _, c := range cs {
+		out = append(out, c.ID())
+	}
+	return out
+}
+
+func TestSampleDeterministicAndSpread(t *testing.T) {
+	all := sampleCallers()
+	a, b := Sample(all, 5, 42), Sample(all, 5, 42)
+	if !reflect.DeepEqual(callerIDs(a), callerIDs(b)) || len(a) != 5 {
+		t.Fatalf("same seed gave %v and %v, want the same 5", callerIDs(a), callerIDs(b))
+	}
+	differs := false
+	for s := int64(1); s < 20 && !differs; s++ {
+		differs = !reflect.DeepEqual(callerIDs(Sample(all, 5, s)), callerIDs(a))
+	}
+	if !differs {
+		t.Error("every seed gave the same sample")
+	}
+	for s := int64(0); s < 30; s++ {
+		got := Sample(all, 3, s)
+		members := map[string]bool{}
+		for _, c := range got {
+			members[c.Member] = true
+		}
+		if len(got) != 3 || len(members) != 3 {
+			t.Fatalf("seed %d: %v, want 3 callers from 3 members", s, callerIDs(got))
+		}
+	}
+	if sorted := callerIDs(a); !sort.StringsAreSorted(sorted) {
+		t.Errorf("sample %v not in id order", sorted)
+	}
+	if got := Sample(all, 0, 1); len(got) != len(all) {
+		t.Errorf("n=0 gave %d, want all %d", len(got), len(all))
+	}
+	if got := Sample(all, 100, 1); len(got) != len(all) {
+		t.Errorf("n>len gave %d, want all %d", len(got), len(all))
+	}
+	if got := Sample(all, 2, 1); len(got) != 2 {
+		t.Errorf("n below members gave %d, want 2", len(got))
 	}
 }

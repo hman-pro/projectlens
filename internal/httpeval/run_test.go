@@ -3,6 +3,7 @@ package httpeval
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -215,5 +216,23 @@ func TestAssembleShownEndpointFields(t *testing.T) {
 	}
 	if d := rep.Totals.ExcerptRedactions - plain.Totals.ExcerptRedactions; d != 0 {
 		t.Errorf("excerpt_redactions grew by %d, want 0", d)
+	}
+}
+
+// TestShortlistsListEveryCaller: every extracted caller is listed, each with
+// its shortlist of display-ready endpoints, in id order, and no model is asked.
+func TestShortlistsListEveryCaller(t *testing.T) {
+	c := twoMemberCorpus()
+	c.Files = append(c.Files, memFile("storefront", "shop/top.py", "python",
+		"import requests\nrequests.get(\"http://catalog-api:8080/items/7\")\n"))
+	callers, short := Shortlists(c)
+	got := callerIDs(callers)
+	if want := []string{"storefront:shop/c.py:5", "storefront:shop/top.py:2"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("callers %v, want %v", got, want)
+	}
+	for _, id := range got {
+		if len(short[id]) != 1 || short[id][0].ID() != "catalog-api:main.go:4" || short[id][0].ShownTemplate == "" {
+			t.Errorf("shortlist of %s = %+v, want the catalog route with a display template", id, short[id])
+		}
 	}
 }

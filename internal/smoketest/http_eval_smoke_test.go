@@ -289,6 +289,27 @@ func TestSmoke_HTTPEval(t *testing.T) {
 			}
 		}
 	}
+	// A: each fixture case's outcome, per decider, not only the totals. The
+	// fake qwen and the re-keyed systemone both link the top-ranked
+	// candidate: right for direct, wrapper, config, lookalike, top-level and
+	// prefix, the Invoices route for wrapper-chain (wrong), and catalog
+	// main.go:10 for the two none cases (false links).
+	wantTag := map[string]string{
+		"direct": "correct_link", "config": "correct_link", "wrapper": "correct_link",
+		"top-level": "correct_link", "lookalike": "correct_link", "prefix": "correct_link",
+		"wrapper-chain": "wrong_link", "external": "false_link", "missing-config": "false_link",
+	}
+	for _, i := range []int{1, 2} {
+		d := rep3.Deciders[i]
+		for tag, outcome := range wantTag {
+			if got := d.ByTag[tag]; got[outcome] != 1 || len(got) != 1 {
+				t.Errorf("%s tag %s: %v, want exactly one %s", d.Name, tag, got, outcome)
+			}
+		}
+		if len(d.ByTag) != len(wantTag) {
+			t.Errorf("%s by_tag has %d tags, want %d: %v", d.Name, len(d.ByTag), len(wantTag), d.ByTag)
+		}
+	}
 	// Each qwen answer cites the caller's own line, inside the caller's span.
 	if q := rep3.Deciders[1]; q.EvidenceTotal != 9 || q.EvidenceValid != 9 {
 		t.Errorf("qwen evidence valid/total = %d/%d, want 9/9", q.EvidenceValid, q.EvidenceTotal)
@@ -312,5 +333,114 @@ func TestSmoke_HTTPEval(t *testing.T) {
 	_, stderr, code = runLensCode(t, env, lens("eval-http", "--cases", casesPath, "--deciders", "gpt")...)
 	if code != 1 || !strings.Contains(stderr, "rules, qwen, autotrust") {
 		t.Errorf("unknown decider: exit %d, stderr %q, want exit 1 listing valid names", code, stderr)
+	}
+
+	// T028: `eval-http candidates` writes the labelling file from the index,
+	// listing every caller, and makes no request of any kind.
+	mark = len(ollama.Requests())
+	candPath := filepath.Join(outside, "candidates.yaml")
+	cOut, cErr, code := runLensCode(t, env, lens("eval-http", "candidates", "--out", candPath)...)
+	if code != 0 {
+		t.Fatalf("candidates exit %d\nstdout:\n%s\nstderr:\n%s", code, cOut, cErr)
+	}
+	candBody, err := os.ReadFile(candPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(candPath); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("candidates file mode %v (err %v), want 0600", fi.Mode().Perm(), err)
+	}
+	expects := map[string]string{} // caller -> expect, from cases.yaml
+	caller := ""
+	for _, l := range strings.Split(string(cases), "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(l), "- caller: "); ok {
+			caller = v
+			if !strings.Contains(string(candBody), "- caller: "+v+"\n") {
+				t.Errorf("candidates file lacks caller %s:\n%s", v, candBody)
+			}
+		} else if v, ok := strings.CutPrefix(strings.TrimSpace(l), "expect: "); ok {
+			expects[caller] = v
+		}
+	}
+	if len(expects) != 9 {
+		t.Fatalf("parsed %d expects from cases.yaml, want 9", len(expects))
+	}
+	if n := ollama.Requests(); len(n) != mark {
+		t.Errorf("candidates made %d requests to the fake, want 0", len(n)-mark)
+	}
+	for _, leak := range []string{"hidden-host", "9999", "sk-fixture", "abc123", "user:pass"} {
+		if strings.Contains(string(candBody)+cOut+cErr, leak) {
+			t.Errorf("candidates output leaks %q", leak)
+		}
+	}
+	// Filled in from the README labels, the file runs: nothing stale.
+	var filled strings.Builder
+	cur := ""
+	for _, l := range strings.Split(string(candBody), "\n") {
+		if v, ok := strings.CutPrefix(l, "  - caller: "); ok {
+			cur = v
+		}
+		if l == "    expect:" {
+			exp, ok := expects[cur]
+			if !ok {
+				exp = "none" // a caller the fixture does not label
+			}
+			l = "    expect: " + exp
+		}
+		filled.WriteString(l + "\n")
+	}
+	filledPath := filepath.Join(outside, "filled.yaml")
+	if err := os.WriteFile(filledPath, []byte(filled.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fOut, fErr, code := runLensCode(t, env, lens("eval-http", "--cases", filledPath, "--json")...)
+	if code != 0 {
+		t.Fatalf("eval-http on the filled candidates exit %d\nstdout:\n%s\nstderr:\n%s", code, fOut, fErr)
+	}
+	var repFilled cliEvalHTTP
+	if err := json.Unmarshal([]byte(fOut), &repFilled); err != nil {
+		t.Fatalf("decode: %v\n%s", err, fOut)
+	}
+	if repFilled.Totals.Stale != 0 || repFilled.Totals.Cases != strings.Count(string(candBody), "- caller: ") {
+		t.Errorf("filled candidates: stale %d cases %d, want 0 stale and every caller", repFilled.Totals.Stale, repFilled.Totals.Cases)
+	}
+
+	// --sample with a seed is reproducible, and records the seed.
+	var samples [2]string
+	for i := range samples {
+		p := filepath.Join(outside, fmt.Sprintf("sample%d.yaml", i))
+		if _, e, code := runLensCode(t, env, lens("eval-http", "candidates", "--out", p, "--sample", "3", "--seed", "7")...); code != 0 {
+			t.Fatalf("candidates --sample exit %d\nstderr:\n%s", code, e)
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		samples[i] = string(b)
+	}
+	if samples[0] != samples[1] {
+		t.Errorf("same seed, different files:\n%s\n---\n%s", samples[0], samples[1])
+	}
+	if n := strings.Count(samples[0], "- caller: "); n != 3 || !strings.Contains(samples[0], "seed: 7\n") {
+		t.Errorf("sample file has %d callers and seed line %v, want 3 and seed: 7:\n%s", n, strings.Contains(samples[0], "seed: 7"), samples[0])
+	}
+
+	// An existing file is never overwritten; a path inside a member is
+	// refused before anything is created; --seed needs --sample.
+	_, e, code := runLensCode(t, env, lens("eval-http", "candidates", "--out", candPath)...)
+	if after, _ := os.ReadFile(candPath); code != 1 || !strings.Contains(e, "exists") || string(after) != string(candBody) {
+		t.Errorf("existing --out: exit %d stderr %q (file kept: %v), want exit 1 saying it exists", code, e, string(after) == string(candBody))
+	}
+	inside := filepath.Join(root, "storefront", "candidates.yaml")
+	_, e, code = runLensCode(t, env, lens("eval-http", "candidates", "--out", inside)...)
+	if _, statErr := os.Stat(inside); code != 1 || !strings.Contains(e, "inside member repository") || statErr == nil {
+		t.Errorf("--out inside a member: exit %d stderr %q stat err %v, want exit 1, refused, file not created", code, e, statErr)
+	}
+	_, e, code = runLensCode(t, env, lens("eval-http", "candidates", "--out", filepath.Join(outside, "seedonly.yaml"), "--seed", "3")...)
+	if code != 1 || !strings.Contains(e, "--sample") {
+		t.Errorf("--seed without --sample: exit %d stderr %q, want exit 1 naming --sample", code, e)
+	}
+	if _, statErr := os.Stat(filepath.Join(outside, "seedonly.yaml")); statErr == nil {
+		t.Error("a refused --seed run created its output file")
 	}
 }

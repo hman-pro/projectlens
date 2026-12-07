@@ -43,20 +43,7 @@ func spanOf(f FileText, line int) Span {
 // caller member's own config values), runs the deciders and scores them.
 // Stale detection is the scorer's: it gets every extracted caller and endpoint.
 func Assemble(ctx context.Context, c *Corpus, in RunInput) Report {
-	var eps []Endpoint
-	var raw []RawCall
-	epSpans := map[string]Span{}
-	for _, f := range c.Files {
-		for _, e := range ExtractEndpoints(f) {
-			// Display forms are redacted here, once per endpoint, so the
-			// counts do not grow with every prompt that shows the endpoint.
-			e.ShownTemplate, e.ShownHandler = c.Redactor.Excerpt(e.Template), c.Redactor.Excerpt(e.Handler)
-			eps = append(eps, e)
-			epSpans[e.ID()] = spanOf(f, e.Line)
-		}
-		raw = append(raw, ExtractCalls(f)...)
-	}
-	callers := BuildCallers(c, raw)
+	eps, epSpans, callers := extractAll(c)
 
 	cfgOf := map[string][]ConfigValue{}
 	for _, v := range c.Config {
@@ -105,6 +92,52 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) Report {
 		Workspace: in.Workspace, Cases: in.Cases.Cases, Callers: infos, Endpoints: epSpans,
 		Stats: c.Stats, Redaction: c.Redactor.Counts(), Deciders: inputs,
 	})
+}
+
+// extractAll extracts the corpus's endpoints (with their redacted display
+// forms, redacted once per endpoint so the counts do not grow with every
+// prompt or file that shows it), each endpoint's span, and every caller.
+func extractAll(c *Corpus) ([]Endpoint, map[string]Span, []Caller) {
+	var eps []Endpoint
+	var raw []RawCall
+	epSpans := map[string]Span{}
+	for _, f := range c.Files {
+		for _, e := range ExtractEndpoints(f) {
+			e.ShownTemplate, e.ShownHandler = c.Redactor.Excerpt(e.Template), c.Redactor.Excerpt(e.Handler)
+			eps = append(eps, e)
+			epSpans[e.ID()] = spanOf(f, e.Line)
+		}
+		raw = append(raw, ExtractCalls(f)...)
+	}
+	return eps, epSpans, BuildCallers(c, raw)
+}
+
+// Shortlists lists every caller of the corpus in id order, each with its
+// shortlist (against the caller member's own config values), for the
+// candidates file. No decider runs.
+func Shortlists(c *Corpus) ([]Caller, map[string][]Endpoint) {
+	eps, _, callers := extractAll(c)
+	cfgOf := map[string][]ConfigValue{}
+	for _, v := range c.Config {
+		cfgOf[v.Member] = append(cfgOf[v.Member], v)
+	}
+	sort.SliceStable(callers, func(i, j int) bool { return callers[i].ID() < callers[j].ID() })
+	short := make(map[string][]Endpoint, len(callers))
+	for _, cl := range callers {
+		short[cl.ID()] = Shortlist(cl, cfgOf[cl.Member], eps)
+	}
+	return callers, short
+}
+
+// LoadShortlists loads the corpus of every member and runs Shortlists. The
+// returned warnings come from the corpus load.
+func LoadShortlists(ctx context.Context, members []MemberSource) ([]Caller, map[string][]Endpoint, []string, error) {
+	c, err := LoadCorpus(ctx, members, NewRedactor())
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("eval-http: %w", err)
+	}
+	callers, short := Shortlists(c)
+	return callers, short, c.Warnings, nil
 }
 
 // callerSpans are the enclosing symbol spans of the caller and, for a wrapper
