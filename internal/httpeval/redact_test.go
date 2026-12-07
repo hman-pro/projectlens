@@ -1040,3 +1040,27 @@ func TestRedactorFuzz(t *testing.T) {
 		}
 	}
 }
+
+// U9b round 5: a quoted value that holds another password key and "=" fails
+// closed up to that key, which then gets its own turn, so the earlier value
+// cannot close on the later key's opening quote.
+func TestRedactorQuotedValueHoldingKey(t *testing.T) {
+	cases := map[string]string{
+		`Password="x;Password="s3cret`:     `Password="[REDACTED];Password="[REDACTED]`,
+		`Password="x Password="s3cret"`:    `Password="[REDACTED] Password="[REDACTED]"`,
+		`pw='a;pwd='s3cret'`:               `pw='[REDACTED];pwd='[REDACTED]'`,
+		"Password=`x;pw=`s3cret`":          "Password=`[REDACTED];pw=`[REDACTED]`",
+		`x = "Password=\"a;pw=\"s3cret\""`: `x = "Password=\"[REDACTED];pw=\"[REDACTED]\""`,
+	}
+	for in, want := range cases {
+		r := NewRedactor()
+		got := r.Excerpt(in)
+		if got != want || r.Counts() != (RedactionCounts{ExcerptRedactions: 2}) {
+			t.Errorf("Excerpt(%q) = %q (%+v), want %q and two excerpt redactions", in, got, r.Counts(), want)
+		}
+		r = NewRedactor()
+		if twice := r.Excerpt(got); twice != got || r.Counts() != (RedactionCounts{}) {
+			t.Errorf("second pass on %q: %q (%+v)", got, twice, r.Counts())
+		}
+	}
+}

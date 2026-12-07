@@ -164,8 +164,9 @@ func stripValue(s string) string {
 //
 // A value is masked by its form, keeping every quote in place:
 //   - \"…\" or \'…\' (inside an outer literal; \\\" inside is an escaped
-//     inner quote), "…", '…' (backslash escapes) or `…`: the content becomes
-//     "[REDACTED]" between the kept delimiters;
+//     inner quote), "…", '…' (backslash escapes) or `…` holding no other
+//     password key and "=": the content becomes "[REDACTED]" between the kept
+//     delimiters;
 //   - a bare value up to ';', whitespace, the next key or the end becomes
 //     "[REDACTED]";
 //   - anything else (an unclosed quote, a bare value that runs into a quote)
@@ -269,6 +270,8 @@ func maskValue(s string, vs int) (string, int) {
 					return failClosed(s, vs)
 				}
 				return s[vs:vs+2] + redacted + s[k:k+2], k + 2
+			case keyEqAt(s, k):
+				return failClosed(s, vs) // another key: this value cannot close past it
 			default:
 				k++
 			}
@@ -277,12 +280,17 @@ func maskValue(s string, vs int) (string, int) {
 		for k := vs + 1; k < len(s); k++ {
 			switch {
 			case s[k] == '\\' && c != '`':
+				if k+1 < len(s) && keyEqAt(s, k+1) {
+					return failClosed(s, vs) // a key behind the escape counts too
+				}
 				k++
 			case s[k] == c:
 				if k == vs+1 {
 					return failClosed(s, vs)
 				}
 				return s[vs:vs+1] + redacted + s[k:k+1], k + 1
+			case keyEqAt(s, k):
+				return failClosed(s, vs) // another key: this value cannot close past it
 			}
 		}
 	default:
