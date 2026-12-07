@@ -369,14 +369,16 @@ func TestReadConfigMoreCredentialKeywords(t *testing.T) {
 		"  g_url: \"Host=h;Auth=AbC123\"\n"+
 		"  h_url: \"Host=h;Authorization = AbC123\"\n"+
 		"  i_url: \"Host=h;base_url=http://h/x\"\n"+
-		"  j_url: \"Host=h;path=/api/items\"\n")
+		"  j_url: \"Host=h;path=/api/items\"\n"+
+		"  k_url: \"Host=h;Key=AbC123\"\n"+
+		"  l_url: \"Host=h;key = AbC123\"\n")
 	gitRun(t, root, "add", "-A")
 	vals, dropped, err := ReadConfig(context.Background(), "m", root, NewRedactor())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dropped != 8 {
-		t.Errorf("dropped = %d, want 8", dropped)
+	if dropped != 10 {
+		t.Errorf("dropped = %d, want 10", dropped)
 	}
 	want := map[string]string{"s.i_url": "Host=h;base_url=http://h/x", "s.j_url": "Host=h;path=/api/items"}
 	if len(vals) != len(want) {
