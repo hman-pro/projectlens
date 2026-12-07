@@ -102,7 +102,9 @@ brainstorm and the two cold reviews are recorded as decisions with their reason.
   whitespace as `password = "x"`) loses its value, one excerpt redaction each: the key keeps its
   case and prefix (`DB_PASSWORD=[REDACTED]`), a quoted value keeps its delimiters and loses only
   its content (`Password="[REDACTED]"`, `\"[REDACTED]\"`, `\'…\'`, backticks; escapes
-  honoured), a bare value runs to ';', whitespace or the next key, and any other value (unclosed
+  honoured), a quoted value that reaches another key before it closes is masked up to that key
+  across whitespace and ';' (the key then gets its own turn), a bare value runs to ';',
+  whitespace or the next key, and any other value (unclosed
   quote, bare value running into a quote) fails closed up to ';', whitespace or the next key,
   keeping every quote and the backslashes before it. A value already in its masked form is left
   alone. The mask never moves or removes a quote. Each token's rule runs to a fixed point (at most
