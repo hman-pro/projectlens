@@ -1,0 +1,119 @@
+// Package httpeval evaluates how well HTTP client calls can be linked to the
+// server endpoints they reach across services. It is read-only: it reads the
+// index and member checkouts and writes nothing to ProjectLens storage.
+// It imports no tree-sitter or cgo package.
+package httpeval
+
+import (
+	"fmt"
+	"time"
+)
+
+// TopLevel names code that sits outside every symbol.
+const TopLevel = "<top-level>"
+
+// ShortlistSize is the maximum number of candidates in a Question.
+const ShortlistSize = 20
+
+// FileText is an indexed source file with its checkout text.
+type FileText struct {
+	Member, Path, Language string
+	Lines                  []string
+	Symbols                []SymbolSpan
+}
+
+// SymbolSpan is one symbol's line range (1-based, inclusive).
+type SymbolSpan struct {
+	ID              int64
+	Name, Signature string
+	Start, End      int
+}
+
+// Enclosing returns the innermost symbol span containing line.
+func (f FileText) Enclosing(line int) (SymbolSpan, bool) {
+	var best SymbolSpan
+	found := false
+	for _, s := range f.Symbols {
+		if line < s.Start || line > s.End {
+			continue
+		}
+		if !found || s.End-s.Start < best.End-best.Start ||
+			(s.End-s.Start == best.End-best.Start && s.Start > best.Start) {
+			best, found = s, true
+		}
+	}
+	return best, found
+}
+
+// ConfigValue is one tracked config key/value after filtering.
+type ConfigValue struct {
+	Member, File string
+	Line         int
+	Key, Value   string
+}
+
+// CallSite is one call to a function, from the call graph.
+type CallSite struct {
+	Member string
+	Caller SymbolSpan
+	File   string
+	Line   int
+}
+
+// Ref locates a candidate in a member's file.
+type Ref struct {
+	Member, File string
+	Line         int
+}
+
+// ID is the candidate id member:file:line.
+func (r Ref) ID() string { return fmt.Sprintf("%s:%s:%d", r.Member, r.File, r.Line) }
+
+// Endpoint is a server route candidate.
+type Endpoint struct {
+	Ref
+	Language, Method, Template, Norm, Handler string
+}
+
+// RawCall is one client call found in source.
+type RawCall struct {
+	Ref
+	Language, Method, URLExpr string
+	Symbol                    SymbolSpan
+	TopLevel                  bool
+}
+
+// WrapperSite is the raw call a wrapper caller came through.
+type WrapperSite struct {
+	Ref
+	Symbol, Param, Snippet string
+}
+
+// Caller is a raw call (Wrapper nil) or a wrapper call site.
+type Caller struct {
+	Ref
+	Language, Method, URLExpr, Symbol, Snippet string
+	Wrapper                                    *WrapperSite
+}
+
+// Question asks a Decider to pick the endpoint a caller reaches.
+type Question struct {
+	Caller     Caller
+	Config     []ConfigValue
+	Candidates []Endpoint
+}
+
+// LineRef is evidence cited by a decider.
+type LineRef struct {
+	File       string
+	Start, End int
+}
+
+// Answer is a decider's response.
+type Answer struct {
+	Choice   string
+	Probs    map[string]float64
+	Evidence []LineRef
+	Latency  time.Duration
+	Err      error
+}
