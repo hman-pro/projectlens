@@ -97,11 +97,15 @@ brainstorm and the two cold reviews are recorded as decisions with their reason.
   escapes; quote state resets at every line break, so an unbalanced quote merges at most the rest
   of its line. A changed token that would not scan back as the same token becomes `[REDACTED]`,
   so redaction stays idempotent. A literal whose content starts with '?', '&' or ';' and a
-  query-shaped `name=` is emptied (one strip). Before the token rule, a connection-string
-  password (`password`, `pwd` or `pw` `=`, also after '_'; a quoted value whole, else up to ';', a
-  quote or whitespace) becomes `Password=[REDACTED]` (one excerpt redaction). Out of scope: a
-  quote after a word character or '-' or '/' (`x"…"`, `return"…"`), a Go backtick query that
-  continues on the next line, and passwords containing spaces.
+  query-shaped `name=` is emptied (one strip). In each token, before the userinfo rule, a
+  connection-string password (`password`, `pwd` or `pw` then `=`, also after '_', and across
+  whitespace as `password = "x"`) loses its value, one excerpt redaction each: the key keeps its
+  case and prefix (`DB_PASSWORD=[REDACTED]`), a quoted value keeps its delimiters and loses only
+  its content (`Password="[REDACTED]"`, `\"[REDACTED]\"`; escapes honoured), a bare value runs to
+  ';', a quote or whitespace, and a value that is exactly `[REDACTED]` is left alone. The mask
+  never moves or removes a quote. Out of scope: a quote after a word character or '-' or '/'
+  (`x"…"`, `return"…"`), a Go backtick query that continues on the next line, a literal holding
+  only a query value (`"?key=" + "SECRETVALUE"`), and passwords containing spaces.
 - **Rationale**: The privacy lessons doc requires redaction before any model call and redaction
   counters in run output. Embeddings already send this source to the same endpoint, so excerpt
   masking is defence in depth, not a new boundary.
