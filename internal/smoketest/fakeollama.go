@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"math/rand/v2"
@@ -58,11 +59,12 @@ type chatRequest struct {
 // chatAnswer is the fake qwen's reply: the first option of the request's
 // choice enum (the top-ranked candidate) at chatConfidence, citing the
 // caller's file and line as the prompt's Caller section states them; without
-// an enum, chatReply.
-func chatAnswer(req chatRequest) string {
+// an enum, chatReply. A choice request whose prompt has no Caller section is
+// an error, never an evidence-less answer.
+func chatAnswer(req chatRequest) (string, error) {
 	enum := req.Format.Properties.Choice.Enum
 	if len(enum) == 0 {
-		return chatReply
+		return chatReply, nil
 	}
 	type evidence struct {
 		File      string `json:"file"`
@@ -75,13 +77,21 @@ func chatAnswer(req chatRequest) string {
 			continue
 		}
 		file, line := callerSite(m.Content)
-		if file != "" && line > 0 {
-			ev = append(ev, evidence{File: file, LineStart: line, LineEnd: line})
+		if file == "" || line <= 0 {
+			return "", errPromptLayout
 		}
+		ev = append(ev, evidence{File: file, LineStart: line, LineEnd: line})
+	}
+	if len(ev) == 0 {
+		return "", errPromptLayout
 	}
 	out, _ := json.Marshal(map[string]any{"choice": enum[0], "confidence": chatConfidence, "evidence": ev})
-	return string(out)
+	return string(out), nil
 }
+
+// errPromptLayout is answered 500 when a choice request's prompt does not
+// have the layout httpeval.PromptMaterial writes.
+var errPromptLayout = errors.New("fake: prompt layout not recognised")
 
 // callerSite reads the first "  file: " and "  line: " lines of a prompt,
 // which belong to its Caller section.
@@ -105,7 +115,7 @@ func callerSite(prompt string) (string, int) {
 // that option is the choice; the recorded none probability goes to none, and
 // the remaining mass is split evenly over the other options. ok is false (replay verbatim) when the
 // request has no criteria, no non-none option, or lists the recorded choice.
-func rekeySystemone(rec, reqBody []byte) ([]byte, bool) {
+func rekeySystemone(rec, reqBody []byte) ([]byte, bool, error) {
 	var req struct {
 		State     string `json:"state"`
 		Questions map[string]struct {
@@ -113,11 +123,11 @@ func rekeySystemone(rec, reqBody []byte) ([]byte, bool) {
 		} `json:"questions"`
 	}
 	if json.Unmarshal(reqBody, &req) != nil {
-		return nil, false
+		return nil, false, nil
 	}
 	var resp map[string]any
 	if json.Unmarshal(rec, &resp) != nil {
-		return nil, false
+		return nil, false, nil
 	}
 	answers, _ := resp["answers"].(map[string]any)
 	for name, q := range req.Questions {
@@ -130,18 +140,22 @@ func rekeySystemone(rec, reqBody []byte) ([]byte, bool) {
 		}
 		recAns, _ := answers[name].(map[string]any)
 		if recAns == nil || len(opts) == 0 {
-			return nil, false
+			return nil, false, nil
 		}
 		choice, _ := recAns["choice"].(string)
 		if slices.Contains(keys, choice) {
-			return nil, false
+			return nil, false, nil
 		}
 		probs, _ := recAns["probabilities"].(map[string]any)
 		top, _ := probs[choice].(float64)
 		none, _ := probs["none"].(float64)
 		rest := 1 - top - none
+		first := firstCandidate(req.State)
+		if first == "" {
+			return nil, false, errPromptLayout
+		}
 		chosen := opts[0]
-		if first := firstCandidate(req.State); slices.Contains(opts, first) {
+		if slices.Contains(opts, first) {
 			chosen = first
 		}
 		out := map[string]float64{chosen: top, "none": none}
@@ -153,7 +167,7 @@ func rekeySystemone(rec, reqBody []byte) ([]byte, bool) {
 		recAns["choice"], recAns["probabilities"] = chosen, out
 	}
 	b, err := json.Marshal(resp)
-	return b, err == nil
+	return b, err == nil, nil
 }
 
 // firstCandidate is the id a prompt lists as candidate "1." (the shortlist's
@@ -270,10 +284,15 @@ func NewFakeOllama(dim int) *FakeOllama {
 	mux.HandleFunc("POST /api/chat", func(w http.ResponseWriter, r *http.Request) {
 		var req chatRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
+		answer, err := chatAnswer(req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"model":   req.Model,
-			"message": map[string]string{"role": "assistant", "content": chatAnswer(req)},
+			"message": map[string]string{"role": "assistant", "content": answer},
 			"done":    true,
 		})
 	})
@@ -289,7 +308,12 @@ func NewFakeOllama(dim int) *FakeOllama {
 		}
 		if !f.SystemoneVerbatim.Load() {
 			body, _ := io.ReadAll(r.Body)
-			if out, ok := rekeySystemone(rec, body); ok {
+			out, ok, err := rekeySystemone(rec, body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			if ok {
 				rec = out
 			}
 		}

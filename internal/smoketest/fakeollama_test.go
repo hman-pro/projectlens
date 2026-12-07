@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hman-pro/projectlens/internal/httpeval"
 	"github.com/hman-pro/projectlens/internal/providers/ollama"
 )
 
@@ -251,7 +252,7 @@ func TestFakeOllamaChatChoosesFirstOption(t *testing.T) {
 func TestFakeOllamaSystemoneRekeys(t *testing.T) {
 	srv := NewFakeOllama(8)
 	defer srv.Close()
-	const req = `{"model":"a","state":"s","questions":{"endpoint":{"type":"choice","instructions":"i",` +
+	const req = `{"model":"a","state":"Candidates\n  1. other:q.go:9\n","questions":{"endpoint":{"type":"choice","instructions":"i",` +
 		`"criteria":{"c:z.go:3":"x","b:y.go:2":"y","a:x.go:1":"z","none":"n"}}}}`
 	out := postJSON(t, srv.URL+"/v1/systemone", req)
 	ans := out["answers"].(map[string]any)["endpoint"].(map[string]any)
@@ -266,7 +267,7 @@ func TestFakeOllamaSystemoneRekeys(t *testing.T) {
 	}
 
 	// The state's "1." candidate (the top-ranked one) gets the top probability.
-	ranked := strings.Replace(req, `"state":"s"`, `"state":"Candidates (answer with one id, or none)\n  1. a:x.go:1\n     GET /x\n  2. c:z.go:3\n"`, 1)
+	ranked := strings.Replace(req, `"state":"Candidates\n  1. other:q.go:9\n"`, `"state":"Candidates (answer with one id, or none)\n  1. a:x.go:1\n     GET /x\n  2. c:z.go:3\n"`, 1)
 	ans = postJSON(t, srv.URL+"/v1/systemone", ranked)["answers"].(map[string]any)["endpoint"].(map[string]any)
 	probs = ans["probabilities"].(map[string]any)
 	if ans["choice"] != "a:x.go:1" || probs["a:x.go:1"] != top || probs["c:z.go:3"] != rest/2 || probs["b:y.go:2"] != rest/2 {
@@ -284,5 +285,80 @@ func TestFakeOllamaSystemoneRekeys(t *testing.T) {
 	srv.SystemoneVerbatim.Store(true)
 	if out := postJSON(t, srv.URL+"/v1/systemone", req); !reflect.DeepEqual(out, wantJSON) {
 		t.Errorf("SystemoneVerbatim: %v, want the recording verbatim", out)
+	}
+}
+
+func layoutQuestion() httpeval.Question {
+	mk := func(file string, line int) httpeval.Endpoint {
+		return httpeval.Endpoint{Ref: httpeval.Ref{Member: "catalog-api", File: file, Line: line},
+			Method: "GET", ShownTemplate: "/items/{}", ShownHandler: "getItem"}
+	}
+	return httpeval.Question{
+		Caller: httpeval.Caller{
+			Ref:      httpeval.Ref{Member: "storefront", File: "shop/catalog_client.py", Line: 13},
+			Language: "python", Method: "GET", URLExpr: `"/items/1"`, Symbol: "fetch",
+			Snippet: "requests.get('/items/1')", SnippetStart: 13,
+		},
+		Candidates: []httpeval.Endpoint{mk("main.go", 10), mk("admin.go", 8)},
+	}
+}
+
+// The fake's prompt parsers must keep reading what httpeval.PromptMaterial
+// writes; a layout change shows here instead of silently skewing smoke results.
+func TestFakePromptParsersReadPromptMaterial(t *testing.T) {
+	prompt := httpeval.PromptMaterial(layoutQuestion())
+	file, line := callerSite(prompt)
+	if file != "shop/catalog_client.py" || line != 13 {
+		t.Errorf("callerSite = %q, %d, want shop/catalog_client.py, 13", file, line)
+	}
+	if got := firstCandidate(prompt); got != "catalog-api:main.go:10" {
+		t.Errorf("firstCandidate = %q, want catalog-api:main.go:10", got)
+	}
+}
+
+func TestFakeAnswers500WhenPromptLayoutNotRecognised(t *testing.T) {
+	srv := NewFakeOllama(8)
+	defer srv.Close()
+	post := func(path, body string) (int, string) {
+		t.Helper()
+		resp, err := http.Post(srv.URL+path, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	chat := func(content string) string {
+		b, _ := json.Marshal(map[string]any{
+			"messages": []map[string]string{{"role": "user", "content": content}},
+			"format":   map[string]any{"properties": map[string]any{"choice": map[string]any{"enum": []string{"a", "none"}}}},
+		})
+		return string(b)
+	}
+	so := func(state string) string {
+		b, _ := json.Marshal(map[string]any{"state": state,
+			"questions": map[string]any{"endpoint": map[string]any{"criteria": map[string]any{"a": "x", "none": "y"}}}})
+		return string(b)
+	}
+	for name, c := range map[string]struct{ path, body string }{
+		"chat":      {"/api/chat", chat("no caller section here")},
+		"systemone": {"/v1/systemone", so("no candidate list here")},
+	} {
+		if code, body := post(c.path, c.body); code != 500 || !strings.Contains(body, "fake: prompt layout not recognised") {
+			t.Errorf("%s: %d %q, want 500 fake: prompt layout not recognised", name, code, body)
+		}
+	}
+	// A recognised layout still answers 200.
+	p := httpeval.PromptMaterial(layoutQuestion())
+	if code, body := post("/api/chat", chat(p)); code != 200 {
+		t.Errorf("recognised chat prompt: %d %q, want 200", code, body)
+	}
+	if code, body := post("/v1/systemone", so(p)); code != 200 {
+		t.Errorf("recognised systemone state: %d %q, want 200", code, body)
+	}
+	// No enum / no criteria: not a choice request, answered as before.
+	if code, _ := post("/api/chat", `{"messages":[]}`); code != 200 {
+		t.Errorf("chat without enum: %d, want 200", code)
 	}
 }
