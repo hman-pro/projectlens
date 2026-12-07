@@ -1,0 +1,20 @@
+{
+    "model": "autotrust-jev:9b",
+    "answers": {
+        "endpoint": {
+            "type": "choice",
+            "choice": "billing-api:Controllers/InvoicesController.cs:31",
+            "probabilities": {
+                "billing-api:Controllers/InvoicesController.cs:31": 0.9682350407518616,
+                "catalog-api:main.go:20": 7.98986695478265e-05,
+                "none": 0.03168506057859045
+            },
+            "confidence": 0.8713078061609886
+        }
+    },
+    "usage": {
+        "input_tokens": 157,
+        "output_tokens": 0
+    },
+    "prompt_eval_cached_count": 0
+}

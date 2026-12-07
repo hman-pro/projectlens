@@ -1,0 +1,15 @@
+{
+ "model": "autotrust-jev:9b",
+ "state": "Caller (storefront:shop/billing_client.py:18):\n    def pay_invoice(oid):\n        return requests.post(f\"{BILLING_BASE}/api/invoices/{oid}/pay\")\nConfig: services.billing.base_url = http://billing-api:8080",
+ "questions": {
+  "endpoint": {
+   "type": "choice",
+   "instructions": "Which HTTP endpoint in this workspace does the client call in the state reach? Choose none if no listed endpoint matches.",
+   "criteria": {
+    "billing-api:Controllers/InvoicesController.cs:31": "POST /api/Invoices/{}/pay, handler Pay",
+    "catalog-api:main.go:20": "GET /items/{}, handler getItem",
+    "none": "No endpoint in this workspace"
+   }
+  }
+ }
+}
