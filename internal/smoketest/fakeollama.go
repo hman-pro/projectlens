@@ -11,16 +11,24 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 )
 
 const fakeModelName = "qwen3-embedding:0.6b"
 
-// systemoneRecording is the real /v1/systemone choice exchange recorded for
-// spec 006 (see its NOTES.md), relative to this package's directory, where
-// `go test` runs.
-const systemoneRecording = "../httpeval/testdata/systemone_choice_response.json"
+// systemoneRecording returns the path of the real /v1/systemone choice
+// exchange recorded for spec 006 (see its NOTES.md), located from this source
+// file so any working directory works.
+func systemoneRecording() string {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		return filepath.Join("..", "httpeval", "testdata", "systemone_choice_response.json")
+	}
+	return filepath.Join(filepath.Dir(file), "..", "httpeval", "testdata", "systemone_choice_response.json")
+}
 
 // chatReply is the canned /api/chat answer: a qwen-style structured reply
 // (research R8) choosing "none", which is an option of every shortlist.
@@ -112,7 +120,7 @@ func NewFakeOllama(dim int) *FakeOllama {
 		})
 	})
 	mux.HandleFunc("POST /v1/systemone", func(w http.ResponseWriter, r *http.Request) {
-		rec, err := os.ReadFile(systemoneRecording)
+		rec, err := os.ReadFile(systemoneRecording())
 		if err != nil {
 			http.Error(w, "fake ollama: read systemone recording: "+err.Error(), http.StatusInternalServerError)
 			return
@@ -125,14 +133,19 @@ func NewFakeOllama(dim int) *FakeOllama {
 }
 
 // record wraps h so every request's method, path and full body are kept
-// before h sees the (restored) body.
+// before h sees the (restored) body. A body that cannot be read in full is
+// recorded as far as it was read and answered 500, never passed on.
 func (f *FakeOllama) record(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		r.Body = io.NopCloser(bytes.NewReader(body))
+		body, err := io.ReadAll(r.Body)
 		f.mu.Lock()
 		f.requests = append(f.requests, Request{Method: r.Method, Path: r.URL.Path, Body: body})
 		f.mu.Unlock()
+		if err != nil {
+			http.Error(w, "fake ollama: read request body: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
 		h.ServeHTTP(w, r)
 	})
 }

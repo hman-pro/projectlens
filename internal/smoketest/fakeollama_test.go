@@ -3,8 +3,10 @@ package smoketest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"strings"
@@ -95,7 +97,7 @@ func TestFakeOllamaRecords(t *testing.T) {
 	}
 
 	so := post("/v1/systemone", `{"model":"autotrust-jev:9b","state":"systemone-marker","questions":{}}`)
-	want, err := os.ReadFile(systemoneRecording)
+	want, err := os.ReadFile(systemoneRecording())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,5 +132,47 @@ func TestFakeOllamaRecords(t *testing.T) {
 	}
 	if srv.EmbedCalls() != 1 {
 		t.Errorf("EmbedCalls = %d, want 1", srv.EmbedCalls())
+	}
+}
+
+// The systemone recording is found from the source tree, whatever the
+// working directory.
+func TestFakeOllamaSystemoneAnyCwd(t *testing.T) {
+	srv := NewFakeOllama(8)
+	defer srv.Close()
+	t.Chdir(t.TempDir())
+	resp, err := http.Post(srv.URL+"/v1/systemone", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Answers map[string]any `json:"answers"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&out) != nil || out.Answers["endpoint"] == nil {
+		t.Errorf("systemone from another cwd: status %d, answers %v", resp.StatusCode, out.Answers)
+	}
+}
+
+type failingBody struct{}
+
+func (failingBody) Read([]byte) (int, error) { return 0, errors.New("boom") }
+func (failingBody) Close() error             { return nil }
+
+// A body that cannot be read is answered 500 and still recorded, never
+// passed on half-read.
+func TestFakeOllamaRecordReadError(t *testing.T) {
+	f := &FakeOllama{}
+	called := false
+	h := f.record(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
+	req := httptest.NewRequest(http.MethodPost, "/api/chat", nil)
+	req.Body = failingBody{}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusInternalServerError || called {
+		t.Errorf("status %d, handler called %v; want 500 and no handler", w.Code, called)
+	}
+	if got := f.Requests(); len(got) != 1 || got[0].Path != "/api/chat" {
+		t.Errorf("recorded %+v, want the failed request", got)
 	}
 }
