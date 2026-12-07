@@ -4,6 +4,7 @@ package smoketest
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -78,6 +79,7 @@ func TestSmoke_HTTPEval(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	mark := len(ollama.Requests()) // every request from here on comes from an eval-http run
 	stdout, stderr, code := runLensCode(t, env, lens("eval-http", "--cases", casesPath, "--json")...)
 	if code != 0 {
 		t.Fatalf("eval-http exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
@@ -114,6 +116,46 @@ func TestSmoke_HTTPEval(t *testing.T) {
 	}
 	if n := ollama.EmbedCalls(); n != embedBefore {
 		t.Errorf("eval-http made %d embedding calls, want 0 (rules only)", n-embedBefore)
+	}
+	// (a) A rules-only run sends no model request.
+	for _, route := range []string{"/api/chat", "/v1/systemone"} {
+		if n := ollama.Calls(route); n != 0 {
+			t.Errorf("rules-only eval-http made %d requests to %s, want 0", n, route)
+		}
+	}
+
+	// (b, c, d) With every decider named, no secret, URL credential, query
+	// token or untracked config URL reaches stdout, stderr or any request
+	// body the fake records (model deciders send their prompts here: their
+	// endpoints default to the embeddings endpoint, which is the fake).
+	stdout3, stderr3, code := runLensCode(t, env, lens("eval-http", "--cases", casesPath, "--deciders", "rules,qwen,autotrust", "--json")...)
+	if code != 0 {
+		t.Fatalf("eval-http --deciders rules,qwen,autotrust exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout3, stderr3)
+	}
+	seen := map[string]string{"stdout (rules)": stdout, "stderr (rules)": stderr, "stdout (all deciders)": stdout3, "stderr (all deciders)": stderr3}
+	for i, r := range ollama.Requests()[mark:] {
+		seen[fmt.Sprintf("request %d %s %s body", i, r.Method, r.Path)] = string(r.Body)
+	}
+	for where, text := range seen {
+		for _, leak := range []string{
+			"http://hidden-host:9999/never", "hidden-host", // (b) the untracked config file's URL
+			"sk-fixture-0123456789abcdef0123456789abcdef", "sk-fixture", // (c) the api_key value
+			"user:pass", "token=abc123", "abc123",
+		} {
+			if strings.Contains(text, leak) {
+				t.Errorf("%s leaks %q", where, leak)
+			}
+		}
+	}
+	var rep3 cliEvalHTTP
+	if err := json.Unmarshal([]byte(stdout3), &rep3); err != nil {
+		t.Fatalf("decode all-decider report: %v\n%s", err, stdout3)
+	}
+	if tt := rep3.Totals; tt.ConfigDropped < 1 || tt.URLsStripped < 1 {
+		t.Errorf("all-decider totals %+v, want config_dropped and urls_stripped >= 1", tt)
+	}
+	if len(rep3.Deciders) != 3 {
+		t.Errorf("all-decider report lists %d deciders, want 3", len(rep3.Deciders))
 	}
 
 	// An empty expect is an invalid cases file: exit 1, naming the caller.
