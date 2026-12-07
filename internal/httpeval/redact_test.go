@@ -155,8 +155,10 @@ var oneRule = []struct{ in, want, url string }{
 	{`dsn := "postgres://u:p'w@db/x"`, `dsn := "postgres://db/x"`, ""},
 	{"admin:pa/ss@db.internal", "db.internal", ""},
 	{"admin:Ab/cd+ef==@db.internal:5432", "db.internal:5432", ""},
-	{"admin:pa#ss@db.internal", "db.internal", ""},
-	{"admin:pa?ss@db.internal", "db.internal", ""},
+	// A '?' or '#' before the '@' that the userinfo rule cuts at makes that '@'
+	// ambiguous (it may sit in a query): fails closed (FR-009).
+	{"admin:pa#ss@db.internal", "[REDACTED]", ""},
+	{"admin:pa?ss@db.internal", "[REDACTED]", ""},
 	{"admin:s3cret@db.internal", "db.internal", ""},
 	{"https://onlyuser@host/x", "https://host/x", ""},
 	{"mail ops@example.com", "mail ops@example.com", ""},
@@ -359,7 +361,8 @@ var round5Leaks = []struct {
 	{in: `GetAsync("/api/login?next=https://app/&api_key=SECRET")`, url: `GetAsync("/api/login`, excerpt: `GetAsync("/api/login")`},
 	{in: "db.internal/x?token=S", url: "db.internal/x", excerpt: "db.internal/x"},
 	{in: "//h/x?token=S", url: "//h/x", excerpt: "//h/x"},
-	{in: "admin:pa?ss@db.internal/x?token=S", url: "db.internal/x", excerpt: "db.internal/x", userinfo: true},
+	// '?' before the cut '@': ambiguous, fails closed (FR-009).
+	{in: "admin:pa?ss@db.internal/x?token=S", url: "[REDACTED]", excerpt: "[REDACTED]", userinfo: true},
 	{in: `https:\/\/u:pw@h\/x?token=S`, url: `h\/x`, excerpt: `h\/x`, userinfo: true},
 }
 
@@ -630,5 +633,84 @@ func TestRedactorAmbiguousAtLinearTime(t *testing.T) {
 	}
 	if strings.Contains(out, "@") || n != 0 || amb != mb/11 {
 		t.Errorf("stripTokens(http://h/@ x N): kept '@' %v, strips %d, ambiguous %d", strings.Contains(out, "@"), n, amb)
+	}
+}
+
+// Fix round 1: whenever the userinfo rule would cut at an '@' (scheme-less
+// with a ':' before it, before "://", or after it) and a '?' or '#' precedes
+// that '@', the '@' may sit in a query: the value or token fails closed like
+// ambiguousAt. Before this, the cut removed the '?' and the query survived.
+var queryBeforeCutShapes = []string{
+	"h:1/cb?e=a@b&token=SECRET",
+	"localhost:8080/cb?email=a@corp.com&api_key=SECRET&next=http://x/",
+	"//u:p@h/x?e=a@WXYZ",
+	"/login?next=x&user=a:b@evil",
+	"http:/h/x?e=a@b",
+	`http:\\u:p@h/x?e=a@b`,
+	"api:8080/v1/users?email=a@corp.com",
+	"u:p@h?next=http://x/y?t=a@b",
+	"admin:pa#ss@db.internal",
+}
+
+func TestRedactorQueryBeforeCutAt(t *testing.T) {
+	leaks := []string{"SECRET", "token", "api_key", "corp.com", "WXYZ", "evil", "user", "email", "next", "pa#ss"}
+	for _, in := range queryBeforeCutShapes {
+		r := NewRedactor()
+		if got := r.URL(in); got != "[REDACTED]" || r.Counts() != (RedactionCounts{URLsStripped: 1}) {
+			t.Errorf("URL(%q) = %q (%+v), want [REDACTED] and one strip", in, got, r.Counts())
+		}
+		for _, w := range []string{"%s", "'%s'", `"%s"`, "[%s]", "(%s)", `get("%s")`} {
+			tok := strings.Replace(w, "%s", in, 1)
+			r := NewRedactor()
+			got := r.Excerpt(tok)
+			if want := "[REDACTED]" + giveBack(tok); got != want || r.Counts() != (RedactionCounts{ExcerptRedactions: 1}) {
+				t.Errorf("Excerpt(%q) = %q (%+v), want %q and one excerpt redaction", tok, got, r.Counts(), want)
+			}
+			for _, bad := range leaks {
+				if strings.Contains(got, bad) {
+					t.Errorf("Excerpt(%q) = %q leaks %q", tok, got, bad)
+				}
+			}
+		}
+		if once := NewRedactor().Excerpt(in); NewRedactor().Excerpt(once) != once {
+			t.Errorf("Excerpt not idempotent on %q", in)
+		}
+	}
+	// No cut, no change: '?' or '#' before an '@' that the userinfo rule keeps.
+	for _, in := range []string{
+		`user?.Name+"@"+d`, `x = user?.Email ?? "ops@example.com";`, "h/x#a@b", "ops@example.com",
+	} {
+		r := NewRedactor()
+		if got := r.Excerpt(in); got != in || r.Counts() != (RedactionCounts{}) {
+			t.Errorf("Excerpt(%q) = %q (%+v), want unchanged", in, got, r.Counts())
+		}
+	}
+	// A '?' after the cut '@' is an ordinary query: today's rule.
+	if got := NewRedactor().URL("mailto:a@b.com?subject=hi&body=SECRET"); got != "b.com" {
+		t.Errorf("URL(mailto) = %q", got)
+	}
+}
+
+func TestRedactorQueryBeforeCutAtLinearTime(t *testing.T) {
+	const mb = 1 << 20
+	for name, in := range map[string]string{
+		"a:?@": "a:" + strings.Repeat("?@", mb/2),
+		"?a:@": strings.Repeat("?a:@", mb/4),
+	} {
+		for _, f := range []struct {
+			kind string
+			fn   func(string) string
+		}{{"URL", NewRedactor().URL}, {"Excerpt", NewRedactor().Excerpt}} {
+			start := time.Now()
+			out := f.fn(in)
+			d := time.Since(start)
+			t.Logf("%s(%s, %d bytes) took %v", f.kind, name, len(in), d)
+			if d > time.Second {
+				t.Errorf("%s(%s) took %v", f.kind, name, d)
+			}
+			if out != "[REDACTED]" {
+				t.Errorf("%s(%s) = %d bytes, want [REDACTED]", f.kind, name, len(out))
+			}
+		}
 	}
 }

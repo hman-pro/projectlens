@@ -210,13 +210,18 @@ func TestReadConfigSchemelessAndTokenUserinfo(t *testing.T) {
 	writeFile(t, root, "a.yaml", "db:\n  host: \"admin:Ab/cd+ef==@db.internal:5432\"\n  address: \"admin:pa#ss@db.internal\"\n  gh_url: https://ghp_x@github.com/o/r\n  cred_url: \"Server=a;Credential=b\"\n")
 	gitRun(t, root, "add", "-A")
 	got, dropped := readKeys(t, root)
-	want := map[string]string{"db.host": "db.internal:5432", "db.address": "db.internal", "db.gh_url": "https://github.com/o/r"}
+	// db.address has a '#' before the '@' its userinfo cut falls on: an
+	// ambiguous '@', dropped (FR-009).
+	want := map[string]string{"db.host": "db.internal:5432", "db.gh_url": "https://github.com/o/r"}
 	for k, w := range want {
 		if got[k].Value != w {
 			t.Errorf("%s = %q, want %q", k, got[k].Value, w)
 		}
 	}
-	if _, ok := got["db.cred_url"]; ok || dropped != 1 {
+	if v, ok := got["db.address"]; ok {
+		t.Errorf("db.address kept as %q, want it dropped", v.Value)
+	}
+	if _, ok := got["db.cred_url"]; ok || dropped != 2 {
 		t.Errorf("credential value kept or not counted: dropped=%d", dropped)
 	}
 }
@@ -419,5 +424,34 @@ func TestReadConfigAmbiguousAtDropped(t *testing.T) {
 	}
 	if c := red.Counts(); c != (RedactionCounts{URLsStripped: 2}) {
 		t.Errorf("counts = %+v, want 2 strips (the kept values only)", c)
+	}
+}
+
+// Fix round 1: a query before the '@' the userinfo rule would cut at drops the
+// value; the tail after that '@' (b&code=…, WXYZ, corp.com&state=…) never stays.
+func TestReadConfigQueryBeforeCutAtDropped(t *testing.T) {
+	root := t.TempDir()
+	gitRun(t, root, "init", "-q")
+	writeFile(t, root, "a.yaml", "s:\n"+
+		"  a_url: \"h:1/cb?e=a@b&code=XYZSECRET\"\n"+
+		"  b_url: \"//u:p@h/x?e=a@WXYZ\"\n"+
+		"  c_url: \"localhost:8080/cb?email=a@corp.com&state=QSECRET&next=http://x/\"\n"+
+		"  d_url: \"/login?next=x&user=a:b@evil\"\n"+
+		"  e_url: \"http:/h/x?e=a@b\"\n"+
+		"  f_url: \"admin:pw@db.internal/x?e=a\"\n")
+	gitRun(t, root, "add", "-A")
+	red := NewRedactor()
+	vals, dropped, err := ReadConfig(context.Background(), "m", root, red)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dropped != 5 {
+		t.Errorf("dropped = %d, want 5", dropped)
+	}
+	if len(vals) != 1 || vals[0].Key != "s.f_url" || vals[0].Value != "db.internal/x" {
+		t.Errorf("kept %+v, want only s.f_url = db.internal/x", vals)
+	}
+	if c := red.Counts(); c != (RedactionCounts{URLsStripped: 1}) {
+		t.Errorf("counts = %+v, want one strip", c)
 	}
 }

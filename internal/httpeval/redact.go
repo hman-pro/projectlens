@@ -100,19 +100,30 @@ func (r *Redactor) configValue(s string) string {
 	return capBytes(r.maskAll(out), maxURLBytes)
 }
 
-// ambiguousAt reports whether an '@' occurs after the first '/', '?' or '#'
-// that follows the first "://" in s. Such an '@' may sit in the path, query,
-// fragment or a password, or belong to a later URL, so which text is the host
-// cannot be told and the value fails closed (FR-009): `http://h/x?e=a@b`
-// would otherwise keep "b" as its host. One pass, linear in len(s).
+// ambiguousAt reports whether s holds an '@' whose role cannot be told, so the
+// value or token fails closed (FR-009). Two cases:
+//   - an '@' after the first '/', '?' or '#' that follows the first "://": it
+//     may sit in the path, query, fragment or a password, or belong to a later
+//     URL (`http://h/x?e=a@b` would otherwise keep "b" as its host);
+//   - the userinfo rule (dropUserinfo) would cut at an '@' that a '?' or '#'
+//     precedes: the cut would remove the '?' and leave the query behind
+//     (`h:1/cb?e=a@b&token=S` would keep "b&token=S").
+//
+// Whenever dropUserinfo cuts, its last cut ends at the last '@' of s, so the
+// second case checks only the text before that '@'. Linear in len(s).
 func ambiguousAt(s string) bool {
-	i := strings.Index(s, "://")
-	if i < 0 {
+	if i := strings.Index(s, "://"); i >= 0 {
+		p := i + 3
+		if k := strings.IndexAny(s[p:], "/?#"); k >= 0 && strings.IndexByte(s[p+k:], '@') >= 0 {
+			return true
+		}
+	}
+	at := strings.LastIndexByte(s, '@')
+	if at < 0 || strings.IndexAny(s[:at], "?#") < 0 {
 		return false
 	}
-	p := i + 3
-	k := strings.IndexAny(s[p:], "/?#")
-	return k >= 0 && strings.IndexByte(s[p+k:], '@') >= 0
+	out, _ := dropUserinfo(s)
+	return out != s // a cut always removes the '@', so a changed s means a cut
 }
 
 // stripValue applies URL's userinfo, query and fragment rule to one value.
