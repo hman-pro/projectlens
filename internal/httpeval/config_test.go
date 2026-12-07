@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/hman-pro/projectlens/internal/gitenv"
@@ -241,5 +242,39 @@ func TestReadConfigRound4Shapes(t *testing.T) {
 	}
 	if dropped != 0 || len(got) != 1+len(schemelessPasswords) {
 		t.Errorf("dropped = %d, got %+v", dropped, got)
+	}
+}
+
+// Round 5 gap C: masks run before the 8192-byte cap, so a quoted literal
+// straddling the cap is masked whole, never cut to a partial prefix.
+func TestReadConfigMasksBeforeCap(t *testing.T) {
+	root := t.TempDir()
+	gitRun(t, root, "init", "-q")
+	lit := strings.Repeat("Zx9Q", 10) // 40 base64 characters
+	prefix := "https://o/" + strings.Repeat("p", 8160) + " '"
+	if start := len(prefix); start >= 8192 || start+len(lit) <= 8192 {
+		t.Fatalf("literal does not straddle the cap: starts at %d", start)
+	}
+	body := "svc:\n  orders_url: \"" + prefix + lit + "'\"\n  base_url: \"https://u:p@h/x?k=1 http://v:w@g/y?k=2\"\n"
+	writeFile(t, root, "a.yaml", body)
+	gitRun(t, root, "add", "-A")
+	red := NewRedactor()
+	vals, _, err := ReadConfig(context.Background(), "m", root, red)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, v := range vals {
+		got[v.Key] = v.Value
+	}
+	if v := got["svc.orders_url"]; v != prefix+"[REDACTED]'" || strings.Contains(v, "Zx9Q") {
+		t.Errorf("orders_url = ...%q", v[max(0, len(v)-60):])
+	}
+	if v := got["svc.base_url"]; v != "https://g/y" {
+		t.Errorf("base_url = %q", v)
+	}
+	// One URL strip per changed value, one mask per literal: no double counting.
+	if c := red.Counts(); c.URLsStripped != 1 || c.ExcerptRedactions != 1 {
+		t.Errorf("counts = %+v", c)
 	}
 }

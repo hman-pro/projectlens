@@ -38,8 +38,9 @@ var (
 // and the number of string values dropped because their key path looks like a
 // secret or the value carries a credential marker. It never reads .env files,
 // untracked files or symlinks (also through parent directories). Every kept
-// value is redacted with red (URL userinfo and query, token-like strings; a nil
-// red gets a fresh Redactor), so the caller's counts accumulate. A root that is
+// value is redacted with red (URL userinfo, query and fragment, token-like
+// strings, all before the 8192-byte cap; a nil red gets a fresh Redactor), so
+// the caller's counts accumulate. A root that is
 // not a git work tree returns ErrNotWorkTree; any other git failure is wrapped.
 func ReadConfig(ctx context.Context, member, root string, red *Redactor) ([]ConfigValue, int, error) {
 	if err := checkWorkTree(ctx, root); err != nil {
@@ -89,7 +90,7 @@ func ReadConfig(ctx context.Context, member, root string, red *Redactor) ([]Conf
 			case secretKey.MatchString(l.key), credentialValue.MatchString(l.value) && keptKey(l.key):
 				dropped++
 			case keptKey(l.key):
-				vals = append(vals, ConfigValue{Member: member, File: rel, Line: l.line, Key: l.key, Value: red.Excerpt(red.URL(l.value))})
+				vals = append(vals, ConfigValue{Member: member, File: rel, Line: l.line, Key: l.key, Value: red.configValue(l.value)})
 			}
 		}
 	}

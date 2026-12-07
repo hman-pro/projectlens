@@ -185,7 +185,7 @@ func TestRedactorOneRuleURL(t *testing.T) {
 func TestRedactorQueryLeaks(t *testing.T) {
 	cases := []struct{ in, url, excerpt string }{
 		{"https://api.example.com/x?fields=a,b&api_key=SECRET", "https://api.example.com/x", "https://api.example.com/x"},
-		{"https://h/x?ids=1,2,3&sig=SECRET#f", "https://h/x", "https://h/x#f"},
+		{"https://h/x?ids=1,2,3&sig=SECRET#f", "https://h/x", "https://h/x"}, // round 5: query deletes to the token end
 		{"https://h/x?a=1;token=SECRET", "https://h/x", "https://h/x"},
 		{"https://h/x?q=(a)&key=SECRET", "https://h/x", "https://h/x"},
 		// A URL inside a query value must not end the deletion (OAuth redirect shape).
@@ -332,6 +332,163 @@ func TestRedactorUserinfoBeforeScheme(t *testing.T) {
 		}
 		if got := NewRedactor().URL(in); strings.Contains(got, "pw") || strings.Contains(got, "admin") {
 			t.Errorf("URL(%q) = %q", in, got)
+		}
+	}
+}
+
+// Round 5 gaps A (fragments) and B (relative and scheme-less queries in Excerpt).
+var round5Leaks = []struct {
+	in, url, excerpt string
+	userinfo         bool // a wrapper's opening quote goes with the userinfo, so wrappers are checked for leaks only
+}{
+	{in: "https://app/cb#access_token=SECRET", url: "https://app/cb", excerpt: "https://app/cb"},
+	{in: "https://app.example.com/?v=2#/callback?code=SECRET", url: "https://app.example.com/", excerpt: "https://app.example.com/"},
+	{in: `http.Get(base + "/orders?api_key=SECRET")`, url: `http.Get(base + "/orders`, excerpt: `http.Get(base + "/orders")`},
+	{in: `GetAsync("/api/login?next=https://app/&api_key=SECRET")`, url: `GetAsync("/api/login`, excerpt: `GetAsync("/api/login")`},
+	{in: "db.internal/x?token=S", url: "db.internal/x", excerpt: "db.internal/x"},
+	{in: "//h/x?token=S", url: "//h/x", excerpt: "//h/x"},
+	{in: "admin:pa?ss@db.internal/x?token=S", url: "db.internal/x", excerpt: "db.internal/x", userinfo: true},
+	{in: `https:\/\/u:pw@h\/x?token=S`, url: `h\/x`, excerpt: `h\/x`, userinfo: true},
+}
+
+func leaksRound5(s string) bool {
+	for _, bad := range []string{"SECRET", "code=", "access_token=", "api_key=", "token=", "=S", "admin", "pw@", "pa?ss"} {
+		if strings.Contains(s, bad) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestRedactorRound5Leaks(t *testing.T) {
+	for _, c := range round5Leaks {
+		r := NewRedactor()
+		if got := r.URL(c.in); got != c.url || leaksRound5(got) || r.Counts().URLsStripped != 1 {
+			t.Errorf("URL(%q) = %q (%+v), want %q", c.in, got, r.Counts(), c.url)
+		}
+		for _, w := range []string{"%s", "'%s'", `"%s"`, "[%s]", "(%s)", `get("%s")`, "x = '%s',"} {
+			in := strings.Replace(w, "%s", c.in, 1)
+			want := strings.Replace(w, "%s", c.excerpt, 1)
+			got := NewRedactor().Excerpt(in)
+			if leaksRound5(got) || (!c.userinfo && got != want) {
+				t.Errorf("Excerpt(%q) = %q, want %q", in, got, want)
+			}
+		}
+	}
+}
+
+func TestRedactorInterpolationKeepsPath(t *testing.T) {
+	cases := map[string]string{
+		`f"{base}/items?id={item_id}"`:       `f"{base}/items"`,
+		`$"{b}/x?id={id}"`:                   `$"{b}/x"`,
+		`"%s/orders?id=%d"`:                  `"%s/orders"`,
+		`url = f"{base}/items?id={item_id}"`: `url = f"{base}/items"`,
+		`fmt.Sprintf("%s/orders?id=%d", b)`:  `fmt.Sprintf("%s/orders", b)`,
+	}
+	for in, want := range cases {
+		r := NewRedactor()
+		if got := r.Excerpt(in); got != want || r.Counts().URLsStripped != 1 {
+			t.Errorf("Excerpt(%q) = %q (%+v), want %q", in, got, r.Counts(), want)
+		}
+	}
+}
+
+func TestRedactorQueryShapedMustNotChange(t *testing.T) {
+	for _, in := range []string{
+		"x?.Foo()", "var n = x?.Foo();", "a ? b : c", "x ?? y", "cond?a:b", "#include <stdio.h>",
+		"# comment", "color: \"#fff\"", `get("/items/{id}")`, "http://catalog-api/items/{id}",
+		"ops@example.com", "mail ops@example.com",
+	} {
+		r := NewRedactor()
+		if got := r.Excerpt(in); got != in || r.Counts() != (RedactionCounts{}) {
+			t.Errorf("Excerpt(%q) = %q (%+v)", in, got, r.Counts())
+		}
+	}
+}
+
+func TestRedactorFragments(t *testing.T) {
+	r := NewRedactor()
+	if got := r.URL("https://h/x#frag"); got != "https://h/x" || r.Counts().URLsStripped != 1 {
+		t.Errorf("URL fragment = %q (%+v)", got, r.Counts())
+	}
+	// Excerpt drops a fragment after "://" too (strips more than the query-shaped rule).
+	if got := NewRedactor().Excerpt(`get("https://h/x#SECRET")`); got != `get("https://h/x")` {
+		t.Errorf("Excerpt fragment = %q", got)
+	}
+	if got := NewRedactor().Excerpt(`nav("/app#access_token=SECRET&x=1")`); got != `nav("/app")` {
+		t.Errorf("Excerpt relative fragment = %q", got)
+	}
+}
+
+func TestRedactorIdempotent(t *testing.T) {
+	var ins []string
+	for _, c := range oneRule {
+		ins = append(ins, c.in)
+	}
+	for _, c := range round5Leaks {
+		ins = append(ins, c.in, `get("`+c.in+`")`)
+	}
+	ins = append(ins, schemelessPasswords...)
+	ins = append(ins,
+		"https://h/x?ids=1,2,3&sig=SECRET#f", "['https://a/x?k=SECRET','https://b/y']",
+		`f"{base}/items?id={item_id}"`, "x?.Foo() Bearer abc.def", "-----BEGIN PRIVATE KEY-----\nabc",
+		`k = "`+strings.Repeat("a1b2c3d4", 5)+`"`, `["admin:pw@db","http://x"]`, "x?a=b?c=d#e=f",
+		strings.Repeat("a ", 40000)+"http://u:p@h/x?k=1",
+	)
+	for _, in := range ins {
+		if once := NewRedactor().Excerpt(in); NewRedactor().Excerpt(once) != once {
+			t.Errorf("Excerpt not idempotent on %q: %q -> %q", in, once, NewRedactor().Excerpt(once))
+		}
+		if once := NewRedactor().URL(in); NewRedactor().URL(once) != once {
+			t.Errorf("URL not idempotent on %q: %q -> %q", in, once, NewRedactor().URL(once))
+		}
+	}
+}
+
+func TestRedactorQueryShapedLinearTime(t *testing.T) {
+	const mb = 1 << 20
+	// The ruling's adversarial inputs, through the whole URL and Excerpt.
+	for name, in := range map[string]string{
+		"?a=": strings.Repeat("?a=", mb/3),
+		"#a=": strings.Repeat("#a=", mb/3),
+	} {
+		for _, f := range []struct {
+			kind string
+			fn   func(string) string
+		}{{"URL", NewRedactor().URL}, {"Excerpt", NewRedactor().Excerpt}} {
+			start := time.Now()
+			out := f.fn(in)
+			d := time.Since(start)
+			t.Logf("%s(%q x N, %d bytes) took %v", f.kind, name, len(in), d)
+			if d > 100*time.Millisecond {
+				t.Errorf("%s(%q x N) took %v", f.kind, name, d)
+			}
+			if out != "" {
+				t.Errorf("%s(%q x N) kept %d bytes", f.kind, name, len(out))
+			}
+		}
+	}
+	// Near-miss shapes the query-shaped scan must not rescan. Timed on the
+	// token rule alone: the rest of Excerpt is the unchanged mask regexps,
+	// which -race slows past 100 ms on 1 MB of kept text. The bound is generous
+	// for -race and slow CI (tens of ms here); a rescan would take seconds.
+	for name, in := range map[string]string{
+		"?a= ":  strings.Repeat("?a= ", mb/4),
+		"#a ":   strings.Repeat("#a ", mb/3),
+		"?a":    strings.Repeat("?a", mb/2),
+		"?.":    strings.Repeat("?.", mb/2),
+		"?a.":   strings.Repeat("?a.", mb/3),
+		"url?a": strings.Repeat("http://h/?a=#", mb/13),
+	} {
+		start := time.Now()
+		out, _ := stripTokens(in)
+		d := time.Since(start)
+		t.Logf("stripTokens(%q x N, %d bytes) took %v", name, len(in), d)
+		if d > 500*time.Millisecond {
+			t.Errorf("stripTokens(%q x N) took %v", name, d)
+		}
+		if strings.Contains(out, "a=") {
+			t.Errorf("stripTokens(%q x N) kept a query", name)
 		}
 	}
 }

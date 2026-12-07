@@ -45,16 +45,14 @@ var (
 
 // URL redacts a single value (a config value or a URL expression) and counts
 // one strip when that changed it: userinfo goes by dropUserinfo, then
-// everything from the first "?" (after the first "://" when there is one) to
-// the end of the value, fragment included.
+// everything from the first "?" or "#" to the end of the value (query and
+// fragment; a "?" before the first "://" is a query too, as in
+// `/login?next=https://...`).
 //
 // The result is capped at 8192 bytes plus "[TRUNCATED]", after stripping, so a
 // credential straddling the cap is never cut free of its "@".
 func (r *Redactor) URL(s string) string {
-	out, p := dropUserinfo(s)
-	if q := strings.IndexByte(out[p:], '?'); q >= 0 {
-		out = out[:p+q]
-	}
+	out := stripValue(s)
 	if out != s {
 		r.counts.URLsStripped++
 	}
@@ -63,25 +61,59 @@ func (r *Redactor) URL(s string) string {
 
 // Excerpt redacts code or prose. Each whitespace-delimited token is treated
 // once (one URL strip counted per changed token): userinfo goes by
-// dropUserinfo (`x="admin:pw@db"` becomes `db"`); then, when the token has a
-// "://", for each "://" everything from the first "?" after it up to the next
-// "#" or the token end goes, except that its trailing run of ' " ` ) ] } , ; .
-// is given back (`get("http://h/x?a=1")` keeps its `")`), less closing
-// brackets matched inside the query (`?k={k}` gives back no "}"). A later URL
-// in the same token after a query goes with it.
+// dropUserinfo (`x="admin:pw@db"` becomes `db"`); then everything from the
+// first query or fragment to the token end goes, except that its trailing run
+// of ' " ` ) ] } , ; . is given back (`get("http://h/x?a=1")` keeps its `")`),
+// less closing brackets matched inside the deleted part (`?k={k}` gives back no
+// "}"). The query or fragment starts at the first "?" or "#" after the
+// token's first "://", or at the first "?" or "#" followed by a query-shaped
+// name and "=" (`/orders?id=`, `#access_token=`, `?a[0]=`), whichever comes
+// first. Code such as `x?.Foo()`, `cond?a:b`, `#include` or `"#fff"` stays.
+// Everything after the start goes, so a later URL in the same token goes too.
 //
 // Private-key blocks (also truncated), Bearer tokens, JWT-shaped tokens and
 // quoted strings of 32 or more base64/hex characters are then replaced by
 // [REDACTED]. The result is capped at 65536 bytes plus "[TRUNCATED]", after
 // redaction.
 func (r *Redactor) Excerpt(s string) string {
+	out, n := stripTokens(s)
+	r.counts.URLsStripped += n
+	return capBytes(r.maskAll(out), maxExcerptBytes)
+}
+
+// configValue redacts one kept config value: the URL rule, then Excerpt's
+// token rule and masks, then the 8192-byte URL cap, so a token-like literal
+// straddling the cap is masked whole. One URL strip is counted when either
+// rule changed the value.
+func (r *Redactor) configValue(s string) string {
+	u := stripValue(s)
+	out, n := stripTokens(u)
+	if u != s || n > 0 {
+		r.counts.URLsStripped++
+	}
+	return capBytes(r.maskAll(out), maxURLBytes)
+}
+
+// stripValue applies URL's userinfo, query and fragment rule to one value.
+func stripValue(s string) string {
+	out, _ := dropUserinfo(s)
+	if q := strings.IndexAny(out, "?#"); q >= 0 {
+		out = out[:q]
+	}
+	return out
+}
+
+// stripTokens applies Excerpt's per-token rule in one linear walk and returns
+// the result and the number of tokens it changed.
+func stripTokens(s string) (string, int) {
 	var b strings.Builder
 	b.Grow(len(s))
+	n := 0
 	for i := 0; i < len(s); {
-		c, n := utf8.DecodeRuneInString(s[i:])
+		c, w := utf8.DecodeRuneInString(s[i:])
 		if unicode.IsSpace(c) {
-			b.WriteString(s[i : i+n])
-			i += n
+			b.WriteString(s[i : i+w])
+			i += w
 			continue
 		}
 		j := strings.IndexFunc(s[i:], unicode.IsSpace)
@@ -93,20 +125,24 @@ func (r *Redactor) Excerpt(s string) string {
 		tok := s[i:j]
 		out := stripToken(tok)
 		if out != tok {
-			r.counts.URLsStripped++
+			n++
 		}
 		b.WriteString(out)
 		i = j
 	}
-	out := b.String()
-	out = r.mask(privateKey, out)
-	out = r.mask(bearer, out)
-	out = r.mask(jwtShaped, out)
-	out = quotedToken.ReplaceAllStringFunc(out, func(m string) string {
+	return b.String(), n
+}
+
+// maskAll replaces private keys, Bearer tokens, JWT-shaped tokens and quoted
+// 32+ character base64/hex strings, counting each.
+func (r *Redactor) maskAll(s string) string {
+	s = r.mask(privateKey, s)
+	s = r.mask(bearer, s)
+	s = r.mask(jwtShaped, s)
+	return quotedToken.ReplaceAllStringFunc(s, func(m string) string {
 		r.counts.ExcerptRedactions++
 		return m[:1] + redacted + m[len(m)-1:]
 	})
-	return capBytes(out, maxExcerptBytes)
 }
 
 // dropUserinfo applies the userinfo rule shared by URL and Excerpt to one
@@ -133,38 +169,51 @@ func dropUserinfo(s string) (string, int) {
 	return s, p
 }
 
-// stripToken applies Excerpt's userinfo and query rule to one token.
+// stripToken applies Excerpt's userinfo, query and fragment rule to one token.
 func stripToken(tok string) string {
 	tok, p := dropUserinfo(tok)
-	if p == 0 { // no "://": no query rule
+	cut := queryShaped(tok)
+	if p > 0 {
+		if q := strings.IndexAny(tok[p:], "?#"); q >= 0 && (cut < 0 || p+q < cut) {
+			cut = p + q
+		}
+	}
+	if cut < 0 {
 		return tok
 	}
-	var b strings.Builder
-	pos := 0 // tok[:pos] is written
-	for {
-		k := strings.Index(tok[pos:], "://")
-		if k < 0 {
-			break
+	return tok[:cut] + giveBack(tok[cut:])
+}
+
+// queryShaped returns the index of the first "?" or "#" in tok followed by a
+// query-shaped name and "=" (`^[A-Za-z0-9_.\-\[\]%/]*[A-Za-z0-9_\-\]%]=`), or
+// -1. Neither "?" nor "#" is a name character, so each name run is scanned
+// once: linear in len(tok).
+func queryShaped(tok string) int {
+	for i := 0; i < len(tok); i++ {
+		if tok[i] != '?' && tok[i] != '#' {
+			continue
 		}
-		from := pos + k + 3
-		q := strings.IndexByte(tok[from:], '?')
-		if q < 0 {
-			break
+		j := i + 1
+		for j < len(tok) && isNameByte(tok[j]) {
+			j++
 		}
-		q += from
-		end := len(tok)
-		if h := strings.IndexByte(tok[q:], '#'); h >= 0 {
-			end = q + h
+		if j > i+1 && j < len(tok) && tok[j] == '=' && isNameEnd(tok[j-1]) {
+			return i
 		}
-		b.WriteString(tok[pos:q])
-		b.WriteString(giveBack(tok[q:end]))
-		pos = end
+		i = j - 1
 	}
-	if pos == 0 {
-		return tok
-	}
-	b.WriteString(tok[pos:])
-	return b.String()
+	return -1
+}
+
+// isNameByte reports whether c may appear in a query-shaped name.
+func isNameByte(c byte) bool {
+	return isNameEnd(c) || c == '.' || c == '[' || c == '/'
+}
+
+// isNameEnd reports whether c may end a query-shaped name (just before "=").
+func isNameEnd(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' ||
+		c == '_' || c == '-' || c == ']' || c == '%'
 }
 
 // giveBack returns the trailing run of ' " ` ) ] } , ; . of a deleted query,
