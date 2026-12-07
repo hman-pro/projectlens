@@ -36,7 +36,8 @@ var (
 // ReadConfig returns the URL-like string values of the git-tracked
 // configuration files under root (appsettings*.json, *.yaml, *.yml, *.toml),
 // and the number of string values dropped because their key path looks like a
-// secret or the value carries a credential marker. It never reads .env files,
+// secret, the value carries a credential marker, or it holds an ambiguous '@'
+// (ambiguousAt). It never reads .env files,
 // untracked files or symlinks (also through parent directories). Every kept
 // value is redacted with red (URL userinfo, query and fragment, token-like
 // strings, all before the 8192-byte cap; a nil red gets a fresh Redactor), so
@@ -87,7 +88,7 @@ func ReadConfig(ctx context.Context, member, root string, red *Redactor) ([]Conf
 		}
 		for _, l := range leaves {
 			switch {
-			case secretKey.MatchString(l.key), credentialShaped(l.value) && keptKey(l.key):
+			case secretKey.MatchString(l.key), keptKey(l.key) && (credentialShaped(l.value) || ambiguousAt(l.value)):
 				dropped++
 			case keptKey(l.key):
 				vals = append(vals, ConfigValue{Member: member, File: rel, Line: l.line, Key: l.key, Value: red.configValue(l.value)})

@@ -70,13 +70,15 @@ func TestRedactorURLFailsClosed(t *testing.T) {
 		"admin:s3cret@db.internal":                       "db.internal",
 		"http://catalog-api/items/{id}?api_key=abc":      "http://catalog-api/items/{id}",
 		"http://catalog-api/items/{id}?api_key=abc#frag": "http://catalog-api/items/{id}", // URL() drops query to the end
-		"http://a:b@x/p@q?z=1":                           "http://q",
-		"http://x/p@q":                                   "http://q", // over-stripped on purpose
-		"http://user:pa/ss@host/v1":                      "http://host/v1",
-		"http://user:pa?ss@host/v1":                      "http://host/v1",
-		"http://user:pa#ss@host/v1?k=v":                  "http://host/v1",
-		"http://catalog-api/items/{id}":                  "http://catalog-api/items/{id}",
-		"user@example.com":                               "user@example.com",
+		// An '@' after the first '/', '?' or '#' past "://" is ambiguous: the
+		// host cannot be told apart, so the value fails closed (FR-009).
+		"http://a:b@x/p@q?z=1":          "[REDACTED]",
+		"http://x/p@q":                  "[REDACTED]",
+		"http://user:pa/ss@host/v1":     "[REDACTED]",
+		"http://user:pa?ss@host/v1":     "[REDACTED]",
+		"http://user:pa#ss@host/v1?k=v": "[REDACTED]",
+		"http://catalog-api/items/{id}": "http://catalog-api/items/{id}",
+		"user@example.com":              "user@example.com",
 	}
 	for in, want := range cases {
 		r := NewRedactor()
@@ -131,31 +133,36 @@ func TestRedactorExcerptOddPasswords(t *testing.T) {
 	}
 }
 
-// oneRule is the shared userinfo/query table; every case must come out with no credential text.
-var oneRule = []struct{ in, want string }{
-	{"https://ghp_abcdef0123456789@github.com/org/repo", "https://github.com/org/repo"},
-	{"urls = ['http://a/x','http://u:p@b/y']", "urls = ['http://b/y']"}, // first "://" to last "@": over-strip
-	{"f(http://a/x)+g(http://u:p@b/y)", "f(http://b/y)"},
-	{"[http://a/x](http://u:p@b/y)", "[http://b/y)"},
-	{`"http://a/x,http://u:p@b/y"`, `"http://b/y"`},
-	{"http://a/x;http://u:p@b/y", "http://b/y"},
-	{"http://user:pa/ss@host/v1", "http://host/v1"},
-	{"http://user:pa?ss@host/v1", "http://host/v1"},
-	{"http://user:pa#ss@host/v1?k=v", "http://host/v1"},
-	{"postgres://u:p'w@db/x", "postgres://db/x"},
-	{"postgres://u:p)w@db/x", "postgres://db/x"},
-	{"postgres://u:p]w@db/x", "postgres://db/x"},
-	{`dsn := "postgres://u:p'w@db/x"`, `dsn := "postgres://db/x"`},
-	{"admin:pa/ss@db.internal", "db.internal"},
-	{"admin:Ab/cd+ef==@db.internal:5432", "db.internal:5432"},
-	{"admin:pa#ss@db.internal", "db.internal"},
-	{"admin:pa?ss@db.internal", "db.internal"},
-	{"admin:s3cret@db.internal", "db.internal"},
-	{"https://onlyuser@host/x", "https://host/x"},
-	{"mail ops@example.com", "mail ops@example.com"},
-	{"http://catalog-api/items/{id}", "http://catalog-api/items/{id}"},
-	{"http://host:8080/api?email=a@b.com", "http://b.com"}, // over-stripped on purpose
-	{"http://h/items/{id}?k={k}", "http://h/items/{id}"},
+// oneRule is the shared userinfo/query table; every case must come out with no
+// credential text. url, when set, is URL()'s result where it differs from
+// Excerpt's (Excerpt gives back trailing punctuation after "[REDACTED]").
+var oneRule = []struct{ in, want, url string }{
+	{"https://ghp_abcdef0123456789@github.com/org/repo", "https://github.com/org/repo", ""},
+	// A later URL with userinfo in the same token puts an '@' after the first
+	// URL's '/': ambiguous, the whole token fails closed (FR-009).
+	{"urls = ['http://a/x','http://u:p@b/y']", "urls = [REDACTED]'", ""},
+	{"f(http://a/x)+g(http://u:p@b/y)", "[REDACTED]", ""},
+	{"[http://a/x](http://u:p@b/y)", "[REDACTED]", ""},
+	{`"http://a/x,http://u:p@b/y"`, `[REDACTED]"`, "[REDACTED]"},
+	{"http://a/x;http://u:p@b/y", "[REDACTED]", ""},
+	// A password holding '/', '?' or '#' makes its '@' ambiguous: fails closed (FR-009).
+	{"http://user:pa/ss@host/v1", "[REDACTED]", ""},
+	{"http://user:pa?ss@host/v1", "[REDACTED]", ""},
+	{"http://user:pa#ss@host/v1?k=v", "[REDACTED]", ""},
+	{"postgres://u:p'w@db/x", "postgres://db/x", ""},
+	{"postgres://u:p)w@db/x", "postgres://db/x", ""},
+	{"postgres://u:p]w@db/x", "postgres://db/x", ""},
+	{`dsn := "postgres://u:p'w@db/x"`, `dsn := "postgres://db/x"`, ""},
+	{"admin:pa/ss@db.internal", "db.internal", ""},
+	{"admin:Ab/cd+ef==@db.internal:5432", "db.internal:5432", ""},
+	{"admin:pa#ss@db.internal", "db.internal", ""},
+	{"admin:pa?ss@db.internal", "db.internal", ""},
+	{"admin:s3cret@db.internal", "db.internal", ""},
+	{"https://onlyuser@host/x", "https://host/x", ""},
+	{"mail ops@example.com", "mail ops@example.com", ""},
+	{"http://catalog-api/items/{id}", "http://catalog-api/items/{id}", ""},
+	{"http://host:8080/api?email=a@b.com", "[REDACTED]", ""}, // '@' in the query is ambiguous: fails closed (FR-009)
+	{"http://h/items/{id}?k={k}", "http://h/items/{id}", ""},
 }
 
 func TestRedactorOneRuleExcerpt(t *testing.T) {
@@ -171,11 +178,15 @@ func TestRedactorOneRuleURL(t *testing.T) {
 		if strings.ContainsAny(c.in, " \t") {
 			continue
 		}
-		r := NewRedactor()
-		if got := r.URL(c.in); got != c.want {
-			t.Errorf("URL(%q) = %q, want %q", c.in, got, c.want)
+		want := c.want
+		if c.url != "" {
+			want = c.url
 		}
-		if (c.in != c.want) != (r.Counts().URLsStripped == 1) {
+		r := NewRedactor()
+		if got := r.URL(c.in); got != want {
+			t.Errorf("URL(%q) = %q, want %q", c.in, got, want)
+		}
+		if (c.in != want) != (r.Counts().URLsStripped == 1) {
 			t.Errorf("URL(%q) count = %d", c.in, r.Counts().URLsStripped)
 		}
 	}
@@ -245,10 +256,11 @@ func TestRedactorSchemelessPasswords(t *testing.T) {
 }
 
 func TestRedactorEmbeddedSchemeAndSchemelessQuery(t *testing.T) {
-	if got := NewRedactor().URL("http://u:p://x@host/v"); got != "http://host/v" {
+	// The embedded "://" puts a '/' before the '@': ambiguous, fails closed (FR-009).
+	if got := NewRedactor().URL("http://u:p://x@host/v"); got != "[REDACTED]" {
 		t.Errorf("URL embedded scheme = %q", got)
 	}
-	if got := NewRedactor().Excerpt("http://u:p://x@host/v"); got != "http://host/v" {
+	if got := NewRedactor().Excerpt("http://u:p://x@host/v"); got != "[REDACTED]" {
 		t.Errorf("Excerpt embedded scheme = %q", got)
 	}
 	r := NewRedactor()
@@ -263,7 +275,7 @@ func TestRedactorStillTrue(t *testing.T) {
 		"http://catalog-api/items/{id}":     "http://catalog-api/items/{id}",
 		"mail ops@example.com":              "mail ops@example.com",
 		"https://ghp_x@github.com/o/r":      "https://github.com/o/r",
-		"http://a/x,http://u:p@b/y":         "http://b/y",
+		"http://a/x,http://u:p@b/y":         "[REDACTED]", // ambiguous '@' fails closed (FR-009)
 		"k := `-----BEGIN PRIVATE KEY-----": "k := `[REDACTED]",
 	}
 	for in, want := range cases {
@@ -481,7 +493,7 @@ func TestRedactorQueryShapedLinearTime(t *testing.T) {
 		"url?a": strings.Repeat("http://h/?a=#", mb/13),
 	} {
 		start := time.Now()
-		out, _ := stripTokens(in)
+		out, _, _ := stripTokens(in)
 		d := time.Since(start)
 		t.Logf("stripTokens(%q x N, %d bytes) took %v", name, len(in), d)
 		if d > 500*time.Millisecond {
@@ -490,5 +502,133 @@ func TestRedactorQueryShapedLinearTime(t *testing.T) {
 		if strings.Contains(out, "a=") {
 			t.Errorf("stripTokens(%q x N) kept a query", name)
 		}
+	}
+}
+
+// Ruling item 1: an '@' after the first '/', '?' or '#' that follows "://"
+// makes the host ambiguous. URL() returns "[REDACTED]" (one strip); Excerpt
+// replaces the whole token with "[REDACTED]" plus the give-back (one excerpt
+// redaction, no strip). Nothing after the '@' survives.
+var ambiguousAtShapes = []string{
+	"http://u:p#ss@h/x?e=a@WXYZ",
+	"https://h/x;sig=ab@cd?q=1",
+	"http://h/x?email=a@corp.com",
+	"http://user:pa/ss@host/v1",
+	"http://user:pa?ss@host/v1",
+	"http://user:pa#ss@host/v1",
+	"amqp://u:p@ss#w0rd@mq:5672/",
+	"http://a/x,http://u:p@b/y",
+}
+
+func TestRedactorAmbiguousAt(t *testing.T) {
+	leaks := []string{"WXYZ", "cd", "corp.com", "host", "mq", "b/y", "ss", "sig", "email"}
+	for _, in := range ambiguousAtShapes {
+		r := NewRedactor()
+		if got := r.URL(in); got != "[REDACTED]" || r.Counts() != (RedactionCounts{URLsStripped: 1}) {
+			t.Errorf("URL(%q) = %q (%+v), want [REDACTED] and one strip", in, got, r.Counts())
+		}
+		for _, w := range []string{"%s", "'%s'", `"%s"`, "[%s]", "(%s)", `get("%s")`, "x = '%s',"} {
+			tok := strings.Replace(w, "%s", in, 1)
+			if strings.HasPrefix(tok, "x = ") {
+				tok = tok[len("x = "):]
+			}
+			want := strings.Replace(w, "%s", in, 1)
+			want = want[:len(want)-len(tok)] + "[REDACTED]" + giveBack(tok)
+			r := NewRedactor()
+			got := r.Excerpt(strings.Replace(w, "%s", in, 1))
+			if got != want || r.Counts() != (RedactionCounts{ExcerptRedactions: 1}) {
+				t.Errorf("Excerpt(%q) = %q (%+v), want %q and one excerpt redaction", tok, got, r.Counts(), want)
+			}
+			for _, bad := range leaks {
+				if strings.Contains(got, bad) {
+					t.Errorf("Excerpt(%q) = %q leaks %q", tok, got, bad)
+				}
+			}
+		}
+	}
+	// Exact give-back on the common wrappers.
+	for in, want := range map[string]string{
+		`get("http://h/x?email=a@corp.com")`:         `[REDACTED]"`,
+		`x = 'http://h/x?email=a@corp.com', y`:       `x = [REDACTED]', y`,
+		`call(http://u:p#ss@h/x?e=a@WXYZ) next`:      `[REDACTED] next`,
+		"a http://h/x?email=a@corp.com b http://h/y": "a [REDACTED] b http://h/y",
+	} {
+		if got := NewRedactor().Excerpt(in); got != want {
+			t.Errorf("Excerpt(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Userinfo whose '@'s all precede the first '/', '?' or '#' keeps today's rule.
+func TestRedactorUnambiguousAtKept(t *testing.T) {
+	for in, want := range map[string]string{
+		"http://u:p@h/x":                 "http://h/x",
+		"redis://:p@ss@cache:6379/0":     "redis://cache:6379/0",
+		"https://ghp_x@github.com/o/r":   "https://github.com/o/r",
+		"postgres://u:pw@db/x?sslmode=a": "postgres://db/x",
+	} {
+		r := NewRedactor()
+		if got := r.URL(in); got != want || r.Counts() != (RedactionCounts{URLsStripped: 1}) {
+			t.Errorf("URL(%q) = %q (%+v), want %q", in, got, r.Counts(), want)
+		}
+		r = NewRedactor()
+		if got := r.Excerpt(in); got != want || r.Counts() != (RedactionCounts{URLsStripped: 1}) {
+			t.Errorf("Excerpt(%q) = %q (%+v), want %q", in, got, r.Counts(), want)
+		}
+	}
+}
+
+func TestRedactorAmbiguousAtIdempotent(t *testing.T) {
+	for _, in := range ambiguousAtShapes {
+		for _, s := range []string{in, `get("` + in + `")`, "[" + in + "]"} {
+			once := NewRedactor().Excerpt(s)
+			r := NewRedactor()
+			if twice := r.Excerpt(once); twice != once || r.Counts() != (RedactionCounts{}) {
+				t.Errorf("Excerpt not idempotent on %q: %q -> %q (%+v)", s, once, twice, r.Counts())
+			}
+			if once := NewRedactor().URL(s); NewRedactor().URL(once) != once {
+				t.Errorf("URL not idempotent on %q", s)
+			}
+		}
+	}
+}
+
+func TestRedactorAmbiguousAtLinearTime(t *testing.T) {
+	const mb = 1 << 20
+	for name, in := range map[string]string{
+		"one token /@":  "http://h" + strings.Repeat("/@", mb/2),
+		"one token @/":  "http://h/" + strings.Repeat("@/", mb/2),
+		"scheme /@ run": strings.Repeat("http://a/@", mb/10),
+	} {
+		for _, f := range []struct {
+			kind string
+			fn   func(string) string
+		}{{"URL", NewRedactor().URL}, {"Excerpt", NewRedactor().Excerpt}} {
+			start := time.Now()
+			out := f.fn(in)
+			d := time.Since(start)
+			t.Logf("%s(%s, %d bytes) took %v", f.kind, name, len(in), d)
+			// Generous for -race and slow CI; a rescan per '@' would take minutes.
+			if d > time.Second {
+				t.Errorf("%s(%s) took %v", f.kind, name, d)
+			}
+			if strings.Contains(out, "@") {
+				t.Errorf("%s(%s) kept an '@'", f.kind, name)
+			}
+		}
+	}
+	// Many ambiguous tokens, timed on the token rule alone: the rest of Excerpt
+	// is the unchanged mask regexps, which -race slows near a second on 1 MB of
+	// output whatever the tokens hold.
+	in := strings.Repeat("http://h/@ ", mb/11)
+	start := time.Now()
+	out, n, amb := stripTokens(in)
+	d := time.Since(start)
+	t.Logf("stripTokens(http://h/@ x N, %d bytes) took %v", len(in), d)
+	if d > 500*time.Millisecond {
+		t.Errorf("stripTokens(http://h/@ x N) took %v", d)
+	}
+	if strings.Contains(out, "@") || n != 0 || amb != mb/11 {
+		t.Errorf("stripTokens(http://h/@ x N): kept '@' %v, strips %d, ambiguous %d", strings.Contains(out, "@"), n, amb)
 	}
 }

@@ -255,13 +255,20 @@ func TestReadConfigMasksBeforeCap(t *testing.T) {
 	if start := len(prefix); start >= 8192 || start+len(lit) <= 8192 {
 		t.Fatalf("literal does not straddle the cap: starts at %d", start)
 	}
-	body := "svc:\n  orders_url: \"" + prefix + lit + "'\"\n  base_url: \"https://u:p@h/x?k=1 http://v:w@g/y?k=2\"\n"
+	// base_url holds two URLs, the second with userinfo after the first one's
+	// '/': an ambiguous '@', so it is dropped (FR-009). alt_url changes under
+	// both the URL rule and the token rule and still counts one strip.
+	body := "svc:\n  orders_url: \"" + prefix + lit + "'\"\n  base_url: \"https://u:p@h/x?k=1 http://v:w@g/y?k=2\"\n" +
+		"  alt_url: \"https://u:p@h/x?k=1 http://g/y?k=2\"\n"
 	writeFile(t, root, "a.yaml", body)
 	gitRun(t, root, "add", "-A")
 	red := NewRedactor()
-	vals, _, err := ReadConfig(context.Background(), "m", root, red)
+	vals, dropped, err := ReadConfig(context.Background(), "m", root, red)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if dropped != 1 {
+		t.Errorf("dropped = %d, want 1 (the ambiguous base_url)", dropped)
 	}
 	got := map[string]string{}
 	for _, v := range vals {
@@ -270,8 +277,11 @@ func TestReadConfigMasksBeforeCap(t *testing.T) {
 	if v := got["svc.orders_url"]; v != prefix+"[REDACTED]'" || strings.Contains(v, "Zx9Q") {
 		t.Errorf("orders_url = ...%q", v[max(0, len(v)-60):])
 	}
-	if v := got["svc.base_url"]; v != "https://g/y" {
-		t.Errorf("base_url = %q", v)
+	if v, ok := got["svc.base_url"]; ok {
+		t.Errorf("base_url kept as %q, want it dropped", v)
+	}
+	if v := got["svc.alt_url"]; v != "https://h/x" {
+		t.Errorf("alt_url = %q", v)
 	}
 	// One URL strip per changed value, one mask per literal: no double counting.
 	if c := red.Counts(); c.URLsStripped != 1 || c.ExcerptRedactions != 1 {
@@ -374,5 +384,40 @@ func TestReadConfigMoreCredentialKeywords(t *testing.T) {
 		if strings.Contains(v.Value, "AbC123") || strings.Contains(v.Value, "AKIA") {
 			t.Errorf("%s keeps a credential: %q", v.Key, v.Value)
 		}
+	}
+}
+
+// Ruling item 1: a value with an '@' after the first '/', '?' or '#' past
+// "://" is dropped and counted in config_dropped, never kept as [REDACTED].
+func TestReadConfigAmbiguousAtDropped(t *testing.T) {
+	root := t.TempDir()
+	gitRun(t, root, "init", "-q")
+	writeFile(t, root, "a.yaml", "s:\n"+
+		"  a_url: \"http://u:p#ss@h/x?e=a@WXYZ\"\n"+
+		"  b_url: \"http://h/x?email=a@corp.com\"\n"+
+		"  c_url: \"http://user:pa/ss@host/v1\"\n"+
+		"  d_url: \"amqp://u:p@ss#w0rd@mq:5672/\"\n"+
+		"  e_url: \"redis://:p@ss@cache:6379/0\"\n"+
+		"  f_url: \"http://u:p@billing-api/x\"\n")
+	gitRun(t, root, "add", "-A")
+	red := NewRedactor()
+	vals, dropped, err := ReadConfig(context.Background(), "m", root, red)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dropped != 4 {
+		t.Errorf("dropped = %d, want 4", dropped)
+	}
+	want := map[string]string{"s.e_url": "redis://cache:6379/0", "s.f_url": "http://billing-api/x"}
+	if len(vals) != len(want) {
+		t.Errorf("kept %+v, want %v", vals, want)
+	}
+	for _, v := range vals {
+		if want[v.Key] != v.Value {
+			t.Errorf("%s = %q, want %q", v.Key, v.Value, want[v.Key])
+		}
+	}
+	if c := red.Counts(); c != (RedactionCounts{URLsStripped: 2}) {
+		t.Errorf("counts = %+v, want 2 strips (the kept values only)", c)
 	}
 }

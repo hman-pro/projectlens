@@ -44,7 +44,8 @@ var (
 )
 
 // URL redacts a single value (a config value or a URL expression) and counts
-// one strip when that changed it: userinfo goes by dropUserinfo, then
+// one strip when that changed it. An ambiguous value (ambiguousAt) becomes
+// "[REDACTED]" whole. Otherwise userinfo goes by dropUserinfo, then
 // everything from the first "?" or "#" to the end of the value (query and
 // fragment; a "?" before the first "://" is a query too, as in
 // `/login?next=https://...`).
@@ -60,7 +61,9 @@ func (r *Redactor) URL(s string) string {
 }
 
 // Excerpt redacts code or prose. Each whitespace-delimited token is treated
-// once (one URL strip counted per changed token): userinfo goes by
+// once. An ambiguous token (ambiguousAt) becomes "[REDACTED]" plus the
+// give-back described below, counted as one excerpt redaction. Otherwise (one
+// URL strip counted per changed token) userinfo goes by
 // dropUserinfo (`x="admin:pw@db"` becomes `db"`); then everything from the
 // first query or fragment to the token end goes, except that its trailing run
 // of ' " ` ) ] } , ; . is given back (`get("http://h/x?a=1")` keeps its `")`),
@@ -76,26 +79,47 @@ func (r *Redactor) URL(s string) string {
 // [REDACTED]. The result is capped at 65536 bytes plus "[TRUNCATED]", after
 // redaction.
 func (r *Redactor) Excerpt(s string) string {
-	out, n := stripTokens(s)
+	out, n, amb := stripTokens(s)
 	r.counts.URLsStripped += n
+	r.counts.ExcerptRedactions += amb
 	return capBytes(r.maskAll(out), maxExcerptBytes)
 }
 
 // configValue redacts one kept config value: the URL rule, then Excerpt's
 // token rule and masks, then the 8192-byte URL cap, so a token-like literal
 // straddling the cap is masked whole. One URL strip is counted when either
-// rule changed the value.
+// rule changed the value. ReadConfig drops ambiguous values before this, so
+// neither rule meets one here.
 func (r *Redactor) configValue(s string) string {
 	u := stripValue(s)
-	out, n := stripTokens(u)
+	out, n, amb := stripTokens(u)
 	if u != s || n > 0 {
 		r.counts.URLsStripped++
 	}
+	r.counts.ExcerptRedactions += amb
 	return capBytes(r.maskAll(out), maxURLBytes)
+}
+
+// ambiguousAt reports whether an '@' occurs after the first '/', '?' or '#'
+// that follows the first "://" in s. Such an '@' may sit in the path, query,
+// fragment or a password, or belong to a later URL, so which text is the host
+// cannot be told and the value fails closed (FR-009): `http://h/x?e=a@b`
+// would otherwise keep "b" as its host. One pass, linear in len(s).
+func ambiguousAt(s string) bool {
+	i := strings.Index(s, "://")
+	if i < 0 {
+		return false
+	}
+	p := i + 3
+	k := strings.IndexAny(s[p:], "/?#")
+	return k >= 0 && strings.IndexByte(s[p+k:], '@') >= 0
 }
 
 // stripValue applies URL's userinfo, query and fragment rule to one value.
 func stripValue(s string) string {
+	if ambiguousAt(s) {
+		return redacted
+	}
 	out, _ := dropUserinfo(s)
 	if q := strings.IndexAny(out, "?#"); q >= 0 {
 		out = out[:q]
@@ -104,11 +128,12 @@ func stripValue(s string) string {
 }
 
 // stripTokens applies Excerpt's per-token rule in one linear walk and returns
-// the result and the number of tokens it changed.
-func stripTokens(s string) (string, int) {
+// the result, the number of tokens it stripped and the number of ambiguous
+// tokens it replaced by "[REDACTED]".
+func stripTokens(s string) (string, int, int) {
 	var b strings.Builder
 	b.Grow(len(s))
-	n := 0
+	n, amb := 0, 0
 	for i := 0; i < len(s); {
 		c, w := utf8.DecodeRuneInString(s[i:])
 		if unicode.IsSpace(c) {
@@ -123,14 +148,20 @@ func stripTokens(s string) (string, int) {
 			j += i
 		}
 		tok := s[i:j]
-		out := stripToken(tok)
-		if out != tok {
-			n++
+		var out string
+		switch {
+		case ambiguousAt(tok):
+			out = redacted + giveBack(tok)
+			amb++
+		default:
+			if out = stripToken(tok); out != tok {
+				n++
+			}
 		}
 		b.WriteString(out)
 		i = j
 	}
-	return b.String(), n
+	return b.String(), n, amb
 }
 
 // maskAll replaces private keys, Bearer tokens, JWT-shaped tokens and quoted
