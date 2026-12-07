@@ -176,14 +176,16 @@ rows; with the systemone route returning 404, autotrust is unavailable and the r
   per research R8, replaying T001's recording; tests first: request shape matches the recording,
   highest-probability option is `Choice`, all options in `Probs`, no evidence, `404 page not found`
   → `ErrUnavailable` and no further requests, recorded error → `Err` (not unavailable).
-- [ ] T025 [US2] Wire `qwen` and `autotrust` into `cmd/lens/evalhttp.go`: endpoint from
-  `--endpoint` else the loaded config's embeddings endpoint (after `PROJECTLENS_OLLAMA_ENDPOINT`),
+- [ ] T025 [US2] Wire `qwen` and `autotrust` into `cmd/lens/evalhttp.go`: endpoints from
+  `--qwen-endpoint` / `--autotrust-endpoint`, each defaulting to the loaded config's embeddings
+  endpoint (after `PROJECTLENS_OLLAMA_ENDPOINT`),
   model flags, `--timeout`; unavailable decider reported once on stderr and in JSON; extend
   `TestSmoke_HTTPEval` with a three-decider run against the fake (counts present, `available`
   flags right, exit 0 when systemone answers 404).
 - [ ] T026 [US2] `TestLive` in `internal/httpeval/live_integration_test.go`
   (`//go:build integration`), skipped unless `PROJECTLENS_EVAL_LIVE=1`: run both model deciders on
-  two fixture questions against `PROJECTLENS_OLLAMA_ENDPOINT` and assert well-formed answers.
+  two fixture questions against `PROJECTLENS_EVAL_QWEN_ENDPOINT` / `PROJECTLENS_EVAL_AUTOTRUST_ENDPOINT`
+  (default `PROJECTLENS_OLLAMA_ENDPOINT`) and assert well-formed answers.
 
 ---
 

@@ -6,8 +6,9 @@ Hidden (experimental) command. Its `--json` keys and exit codes are an agent-fac
 ## Commands
 
 ```text
-lens eval-http --cases FILE [--deciders rules[,qwen][,autotrust]] [--endpoint URL]
-               [--qwen-model NAME] [--autotrust-model NAME] [--timeout DURATION] [--json]
+lens eval-http --cases FILE [--deciders rules[,qwen][,autotrust]]
+               [--qwen-endpoint URL] [--qwen-model NAME]
+               [--autotrust-endpoint URL] [--autotrust-model NAME] [--timeout DURATION] [--json]
 lens eval-http candidates --out FILE [--sample N] [--seed S]
 ```
 
@@ -17,7 +18,8 @@ Global flags `--workspace`, `--registry`, `--db` apply as for other commands.
 |---|---|---|
 | `--cases` | required | Path must not resolve inside a member repository |
 | `--deciders` | `rules` | Comma list of `rules`, `qwen`, `autotrust`; unknown name → error listing valid names. Without `qwen`/`autotrust` no model request is made |
-| `--endpoint` | embeddings endpoint after `PROJECTLENS_OLLAMA_ENDPOINT` | Used by `qwen` and `autotrust` only |
+| `--qwen-endpoint` | embeddings endpoint after `PROJECTLENS_OLLAMA_ENDPOINT` | Ollama host for `qwen` |
+| `--autotrust-endpoint` | embeddings endpoint after `PROJECTLENS_OLLAMA_ENDPOINT` | Ollama host for `autotrust`; separate because `autotrust-jev` needs Apple's MLX runtime, so it may run on a different host than `qwen` |
 | `--qwen-model` | `qwen3-coder:30b` | |
 | `--autotrust-model` | `autotrust-jev:9b` | |
 | `--timeout` | `120s` | Per decision |

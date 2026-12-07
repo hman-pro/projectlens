@@ -112,6 +112,8 @@ brainstorm and the two cold reviews are recorded as decisions with their reason.
   not found` → `ErrUnavailable` once per run.
 - **Common**: both get `PromptMaterial(q)`; timeout 120 s per decision (flag); malformed output,
   an id not in the shortlist, or a timeout → `Answer.Err`; each case asked once.
+- **Hosts**: `autotrust-jev:9b` requires Apple's MLX runtime (`this model requires MLX support` on
+  the Linux GPU host), so each model decider has its own endpoint flag.
 - **Injection**: deciders are constructed in the command from flags and the loaded config's
   embeddings endpoint (after `PROJECTLENS_OLLAMA_ENDPOINT`) and passed in (principle II).
 
