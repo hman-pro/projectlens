@@ -802,3 +802,38 @@ func TestRedactorQuotedLiteralLinearTime(t *testing.T) {
 		}
 	}
 }
+
+// U9b: connection-string passwords are masked in excerpts, before the
+// userinfo rule can cut inside them.
+func TestRedactorConnectionStringPassword(t *testing.T) {
+	cases := map[string]string{
+		`Server=h;Password=x@y?z`:                         `Server=h;Password=[REDACTED]`,
+		`c := "Server=tcp:db,1433;Password=p@ssw0rd;x=1"`: `c := "Server=tcp:db,1433;Password=[REDACTED];x=1"`,
+		`dsn = "Host=h;PWD = s3cret"`:                     `dsn = "Host=h;PWD=[REDACTED]"`,
+		`u = 'host=h pw=abc'`:                             `u = 'host=h pw=[REDACTED]'`,
+	}
+	for in, want := range cases {
+		r := NewRedactor()
+		got := r.Excerpt(in)
+		if got != want || r.Counts() != (RedactionCounts{ExcerptRedactions: 1}) {
+			t.Errorf("Excerpt(%q) = %q (%+v), want %q and one excerpt redaction", in, got, r.Counts(), want)
+		}
+		for _, bad := range []string{"x@y", "y?z", "ssw0rd", "s3cret", "abc"} {
+			if strings.Contains(got, bad) {
+				t.Errorf("Excerpt(%q) = %q leaks %q", in, got, bad)
+			}
+		}
+		if NewRedactor().Excerpt(got) != got {
+			t.Errorf("Excerpt not idempotent on %q", in)
+		}
+	}
+	for _, in := range []string{
+		"pwd := os.Getwd()", "password_hint = form.hint", "if password == confirm {",
+		`password := r.FormValue("password")`, "oldpwd=x", "passwords = load()",
+	} {
+		r := NewRedactor()
+		if got := r.Excerpt(in); got != in || r.Counts() != (RedactionCounts{}) {
+			t.Errorf("Excerpt(%q) = %q (%+v), want unchanged", in, got, r.Counts())
+		}
+	}
+}

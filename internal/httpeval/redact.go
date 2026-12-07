@@ -37,10 +37,13 @@ func NewRedactor() *Redactor { return &Redactor{} }
 func (r *Redactor) Counts() RedactionCounts { return r.counts }
 
 var (
-	privateKey  = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----(?:.*?-----END [A-Z ]*PRIVATE KEY-----|.*)`)
-	bearer      = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+`)
-	jwtShaped   = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
-	quotedToken = regexp.MustCompile("\"[A-Za-z0-9+/=_-]{32,}\"|'[A-Za-z0-9+/=_-]{32,}'|`[A-Za-z0-9+/=_-]{32,}`")
+	privateKey = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----(?:.*?-----END [A-Z ]*PRIVATE KEY-----|.*)`)
+	bearer     = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+`)
+	jwtShaped  = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
+	// connPassword is a connection-string password (`Password=…;`). The
+	// value may not start with '=', so `password == x` is code, not a match.
+	connPassword = regexp.MustCompile(`(?i)\b(password|pwd|pw)\s*=\s*[^=;"'\s][^;"'\s]*`)
+	quotedToken  = regexp.MustCompile("\"[A-Za-z0-9+/=_-]{32,}\"|'[A-Za-z0-9+/=_-]{32,}'|`[A-Za-z0-9+/=_-]{32,}`")
 )
 
 // URL redacts a single value (a config value or a URL expression) and counts
@@ -74,18 +77,39 @@ func (r *Redactor) URL(s string) string {
 // first. Code such as `x?.Foo()`, `cond?a:b`, `#include` or `"#fff"` stays.
 // Everything after the start goes, so a later URL in the same token goes too.
 //
-// A quoted literal is one token: whitespace inside '…', "…" or `…` does
-// not end it (see tokenEnd).
+// Before any of that, a connection-string password (`Password=`, `Pwd=` or
+// `Pw=` and its value up to ';', a quote or whitespace) becomes
+// `Password=[REDACTED]`, so the userinfo rule never cuts inside a password
+// holding an '@'. A quoted literal is one token: whitespace inside '…', "…"
+// or `…` does not end it (see tokenEnd).
 //
 // Private-key blocks (also truncated), Bearer tokens, JWT-shaped tokens and
 // quoted strings of 32 or more base64/hex characters are then replaced by
 // [REDACTED]. The result is capped at 65536 bytes plus "[TRUNCATED]", after
 // redaction.
 func (r *Redactor) Excerpt(s string) string {
+	if mayHoldPassword(s) {
+		s = connPassword.ReplaceAllStringFunc(s, func(m string) string {
+			r.counts.ExcerptRedactions++
+			return connPassword.ReplaceAllString(m, "$1="+redacted)
+		})
+	}
 	out, n, amb := stripTokens(s)
 	r.counts.URLsStripped += n
 	r.counts.ExcerptRedactions += amb
 	return capBytes(r.maskAll(out), maxExcerptBytes)
+}
+
+// mayHoldPassword reports whether s has a "pw" or "pa" (any case), which
+// every connPassword keyword starts with; a byte scan spares the regexp most
+// text.
+func mayHoldPassword(s string) bool {
+	for i := 0; i+1 < len(s); i++ {
+		if s[i]|0x20 == 'p' && (s[i+1]|0x20 == 'w' || s[i+1]|0x20 == 'a') {
+			return true
+		}
+	}
+	return false
 }
 
 // configValue redacts one kept config value: the URL rule, then Excerpt's
