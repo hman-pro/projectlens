@@ -90,6 +90,18 @@ brainstorm and the two cold reviews are recorded as decisions with their reason.
   `[REDACTED]` (one strip), an excerpt token becomes `[REDACTED]` plus its trailing punctuation
   (one excerpt redaction), and a configuration value is dropped (`config_dropped`). Losing a list
   of URLs held in one token is accepted.
+- **Excerpt tokens, literals and passwords**: a quoted literal is one excerpt token, so whitespace
+  inside it ends no query cut and hides no userinfo. A quote opens a literal at a token start,
+  after an operator or punctuation (`([{=,:;+!&|<>?$@*%`) or after an f/r/b/u string prefix; three
+  identical quotes open a triple-quoted literal closed by three; inside ' and " a backslash
+  escapes; quote state resets at every line break, so an unbalanced quote merges at most the rest
+  of its line. A changed token that would not scan back as the same token becomes `[REDACTED]`,
+  so redaction stays idempotent. A literal whose content starts with '?', '&' or ';' and a
+  query-shaped `name=` is emptied (one strip). Before the token rule, a connection-string
+  password (`password`, `pwd` or `pw` `=`, also after '_'; a quoted value whole, else up to ';', a
+  quote or whitespace) becomes `Password=[REDACTED]` (one excerpt redaction). Out of scope: a
+  quote after a word character or '-' or '/' (`x"…"`, `return"…"`), a Go backtick query that
+  continues on the next line, and passwords containing spaces.
 - **Rationale**: The privacy lessons doc requires redaction before any model call and redaction
   counters in run output. Embeddings already send this source to the same endpoint, so excerpt
   masking is defence in depth, not a new boundary.
