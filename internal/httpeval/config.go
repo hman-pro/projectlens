@@ -28,7 +28,7 @@ var (
 	// keepKey names whole last key segments; keepCamel catches OrdersUrl, CatalogHost.
 	keepKey         = regexp.MustCompile(`(?i)^(urls?|uris?|hosts?|hostnames?|endpoints?|baseurl|base_url|baseaddress|base_address|addresses|address|server)$|(^|[_-])(url|uri|host|endpoint|address)s?$`)
 	keepCamel       = regexp.MustCompile(`[a-z0-9](Url|Uri|Host|Endpoint|Address)s?$`)
-	credentialValue = regexp.MustCompile(`(?i)(password|pwd|secret|accountkey|sharedaccesskey|apikey|api_key|token)\s*=`)
+	credentialValue = regexp.MustCompile(`(?i)(password|passwd|pwd|pass|secret|accountkey|sharedaccesskey|sharedaccesssignature|apikey|api_key|token)\s*=`)
 	secretKey       = regexp.MustCompile(`(?i)secret|password|passwd|token|key|credential`)
 	skipDirs        = map[string]bool{"vendor": true, "node_modules": true, "bin": true, "obj": true}
 )
@@ -36,10 +36,12 @@ var (
 // ReadConfig returns the URL-like string values of the git-tracked
 // configuration files under root (appsettings*.json, *.yaml, *.yml, *.toml),
 // and the number of string values dropped because their key path looks like a
-// secret. It never reads .env files or untracked files, and a root that is not
-// a git work tree yields no values and no error. Values are not URL-stripped;
-// the Redactor does that.
-func ReadConfig(ctx context.Context, member, root string) ([]ConfigValue, int, error) {
+// secret or the value carries a credential marker. It never reads .env files,
+// untracked files or symlinks (also through parent directories). Every kept
+// value is redacted with red (URL userinfo and query, token-like strings; a nil
+// red gets a fresh Redactor), so the caller's counts accumulate. A root that is
+// not a git work tree returns ErrNotWorkTree; any other git failure is wrapped.
+func ReadConfig(ctx context.Context, member, root string, red *Redactor) ([]ConfigValue, int, error) {
 	if err := checkWorkTree(ctx, root); err != nil {
 		return nil, 0, err
 	}
@@ -48,7 +50,13 @@ func ReadConfig(ctx context.Context, member, root string) ([]ConfigValue, int, e
 	if err != nil {
 		return nil, 0, fmt.Errorf("httpeval: list tracked files in %s: %w", root, err)
 	}
-	red := NewRedactor()
+	if red == nil {
+		red = NewRedactor()
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, 0, fmt.Errorf("httpeval: resolve %s: %w", root, err)
+	}
 	var vals []ConfigValue
 	dropped := 0
 	for _, rel := range strings.Split(string(out), "\x00") {
@@ -56,7 +64,7 @@ func ReadConfig(ctx context.Context, member, root string) ([]ConfigValue, int, e
 			continue
 		}
 		full := filepath.Join(root, filepath.FromSlash(rel))
-		if r, err := filepath.Rel(root, full); err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+		if !underRoot(realRoot, full) {
 			continue
 		}
 		fi, err := os.Lstat(full) // never follow a tracked symlink
@@ -81,7 +89,7 @@ func ReadConfig(ctx context.Context, member, root string) ([]ConfigValue, int, e
 			case secretKey.MatchString(l.key), credentialValue.MatchString(l.value) && keptKey(l.key):
 				dropped++
 			case keptKey(l.key):
-				vals = append(vals, ConfigValue{Member: member, File: rel, Line: l.line, Key: l.key, Value: red.Excerpt(l.value)})
+				vals = append(vals, ConfigValue{Member: member, File: rel, Line: l.line, Key: l.key, Value: red.Excerpt(red.URL(l.value))})
 			}
 		}
 	}
@@ -246,6 +254,7 @@ func keptKey(key string) bool {
 
 func checkWorkTree(ctx context.Context, root string) error {
 	cmd := gitenv.Command(ctx, root, "rev-parse", "--is-inside-work-tree")
+	cmd.Env = append(cmd.Env, "LC_ALL=C", "LANGUAGE=C") // the "not a git repository" check reads English
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -298,4 +307,15 @@ func stripJSONComments(b []byte) []byte {
 		}
 	}
 	return out
+}
+
+// underRoot reports whether full, with every symlink (also in parent
+// directories) resolved, lies inside the already resolved root.
+func underRoot(realRoot, full string) bool {
+	real, err := filepath.EvalSymlinks(full)
+	if err != nil {
+		return false
+	}
+	r, err := filepath.Rel(realRoot, real)
+	return err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator))
 }

@@ -44,7 +44,7 @@ func TestReadConfig(t *testing.T) {
 	gitRun(t, root, "add", "-f", "vendor/dep.yaml", ".env", ".env.yaml")
 	writeFile(t, root, "local.yaml", "base_url: http://local-host\n") // untracked
 
-	vals, dropped, err := ReadConfig(context.Background(), "storefront", root)
+	vals, dropped, err := ReadConfig(context.Background(), "storefront", root, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestReadConfig(t *testing.T) {
 
 	plain := t.TempDir()
 	writeFile(t, plain, "a.yaml", "base_url: http://x\n")
-	vals, dropped, err = ReadConfig(context.Background(), "m", plain)
+	vals, dropped, err = ReadConfig(context.Background(), "m", plain, nil)
 	if !errors.Is(err, ErrNotWorkTree) || len(vals) != 0 || dropped != 0 {
 		t.Fatalf("non-git = %+v, %d, %v", vals, dropped, err)
 	}
@@ -84,7 +84,7 @@ func TestReadConfig(t *testing.T) {
 
 func readKeys(t *testing.T, root string) (map[string]ConfigValue, int) {
 	t.Helper()
-	vals, dropped, err := ReadConfig(context.Background(), "m", root)
+	vals, dropped, err := ReadConfig(context.Background(), "m", root, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestReadConfigSkipsSymlinks(t *testing.T) {
 }
 
 func TestReadConfigGitFailureIsWrapped(t *testing.T) {
-	_, _, err := ReadConfig(context.Background(), "m", filepath.Join(t.TempDir(), "missing"))
+	_, _, err := ReadConfig(context.Background(), "m", filepath.Join(t.TempDir(), "missing"), nil)
 	if err == nil || errors.Is(err, ErrNotWorkTree) {
 		t.Fatalf("err = %v, want a non-sentinel error", err)
 	}
@@ -128,7 +128,7 @@ func TestReadConfigKeyAnchoringAndCredentialValues(t *testing.T) {
 	writeFile(t, root, "a.yaml", "Database:\n  Host: \"Server=db;User Id=sa;Password=x\"\n  Name: plain\n  Ghost: http://ghost\n"+
 		"svc:\n  OrdersUrl: http://orders\n  base_url: http://b\n  token_url: \"x\"\n"+
 		"auth:\n  endpoint: \"Bearer abc.def-123 and eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig_-x\"\n"+
-		"net:\n  address: \"https://u:pw@h/p?k=1\"\n  cs_host: \"Server=a;AccountKey=zzz\"\n")
+		"net:\n  address: \"https://u:pw@h/p?k=1\"\n  cs_host: \"Server=a;AccountKey=zzz\"\n  pw_host: \"Server=a;Passwd=b\"\n  db_host: \"admin:s3cret@db.internal\"\n")
 	gitRun(t, root, "add", "-A")
 	got, dropped := readKeys(t, root)
 	for _, k := range []string{"svc.OrdersUrl", "svc.base_url", "auth.endpoint", "net.address"} {
@@ -136,17 +136,20 @@ func TestReadConfigKeyAnchoringAndCredentialValues(t *testing.T) {
 			t.Errorf("missing %s in %+v", k, got)
 		}
 	}
-	for _, k := range []string{"Database.Host", "Database.Name", "Database.Ghost", "net.cs_host"} {
+	for _, k := range []string{"Database.Host", "Database.Name", "Database.Ghost", "net.cs_host", "net.pw_host"} {
 		if _, ok := got[k]; ok {
 			t.Errorf("kept %s", k)
 		}
 	}
-	// Database.Host and net.cs_host (credential values) + svc.token_url (secret key).
-	if dropped != 3 {
-		t.Errorf("dropped = %d, want 3", dropped)
+	// Database.Host, net.cs_host, net.pw_host (credential values) + svc.token_url (secret key).
+	if dropped != 4 {
+		t.Errorf("dropped = %d, want 4", dropped)
 	}
 	if v := got["auth.endpoint"].Value; v != "[REDACTED] and [REDACTED]" {
 		t.Errorf("auth.endpoint = %q", v)
+	}
+	if v := got["net.db_host"].Value; v != "db.internal" {
+		t.Errorf("net.db_host = %q", v)
 	}
 	if v := got["net.address"].Value; v != "https://h/p" {
 		t.Errorf("net.address = %q", v)
@@ -161,6 +164,40 @@ func TestReadConfigCommentedJSON(t *testing.T) {
 	got, _ := readKeys(t, root)
 	v, ok := got["Services.CatalogUrl"]
 	if !ok || v.Value != "http://catalog-api//v1" || v.Line != 6 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestReadConfigSharedRedactorCounts(t *testing.T) {
+	root := t.TempDir()
+	gitRun(t, root, "init", "-q")
+	writeFile(t, root, "a.yaml", "db:\n  Host: \"admin:s3cret@db.internal\"\n  base_url: \"https://u:p@h/x?k=1\"\n")
+	gitRun(t, root, "add", "-A")
+	red := NewRedactor()
+	if _, _, err := ReadConfig(context.Background(), "m", root, red); err != nil {
+		t.Fatal(err)
+	}
+	if red.Counts().URLsStripped != 2 {
+		t.Fatalf("counts = %+v", red.Counts())
+	}
+}
+
+func TestReadConfigSymlinkedParentDir(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	gitRun(t, root, "init", "-q")
+	writeFile(t, root, "cfg/a.yaml", "base_url: http://inside\n")
+	writeFile(t, root, "ok/b.yaml", "b_url: http://ok-host\n")
+	gitRun(t, root, "add", "-A")
+	writeFile(t, outside, "a.yaml", "base_url: http://outside-host\n")
+	if err := os.RemoveAll(filepath.Join(root, "cfg")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "cfg")); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := readKeys(t, root)
+	if _, ok := got["base_url"]; ok || len(got) != 1 {
 		t.Fatalf("got %+v", got)
 	}
 }

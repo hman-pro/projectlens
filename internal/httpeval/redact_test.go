@@ -69,7 +69,11 @@ func TestRedactorURLFailsClosed(t *testing.T) {
 		"admin:s3cret@db.internal":                       "db.internal",
 		"http://catalog-api/items/{id}?api_key=abc":      "http://catalog-api/items/{id}",
 		"http://catalog-api/items/{id}?api_key=abc#frag": "http://catalog-api/items/{id}#frag",
-		"http://a:b@x/p@q?z=1":                           "http://x/p@q",
+		"http://a:b@x/p@q?z=1":                           "http://q",
+		"http://x/p@q":                                   "http://x/p@q",
+		"http://user:pa/ss@host/v1":                      "http://host/v1",
+		"http://user:pa?ss@host/v1":                      "http://host/v1",
+		"http://user:pa#ss@host/v1?k=v":                  "http://host/v1",
 		"http://catalog-api/items/{id}":                  "http://catalog-api/items/{id}",
 		"user@example.com":                               "user@example.com",
 	}
@@ -107,5 +111,21 @@ func TestRedactorTruncatedPrivateKey(t *testing.T) {
 	got := r.Excerpt("k := `-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\nabcdef")
 	if got != "k := `[REDACTED]" || r.Counts().ExcerptRedactions != 1 {
 		t.Fatalf("got %q, %+v", got, r.Counts())
+	}
+}
+
+func TestRedactorExcerptOddPasswords(t *testing.T) {
+	cases := map[string]string{
+		`dsn := "postgres://u:p'w@db/x"`:     `dsn := "postgres://db/x"`,
+		`dsn := "postgres://u:p)w@db/x"`:     `dsn := "postgres://db/x"`,
+		`dsn := "postgres://u:p]w@db/x?a=1"`: `dsn := "postgres://db/x"`,
+		`get('http://a/b?x=1')`:              `get('http://a/b')`,
+		`call(http://a/b?x=1)`:               `call(http://a/b)`,
+	}
+	for in, want := range cases {
+		r := NewRedactor()
+		if got := r.Excerpt(in); got != want {
+			t.Errorf("Excerpt(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
