@@ -96,6 +96,25 @@ app.MapPost("/orders", (Order o) => Results.Ok());`), []epWant{{"POST", "/orders
 	}
 }
 
+func TestExtractEndpointsNegativeAndMulti(t *testing.T) {
+	py := ft("python", "u.py", `urlpatterns = [
+    re_path(r"^items/(?P<id>\d+)/$", views.item),
+    path("api/", include("x.urls")),
+    path("ok/", views.ok),
+]`)
+	got := gotEndpoints(ExtractEndpoints(py))
+	want := []epWant{{"", "ok/", TopLevel, 4}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("django: got %+v want %+v", got, want)
+	}
+	g := ft("go", "m.go", "r.HandleFunc(\"/a\", h).Methods(\"GET\", \"POST\")\nr.HandleFunc(\"/b\", h).\n\tMethods(\"put\")")
+	got = gotEndpoints(ExtractEndpoints(g))
+	want = []epWant{{"", "/a", TopLevel, 1}, {"PUT", "/b", TopLevel, 2}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("gorilla: got %+v want %+v", got, want)
+	}
+}
+
 func TestExtractEndpointsFields(t *testing.T) {
 	eps := ExtractEndpoints(ft("go", "m.go", `mux.HandleFunc("GET /items/{id}", h)`))
 	if len(eps) != 1 {

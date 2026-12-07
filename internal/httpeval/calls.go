@@ -2,6 +2,7 @@ package httpeval
 
 import (
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/hman-pro/projectlens/internal/classifier"
@@ -153,9 +154,5 @@ func goCalls(s srcText) []RawCall {
 }
 
 func sortCalls(cs []RawCall) {
-	for i := 1; i < len(cs); i++ {
-		for j := i; j > 0 && cs[j].Line < cs[j-1].Line; j-- {
-			cs[j], cs[j-1] = cs[j-1], cs[j]
-		}
-	}
+	sort.SliceStable(cs, func(i, j int) bool { return cs[i].Line < cs[j].Line })
 }

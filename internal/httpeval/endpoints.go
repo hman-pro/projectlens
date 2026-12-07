@@ -48,9 +48,9 @@ type arg struct {
 }
 
 // parseArgs reads the arguments of the call whose "(" is at text[open]. It
-// stops at the matching ")" or after max arguments (0 = all). Strings, brackets
+// stops at the matching ")" or after limit arguments (0 = all). Strings, brackets
 // and nesting are respected. ok is false when the call is unterminated.
-func parseArgs(text string, open, max int) (args []arg, ok bool) {
+func parseArgs(text string, open, limit int) (args []arg, ok bool) {
 	depth := 0
 	start := open + 1
 	flush := func(end int) {
@@ -77,7 +77,7 @@ func parseArgs(text string, open, max int) (args []arg, ok bool) {
 			if depth == 0 {
 				flush(i)
 				start = i + 1
-				if max > 0 && len(args) >= max {
+				if limit > 0 && len(args) >= limit {
 					return args, true
 				}
 			}
@@ -163,7 +163,8 @@ var (
 	goHandleRe  = regexp.MustCompile(`\b\w+\.(?:HandleFunc|Handle)\(\s*["` + "`" + `]([^"` + "`" + `]*)["` + "`" + `]`)
 	goVerbPath  = regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|CONNECT|TRACE)\s+(\S.*)$`)
 	goChiRe     = regexp.MustCompile(`\b(\w+)\.(Get|Post|Put|Patch|Delete|Head|Options|GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\(\s*"(/[^"]*)"`)
-	goMethodsRe = regexp.MustCompile(`\.Methods\(\s*"([A-Za-z]+)"`)
+	goMethodsRe = regexp.MustCompile(`\.\s*Methods\(([^)]*)\)`)
+	quotedRe    = regexp.MustCompile(`"([A-Za-z]+)"`)
 )
 
 func goEndpoints(f FileText, s srcText) []Endpoint {
@@ -174,7 +175,9 @@ func goEndpoints(f FileText, s srcText) []Endpoint {
 		if vm := goVerbPath.FindStringSubmatch(path); vm != nil {
 			method, path = vm[1], vm[2]
 		} else if mm := goMethodsRe.FindStringSubmatch(chainTail(s, m[1])); mm != nil {
-			method = strings.ToUpper(mm[1])
+			if vs := quotedRe.FindAllStringSubmatch(mm[1], -1); len(vs) == 1 {
+				method = strings.ToUpper(vs[0][1])
+			}
 		}
 		line := s.line(m[2])
 		out = append(out, Endpoint{Ref: Ref{Line: line}, Method: method, Template: path, Handler: handlerAt(f, line)})
@@ -191,12 +194,12 @@ func goEndpoints(f FileText, s srcText) []Endpoint {
 }
 
 // chainTail returns the rest of the statement at off: the remainder of its
-// line plus following lines that continue the chain with a leading ".".
+// line plus following lines that continue the chain with a leading or trailing ".".
 func chainTail(s srcText, off int) string {
 	end := s.lineEnd(off)
 	for end < len(s.text) {
 		next := s.lineEnd(end + 1)
-		if !strings.HasPrefix(strings.TrimSpace(s.text[end+1:next]), ".") {
+		if !strings.HasPrefix(strings.TrimSpace(s.text[end+1:next]), ".") && !strings.HasSuffix(strings.TrimSpace(s.text[off:end]), ".") {
 			break
 		}
 		end = next
@@ -208,7 +211,7 @@ var (
 	pyDecoRe   = regexp.MustCompile(`@[\w.]+\.(route|get|post|put|patch|delete)\(`)
 	pyDefRe    = regexp.MustCompile(`(?:async\s+)?def\s+(\w+)`)
 	pyMethodRe = regexp.MustCompile(`methods\s*=\s*[\[(]([^\])]*)[\])]`)
-	pyPathRe   = regexp.MustCompile(`(?:^|[^.\w])(?:path|re_path)\(`)
+	pyPathRe   = regexp.MustCompile(`(?:^|[^.\w])path\(`)
 )
 
 func pythonEndpoints(f FileText, s srcText) []Endpoint {
@@ -255,7 +258,7 @@ func pythonEndpoints(f FileText, s srcText) []Endpoint {
 			continue
 		}
 		path, isLit := literal(args[0].text)
-		if !isLit {
+		if !isLit || strings.HasPrefix(args[1].text, "include(") {
 			continue
 		}
 		line := s.line(args[0].start)
@@ -312,7 +315,7 @@ func csharpEndpoints(f FileText, s srcText) []Endpoint {
 				rest++
 			}
 			if rest < len(s.text) && s.text[rest] == '[' {
-				if rm := csRouteRe.FindStringSubmatch(s.text[rest:minInt(len(s.text), rest+200)]); rm != nil && m[6] < 0 && path == "" {
+				if rm := csRouteRe.FindStringSubmatch(s.text[rest:min(len(s.text), rest+200)]); rm != nil && m[6] < 0 && path == "" {
 					path = rm[1]
 				}
 				if end := strings.IndexByte(s.text[rest:], ']'); end >= 0 {
@@ -323,7 +326,7 @@ func csharpEndpoints(f FileText, s srcText) []Endpoint {
 			break
 		}
 		action := ""
-		if mm := csMethodRe.FindStringSubmatch(s.text[rest:minInt(len(s.text), rest+300)]); mm != nil {
+		if mm := csMethodRe.FindStringSubmatch(s.text[rest:min(len(s.text), rest+300)]); mm != nil {
 			action = mm[1]
 		}
 		var cls csClass
@@ -345,13 +348,6 @@ func csharpEndpoints(f FileText, s srcText) []Endpoint {
 			Template: s.text[m[4]:m[5]], Handler: handlerAt(f, line)})
 	}
 	return out
-}
-
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }
 
 // csJoin combines a controller route with an action route and expands the
