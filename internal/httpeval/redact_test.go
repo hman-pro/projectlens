@@ -714,3 +714,91 @@ func TestRedactorQueryBeforeCutAtLinearTime(t *testing.T) {
 		}
 	}
 }
+
+// U9b ruling: a quoted string literal is one Excerpt token, so whitespace
+// (any Unicode space) inside '…', "…" or `…` does not end a query cut or hide
+// userinfo. Quote state resets at every line break; \' and \" do not close.
+func TestRedactorQuotedLiteralOneToken(t *testing.T) {
+	const nbsp = " "
+	cases := map[string]string{
+		`get("http://h/x?a=1 &token=SECRET")`:            `get("http://h/x")`,
+		`get("http://h/x?a=1` + nbsp + `&token=SECRET")`: `get("http://h/x")`,
+		`get("http://h/x?a=1 token=SECRET")`:             `get("http://h/x")`,
+		`get("http://h/x?a=1` + nbsp + `?token=SECRET")`: `get("http://h/x")`,
+		`get('http://h/x?a=1 &token=SECRET')`:            `get('http://h/x')`,
+		"get(`http://h/x?a=1 &token=SECRET`)":            "get(`http://h/x`)",
+		`get("http://u:p w@h/x")`:                        `get("http://h/x")`,
+		`get("http://u:p` + nbsp + `w@h/x")`:             `get("http://h/x")`,
+		`x = f"http://h/x?a={a} &token=SECRET"`:          `x = f"http://h/x"`,
+		`get("http://h/x?a=\" b&token=SECRET")`:          `get("http://h/x")`, // \" does not close
+		`get('http://h/x?a=\' b&token=SECRET')`:          `get('http://h/x')`,
+		`a("http://h/x?q=1 b c`:                          `a("http://h/x`, // unclosed: merges the rest of the line
+		"x = 'it\ny = \"http://h/x?a=1 z\"":              "x = 'it\ny = \"http://h/x\"",
+		`k("http://h/x?a=1 b") + c d`:                    `k("http://h/x") + c d`,
+	}
+	for in, want := range cases {
+		r := NewRedactor()
+		got := r.Excerpt(in)
+		if got != want || r.Counts() != (RedactionCounts{URLsStripped: 1}) {
+			t.Errorf("Excerpt(%q) = %q (%+v), want %q and one strip", in, got, r.Counts(), want)
+		}
+		if strings.Contains(got, "SECRET") || strings.Contains(got, "u:p") {
+			t.Errorf("Excerpt(%q) = %q leaks", in, got)
+		}
+	}
+	// Outside a literal whitespace still splits; an apostrophe inside a word
+	// opens nothing.
+	for in, want := range map[string]string{
+		"http://h/x?a=1 b":                  "http://h/x b",
+		"// don't use http://h/x?a=1 here":  "// don't use http://h/x here",
+		`log.info("user?:" + u + "@" + h)`:  `log.info("user?:" + u + "@" + h)`,
+		`fmt.Sprintf("%s/orders?id=%d", b)`: `fmt.Sprintf("%s/orders", b)`,
+		`s := "a b" + "c d"`:                `s := "a b" + "c d"`,
+	} {
+		if got := NewRedactor().Excerpt(in); got != want {
+			t.Errorf("Excerpt(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestRedactorQuotedLiteralIdempotent(t *testing.T) {
+	for _, in := range []string{
+		`get("http://h/x?a=1 &token=SECRET") + "c d"`,
+		`"http://h/x?e=a@b" "http://g/y" "mail ops@example.com"`,
+		`a("u:p w@h/") + b("http://x/y") + c("z@w")`,
+		`x := "admin:pw@b" + "c d" + "http://u:p@h/y"`,
+		`h := "admin:pw@db" ; t := "x y"`,
+		`["http://h/x?e=a@b", 'c d', "http://u:p@g/z"]`,
+		"a(\"http://h/x?q=1 b c\nd = 'e f' \"g\"",
+		`get("http://u:p w@h/x?e=a@b") "x" 'y z'`,
+		`"-----BEGIN PRIVATE KEY-----` + "\nabc\n" + `-----END PRIVATE KEY-----" + "a b"`,
+	} {
+		once := NewRedactor().Excerpt(in)
+		r := NewRedactor()
+		if twice := r.Excerpt(once); twice != once || r.Counts() != (RedactionCounts{}) {
+			t.Errorf("Excerpt not idempotent on %q: %q -> %q (%+v)", in, once, twice, r.Counts())
+		}
+	}
+}
+
+func TestRedactorQuotedLiteralLinearTime(t *testing.T) {
+	const mb = 1 << 20
+	for name, in := range map[string]string{
+		"quoted literals":     strings.Repeat(`get("http://h/x?a=1 &t=S") `, mb/28),
+		"unclosed quote/line": strings.Repeat("a \"http://h/x?q=1 b c\n", mb/22),
+		"one long literal":    `"` + strings.Repeat("a ", mb/2) + `"`,
+		"escapes":             `"` + strings.Repeat(`\" `, mb/3),
+		"quote runs":          strings.Repeat(`(" `, mb/3),
+	} {
+		start := time.Now()
+		out, _, _ := stripTokens(in)
+		d := time.Since(start)
+		t.Logf("stripTokens(%s, %d bytes) took %v", name, len(in), d)
+		if d > 500*time.Millisecond {
+			t.Errorf("stripTokens(%s) took %v", name, d)
+		}
+		if strings.Contains(out, "t=S") || strings.Contains(out, "q=1") {
+			t.Errorf("stripTokens(%s) kept a query", name)
+		}
+	}
+}

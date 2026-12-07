@@ -74,6 +74,9 @@ func (r *Redactor) URL(s string) string {
 // first. Code such as `x?.Foo()`, `cond?a:b`, `#include` or `"#fff"` stays.
 // Everything after the start goes, so a later URL in the same token goes too.
 //
+// A quoted literal is one token: whitespace inside '…', "…" or `…` does
+// not end it (see tokenEnd).
+//
 // Private-key blocks (also truncated), Bearer tokens, JWT-shaped tokens and
 // quoted strings of 32 or more base64/hex characters are then replaced by
 // [REDACTED]. The result is capped at 65536 bytes plus "[TRUNCATED]", after
@@ -140,7 +143,13 @@ func stripValue(s string) string {
 
 // stripTokens applies Excerpt's per-token rule in one linear walk and returns
 // the result, the number of tokens it stripped and the number of ambiguous
-// tokens it replaced by "[REDACTED]".
+// tokens it replaced by "[REDACTED]". Tokens are found by tokenEnd, so a
+// quoted literal holding whitespace is one token.
+//
+// A changed token whose result would not scan back as one token ending in the
+// same quote state (a deleted opening quote leaves a closing one that opens a
+// literal) becomes "[REDACTED]" instead, counted as ambiguous, so a second
+// pass sees the same tokens and changes nothing.
 func stripTokens(s string) (string, int, int) {
 	var b strings.Builder
 	b.Grow(len(s))
@@ -152,12 +161,7 @@ func stripTokens(s string) (string, int, int) {
 			i += w
 			continue
 		}
-		j := strings.IndexFunc(s[i:], unicode.IsSpace)
-		if j < 0 {
-			j = len(s)
-		} else {
-			j += i
-		}
+		j, open := tokenEnd(s, i)
 		tok := s[i:j]
 		var out string
 		switch {
@@ -169,10 +173,75 @@ func stripTokens(s string) (string, int, int) {
 				n++
 			}
 		}
+		if out != tok {
+			if e, o := tokenEnd(out, 0); e != len(out) || (o && !open) || (!o && open && j < len(s) && !isLineBreak(s[j])) {
+				if !ambiguousAt(tok) {
+					n--
+					amb++
+				}
+				out = redacted
+			}
+		}
 		b.WriteString(out)
 		i = j
 	}
 	return b.String(), n, amb
+}
+
+// tokenEnd returns the end of the Excerpt token that starts at s[i] and
+// whether it ends inside an open quoted literal. A token ends at a line break,
+// or at whitespace (any Unicode space) outside a literal. A literal opens at a
+// ', " or ` that literalOpens accepts and closes at the same quote; inside ' and
+// " a backslash escapes the next character (never a line break). An
+// unbalanced quote therefore merges at most the rest of its line. One forward
+// pass: linear in the token's length.
+func tokenEnd(s string, i int) (int, bool) {
+	var q byte
+	start := i
+	for j := i; j < len(s); {
+		if isLineBreak(s[j]) {
+			return j, q != 0
+		}
+		c, w := utf8.DecodeRuneInString(s[j:])
+		switch {
+		case q == 0 && unicode.IsSpace(c):
+			return j, false
+		case q != 0 && c == '\\' && q != '`':
+			if j+1 < len(s) && !isLineBreak(s[j+1]) {
+				_, w2 := utf8.DecodeRuneInString(s[j+1:])
+				w += w2
+			}
+		case q != 0 && c == rune(q):
+			q = 0
+		case q == 0 && (c == '\'' || c == '"' || c == '`') && literalOpens(s, start, j):
+			q = byte(c)
+		}
+		j += w
+	}
+	return len(s), q != 0
+}
+
+func isLineBreak(c byte) bool { return c == '\n' || c == '\r' }
+
+// openerPrev lists the characters after which a quote opens a literal (an
+// operator or punctuation, as in `f("`, `= '`, `[\“, `$"`, `@"`).
+const openerPrev = "([{=,:;+!&|<>?$@*%"
+
+// literalOpens reports whether the quote at s[j] (in the token starting at
+// start) opens a literal: at the token start, after an openerPrev character,
+// or after a one- or two-letter string prefix (f, r, b, u: f"…", rb'…') that
+// itself stands at the token start or after an openerPrev character. A quote
+// after a word character, ')', ']', '}' or '/' opens nothing, so `don't`, a
+// stripped `db"` or `[REDACTED]"` never merges the rest of a line.
+func literalOpens(s string, start, j int) bool {
+	if j == start || strings.IndexByte(openerPrev, s[j-1]) >= 0 {
+		return true
+	}
+	k := j
+	for k > start && j-k < 2 && strings.IndexByte("fFrRbBuU", s[k-1]) >= 0 {
+		k--
+	}
+	return k < j && (k == start || strings.IndexByte(openerPrev, s[k-1]) >= 0)
 }
 
 // maskAll replaces private keys, Bearer tokens, JWT-shaped tokens and quoted
