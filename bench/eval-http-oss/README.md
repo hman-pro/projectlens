@@ -19,10 +19,20 @@ Apple-silicon laptop. The workspaces are eShop (C#), Apache Airflow (Python) and
 
 ## Results
 
-<!-- headline: filled from RESULTS.md after the published run -->
+Run on ProjectLens commit `76b37a6`. All workspaces, 141 scored cases; recall counts correct links over scored link
+cases. "Oracle" means the expected endpoint was placed in the shortlist.
 
-| Run | Precision | Recall |
-|---|---|---|
+| Decider | Precision [95%] | Recall [95%] | Recall, oracle [95%] |
+|---|---|---|---|
+| rules | 0.33 [0.14-0.61] | 0.05 [0.02-0.12] | 0.05 [0.02-0.12] |
+| qwen3c30 | 0.85 [0.69-0.93] | 0.35 [0.25-0.45] | 0.46 [0.35-0.56] |
+| nimble (GPU) | 0.73 [0.62-0.83] | 0.58 [0.47-0.68] | 0.85 [0.76-0.91] |
+| nimble-mac | 0.75 [0.64-0.84] | 0.60 [0.50-0.70] | 0.88 [0.79-0.93] |
+
+Retrieval caps recall: with the answer placed in the shortlist, nimble's recall goes from 0.58 to 0.85. nimble
+beats qwen3c30 in a paired sign test (p=0.0066), while the GPU and laptop runs of nimble do not differ (p=0.6875;
+the same outcome on 134 of 141 cases). The rules decider links almost nothing (recall 0.05). 22 stale cases are
+reported and not scored, and Sentry has 1 scored link case, so its rows say little.
 
 The full tables (per workspace, per tag, oracle pairing, latency, calibration) are in [RESULTS.md](RESULTS.md).
 
@@ -42,15 +52,14 @@ The full tables (per workspace, per tag, oracle pairing, latency, calibration) a
 cd bench/eval-http-oss
 ./fetch.sh                  # pinned shallow checkouts into ./src, renders workspaces.yaml
 
-# once on a fresh database: migrates, and indexes the eshop workspace
+# once on a fresh database: migrates and indexes the eshop workspace
 ../../bin/lens bootstrap --registry workspaces.yaml --workspace eshop
 
-for w in eshop airflow sentry; do
+for w in airflow sentry; do
   ../../bin/lens reindex --full --registry workspaces.yaml --workspace "$w"
 done
 
-./run.sh candidates rules   # shortlists (results/logs) and the rules decider
-python3 analyze.py ranks    # shortlist ranks from the candidate logs
+./run.sh candidates rules   # shortlists (results/logs), results/ranks.tsv and the rules decider
 python3 analyze.py          # writes RESULTS.md
 ```
 
@@ -80,6 +89,10 @@ python3 -m unittest test_analyze
   just the point values.
 - Labels come from two AI labelers and a maintainer review ([LABELS.md](LABELS.md), [labeling-brief.md](labeling-brief.md)).
 - Stale cases, where the extractor does not see the caller or the endpoint, are reported and not scored.
+- Latency is per host, and Ollama caches repeated prompts: nimble-mac (oracle) on sentry shows a p50 of 32 ms
+  against 3494 ms in the normal run. Compare latency on normal runs.
+- `fetch.sh` renders `workspaces.yaml` for the `BENCH_SRC` it is run with. After fetching elsewhere, re-run
+  `./fetch.sh` with the directory you index from.
 - Model output varies across hosts and Ollama versions. Each configuration was run once.
 
 ## Licences

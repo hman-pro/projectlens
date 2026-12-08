@@ -1,5 +1,5 @@
 # Registry template. fetch.sh renders it to workspaces.yaml, replacing
-# ${BENCH_SRC} with the absolute checkout directory. config_path resolves
+# the BENCH_SRC placeholder with the absolute checkout directory. config_path resolves
 # against this file's directory. The database comes from
 # PROJECTLENS_DATABASE_URL.
 default_workspace: eshop
