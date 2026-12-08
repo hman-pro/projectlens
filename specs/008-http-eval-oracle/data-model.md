@@ -22,6 +22,6 @@ caller, before any model request.
 | Field | JSON key | Value |
 |---|---|---|
 | Oracle | `oracle` | true for `--oracle`, else false (always present) |
-| OraclePlaced | `oracle_placed` | count of placements with `placed` = yes; 0 without `--oracle` (always present) |
+| OraclePlaced | `oracle_placed` | count of placements with `placed` = yes, one per caller; 0 without `--oracle` (always present) |
 
 `shortlist_recall` keeps its meaning: retrieval's shortlist, before placement.

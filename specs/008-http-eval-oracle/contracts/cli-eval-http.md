@@ -93,8 +93,8 @@ Global flags `--workspace`, `--registry`, `--db` apply as for other commands.
   refitted 2; too large 0`).
 - Two printable decision-error reasons are new (spec 007): `question too large for the model` and
   `prompt may have been cut` (qwen's reply reported a prompt of at least `num_ctx − 1024` tokens).
-- Oracle totals (spec 008): `oracle` is true for an `--oracle` run; `oracle_placed` counts live endpoint
-  cases whose expected endpoint was moved into or added to the first 15 candidates (0 without `--oracle`).
+- Oracle totals (spec 008): `oracle` is true for an `--oracle` run; `oracle_placed` counts expected
+  endpoints moved into or added to the first 15 candidates, one per caller, (0 without `--oracle`).
   `shortlist_recall` is always retrieval's own, measured before placement. The text report adds
   `Oracle shortlist: N answers placed in the first 15 candidates (shortlist recall is retrieval's own)`
   after the `Cases:` line, only in an oracle run.

@@ -146,7 +146,8 @@ the placed count and the shortlist recall.
 **Reporting**
 
 - **FR-010**: The JSON report totals MUST always carry two new keys: `oracle` (true for an oracle run,
-  otherwise false) and `oracle_placed` (the number of live endpoint cases whose answer was moved or added;
+  otherwise false) and `oracle_placed` (the number of answers moved or added, one per caller: callers named by
+  several live cases share one shortlist and, by FR-008, one answer;
   answers left in place, "none" cases and stale cases count 0; always 0 without `--oracle`). The keys are
   additive; every existing key keeps its name and meaning, and the key-set test pins the extended shape
   (constitution VIII).
