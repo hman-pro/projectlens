@@ -23,7 +23,7 @@ func newEvalHTTPCmd() *cobra.Command {
 	var (
 		cases, deciders string
 		mf              modelFlags
-		asJSON          bool
+		asJSON, oracle  bool
 	)
 	cmd := &cobra.Command{
 		Use:    "eval-http",
@@ -91,7 +91,7 @@ func newEvalHTTPCmd() *cobra.Command {
 			// model decider's own Timeout bounds its HTTP request (its error
 			// names the limit), RunInput.Timeout bounds the whole Decide call.
 			// Whichever deadline fires first, the answer is an error.
-			in := httpeval.RunInput{Workspace: rt.Workspace.Slug, Cases: cf, Timeout: mf.timeout,
+			in := httpeval.RunInput{Workspace: rt.Workspace.Slug, Cases: cf, Timeout: mf.timeout, Oracle: oracle,
 				UseRules: useRules, Extra: extra, Unavailable: reportUnavailable(cmd.ErrOrStderr()),
 				Errors: reportErrors(cmd.ErrOrStderr()), Capped: reportCap(cmd.ErrOrStderr()), Fitted: reportFit(cmd.ErrOrStderr())}
 			rep, warnings, err := httpeval.Evaluate(ctx, members, in)
@@ -117,6 +117,7 @@ func newEvalHTTPCmd() *cobra.Command {
 	f.IntVar(&mf.qwenNumCtx, "qwen-num-ctx", httpeval.DefaultQwenNumCtx, "context size sent with every qwen request (must be above 1024, the reply reserve)")
 	f.IntVar(&mf.autotrustInputLimit, "autotrust-input-limit", 0, "token limit autotrust fits each question to (default: the model table; must be > 0 when given)")
 	f.DurationVar(&mf.timeout, "timeout", 120*time.Second, "time limit per decision")
+	f.BoolVar(&oracle, "oracle", false, "oracle shortlist: put each case's expected endpoint among the first 15 candidates (measures deciders apart from retrieval)")
 	f.BoolVar(&asJSON, "json", false, "print the report as JSON")
 	_ = cmd.MarkFlagRequired("cases")
 	cmd.AddCommand(newEvalHTTPCandidatesCmd())

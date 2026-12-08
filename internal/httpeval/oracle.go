@@ -1,6 +1,9 @@
 package httpeval
 
-import "hash/fnv"
+import (
+	"fmt"
+	"hash/fnv"
+)
 
 // OracleSlots is how many leading candidates an oracle run keeps the answer
 // within: the smallest option limit (16) minus the "none" option, so the
@@ -49,4 +52,31 @@ func placeAnswer(cands []Endpoint, want Endpoint, callerID string) ([]Endpoint, 
 	out = append(out, want)
 	out = append(out, rest[i:]...)
 	return out, true
+}
+
+// oracleConflicts refuses an oracle run in which one caller has live cases
+// with different expects: one question per caller cannot place two answers.
+// Live means the caller was extracted and the expect is an extracted endpoint
+// or none; stale cases are ignored. The expects are named in cases-file order.
+func oracleConflicts(cf CaseFile, epSpans map[string]Span, callers []Caller) error {
+	extracted := make(map[string]bool, len(callers))
+	for _, cl := range callers {
+		extracted[cl.ID()] = true
+	}
+	first := map[string]string{}
+	for _, cs := range cf.Cases {
+		if !extracted[cs.Caller] {
+			continue
+		}
+		if _, ok := epSpans[cs.Expect]; !ok && cs.Expect != NoneChoice {
+			continue
+		}
+		prev, seen := first[cs.Caller]
+		if !seen {
+			first[cs.Caller] = cs.Expect
+		} else if prev != cs.Expect {
+			return fmt.Errorf("eval-http: --oracle: caller %s has cases expecting both %s and %s", cs.Caller, prev, cs.Expect)
+		}
+	}
+	return nil
 }

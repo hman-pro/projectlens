@@ -23,7 +23,7 @@ func TestEvalHTTPFlags(t *testing.T) {
 	}
 	for name, want := range map[string]string{
 		"deciders": "rules", "qwen-model": "qwen3-coder:30b", "autotrust-model": "autotrust-jev:9b",
-		"timeout": (120 * time.Second).String(), "json": "false", "cases": "",
+		"timeout": (120 * time.Second).String(), "json": "false", "cases": "", "oracle": "false",
 	} {
 		f := cmd.Flags().Lookup(name)
 		if f == nil {
@@ -53,6 +53,18 @@ func TestEvalHTTPFlags(t *testing.T) {
 	err := run("--cases", "x.yaml", "--deciders", "rules,gpt")
 	if err == nil || !strings.Contains(err.Error(), `"gpt"`) || !strings.Contains(err.Error(), "rules, qwen, autotrust") {
 		t.Errorf("unknown decider: err %v, want one naming gpt and listing valid names", err)
+	}
+}
+
+// --oracle belongs to the run command only (spec 008 FR-001).
+func TestOracleFlagNotOnCandidates(t *testing.T) {
+	c := newEvalHTTPCmd()
+	c.SetArgs([]string{"candidates", "--out", "x", "--oracle"})
+	c.SetOut(&bytes.Buffer{})
+	c.SetErr(&bytes.Buffer{})
+	err := c.Execute()
+	if err == nil || !strings.Contains(err.Error(), "unknown flag: --oracle") {
+		t.Errorf("err %v, want an unknown-flag error for --oracle", err)
 	}
 }
 
