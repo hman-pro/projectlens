@@ -598,6 +598,12 @@ func TestAssembleOraclePlacesOffShortlistAnswer(t *testing.T) {
 	if rep.Totals.ShortlistRecall != base.Totals.ShortlistRecall {
 		t.Errorf("recall %v, want the non-oracle %v", rep.Totals.ShortlistRecall, base.Totals.ShortlistRecall)
 	}
+	if !rep.Totals.Oracle || rep.Totals.OraclePlaced != 1 {
+		t.Errorf("oracle totals %v/%d, want true and 1 placed", rep.Totals.Oracle, rep.Totals.OraclePlaced)
+	}
+	if base.Totals.Oracle || base.Totals.OraclePlaced != 0 {
+		t.Errorf("non-oracle totals %v/%d, want false and 0", base.Totals.Oracle, base.Totals.OraclePlaced)
+	}
 }
 
 func TestAssembleOracleLeavesListedNoneAndStaleAlone(t *testing.T) {

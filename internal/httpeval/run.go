@@ -84,6 +84,7 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 		}
 	}
 
+	placed := 0
 	infos := make(map[string]CallerInfo, len(callers))
 	var questions []Question
 	for _, cl := range callers {
@@ -97,7 +98,10 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 			}
 			cands := real
 			if want, ok := firstEP[expectOf[id]]; in.Oracle && ok {
-				cands, _ = placeAnswer(real, want, id)
+				var ok bool
+				if cands, ok = placeAnswer(real, want, id); ok {
+					placed++
+				}
 			}
 			questions = append(questions, Question{Caller: cl, Config: cfg, Candidates: cands})
 		}
@@ -174,10 +178,13 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 		}
 	}
 
-	return Score(ScoreInput{
+	rep := Score(ScoreInput{
 		Workspace: in.Workspace, Cases: in.Cases.Cases, Callers: infos, Endpoints: epSpans,
 		Stats: c.Stats, Redaction: c.Redactor.Counts(), Deciders: inputs,
-	}), nil
+	})
+	rep.Totals.Oracle = in.Oracle
+	rep.Totals.OraclePlaced = placed
+	return rep, nil
 }
 
 // extractAll extracts the corpus's endpoints (with their redacted display

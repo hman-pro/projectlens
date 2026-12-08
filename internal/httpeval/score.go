@@ -95,6 +95,8 @@ type Totals struct {
 	FilesSkippedChanged, FilesSkippedMissing       int
 	ConfigDropped, URLsStripped, ExcerptRedactions int
 	ShortlistRecall                                float64
+	Oracle                                         bool // the run placed each answer on the candidate list
+	OraclePlaced                                   int  // answers the oracle had to place (they were off the shortlist)
 }
 
 // Report is the full result of a run.

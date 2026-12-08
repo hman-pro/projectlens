@@ -50,6 +50,8 @@ type jsonTotals struct {
 	ConfigDropped       int     `json:"config_dropped"`
 	URLsStripped        int     `json:"urls_stripped"`
 	ExcerptRedactions   int     `json:"excerpt_redactions"`
+	Oracle              bool    `json:"oracle"`
+	OraclePlaced        int     `json:"oracle_placed"`
 }
 
 type jsonReport struct {
@@ -66,6 +68,7 @@ func (r Report) toJSON() jsonReport {
 			Cases: t.Cases, Stale: t.Stale, ShortlistRecall: t.ShortlistRecall,
 			FilesSkippedChanged: t.FilesSkippedChanged, FilesSkippedMissing: t.FilesSkippedMissing,
 			ConfigDropped: t.ConfigDropped, URLsStripped: t.URLsStripped, ExcerptRedactions: t.ExcerptRedactions,
+			Oracle: t.Oracle, OraclePlaced: t.OraclePlaced,
 		},
 		Deciders: []jsonDecider{},
 	}
@@ -118,6 +121,9 @@ func (r Report) WriteText(w io.Writer) error {
 	}
 	pf("Workspace: %s\n", r.Workspace)
 	pf("Cases: %d (stale: %d)  shortlist recall: %.2f\n", t.Cases, t.Stale, t.ShortlistRecall)
+	if t.Oracle {
+		pf("Oracle shortlist: %d answers placed in the first %d candidates (shortlist recall is retrieval's own)\n", t.OraclePlaced, OracleSlots)
+	}
 	pf("Files skipped: %d changed, %d missing  config dropped: %d  URLs stripped: %d  excerpt redactions: %d\n",
 		t.FilesSkippedChanged, t.FilesSkippedMissing, t.ConfigDropped, t.URLsStripped, t.ExcerptRedactions)
 	for _, d := range r.Deciders {
