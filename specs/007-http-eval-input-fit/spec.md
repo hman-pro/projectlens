@@ -55,7 +55,7 @@ limit, and the trimmed count is above zero.
 **Acceptance Scenarios**:
 
 1. **Given** a question within the decider's limit, **When** the run asks it, **Then** the request is
-   byte-identical to the one spec 006 sends, with the full configuration list.
+   byte-identical to the one spec 006 sends (qwen adds only `options.num_ctx`, FR-011), with the full configuration list.
 2. **Given** a question over the limit, **When** the run asks it, **Then** configuration values are left
    out, least related to the call first, the kept values keep their original order, and the request is
    within the limit.
@@ -181,7 +181,7 @@ size from the flag (32768 by default), and a reply reporting a prompt size at th
 
 - **SC-001**: On the public benchmark's Apache Airflow workspace, the `nimble` decider's decision errors
   from size rejections fall from every case to zero.
-- **SC-002**: On a workspace whose questions all fit, every request is byte-identical to spec 006's and
+- **SC-002**: On a workspace whose questions all fit, every request is byte-identical to spec 006's (qwen adds only `options.num_ctx`, FR-011) and
   every decider's outcome counts are unchanged.
 - **SC-003**: No request sent in the test suite exceeds the decider's input limit, and a question too large
   without configuration sends no request.

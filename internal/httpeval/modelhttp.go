@@ -139,7 +139,8 @@ type sizeRejectedError struct {
 func (e *sizeRejectedError) Error() string   { return e.err.Error() }
 func (e *sizeRejectedError) Unwrap() []error { return []error{e.err, e.sr} }
 
-// bodyLimitBytes is the request body limit of a 413 answer (64 KiB).
+// bodyLimitBytes is the request body size systemone accepts, the limit a 413
+// answer reports (64 KiB).
 const bodyLimitBytes = 65536
 
 var tokenLimitRe = regexp.MustCompile(`has (\d+) tokens; expected 1[–-](\d+)`)

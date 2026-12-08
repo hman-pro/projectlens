@@ -475,3 +475,67 @@ func TestAssembleFittingLeavesRulesAndShortlistAlone(t *testing.T) {
 		t.Errorf("rules settings = %+v, want zero", rep.Deciders[0].Settings)
 	}
 }
+
+// An unavailable decider keeps its model and limits but reports no fit or cap
+// counts: it decided nothing, whatever it counted before the service failed.
+func TestAssembleUnavailableDeciderZeroesCounts(t *testing.T) {
+	c := twoMemberCorpus()
+	for i := 0; i < 6; i++ {
+		c.Config = append(c.Config, ConfigValue{Member: "storefront", File: "c.yaml", Line: i + 1,
+			Key: fmt.Sprintf("unrelated.k%02d.x", i), Value: strings.Repeat("v", 300)})
+	}
+	cf := CaseFile{Cases: []Case{{Caller: "storefront:shop/c.py:5", Expect: "catalog-api:main.go:4"}}}
+	s := newChatServer(t, replay(recording(t, "systemone_choice_response.json"), http.StatusOK))
+	at := newAutotrust(s.URL)
+	at.InputTokens = 700
+	at.HTTP = &http.Client{Transport: refusedAfter(0)}
+	rep := mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, Extra: []Decider{at}})
+	if at.FitStats().Fitted == 0 {
+		t.Fatalf("the question was not fitted before the refusal: %+v", at.FitStats())
+	}
+	d := rep.Deciders[0]
+	want := DeciderSettings{Model: at.Model, OptionLimit: optionLimit(at.Model), InputTokens: 700, InputBytes: bodyLimitBytes}
+	if d.Available || d.Settings != want {
+		t.Errorf("decider available=%v settings %+v, want unavailable with %+v", d.Available, d.Settings, want)
+	}
+}
+
+// settingsDecider reports fixed settings, and is unavailable when gone is set.
+type settingsDecider struct {
+	name string
+	set  DeciderSettings
+	gone bool
+}
+
+func (d *settingsDecider) Name() string { return d.name }
+func (d *settingsDecider) Decide(context.Context, Question) Answer {
+	if d.gone {
+		return Answer{Err: fmt.Errorf("%s: %w", d.name, ErrUnavailable)}
+	}
+	return Answer{Choice: NoneChoice}
+}
+func (d *settingsDecider) Settings() DeciderSettings { return d.set }
+
+// RunInput.Fitted is called once per available decider with a non-zero fitted,
+// refitted or too-large count, in decider order.
+func TestAssembleReportsFit(t *testing.T) {
+	c := twoMemberCorpus()
+	cf := CaseFile{Cases: []Case{{Caller: "storefront:shop/c.py:5", Expect: "none"}}}
+	ds := []Decider{
+		&settingsDecider{name: "zero", set: DeciderSettings{Asked: 3}},
+		&settingsDecider{name: "refit", set: DeciderSettings{Asked: 3, Refitted: 1}},
+		&settingsDecider{name: "gone", set: DeciderSettings{Asked: 3, Fitted: 2}, gone: true},
+		&settingsDecider{name: "large", set: DeciderSettings{Asked: 3, TooLarge: 2}},
+		&settingsDecider{name: "fitted", set: DeciderSettings{Asked: 3, Fitted: 1}},
+	}
+	var names []string
+	var got []DeciderSettings
+	mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, Extra: ds,
+		Fitted: func(name string, s DeciderSettings) { names = append(names, name); got = append(got, s) }})
+	if !reflect.DeepEqual(names, []string{"refit", "large", "fitted"}) {
+		t.Fatalf("Fitted called for %v, want refit, large, fitted", names)
+	}
+	if got[0].Refitted != 1 || got[1].TooLarge != 2 || got[2].Fitted != 1 {
+		t.Errorf("settings %+v", got)
+	}
+}

@@ -411,6 +411,22 @@ func TestInputFlagsReachDeciders(t *testing.T) {
 	}
 }
 
+// The smallest valid values pass the flag check: a later error (the cases file
+// does not exist) must not be about the flag.
+func TestInputFlagValidationAcceptsBoundary(t *testing.T) {
+	for _, tc := range []struct{ flag, val string }{
+		{"--qwen-num-ctx", "1025"}, {"--autotrust-input-limit", "1"},
+	} {
+		c := newEvalHTTPCmd()
+		c.SetArgs([]string{"--cases", "x.yaml", tc.flag, tc.val})
+		c.SetOut(&bytes.Buffer{})
+		c.SetErr(&bytes.Buffer{})
+		if err := c.Execute(); err != nil && strings.Contains(err.Error(), tc.flag) {
+			t.Errorf("%s %s: rejected: %v", tc.flag, tc.val, err)
+		}
+	}
+}
+
 func TestInputFlagValidation(t *testing.T) {
 	for _, tc := range []struct{ flag, val string }{
 		{"--autotrust-input-limit", "0"}, {"--autotrust-input-limit", "-5"},

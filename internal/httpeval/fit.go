@@ -136,6 +136,20 @@ type FitStats struct {
 	asked, fitted, refitted, tooLarge atomic.Int64
 }
 
+// fit counts q as asked and fits it with fitConfig, counting a trimmed
+// question as fitted and one that cannot fit as too large.
+func (s *FitStats) fit(q Question, fits func(Question) bool) (Question, fitResult) {
+	s.asked.Add(1)
+	out, res := fitConfig(q, fits)
+	switch res {
+	case fitTrimmed:
+		s.fitted.Add(1)
+	case fitTooLarge:
+		s.tooLarge.Add(1)
+	}
+	return out, res
+}
+
 // FitSnapshot is a point-in-time copy of FitStats: questions asked, trimmed
 // before the first send, resent smaller after a size rejection, and failed as
 // too large.

@@ -29,8 +29,9 @@ type RunInput struct {
 	Unavailable func(name string, err error)
 	Errors      func(name string, reasons []ReasonCount)
 	Capped      func(name string, s CapStats)
-	// Fitted, when set, is called once per available model decider after the
-	// run, with its settings and fit counts, in decider order.
+	// Fitted, when set, is called after the run once per available decider
+	// with a non-zero fitted, refitted or too-large count, with its settings
+	// and fit counts, in decider order.
 	Fitted  func(name string, s DeciderSettings)
 	Timeout time.Duration
 }
@@ -122,6 +123,10 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 			fits = append(fits, fitSummary{d.Name(), di.Settings})
 		}
 		if gone != nil {
+			// An unavailable decider decided nothing: keep its model and
+			// limits, drop the counts it made before the service failed.
+			di.Settings.Asked, di.Settings.Fitted, di.Settings.Refitted = 0, 0, 0
+			di.Settings.TooLarge, di.Settings.Capped = 0, 0
 			di.Answers = nil
 			if in.Unavailable != nil {
 				in.Unavailable(d.Name(), gone)

@@ -127,19 +127,17 @@ func qwenFormat(opts []string) map[string]any {
 	}
 }
 
-// Decide asks the model once. Malformed output, a choice outside the
-// options, a confidence outside [0, 1] or a timeout is Answer.Err; a service
-// that does not answer (modelCall.post) is ErrUnavailable.
+// Decide asks the model once, after fitting the question to the input limit.
+// A question that cannot fit is a too-large error and is not sent; a prompt
+// that reached the limit (probably cut by Ollama), malformed output, a choice
+// outside the options, a confidence outside [0, 1] or a timeout is
+// Answer.Err; a service that does not answer (modelCall.post) is
+// ErrUnavailable.
 func (d *Qwen) Decide(ctx context.Context, q Question) Answer {
-	d.fit.asked.Add(1)
 	limit := d.inputLimit()
-	sent, res := fitConfig(q, func(c Question) bool { _, _, est := d.build(c); return est <= limit })
+	sent, res := d.fit.fit(q, func(c Question) bool { _, _, est := d.build(c); return est <= limit })
 	if res == fitTooLarge {
-		d.fit.tooLarge.Add(1)
 		return Answer{Err: reasonf(reasonTooLarge, "qwen: question does not fit %d tokens", limit)}
-	}
-	if res == fitTrimmed {
-		d.fit.fitted.Add(1)
 	}
 	body, opts, _ := d.build(sent)
 	call := modelCall{client: d.HTTP, url: endpointURL(d.Endpoint, "/api/chat"), model: d.Model, timeout: d.Timeout, gone: &d.gone, answered: &d.answered}

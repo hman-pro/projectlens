@@ -381,7 +381,7 @@ func TestAutotrustFitsConfigToTokenLimit(t *testing.T) {
 		t.Fatalf("Decide: %v", a.Err)
 	}
 	n, state, _ := bodyText(t, s.body)
-	if est := estimateTokens(n); est > 900 || len(s.body) > systemoneBodyLimit {
+	if est := estimateTokens(n); est > 900 || len(s.body) > bodyLimitBytes {
 		t.Errorf("estimate %d tokens, %d bytes: over the limits", est, len(s.body))
 	}
 	if !strings.Contains(state, "services.billing.base_url") {
@@ -531,8 +531,8 @@ func TestInputTokenLimit(t *testing.T) {
 	if got := (&Autotrust{Model: "nimble:9b"}).inputLimit(); got != 8192 {
 		t.Errorf("default = %d, want 8192", got)
 	}
-	if systemoneBodyLimit != 65536 {
-		t.Errorf("systemoneBodyLimit = %d", systemoneBodyLimit)
+	if bodyLimitBytes != 65536 {
+		t.Errorf("bodyLimitBytes = %d", bodyLimitBytes)
 	}
 }
 

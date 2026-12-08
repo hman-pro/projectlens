@@ -42,9 +42,6 @@ func optionLimit(model string) int {
 	return autotrustDefaultLimit
 }
 
-// systemoneBodyLimit is the request body size systemone accepts (64 KiB).
-const systemoneBodyLimit = 64 << 10
-
 // autotrustTokenLimit is the input limit in tokens of every model: nimble's
 // measured 8192 (HTTP 400 above it), and the default for the others.
 const autotrustTokenLimit = 8192
@@ -76,7 +73,7 @@ type Autotrust struct {
 	InputTokens int
 
 	gone, answered atomic.Bool
-	asked, capped  atomic.Int64
+	capped         atomic.Int64
 	fit            FitStats
 }
 
@@ -153,14 +150,14 @@ func (d *Autotrust) retryLimits(q Question, sr *sizeRejected, tokens, bytes int)
 // CapStats reports how many questions the option limit shortened so far.
 func (d *Autotrust) CapStats() CapStats {
 	l := optionLimit(d.Model)
-	return CapStats{Asked: int(d.asked.Load()), Capped: int(d.capped.Load()), Candidates: l - 1, Limit: l}
+	return CapStats{Asked: int(d.fit.asked.Load()), Capped: int(d.capped.Load()), Candidates: l - 1, Limit: l}
 }
 
 // Settings reports the model, its limits and the fit and cap counts so far.
 func (d *Autotrust) Settings() DeciderSettings {
 	f, c := d.fit.Snapshot(), d.CapStats()
 	return DeciderSettings{
-		Model: d.Model, OptionLimit: optionLimit(d.Model), InputTokens: d.inputLimit(), InputBytes: systemoneBodyLimit,
+		Model: d.Model, OptionLimit: optionLimit(d.Model), InputTokens: d.inputLimit(), InputBytes: bodyLimitBytes,
 		Asked: f.Asked, Fitted: f.Fitted, Refitted: f.Refitted, TooLarge: f.TooLarge, Capped: c.Capped,
 	}
 }
@@ -171,7 +168,9 @@ func (*Autotrust) Name() string { return "autotrust" }
 // ConfidenceKind marks the confidence as an option probability.
 func (*Autotrust) ConfidenceKind() string { return "probability" }
 
-// Decide asks the model once. Malformed output, a choice outside the options,
+// Decide asks the model once, and once more after a size rejection (research
+// R5) with the question refit to the size the service reported; a question
+// that cannot fit the limits is too large and is not sent. Malformed output, a choice outside the options,
 // a probability outside [0, 1], a probability for an unknown option, a listed
 // option without probability or a timeout is Answer.Err; a service that
 // does not answer (modelCall.post: a missing /v1/systemone route or model, no
@@ -185,21 +184,15 @@ func (d *Autotrust) Decide(ctx context.Context, q Question) Answer {
 	// The model accepts a limited number of options (none included): keep the
 	// first candidates, the shortlist being ranked best-first. A dropped one
 	// is not in the request, so it cannot be chosen.
-	d.asked.Add(1)
 	if keep := optionLimit(d.Model) - 1; len(q.Candidates) > keep {
 		d.capped.Add(1)
 		q.Candidates = q.Candidates[:keep]
 	}
 	opts := options(q)
-	d.fit.asked.Add(1)
-	tokens, bytes := d.inputLimit(), systemoneBodyLimit
-	sent, res := fitConfig(q, d.fitter(tokens, bytes))
+	tokens, bytes := d.inputLimit(), bodyLimitBytes
+	sent, res := d.fit.fit(q, d.fitter(tokens, bytes))
 	if res == fitTooLarge {
-		d.fit.tooLarge.Add(1)
 		return Answer{Err: reasonf(reasonTooLarge, "autotrust: question does not fit %d tokens or %d bytes", tokens, bytes)}
-	}
-	if res == fitTrimmed {
-		d.fit.fitted.Add(1)
 	}
 	call := modelCall{client: d.HTTP, url: endpointURL(d.Endpoint, "/v1/systemone"), model: d.Model, timeout: d.Timeout, gone: &d.gone, answered: &d.answered}
 	body, _ := d.build(sent)
