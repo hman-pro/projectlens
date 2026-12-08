@@ -23,12 +23,21 @@ FAILED=0
 
 mkdir -p "$LOGS"
 
+# The commit of the ProjectLens code that runs: the last commit touching anything outside the
+# benchmark package and docs (survives a squash-merge of bench-only changes), plus -dirty when that
+# code, or the benchmark cases, have uncommitted changes. It goes to results/projectlens-commit.txt as
+# one line per distinct value; a second line means runs from different commits, and analyze.py then
+# prints MIXED COMMITS at the top of RESULTS.md.
 record_commit() {
-  local sha dirty
-  sha="$(git -C "$REPO_ROOT" rev-parse HEAD)"
-  dirty="$(git -C "$REPO_ROOT" status --porcelain -- . ':(exclude)bench/eval-http-oss/results' | head -n 1)"
-  if [ -n "$dirty" ]; then sha="$sha-dirty"; fi
-  echo "$sha" >"$RESULTS/projectlens-commit.txt"
+  local sha code_dirty cases_dirty
+  sha="$(git -C "$REPO_ROOT" log -1 --format=%H -- . ':(exclude)bench/eval-http-oss' ':(exclude)docs')"
+  code_dirty="$(git -C "$REPO_ROOT" status --porcelain -- . ':(exclude)bench/eval-http-oss' ':(exclude)docs')"
+  cases_dirty="$(git -C "$REPO_ROOT" status --porcelain -- bench/eval-http-oss/cases)"
+  if [ -n "$code_dirty" ] || [ -n "$cases_dirty" ]; then sha="$sha-dirty"; fi
+  touch "$RESULTS/projectlens-commit.txt"
+  if ! grep -qxF "$sha" "$RESULTS/projectlens-commit.txt"; then
+    echo "$sha" >>"$RESULTS/projectlens-commit.txt"
+  fi
 }
 
 # run_one NAME WORKSPACE [lens eval-http flags...]
@@ -88,6 +97,12 @@ if [ "$#" -eq 0 ]; then
   exit 2
 fi
 
+for target in "$@"; do
+  case "$target" in
+    candidates | rules | qwen3c30 | nimble | nimble-mac | all-gpu | all) ;;
+    *) echo "unknown target: $target" >&2; exit 2 ;;
+  esac
+done
 record_commit
 for target in "$@"; do
   run_target "$target"

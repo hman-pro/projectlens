@@ -91,8 +91,11 @@ def load_cases(base):
                 if m and cur:
                     cur["tags"] = [t.strip() for t in m.group(1).split(",")]
                     ids = [t for t in cur["tags"] if ID_TAG.fullmatch(t)]
-                    if ids:
-                        cases[ids[0]] = cur
+                    if len(ids) != 1:
+                        sys.exit(f"{path}: case {cur['caller']} needs exactly one id tag, has {ids}")
+                    if ids[0] in cases:
+                        sys.exit(f"{path}: duplicate case id {ids[0]}")
+                    cases[ids[0]] = cur
     return cases
 
 
@@ -100,8 +103,11 @@ def case_outcomes(report):
     """{case id: outcome} from the first decider's by_tag table."""
     out = {}
     for tag, counts in report["deciders"][0]["by_tag"].items():
-        if ID_TAG.fullmatch(tag) and counts:
-            out[tag] = max(counts, key=counts.get)
+        seen = [o for o, n in counts.items() if n]
+        if ID_TAG.fullmatch(tag) and seen:
+            if len(seen) != 1 or counts[seen[0]] != 1:
+                sys.exit(f"report {report.get('workspace')}: case {tag} has several outcomes: {counts}")
+            out[tag] = seen[0]
     return out
 
 
@@ -133,11 +139,32 @@ def run_names(runs):
     return known + sorted(names - set(known))
 
 
+def usable(rep):
+    """A report counts only if its decider was available (an unreachable model exits 0 with none)."""
+    return bool(rep["deciders"]) and rep["deciders"][0].get("available", True)
+
+
 def merged_outcomes(by_ws):
     per = {}
     for rep in by_ws.values():
-        per.update(case_outcomes(rep))
+        if usable(rep):
+            per.update(case_outcomes(rep))
     return per
+
+
+def problems(by_ws, cases):
+    """Reasons a run does not cover every workspace; such runs stay out of all-workspaces rows."""
+    out = []
+    for ws in sorted({c["workspace"] for c in cases.values()}):
+        if ws not in by_ws:
+            out.append(f"{ws}: no report")
+        elif not usable(by_ws[ws]):
+            out.append(f"{ws}: decider unavailable")
+    return out
+
+
+def complete_runs(runs, cases):
+    return {k: v for k, v in runs.items() if not problems(v, cases)}
 
 
 # ---- shortlist ranks --------------------------------------------------------------------------
@@ -170,6 +197,8 @@ def compute_ranks(base, cases):
             shortlists[ws] = parse_candidates(path)
     ranks = {}
     for cid, c in cases.items():
+        if c["workspace"] not in shortlists:
+            continue
         if c["kind"] == "none":
             ranks[cid] = "n/a"
             continue
@@ -181,6 +210,9 @@ def compute_ranks(base, cases):
 def write_ranks(base):
     cases = load_cases(base)
     ranks = compute_ranks(base, cases)
+    for ws in sorted({c["workspace"] for c in cases.values()}):
+        if not any(cases[t]["workspace"] == ws for t in ranks):
+            print(f"warning: no candidates file for {ws}; its cases are left out of ranks.tsv", file=sys.stderr)
     path = os.path.join(base, "results", "ranks.tsv")
     with open(path, "w") as f:
         for cid in sorted(ranks):
@@ -243,8 +275,14 @@ def labelled_runs(runs):
 
 def section_header(base, runs, cases):
     commit_path = os.path.join(base, "results", "projectlens-commit.txt")
-    commit = open(commit_path).read().strip() if os.path.exists(commit_path) else "unknown"
-    lines = ["# eval-http OSS benchmark results", "", f"ProjectLens commit: `{commit}`", "",
+    commits = []
+    if os.path.exists(commit_path):
+        with open(commit_path) as f:
+            commits = [l.strip() for l in f if l.strip()]
+    lines = ["# eval-http OSS benchmark results", ""]
+    if len(commits) > 1:
+        lines += ["**MIXED COMMITS: the runs were made with different ProjectLens code; do not publish.**", ""]
+    lines += [f"ProjectLens commit: `{', '.join(commits) or 'unknown'}`", "",
              "| workspace | cases | stale | shortlist recall |", "|---|---|---|---|"]
     for ws in WORKSPACES:
         reps = [runs[k][ws] for k in sorted(runs) if ws in runs[k]]
@@ -258,15 +296,19 @@ def section_header(base, runs, cases):
 
 
 def section_scores(runs, cases):
-    lines = ["", "## Scores"]
+    complete = complete_runs(runs, cases)
+    lines = ["", "## Scores", "",
+             "The all-workspaces rows and every comparison below include only runs with an available "
+             "report for every workspace (see Run problems); per-workspace rows use whatever is available."]
     for scope in [None] + WORKSPACES:
         lines += ["", f"### {scope or 'All workspaces'}", ""] + SCORE_HEAD
-        for label, _, _, per in labelled_runs(runs):
+        for label, _, _, per in labelled_runs(complete if scope is None else runs):
             lines.append(score_row(label, row_stats(per, cases, scope)))
     return lines
 
 
 def section_retrieval(runs, cases):
+    runs = complete_runs(runs, cases)
     lines = ["", "## Retrieval vs decision", "",
              "| decider | recall (normal) | recall (oracle) | oracle placed |", "|---|---|---|---|"]
     for r in run_names(runs):
@@ -287,26 +329,30 @@ def rank_bucket(rank):
 
 
 def section_shortlist(runs, cases, ranks):
+    runs = complete_runs(runs, cases)
     lines = ["", "## Shortlist split"]
     if ranks is None:
         return lines + ["", "results/ranks.tsv is missing (run `python3 analyze.py ranks`); section skipped."]
     buckets = ["0-14", "15-19", "absent"]
-    links = [t for t, c in cases.items() if c["kind"] == "link" and t in ranks]
-    size = {b: sum(1 for t in links if rank_bucket(ranks[t]) == b) for b in buckets}
-    lines += ["", "Correct links by the expected endpoint's rank in the shortlist.", "",
-              "| run | rank 0-14 | rank 15-19 | absent |", "|---|---|---|---|"]
+    missing = sorted({c["workspace"] for t, c in cases.items() if t not in ranks})
+    lines += ["", "Correct links by the expected endpoint's rank in the shortlist, over the link cases each run scored."]
+    if missing:
+        lines += ["", f"Workspaces without ranks (left out): {', '.join(missing)}."]
+    lines += ["", "| run | rank 0-14 | rank 15-19 | absent |", "|---|---|---|---|"]
     for label, _, oracle, per in labelled_runs(runs):
         if oracle:
             continue
+        links = [t for t, c in cases.items() if c["kind"] == "link" and t in ranks and t in per]
         cells = []
         for b in buckets:
-            ok = sum(1 for t in links if rank_bucket(ranks[t]) == b and per.get(t) == "correct_link")
-            cells.append(f"{ok}/{size[b]}")
+            in_b = [t for t in links if rank_bucket(ranks[t]) == b]
+            cells.append(f"{sum(per[t] == 'correct_link' for t in in_b)}/{len(in_b)}")
         lines.append(f"| {label} | " + " | ".join(cells) + " |")
     return lines
 
 
 def section_tags(runs, cases):
+    runs = complete_runs(runs, cases)
     normal = [(l, per) for l, _, o, per in labelled_runs(runs) if not o]
     lines = ["", "## By tag", "", "Correct (correct_link or correct_none) over cases, normal runs.", "",
              "| tag (cases) | " + " | ".join(l for l, _ in normal) + " |",
@@ -320,6 +366,7 @@ def section_tags(runs, cases):
 
 
 def section_devtool(runs, cases):
+    runs = complete_runs(runs, cases)
     lines = ["", "## Without dev-tool", "", "All workspaces, cases tagged dev-tool removed.", ""] + SCORE_HEAD
     for label, _, _, per in labelled_runs(runs):
         lines.append(score_row(label, row_stats(per, cases, skip_tag="dev-tool")))
@@ -334,7 +381,8 @@ def paired_line(a_name, a, b_name, b):
     return f"| {a_name} vs {b_name} | {only_a} | {only_b} | {fmt_p(sign_p(only_a, only_b))} | {same}/{len(ids)} |"
 
 
-def section_paired(runs):
+def section_paired(runs, cases):
+    runs = complete_runs(runs, cases)
     head = ["| pair | only first | only second | p (sign test) | same outcome |", "|---|---|---|---|---|"]
     names = run_names(runs)
     lines = ["", "## Paired", "", "Exact two-sided sign test on cases where exactly one of the two is correct.",
@@ -350,7 +398,7 @@ def section_paired(runs):
     return lines
 
 
-def section_latency(runs):
+def section_latency(runs, cases):
     lines = ["", "## Latency, calibration, errors", "", "### Latency p50/p95 (ms)", "",
              "| run | " + " | ".join(WORKSPACES) + " |", "|---|" + "---|" * len(WORKSPACES)]
     cal_lines = ["", "### Calibration (correct/n by confidence bucket, all workspaces)", "",
@@ -364,7 +412,10 @@ def section_latency(runs):
             cells = []
             for ws in WORKSPACES:
                 d = by_ws[ws]["deciders"][0] if ws in by_ws else None
-                cells.append(f"{d['latency_p50_ms']}/{d['latency_p95_ms']}" if d else "-")
+                if d and not usable(by_ws[ws]):
+                    cells.append("unavailable")
+                else:
+                    cells.append(f"{d['latency_p50_ms']}/{d['latency_p95_ms']}" if d else "-")
             lines.append(f"| {label} | " + " | ".join(cells) + " |")
             cal = collections.Counter()
             errors = 0
@@ -377,7 +428,10 @@ def section_latency(runs):
             cal_lines.append(f"| {label} | " + " | ".join(
                 f"{cal[(lo, 'ok')]}/{cal[(lo, 'n')]}" if cal[(lo, 'n')] else "-" for lo in (0.5, 0.7, 0.9)) + " |")
             err_lines.append(f"| {label} | {errors} |")
-    return lines + cal_lines + err_lines
+    prob = ["", "### Run problems", ""]
+    found = [(f"{r} (oracle)" if o else r, p) for (r, o), v in sorted(runs.items()) for p in problems(v, cases)]
+    prob += [f"- {label}: {p}" for label, p in found] or ["None: every run has an available report for every workspace."]
+    return lines + cal_lines + err_lines + prob
 
 
 def write_results(base):
@@ -389,8 +443,8 @@ def write_results(base):
     lines += section_shortlist(runs, cases, read_ranks(base))
     lines += section_tags(runs, cases)
     lines += section_devtool(runs, cases)
-    lines += section_paired(runs)
-    lines += section_latency(runs)
+    lines += section_paired(runs, cases)
+    lines += section_latency(runs, cases)
     path = os.path.join(base, "RESULTS.md")
     with open(path, "w") as f:
         f.write("\n".join(lines) + "\n")

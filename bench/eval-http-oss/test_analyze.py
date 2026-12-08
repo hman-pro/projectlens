@@ -119,6 +119,33 @@ class Data(unittest.TestCase):
         self.assertEqual(ranks["e002"], "-")   # expect absent from shortlist
         self.assertEqual(ranks["e003"], "n/a")
 
+    def test_shortlist_split_counts_scored_only(self):
+        cases = analyze.load_cases(self.base)
+        # e004 is stale (not scored): it must not enter the denominators
+        per = {"e001": "correct_link", "e002": "wrong_link", "e003": "correct_none"}
+        runs = {("rules", False): {"eshop": report({t: {o: 1} for t, o in per.items()})}}
+        lines = analyze.section_shortlist(runs, cases, {"e001": "1", "e002": "-", "e003": "n/a", "e004": "-"})
+        self.assertIn("| rules | 1/1 | 0/0 | 0/1 |", lines)
+
+    def test_unavailable_report_is_flagged_and_excluded(self):
+        cases = analyze.load_cases(self.base)
+        bad = report({})
+        bad["deciders"][0]["available"] = False
+        runs = {("nimble", False): {"eshop": bad}}
+        self.assertEqual(analyze.problems(runs[("nimble", False)], cases), ["eshop: decider unavailable"])
+        self.assertEqual(analyze.complete_runs(runs, cases), {})
+        self.assertIn("- nimble: eshop: decider unavailable", analyze.section_latency(runs, cases))
+
+    def test_conflicting_outcomes_fail_loudly(self):
+        with self.assertRaises(SystemExit):
+            analyze.case_outcomes(report({"e001": {"correct_link": 1, "missed": 1}}))
+
+    def test_duplicate_or_missing_id_fails(self):
+        with open(os.path.join(self.base, "cases", "dup.yaml"), "w") as f:
+            f.write("workspace: x\ncases:\n  - caller: m:z.cs:1\n    expect: none\n    tags: [e001]\n")
+        with self.assertRaises(SystemExit):
+            analyze.load_cases(self.base)
+
     def test_report_written(self):
         analyze.write_ranks(self.base)
         path = analyze.write_results(self.base)
