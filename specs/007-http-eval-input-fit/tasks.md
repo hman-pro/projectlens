@@ -103,10 +103,10 @@ quickstart §1 bullet 5 and §3.
 
 ## Phase 5: Polish & cross-cutting
 
-- [ ] T015 [P] Update `docs/operations.md` HTTP evaluation section: the two flags, input limits next to the
+- [x] T015 [P] Update `docs/operations.md` HTTP evaluation section: the two flags, input limits next to the
   "Option limit" paragraph, the common-segment list (research R4), new JSON keys, the stderr fit line and the
   two new error reasons; link the 007 contract.
-- [ ] T016 [P] Mark `specs/006-http-eval/spec.md` FR-013 and FR-014 "amended by spec 007 (FR-010)" and update
+- [x] T016 [P] Mark `specs/006-http-eval/spec.md` FR-013 and FR-014 "amended by spec 007 (FR-010)" and update
   `docs/tasks.md`: spec 007 row (input fitting, done in this PR) and a Planned row for
   spec 008 (oracle shortlist `--oracle`, depends on nothing; the public benchmark package depends on 007 and
   008).
