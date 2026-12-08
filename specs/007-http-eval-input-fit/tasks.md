@@ -88,13 +88,13 @@ counts. **Independent test**: quickstart §1 bullets 1–4 and §2.
 **Goal**: `qwen` pins `num_ctx`, fits to `num_ctx − 1024`, and flags a cut prompt. **Independent test**:
 quickstart §1 bullet 5 and §3.
 
-- [ ] T012 [P] [US2] Write failing tests in `internal/httpeval/qwen_test.go` with a recording httptest server:
+- [x] T012 [P] [US2] Write failing tests in `internal/httpeval/qwen_test.go` with a recording httptest server:
   every body has `options.num_ctx` = `NumCtx` (default 32768 when built from the flag); a question under the
   limit is otherwise byte-identical to today's body; with a small `NumCtx` the config is trimmed (estimate
   covers system prompt, question and format schema); a reply with `prompt_eval_count ≥ NumCtx − 1024` →
   `Answer.Err` reason `prompt may have been cut`; `Settings()` reports model, `input_limit_tokens`
   `NumCtx − 1024`, `num_ctx`, `option_limit` 0, counts (FR-008, FR-011, FR-012; data-model.md "Input limit").
-- [ ] T013 [US2] Implement `NumCtx`, `qwenReplyReserve`, fitting, the prompt-cut check and `Settings()` in
+- [x] T013 [US2] Implement `NumCtx`, `qwenReplyReserve`, fitting, the prompt-cut check and `Settings()` in
   `internal/httpeval/qwen.go` so T012 passes.
 - [ ] T014 [US2] Write failing tests in `cmd/lens/evalhttp_test.go`: `--qwen-num-ctx` default 32768 reaches the
   decider; `1024`, `512`, `0` exit 1 naming the flag (data-model.md "Input limit" validation). Implement in `cmd/lens/evalhttp.go`.
