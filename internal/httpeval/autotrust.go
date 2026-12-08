@@ -134,15 +134,18 @@ func (d *Autotrust) fitter(tokens, bytes int) func(Question) bool {
 
 // retryLimits derives the limits of the one retry from a size rejection
 // (research R5): the rejected request's size scaled to the service's limit,
-// with 10% margin. A 400 counts tokens, a 413 bytes.
+// with 10% margin. A 400 counts tokens, a 413 bytes (90% of the smaller of
+// the sent body and the limit).
 func (d *Autotrust) retryLimits(q Question, sr *sizeRejected, tokens, bytes int) (int, int) {
 	if sr.Measured <= 0 {
 		return 0, 0
 	}
 	body, n := d.build(q)
 	if sr.Bytes {
+		// Measured is the body length itself, so scaling by Limit/Measured
+		// would give a constant: take 90% of the smaller of the two.
 		raw, _ := json.Marshal(body)
-		return tokens, int(float64(len(raw)) * float64(sr.Limit) / float64(sr.Measured) * 0.9)
+		return tokens, int(float64(min(len(raw), sr.Limit)) * 0.9)
 	}
 	return int(float64(estimateTokens(n)) * float64(sr.Limit) / float64(sr.Measured) * 0.9), bytes
 }
@@ -196,15 +199,18 @@ func (d *Autotrust) Decide(ctx context.Context, q Question) Answer {
 	if errors.As(err, &sr) {
 		// One retry (research R5): refit the original question to the size the
 		// service reported, and never ask a third time.
-		d.fit.refitted.Add(1)
 		tokens, bytes = d.retryLimits(sent, sr, tokens, bytes)
 		again, res := fitConfig(q, d.fitter(tokens, bytes))
-		if res == fitTooLarge {
+		sentRaw, _ := json.Marshal(body)
+		againBody, _ := d.build(again)
+		againRaw, _ := json.Marshal(againBody)
+		// A refit that is not strictly smaller would repeat the rejection.
+		if res == fitTooLarge || len(againRaw) >= len(sentRaw) {
 			d.fit.tooLarge.Add(1)
 			return Answer{Err: reasonf(reasonTooLarge, "autotrust: question does not fit after a size rejection: %w", err)}
 		}
-		body, _ = d.build(again)
-		raw, err = call.post(ctx, body)
+		d.fit.refitted.Add(1)
+		raw, err = call.post(ctx, againBody)
 		if errors.As(err, &sr) {
 			d.fit.tooLarge.Add(1)
 			return Answer{Err: reasonf(reasonTooLarge, "autotrust: rejected as too large after a refit: %w", err)}

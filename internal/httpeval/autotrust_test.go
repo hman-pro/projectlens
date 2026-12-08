@@ -469,7 +469,7 @@ func TestAutotrustRetriesOnceAfterTokenRejection(t *testing.T) {
 }
 
 func TestAutotrustSecondRejectionIsTooLarge(t *testing.T) {
-	s, _ := sequence(t, replay(recording(t, "systemone_body_limit_response.json"), http.StatusRequestEntityTooLarge))
+	s, bodies := sequence(t, replay(recording(t, "systemone_body_limit_response.json"), http.StatusRequestEntityTooLarge))
 	d := newAutotrust(s.URL)
 	a := d.Decide(context.Background(), configQuestion(20, 300))
 	if a.Err == nil || ErrorReason(a.Err) != "question too large for the model" {
@@ -477,6 +477,9 @@ func TestAutotrustSecondRejectionIsTooLarge(t *testing.T) {
 	}
 	if s.calls.Load() != 2 {
 		t.Errorf("requests = %d, want exactly 2", s.calls.Load())
+	}
+	if len(*bodies) == 2 && len((*bodies)[1]) >= len((*bodies)[0]) {
+		t.Errorf("second body %d bytes, not smaller than first %d", len((*bodies)[1]), len((*bodies)[0]))
 	}
 	if got := d.FitStats(); got.Asked != 1 || got.Refitted != 1 || got.TooLarge != 1 {
 		t.Errorf("stats = %+v", got)
@@ -530,5 +533,33 @@ func TestInputTokenLimit(t *testing.T) {
 	}
 	if systemoneBodyLimit != 65536 {
 		t.Errorf("systemoneBodyLimit = %d", systemoneBodyLimit)
+	}
+}
+
+// A rejection the refit cannot act on sends no second request.
+func TestAutotrustNoSecondRequestWhenRefitCannotShrink(t *testing.T) {
+	cases := map[string]struct {
+		status int
+		reply  string
+		q      Question
+	}{
+		"refit does not fit":   {400, `{"error":"prompt 0 has 12157 tokens; expected 1-8192"}`, configQuestion(0, 0)},
+		"measured below limit": {400, `{"error":"prompt 0 has 100 tokens; expected 1-8192"}`, configQuestion(3, 50)},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			s, _ := sequence(t, replay([]byte(c.reply), c.status))
+			d := newAutotrust(s.URL)
+			a := d.Decide(context.Background(), c.q)
+			if a.Err == nil || ErrorReason(a.Err) != "question too large for the model" {
+				t.Fatalf("err = %v, reason %q", a.Err, ErrorReason(a.Err))
+			}
+			if s.calls.Load() != 1 {
+				t.Errorf("requests = %d, want 1", s.calls.Load())
+			}
+			if got := d.FitStats(); got.Asked != 1 || got.Refitted != 0 || got.TooLarge != 1 {
+				t.Errorf("stats = %+v", got)
+			}
+		})
 	}
 }
