@@ -59,6 +59,8 @@
   plain `status 400` error.
 - **Retry target**: `floor(estimate × Limit / Measured × 0.9)` tokens: scales the estimate by how far over
   the server said it was, with 10% more margin.
+  For a 413 the server gives no size, so the byte target is `floor(min(len(body), 65536) × 0.9)`. Either way, a
+  refit that is not strictly smaller than the rejected request is too large and is not sent (task 2 review).
 
 ## R6. Prompt-cut check for qwen
 

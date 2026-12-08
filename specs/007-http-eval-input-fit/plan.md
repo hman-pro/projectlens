@@ -88,7 +88,9 @@ decider use unchanged (FR-009).
 - Size rejection (R5): `modelCall.post` returns a `*sizeRejected{Measured, Limit int}` (wrapped in the
   printable reason error) for 413 (measured = body bytes sent, limit = 65536) and for a 400 whose body
   matches `has (\d+) tokens; expected 1[–-](\d+)`. On it, `Decide` refits once with a scaled token limit
-  `floor(estimate(question) × Limit / Measured × 0.9)` (and body limit scaled the same way for 413),
+  `floor(estimate(question) × Limit / Measured × 0.9)` for a 400, or a byte limit
+  `floor(min(len(body), 65536) × 0.9)` for a 413 (the server reports no size of its own); a refit that is not
+  strictly smaller than the rejected request is too large without a second request,
   counts `Refitted`, and sends once more. A second size rejection or a refit that cannot fit →
   `errTooLarge`, counted `TooLarge`. Latency covers both requests (it is measured around `Decide`).
 
