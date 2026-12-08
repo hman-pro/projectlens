@@ -539,3 +539,116 @@ func TestAssembleReportsFit(t *testing.T) {
 		t.Errorf("settings %+v", got)
 	}
 }
+
+// oracleCorpus has storefront callers and 25 catalog-api routes under a.go
+// plus one route in zz.go that ranks after all of them, so for a caller that
+// shares nothing with it the zz.go route is off the full 20-slot shortlist.
+func oracleCorpus() *Corpus {
+	var sb strings.Builder
+	sb.WriteString("package main\n\nfunc main() {\n")
+	for i := 0; i < 25; i++ {
+		fmt.Fprintf(&sb, "\tmux.HandleFunc(\"GET /widgets%02d/{id}\", h%02d)\n", i, i)
+	}
+	sb.WriteString("}\n")
+	zz := "package main\n\nfunc main() {\n\tmux.HandleFunc(\"GET /reports/{id}\", rep)\n}\n"
+	py := "import requests\n\n\ndef a():\n    return requests.get(\"http://catalog-api:8080/items/7\")\n\n\ndef b():\n    return requests.get(\"http://catalog-api:8080/items/8\")\n"
+	return &Corpus{
+		Redactor: NewRedactor(),
+		Files: []FileText{
+			memFile("catalog-api", "a.go", "go", sb.String(), SymbolSpan{ID: 1, Name: "main", Start: 3, End: 30}),
+			memFile("catalog-api", "zz.go", "go", zz, SymbolSpan{ID: 2, Name: "main", Start: 3, End: 5}),
+			memFile("storefront", "shop/c.py", "python", py,
+				SymbolSpan{ID: 3, Name: "a", Start: 4, End: 5}, SymbolSpan{ID: 4, Name: "b", Start: 8, End: 9}),
+		},
+		Config: []ConfigValue{{Member: "billing-api", File: "appsettings.json", Line: 4,
+			Key: "Services.Catalog.BaseAddress", Value: "http://catalog-api:8080/"}},
+	}
+}
+
+const (
+	oracleCallerA = "storefront:shop/c.py:5"
+	oracleCallerB = "storefront:shop/c.py:9"
+	oracleAnswer  = "catalog-api:zz.go:4"
+)
+
+func candidateIDs(q Question) []string {
+	var ids []string
+	for _, e := range q.Candidates {
+		ids = append(ids, e.ID())
+	}
+	return ids
+}
+
+func TestAssembleOraclePlacesOffShortlistAnswer(t *testing.T) {
+	cf := CaseFile{Cases: []Case{{Caller: oracleCallerA, Expect: oracleAnswer}}}
+	plain := &recordingDecider{}
+	base := mustAssemble(t, context.Background(), oracleCorpus(), RunInput{Workspace: "w", Cases: cf, UseRules: true, Extra: []Decider{plain}})
+	if ids := candidateIDs(plain.qs[0]); contains(ids, oracleAnswer) {
+		t.Fatalf("fixture: answer already on the shortlist %v", ids)
+	}
+	rec := &recordingDecider{}
+	rep := mustAssemble(t, context.Background(), oracleCorpus(), RunInput{Workspace: "w", Cases: cf, UseRules: true, Oracle: true, Extra: []Decider{rec}})
+	ids := candidateIDs(rec.qs[0])
+	if i := idx(ids, oracleAnswer); i < 0 || i >= OracleSlots {
+		t.Errorf("answer at %d in %v, want within the first %d", i, ids, OracleSlots)
+	}
+	if len(ids) > ShortlistSize {
+		t.Errorf("%d candidates, want at most %d", len(ids), ShortlistSize)
+	}
+	if rep.Totals.ShortlistRecall != base.Totals.ShortlistRecall {
+		t.Errorf("recall %v, want the non-oracle %v", rep.Totals.ShortlistRecall, base.Totals.ShortlistRecall)
+	}
+	if !rep.Totals.Oracle || rep.Totals.OraclePlaced != 1 {
+		t.Errorf("oracle totals %v/%d, want true and 1 placed", rep.Totals.Oracle, rep.Totals.OraclePlaced)
+	}
+	if base.Totals.Oracle || base.Totals.OraclePlaced != 0 {
+		t.Errorf("non-oracle totals %v/%d, want false and 0", base.Totals.Oracle, base.Totals.OraclePlaced)
+	}
+}
+
+func TestAssembleOracleLeavesListedNoneAndStaleAlone(t *testing.T) {
+	cf := CaseFile{Cases: []Case{
+		{Caller: oracleCallerA, Expect: "catalog-api:a.go:10"},                // already listed
+		{Caller: oracleCallerB, Expect: "none"},                               // none
+		{Caller: "storefront:shop/gone.py:1", Expect: "catalog-api:zz.go:99"}, // stale
+	}}
+	run := func(oracle bool) []Question {
+		rec := &recordingDecider{}
+		mustAssemble(t, context.Background(), oracleCorpus(), RunInput{Workspace: "w", Cases: cf, Oracle: oracle, Extra: []Decider{rec}})
+		return rec.qs
+	}
+	off, on := run(false), run(true)
+	if len(off) != 2 || len(on) != 2 {
+		t.Fatalf("questions %d/%d, want 2/2", len(off), len(on))
+	}
+	for i := range off {
+		if !reflect.DeepEqual(candidateIDs(off[i]), candidateIDs(on[i])) {
+			t.Errorf("question %d candidates differ:\n%v\n%v", i, candidateIDs(off[i]), candidateIDs(on[i]))
+		}
+	}
+}
+
+func TestAssembleOracleConflict(t *testing.T) {
+	conflict := CaseFile{Cases: []Case{
+		{Caller: oracleCallerA, Expect: oracleAnswer},
+		{Caller: oracleCallerA, Expect: "none"},
+	}}
+	rec := &recordingDecider{}
+	_, err := Assemble(context.Background(), oracleCorpus(), RunInput{Workspace: "w", Cases: conflict, Oracle: true, Extra: []Decider{rec}})
+	want := "eval-http: --oracle: caller " + oracleCallerA + " has cases expecting both " + oracleAnswer + " and none"
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q", err, want)
+	}
+	if len(rec.qs) != 0 {
+		t.Errorf("decider asked %d questions, want 0", len(rec.qs))
+	}
+	// Without the flag the same file runs.
+	mustAssemble(t, context.Background(), oracleCorpus(), RunInput{Workspace: "w", Cases: conflict, Extra: []Decider{&recordingDecider{}}})
+	// A stale case does not conflict, and the same expect twice is fine.
+	ok := CaseFile{Cases: []Case{
+		{Caller: oracleCallerA, Expect: oracleAnswer},
+		{Caller: oracleCallerA, Expect: "catalog-api:zz.go:99"},
+		{Caller: oracleCallerA, Expect: oracleAnswer},
+	}}
+	mustAssemble(t, context.Background(), oracleCorpus(), RunInput{Workspace: "w", Cases: ok, Oracle: true, Extra: []Decider{&recordingDecider{}}})
+}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -23,6 +24,8 @@ type cliEvalHTTP struct {
 		ConfigDropped       int     `json:"config_dropped"`
 		URLsStripped        int     `json:"urls_stripped"`
 		ExcerptRedactions   int     `json:"excerpt_redactions"`
+		Oracle              bool    `json:"oracle"`
+		OraclePlaced        int     `json:"oracle_placed"`
 	} `json:"totals"`
 	Deciders []struct {
 		Name           string                    `json:"name"`
@@ -103,6 +106,32 @@ func TestSmoke_HTTPEval(t *testing.T) {
 	}
 	if tt := rep.Totals; tt.ConfigDropped != 1 || tt.URLsStripped != 1 || tt.ShortlistRecall != 1 || tt.FilesSkippedChanged != 0 || tt.FilesSkippedMissing != 0 || rep.Workspace != "http-demo" {
 		t.Errorf("workspace %q totals %+v, want http-demo, config_dropped 1, urls_stripped 1, shortlist_recall 1, no skipped files", rep.Workspace, tt)
+	}
+	if rep.Totals.Oracle || rep.Totals.OraclePlaced != 0 {
+		t.Errorf("normal run totals oracle=%v placed=%d, want false and 0", rep.Totals.Oracle, rep.Totals.OraclePlaced)
+	}
+	// --oracle is plumbed end to end: it succeeds, reports itself, and leaves
+	// shortlist recall (retrieval's own figure) as in the normal run.
+	stdoutO, stderrO, code := runLensCode(t, env, lens("eval-http", "--cases", casesPath, "--oracle", "--json")...)
+	if code != 0 {
+		t.Fatalf("eval-http --oracle exit %d\nstdout:\n%s\nstderr:\n%s", code, stdoutO, stderrO)
+	}
+	t.Logf("eval-http --oracle --json:\n%s", stdoutO)
+	var repO cliEvalHTTP
+	if err := json.Unmarshal([]byte(stdoutO), &repO); err != nil {
+		t.Fatalf("decode oracle report: %v\n%s", err, stdoutO)
+	}
+	if !repO.Totals.Oracle || repO.Totals.ShortlistRecall != rep.Totals.ShortlistRecall {
+		t.Errorf("oracle totals %+v, want oracle true and shortlist_recall %v", repO.Totals, rep.Totals.ShortlistRecall)
+	}
+	// Retrieval lists every answer within the first 15 candidates (recall 1.0),
+	// so the oracle places none, and listed cases must get identical questions:
+	// the rules decider scores the same as in the normal run.
+	if repO.Totals.OraclePlaced != 0 {
+		t.Errorf("oracle_placed = %d, want 0 (every answer already in the first 15)", repO.Totals.OraclePlaced)
+	}
+	if len(repO.Deciders) != 1 || !reflect.DeepEqual(repO.Deciders[0].ByTag, rep.Deciders[0].ByTag) || !reflect.DeepEqual(repO.Deciders[0].Counts, rep.Deciders[0].Counts) {
+		t.Errorf("oracle deciders %+v, want the normal run's by_tag and counts %+v", repO.Deciders, rep.Deciders)
 	}
 	if len(rep.Deciders) != 1 || rep.Deciders[0].Name != "rules" || !rep.Deciders[0].Available {
 		t.Fatalf("deciders %+v, want only rules", rep.Deciders)

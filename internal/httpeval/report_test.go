@@ -53,12 +53,15 @@ func TestReportJSONKeys(t *testing.T) {
 	}
 	want(m, "workspace", "totals", "deciders")
 	want(m["totals"].(map[string]any), "cases", "stale", "shortlist_recall", "files_skipped_changed",
-		"files_skipped_missing", "config_dropped", "urls_stripped", "excerpt_redactions")
+		"files_skipped_missing", "config_dropped", "urls_stripped", "excerpt_redactions", "oracle", "oracle_placed")
 	for k, v := range map[string]float64{"cases": 2, "stale": 3, "shortlist_recall": 0.5, "files_skipped_changed": 4,
-		"files_skipped_missing": 5, "config_dropped": 6, "urls_stripped": 7, "excerpt_redactions": 8} {
+		"files_skipped_missing": 5, "config_dropped": 6, "urls_stripped": 7, "excerpt_redactions": 8, "oracle_placed": 0} {
 		if got := m["totals"].(map[string]any)[k]; got != v {
 			t.Errorf("totals.%s = %v, want %v", k, got, v)
 		}
+	}
+	if got := m["totals"].(map[string]any)["oracle"]; got != false {
+		t.Errorf("totals.oracle = %v, want false", got)
 	}
 	ds := m["deciders"].([]any)
 	if len(ds) != 2 {
@@ -197,4 +200,37 @@ func TestReportTextSettings(t *testing.T) {
 
 func squash(s string) string {
 	return strings.Join(strings.Fields(strings.ReplaceAll(s, "\t", " ")), " ")
+}
+
+func TestReportOracleTotals(t *testing.T) {
+	r := sampleReport()
+	var plain bytes.Buffer
+	if err := r.WriteText(&plain); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(plain.String(), "Oracle") {
+		t.Errorf("non-oracle text mentions Oracle:\n%s", plain.String())
+	}
+	r.Totals.Oracle, r.Totals.OraclePlaced = true, 4
+	var buf bytes.Buffer
+	if err := r.WriteText(&buf); err != nil {
+		t.Fatal(err)
+	}
+	line := "Oracle shortlist: 4 answers placed in the first 15 candidates (shortlist recall is retrieval's own)\n"
+	lines := strings.SplitAfter(plain.String(), "\n")
+	want := lines[0] + lines[1] + line + strings.Join(lines[2:], "")
+	if buf.String() != want {
+		t.Errorf("oracle text:\n%s\nwant:\n%s", buf.String(), want)
+	}
+	var js bytes.Buffer
+	if err := r.WriteJSON(&js); err != nil {
+		t.Fatal(err)
+	}
+	var m struct{ Totals map[string]any }
+	if err := json.Unmarshal(js.Bytes(), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Totals["oracle"] != true || m.Totals["oracle_placed"] != float64(4) {
+		t.Errorf("totals %v, want oracle true and oracle_placed 4", m.Totals)
+	}
 }

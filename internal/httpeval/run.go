@@ -34,6 +34,10 @@ type RunInput struct {
 	// and fit counts, in decider order.
 	Fitted  func(name string, s DeciderSettings)
 	Timeout time.Duration
+	// Oracle puts each case's expected endpoint among the first OracleSlots
+	// candidates of its question (spec 008), so deciders are measured apart
+	// from retrieval. CallerInfo.Shortlist keeps the real shortlist.
+	Oracle bool
 }
 
 // capReporter is a decider that can say how often an option limit shortened a question.
@@ -57,7 +61,12 @@ func spanOf(f FileText, line int) Span {
 // scorer's: it gets every extracted caller and endpoint. A cancelled ctx is
 // an error and no report.
 func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
-	eps, epSpans, callers := extractAll(c)
+	eps, epSpans, firstEP, callers := extractAll(c)
+	if in.Oracle {
+		if err := oracleConflicts(in.Cases, epSpans, callers); err != nil {
+			return Report{}, err
+		}
+	}
 
 	cfgOf := map[string][]ConfigValue{}
 	for _, v := range c.Config {
@@ -67,12 +76,18 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 	// endpoint is gone is stale and excluded from scoring, so asking a model
 	// about it would cost a request for nothing.
 	named := map[string]bool{}
+	// expectOf is last-wins while the first-extracted-endpoint map is
+	// first-wins; they cannot disagree on a caller's answer only because
+	// oracleConflicts has already refused callers with different answers.
+	expectOf := map[string]string{} // oracle: a named caller's expected id
 	for _, cs := range in.Cases.Cases {
 		if _, ok := epSpans[cs.Expect]; ok || cs.Expect == NoneChoice {
 			named[cs.Caller] = true
+			expectOf[cs.Caller] = cs.Expect
 		}
 	}
 
+	placed := 0
 	infos := make(map[string]CallerInfo, len(callers))
 	var questions []Question
 	for _, cl := range callers {
@@ -80,9 +95,16 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 		info := CallerInfo{Spans: callerSpans(c, cl)}
 		if named[id] {
 			cfg := cfgOf[cl.Member]
-			cands := Shortlist(cl, cfg, eps)
-			for _, e := range cands {
+			real := Shortlist(cl, cfg, eps)
+			for _, e := range real {
 				info.Shortlist = append(info.Shortlist, e.ID())
+			}
+			cands := real
+			if want, ok := firstEP[expectOf[id]]; in.Oracle && ok {
+				var ok bool
+				if cands, ok = placeAnswer(real, want, id); ok {
+					placed++
+				}
 			}
 			questions = append(questions, Question{Caller: cl, Config: cfg, Candidates: cands})
 		}
@@ -159,17 +181,22 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 		}
 	}
 
-	return Score(ScoreInput{
+	rep := Score(ScoreInput{
 		Workspace: in.Workspace, Cases: in.Cases.Cases, Callers: infos, Endpoints: epSpans,
 		Stats: c.Stats, Redaction: c.Redactor.Counts(), Deciders: inputs,
-	}), nil
+	})
+	rep.Totals.Oracle = in.Oracle
+	rep.Totals.OraclePlaced = placed
+	return rep, nil
 }
 
 // extractAll extracts the corpus's endpoints (with their redacted display
 // forms, redacted once per endpoint so the counts do not grow with every
-// prompt or file that shows it), each endpoint's span, and every caller.
-func extractAll(c *Corpus) ([]Endpoint, map[string]Span, []Caller) {
+// prompt or file that shows it), each endpoint's span (the last extracted
+// wins), the first extracted endpoint per id, and every caller.
+func extractAll(c *Corpus) ([]Endpoint, map[string]Span, map[string]Endpoint, []Caller) {
 	var eps []Endpoint
+	first := map[string]Endpoint{}
 	var raw []RawCall
 	epSpans := map[string]Span{}
 	for _, f := range c.Files {
@@ -177,17 +204,20 @@ func extractAll(c *Corpus) ([]Endpoint, map[string]Span, []Caller) {
 			e.ShownTemplate, e.ShownHandler = c.Redactor.Excerpt(e.Template), c.Redactor.Excerpt(e.Handler)
 			eps = append(eps, e)
 			epSpans[e.ID()] = spanOf(f, e.Line)
+			if _, seen := first[e.ID()]; !seen {
+				first[e.ID()] = e
+			}
 		}
 		raw = append(raw, ExtractCalls(f)...)
 	}
-	return eps, epSpans, BuildCallers(c, raw)
+	return eps, epSpans, first, BuildCallers(c, raw)
 }
 
 // Shortlists lists every caller of the corpus in id order, each with its
 // shortlist (against the caller member's own config values), for the
 // candidates file. No decider runs.
 func Shortlists(c *Corpus) ([]Caller, map[string][]Endpoint) {
-	eps, _, callers := extractAll(c)
+	eps, _, _, callers := extractAll(c)
 	cfgOf := map[string][]ConfigValue{}
 	for _, v := range c.Config {
 		cfgOf[v.Member] = append(cfgOf[v.Member], v)
