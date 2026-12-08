@@ -11,6 +11,15 @@ src=$(cd "$src" && pwd)
 
 wanted=" $* "
 
+# Validate every argument against the member slugs before doing anything.
+slugs=$(awk '$1 != "" && $1 !~ /^#/ {print $2}' "$here/repos.lock")
+for arg in "$@"; do
+	if [ "${slugs#*"$arg"}" = "$slugs" ] || ! grep -qxF -- "$arg" <<<"$slugs"; then
+		echo "error: unknown member slug '$arg'; valid: $(printf '%s' "$slugs" | tr '\n' ' ')" >&2
+		exit 1
+	fi
+done
+
 while read -r _ws member dir url commit _rest; do
 	case "$_ws" in '' | '#'*) continue ;; esac
 	if [ "$#" -gt 0 ] && [ "${wanted#* "$member" }" = "$wanted" ]; then

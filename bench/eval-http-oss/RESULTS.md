@@ -66,6 +66,8 @@ The all-workspaces rows and every comparison below include only runs with an ava
 
 ## Retrieval vs decision
 
+Oracle placed = link cases whose expected endpoint was absent from the shortlist or ranked 15-19.
+
 | decider | recall (normal) | recall (oracle) | oracle placed |
 |---|---|---|---|
 | rules | 0.05 [0.02-0.12] | 0.05 [0.02-0.12] | 31 |
@@ -93,13 +95,16 @@ Correct (correct_link or correct_none) over cases, normal runs.
 | same-member (80) | 4 | 28 | 47 | 49 |
 | cross-member (1) | 0 | 0 | 0 | 0 |
 | external (24) | 24 | 24 | 24 | 24 |
+| cross-language (7) | 7 | 7 | 7 | 7 |
 | not-http (33) | 33 | 32 | 29 | 29 |
+| test-client (1) | 1 | 1 | 1 | 1 |
+| config (88) | 11 | 35 | 54 | 56 |
+| constants (29) | 2 | 13 | 22 | 23 |
+| wrapper (46) | 8 | 21 | 23 | 26 |
 | prefix (80) | 4 | 28 | 47 | 49 |
 | lookalike (52) | 4 | 17 | 30 | 32 |
-| wrapper (46) | 8 | 21 | 23 | 26 |
-| constants (29) | 2 | 13 | 22 | 23 |
-| config (88) | 11 | 35 | 54 | 56 |
 | param (6) | 4 | 4 | 2 | 2 |
+| multi-target (1) | 0 | 0 | 1 | 0 |
 | dev-tool (6) | 5 | 5 | 5 | 5 |
 
 ## Without dev-tool
@@ -158,16 +163,18 @@ Exact two-sided sign test on cases where exactly one of the two is correct.
 
 ### Calibration (correct/n by confidence bucket, all workspaces)
 
-| run | >=0.5 | >=0.7 | >=0.9 |
-|---|---|---|---|
-| rules | - | - | - |
-| rules (oracle) | - | - | - |
-| qwen3c30 | - | - | 87/141 |
-| qwen3c30 (oracle) | - | - | 96/141 |
-| nimble | 4/7 | 4/7 | 90/118 |
-| nimble (oracle) | 6/8 | 5/9 | 109/116 |
-| nimble-mac | 3/5 | 8/12 | 88/115 |
-| nimble-mac (oracle) | 4/6 | 10/14 | 107/114 |
+Buckets are disjoint: [0.5,0.7), [0.7,0.9), [0.9,1.0]. The `<0.5` column is only a count of decisions below 0.5 (the report keeps no correct count for them).
+
+| run | <0.5 (n) | 0.5-0.7 | 0.7-0.9 | 0.9-1.0 |
+|---|---|---|---|---|
+| rules | 0 | - | - | - |
+| rules (oracle) | 0 | - | - | - |
+| qwen3c30 | 0 | - | - | 87/141 |
+| qwen3c30 (oracle) | 0 | - | - | 96/141 |
+| nimble | 9 | 4/7 | 4/7 | 90/118 |
+| nimble (oracle) | 8 | 6/8 | 5/9 | 109/116 |
+| nimble-mac | 9 | 3/5 | 8/12 | 88/115 |
+| nimble-mac (oracle) | 7 | 4/6 | 10/14 | 107/114 |
 
 ### Decision errors
 

@@ -37,8 +37,8 @@ from math import comb
 WORKSPACES = ["eshop", "airflow", "sentry"]
 RUN_ORDER = ["rules", "qwen3c30", "nimble", "nimble-mac"]
 GOOD = ("correct_link", "correct_none")
-TAGS = ["same-member", "cross-member", "external", "not-http", "prefix", "lookalike",
-        "wrapper", "constants", "config", "param", "dev-tool", "uncaught-caller"]
+TAGS = ["same-member", "cross-member", "external", "cross-language", "not-http", "test-client", "config",
+        "constants", "wrapper", "prefix", "lookalike", "param", "multi-target", "dev-tool", "uncaught-caller"]
 ID_TAG = re.compile(r"[eas]\d{3}")
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -310,6 +310,7 @@ def section_scores(runs, cases):
 def section_retrieval(runs, cases):
     runs = complete_runs(runs, cases)
     lines = ["", "## Retrieval vs decision", "",
+             "Oracle placed = link cases whose expected endpoint was absent from the shortlist or ranked 15-19.", "",
              "| decider | recall (normal) | recall (oracle) | oracle placed |", "|---|---|---|---|"]
     for r in run_names(runs):
         if (r, True) not in runs:
@@ -402,7 +403,9 @@ def section_latency(runs, cases):
     lines = ["", "## Latency, calibration, errors", "", "### Latency p50/p95 (ms)", "",
              "| run | " + " | ".join(WORKSPACES) + " |", "|---|" + "---|" * len(WORKSPACES)]
     cal_lines = ["", "### Calibration (correct/n by confidence bucket, all workspaces)", "",
-                 "| run | >=0.5 | >=0.7 | >=0.9 |", "|---|---|---|---|"]
+                 "Buckets are disjoint: [0.5,0.7), [0.7,0.9), [0.9,1.0]. The `<0.5` column is only a count of "
+                 "decisions below 0.5 (the report keeps no correct count for them).", "",
+                 "| run | <0.5 (n) | 0.5-0.7 | 0.7-0.9 | 0.9-1.0 |", "|---|---|---|---|---|"]
     err_lines = ["", "### Decision errors", "", "| run | errors |", "|---|---|"]
     for r in run_names(runs):
         for oracle in (False, True):
@@ -419,13 +422,15 @@ def section_latency(runs, cases):
             lines.append(f"| {label} | " + " | ".join(cells) + " |")
             cal = collections.Counter()
             errors = 0
+            below = 0
             for rep in by_ws.values():
                 d = rep["deciders"][0]
+                below += d.get("calibration_below") or 0
                 errors += (d.get("counts") or {}).get("error", 0)
                 for b in d.get("calibration") or []:
                     cal[(b["lo"], "n")] += b["n"]
                     cal[(b["lo"], "ok")] += b["correct"]
-            cal_lines.append(f"| {label} | " + " | ".join(
+            cal_lines.append(f"| {label} | {below} | " + " | ".join(
                 f"{cal[(lo, 'ok')]}/{cal[(lo, 'n')]}" if cal[(lo, 'n')] else "-" for lo in (0.5, 0.7, 0.9)) + " |")
             err_lines.append(f"| {label} | {errors} |")
     prob = ["", "### Run problems", ""]

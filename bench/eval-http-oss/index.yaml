@@ -1,4 +1,5 @@
-# Code stage only: no history, datastore, embedding or summarization work.
+# Code stage only: no history, datastore or summarization work. Embeddings still run during reindex
+# (there is no off switch; see README); eval-http does not use them.
 # The database comes from PROJECTLENS_DATABASE_URL.
 index:
   include_patterns: ["**/*.cs", "**/*.py"]

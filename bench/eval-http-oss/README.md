@@ -20,7 +20,7 @@ Apple-silicon laptop. The workspaces are eShop (C#), Apache Airflow (Python) and
 ## Results
 
 Run on ProjectLens commit `76b37a6`. All workspaces, 141 scored cases; recall counts correct links over scored link
-cases. "Oracle" means the expected endpoint was placed in the shortlist.
+cases. "Oracle" means the expected endpoint was placed within the first 15 candidates.
 
 | Decider | Precision [95%] | Recall [95%] | Recall, oracle [95%] |
 |---|---|---|---|
@@ -29,9 +29,9 @@ cases. "Oracle" means the expected endpoint was placed in the shortlist.
 | nimble (GPU) | 0.73 [0.62-0.83] | 0.58 [0.47-0.68] | 0.85 [0.76-0.91] |
 | nimble-mac | 0.75 [0.64-0.84] | 0.60 [0.50-0.70] | 0.88 [0.79-0.93] |
 
-Retrieval caps recall: with the answer placed in the shortlist, nimble's recall goes from 0.58 to 0.85. nimble
+Retrieval caps recall: with the answer placed within the first 15 candidates, nimble's recall goes from 0.58 to 0.85. nimble
 beats qwen3c30 in a paired sign test (p=0.0066), while the GPU and laptop runs of nimble do not differ (p=0.6875;
-the same outcome on 134 of 141 cases). The rules decider links almost nothing (recall 0.05). 22 stale cases are
+the same outcome on 134 of 141 cases). The rules decider links almost nothing (recall 0.05). 19 stale cases (eShop 1, Airflow 6, Sentry 12) are
 reported and not scored, and Sentry has 1 scored link case, so its rows say little.
 
 The full tables (per workspace, per tag, oracle pairing, latency, calibration) are in [RESULTS.md](RESULTS.md).
