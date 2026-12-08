@@ -228,3 +228,40 @@ func TestModelLostAfterAnswering(t *testing.T) {
 		}
 	})
 }
+
+func TestPostSizeRejected(t *testing.T) {
+	tokenBody, err := os.ReadFile("testdata/systemone_token_limit_response.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyLimit, err := os.ReadFile("testdata/systemone_body_limit_response.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func(status int, reply []byte) error {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+			w.Write(reply)
+		}))
+		defer srv.Close()
+		m := modelCall{url: srv.URL, model: "m", gone: new(atomic.Bool), answered: new(atomic.Bool)}
+		_, err := m.post(context.Background(), map[string]string{"text": "hello"})
+		return err
+	}
+	var sr *sizeRejected
+	err = post(400, tokenBody)
+	if !errors.As(err, &sr) || sr.Measured != 12157 || sr.Limit != 8192 || ErrorReason(err) != "status 400" {
+		t.Errorf("400 token limit: err=%v sr=%v reason=%q", err, sr, ErrorReason(err))
+	}
+	sr = nil
+	err = post(413, bodyLimit)
+	reqLen := len(`{"text":"hello"}`)
+	if !errors.As(err, &sr) || sr.Measured != reqLen || sr.Limit != 65536 || ErrorReason(err) != "status 413" {
+		t.Errorf("413: err=%v sr=%v reason=%q", err, sr, ErrorReason(err))
+	}
+	sr = nil
+	err = post(400, []byte(`{"error":"bad schema"}`))
+	if errors.As(err, &sr) || ErrorReason(err) != "status 400" {
+		t.Errorf("other 400: err=%v reason=%q", err, ErrorReason(err))
+	}
+}

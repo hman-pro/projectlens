@@ -11,6 +11,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -104,11 +106,60 @@ func (m modelCall) post(ctx context.Context, body any) ([]byte, error) {
 		}
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, reasonf(fmt.Sprintf("status %d", resp.StatusCode),
+		err := reasonf(fmt.Sprintf("status %d", resp.StatusCode),
 			"POST %s: status %d: %s", m.url, resp.StatusCode, clip(reply, 200))
+		if sr := rejectedForSize(resp.StatusCode, reply, len(raw)); sr != nil {
+			return nil, &sizeRejectedError{sr: sr, err: err}
+		}
+		return nil, err
 	}
 	m.answered.Store(true)
 	return reply, nil
+}
+
+// sizeRejected is a service's answer that the request was too big: Measured
+// is the size it saw and Limit the size it allows (tokens for a 400, bytes for
+// a 413).
+type sizeRejected struct{ Measured, Limit int }
+
+func (s *sizeRejected) Error() string {
+	return fmt.Sprintf("request too large: %d, limit %d", s.Measured, s.Limit)
+}
+
+// sizeRejectedError carries a *sizeRejected beside the status error, so the
+// printable reason stays "status N".
+type sizeRejectedError struct {
+	sr  *sizeRejected
+	err error
+}
+
+func (e *sizeRejectedError) Error() string   { return e.err.Error() }
+func (e *sizeRejectedError) Unwrap() []error { return []error{e.err, e.sr} }
+
+// bodyLimitBytes is the request body limit of a 413 answer (64 KiB).
+const bodyLimitBytes = 65536
+
+var tokenLimitRe = regexp.MustCompile(`has (\d+) tokens; expected 1[–-](\d+)`)
+
+// rejectedForSize recognises HTTP 413 and the 400 whose body names a token
+// count over the limit (research R5); nil for any other reply.
+func rejectedForSize(status int, reply []byte, sent int) *sizeRejected {
+	switch status {
+	case http.StatusRequestEntityTooLarge:
+		return &sizeRejected{Measured: sent, Limit: bodyLimitBytes}
+	case http.StatusBadRequest:
+		m := tokenLimitRe.FindSubmatch(reply)
+		if m == nil {
+			return nil
+		}
+		measured, err1 := strconv.Atoi(string(m[1]))
+		limit, err2 := strconv.Atoi(string(m[2]))
+		if err1 != nil || err2 != nil || limit <= 0 {
+			return nil
+		}
+		return &sizeRejected{Measured: measured, Limit: limit}
+	}
+	return nil
 }
 
 // NewModelClient is the HTTP client of the model deciders. It follows no

@@ -29,7 +29,7 @@ repository or service name.
 
 ## Phase 2: Foundational (fit primitives, blocks US1 and US2)
 
-- [ ] T002 Write failing tests in `internal/httpeval/fit_test.go` for: `estimateTokens` (ceil of bytes/2.5,
+- [x] T002 Write failing tests in `internal/httpeval/fit_test.go` for: `estimateTokens` (ceil of bytes/2.5,
   research R1); `relatedness` (distinct shared segments, len ≥ 3, common segments ignored per research R4,
   wrapper fields counted, segments via existing `nameSegments`); `dropOrder` (relatedness ascending, then
   index descending; data-model.md "Fit result" drop order); `fitConfig` (fits → same Question value and
@@ -37,16 +37,16 @@ repository or service name.
   over → result too large; caller, wrapper and candidates never change; kept values are a subset of the
   input values, unchanged (FR-014); two calls on the same question give equal results (SC-004)) — spec
   FR-003..FR-006.
-- [ ] T003 Implement `internal/httpeval/fit.go` to pass T002: `bytesPerToken`, `estimateTokens`,
+- [x] T003 Implement `internal/httpeval/fit.go` to pass T002: `bytesPerToken`, `estimateTokens`,
   `commonSegments`, `relatedness`, `dropOrder`, `fitConfig` (binary search on k), `fitResult`,
   `FitStats` (data-model.md "Fit stats": asked, fitted, refitted, too_large; atomic counters) and the
   printable reasons `question too large for the model`, `prompt may have been cut` (use the existing
   `reasonf` pattern).
-- [ ] T004 Write failing tests in `internal/httpeval/modelhttp_test.go`: `modelCall.post` returns an error
+- [x] T004 Write failing tests in `internal/httpeval/modelhttp_test.go`: `modelCall.post` returns an error
   satisfying `errors.As(err, *sizeRejected)` with Measured/Limit for the T001 400 fixture (12157 / 8192) and
   for a 413 (Measured = request bytes, Limit = 65536); any other 400 stays a plain `status 400` reason; the
   printable reason for both size rejections is `status 400` / `status 413` as today (research R5).
-- [ ] T005 Implement `sizeRejected` in `internal/httpeval/modelhttp.go` to pass T004 (regex
+- [x] T005 Implement `sizeRejected` in `internal/httpeval/modelhttp.go` to pass T004 (regex
   `has (\d+) tokens; expected 1[–-](\d+)`).
 
 **Checkpoint**: `make test vet` green.
