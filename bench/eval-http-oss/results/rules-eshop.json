@@ -1,0 +1,210 @@
+{
+  "workspace": "eshop",
+  "totals": {
+    "cases": 46,
+    "stale": 1,
+    "shortlist_recall": 0.8571428571428571,
+    "files_skipped_changed": 0,
+    "files_skipped_missing": 0,
+    "config_dropped": 1,
+    "urls_stripped": 11,
+    "excerpt_redactions": 4,
+    "oracle": false,
+    "oracle_placed": 0
+  },
+  "deciders": [
+    {
+      "name": "rules",
+      "available": true,
+      "counts": {
+        "correct_link": 0,
+        "correct_none": 17,
+        "error": 0,
+        "false_link": 0,
+        "missed": 28,
+        "wrong_link": 0
+      },
+      "precision": 0,
+      "recall": 0,
+      "confidence_kind": "none",
+      "calibration": [],
+      "calibration_below": 0,
+      "evidence_valid": 0,
+      "evidence_total": 0,
+      "latency_p50_ms": 0,
+      "latency_p95_ms": 0,
+      "by_tag": {
+        "config": {
+          "missed": 28
+        },
+        "constants": {
+          "missed": 26
+        },
+        "e001": {
+          "missed": 1
+        },
+        "e002": {
+          "missed": 1
+        },
+        "e003": {
+          "missed": 1
+        },
+        "e004": {
+          "missed": 1
+        },
+        "e005": {
+          "missed": 1
+        },
+        "e006": {
+          "correct_none": 1
+        },
+        "e007": {
+          "missed": 1
+        },
+        "e008": {
+          "missed": 1
+        },
+        "e009": {
+          "missed": 1
+        },
+        "e010": {
+          "missed": 1
+        },
+        "e011": {
+          "correct_none": 1
+        },
+        "e012": {
+          "correct_none": 1
+        },
+        "e013": {
+          "missed": 1
+        },
+        "e014": {
+          "correct_none": 1
+        },
+        "e015": {
+          "missed": 1
+        },
+        "e016": {
+          "correct_none": 1
+        },
+        "e017": {
+          "missed": 1
+        },
+        "e018": {
+          "missed": 1
+        },
+        "e019": {
+          "missed": 1
+        },
+        "e020": {
+          "missed": 1
+        },
+        "e021": {
+          "missed": 1
+        },
+        "e022": {
+          "missed": 1
+        },
+        "e023": {
+          "correct_none": 1
+        },
+        "e024": {
+          "correct_none": 1
+        },
+        "e025": {
+          "correct_none": 1
+        },
+        "e026": {
+          "correct_none": 1
+        },
+        "e027": {
+          "correct_none": 1
+        },
+        "e028": {
+          "correct_none": 1
+        },
+        "e029": {
+          "correct_none": 1
+        },
+        "e030": {
+          "correct_none": 1
+        },
+        "e031": {
+          "correct_none": 1
+        },
+        "e032": {
+          "correct_none": 1
+        },
+        "e033": {
+          "correct_none": 1
+        },
+        "e034": {
+          "correct_none": 1
+        },
+        "e035": {
+          "missed": 1
+        },
+        "e036": {
+          "missed": 1
+        },
+        "e037": {
+          "missed": 1
+        },
+        "e038": {
+          "missed": 1
+        },
+        "e039": {
+          "missed": 1
+        },
+        "e040": {
+          "missed": 1
+        },
+        "e041": {
+          "missed": 1
+        },
+        "e042": {
+          "missed": 1
+        },
+        "e043": {
+          "missed": 1
+        },
+        "e044": {
+          "missed": 1
+        },
+        "e045": {
+          "missed": 1
+        },
+        "lookalike": {
+          "missed": 16
+        },
+        "not-http": {
+          "correct_none": 14
+        },
+        "param": {
+          "correct_none": 3,
+          "missed": 2
+        },
+        "prefix": {
+          "missed": 28
+        },
+        "same-member": {
+          "missed": 28
+        },
+        "wrapper": {
+          "correct_none": 3,
+          "missed": 11
+        }
+      },
+      "model": "",
+      "option_limit": 0,
+      "input_limit_tokens": 0,
+      "input_limit_bytes": 0,
+      "num_ctx": 0,
+      "fitted": 0,
+      "refitted": 0,
+      "too_large": 0,
+      "capped": 0
+    }
+  ]
+}

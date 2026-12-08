@@ -1,0 +1,335 @@
+# eval-http benchmark cases: labelled twice, blind, by two independent labelers; adjudicated (see ../LABELS.md).
+workspace: airflow
+cases:
+  - caller: airflow:airflow-ctl/src/airflowctl/ctl/commands/dag_command.py:57
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/dags.py:317
+    tags: [same-member, wrapper, config, prefix, lookalike, a001]
+    # why: PATCH /api/v2/dags/{dag_id}; dags.update operations.py:675; base client.py:482 (+/api/v2), default client.py:599; route dags.py:317 (dags_router /dags dags.py:95, public_router /api/v2 public/__init__.py:58)
+  - caller: airflow:airflow-ctl/src/airflowctl/ctl/commands/task_command.py:170
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/log.py:80
+    tags: [same-member, wrapper, config, prefix, a002]
+    # why: GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/taskInstances/{task_id}/logs/{try_number}; task_instances.logs operations.py:956 (map_index as query); base client.py:482; route log.py:80 (prefix log.py:48, /api/v2)
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:877
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/providers.py:57
+    tags: [same-member, config, prefix, lookalike, a003]
+    # why: GET /api/v2/providers/{provider_name}; base client.py:482; route providers.py:57 (providers_router /providers providers.py:34, /api/v2)
+  - caller: airflow:airflow-ctl/src/airflowctl/ctl/commands/auth_command.py:63
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/auth.py:64
+    tags: [same-member, wrapper, config, prefix, a004]
+    # why: GET {api_url}/api/v2/auth/cli/metadata (absolute URL, operations.py:378); route auth.py:64 (auth_router /auth auth.py:42, public_router /api/v2 public/__init__.py:58,110)
+  - caller: airflow:airflow-ctl/src/airflowctl/ctl/commands/version_command.py:32
+    expect: none
+    tags: [not-http, a005]
+    # why: version_dict.update(...) is a dict update; the HTTP call (GET /api/v2/version) is on line 31
+  - caller: airflow:airflow-ctl/src/airflowctl/ctl/commands/dag_command.py:289
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/task_instances.py:1035
+    tags: [same-member, wrapper, config, prefix, a006]
+    # why: POST /api/v2/dags/{dag_id}/clearTaskInstances; tasks.clear operations.py:1079; route task_instances.py:1035 (task_instances_router /dags/{dag_id} task_instances.py:162, /api/v2)
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:438
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/assets.py:531
+    tags: [same-member, config, prefix, lookalike, a007]
+    # why: POST /api/v2/assets/events; base client.py:482; route assets.py:531 (assets_router no prefix, /api/v2)
+  - caller: airflow:airflow-ctl/src/airflowctl/ctl/commands/auth_command.py:79
+    expect: airflow:providers/keycloak/src/airflow/providers/keycloak/auth_manager/routes/token.py:54
+    tags: [same-member, wrapper, config, lookalike, prefix, a008]
+    # why: POST {api_url}/auth/token/cli; token_url from metadata.token_endpoint auth_command.py:73; only Keycloak advertises authorization_code keycloak_auth_manager.py:257-265; route token.py:54 (auth app mounted /auth api_fastapi/app.py:234, keycloak_auth_manager.py:479)
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:1059
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/tasks.py:97
+    tags: [same-member, config, prefix, a009]
+    # why: GET /api/v2/dags/{dag_id}/tasks/{task_id}; base client.py:482; route tasks.py:97 (tasks_router /dags/{dag_id}/tasks tasks.py:34, /api/v2)
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:931
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/task_instances.py:370
+    tags: [same-member, config, prefix, unextracted, param, lookalike, a010]
+    # why: GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/taskInstances/{task_id}/dependencies (map_index default -1 cli_config.py:462 -> no index, operations.py:891); route task_instances.py:370 (task_instances_prefix :163, router /dags/{dag_id} :162); mapped variant :378
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:649
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/connections.py:298
+    tags: [same-member, config, prefix, a011]
+    # why: POST /api/v2/connections/test; base client.py:482; route connections.py:298 (connections_router /connections connections.py:80, /api/v2)
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:571
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/config.py:126
+    tags: [same-member, config, prefix, a012]
+    # why: GET /api/v2/config/section/{section}/option/{option} (httpx joins leading-slash path onto /api/v2/); route config.py:126 (config_router /config config.py:74, /api/v2)
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:1246
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/plugins.py:88
+    tags: [same-member, config, prefix, a013]
+    # why: GET /api/v2/plugins/importErrors; base client.py:482; route plugins.py:88 (plugins_router /plugins plugins.py:39, /api/v2)
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:715
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/dag_run.py:772
+    tags: [same-member, config, prefix, a014]
+    # why: POST /api/v2/dags/{dag_id}/dagRuns; base client.py:482; route dag_run.py:772 (dag_run_router /dags/{dag_id}/dagRuns dag_run.py:132, /api/v2)
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:488
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/asset_state_store.py:61
+    tags: [same-member, wrapper, config, prefix, lookalike, a015]
+    # why: GET /api/v2/assets/{asset_id}/state-store via execute_list operations.py:333; route asset_state_store.py:61 (prefix asset_state_store.py:43, /api/v2)
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:557
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/backfills.py:204
+    tags: [same-member, config, prefix, unextracted, a016]
+    # why: PUT /api/v2/backfills/{backfill_id}/unpause; base client.py:482; route backfills.py:204 (path= kwarg; backfills_router /backfills backfills.py:75, /api/v2)
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:516
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/asset_state_store.py:216
+    tags: [same-member, config, prefix, lookalike, a017]
+    # why: DELETE /api/v2/assets/{asset_id}/state-store; base client.py:482; route asset_state_store.py:216 (prefix asset_state_store.py:43, /api/v2)
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:833
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/job.py:52
+    tags: [same-member, wrapper, config, prefix, a018]
+    # why: GET /api/v2/jobs via execute_list operations.py:333; route job.py:52 (job_router /jobs job.py:48, /api/v2)
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:841
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/pools.py:102
+    tags: [same-member, config, prefix, a019]
+    # why: GET /api/v2/pools/{pool_name}; base client.py:482; route pools.py:102 (pools_router /pools pools.py:51, /api/v2)
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:702
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/dag_versions.py:175
+    tags: [same-member, wrapper, config, prefix, a020]
+    # why: GET /api/v2/dags/{dag_id}/dagVersions via execute_list operations.py:333; route dag_versions.py:175 (prefix dag_versions.py:53, /api/v2)
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:578
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/config.py:78
+    tags: [same-member, config, prefix, lookalike, a021]
+    # why: GET /api/v2/config (httpx joins "/config" onto /api/v2/); route config.py:78 (config_router /config config.py:74, /api/v2)
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:860
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/pools.py:77
+    tags: [same-member, config, prefix, a022]
+    # why: DELETE /api/v2/pools/{pool}; base client.py:482; route pools.py:77 (pools_router /pools pools.py:51, /api/v2)
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:562
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/backfills.py:230
+    tags: [same-member, config, prefix, unextracted, a023]
+    # why: PUT /api/v2/backfills/{backfill_id}/cancel; base client.py:482; route backfills.py:230 (path= kwarg; backfills_router /backfills backfills.py:75, /api/v2)
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:371
+    expect: airflow:airflow-core/src/airflow/api_fastapi/auth/managers/simple/routes/login.py:110
+    tags: [same-member, config, prefix, lookalike, multi-target, a024]
+    # why: POST /auth/token/cli; AUTH client base {api_url}/auth client.py:481, auth_command.py:163; default SimpleAuthManager config.yml:116; route login.py:110 (simple_auth_manager.py:456, mounted /auth api_fastapi/app.py:234); fab/keycloak /token/cli lookalikes
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:548
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/backfills.py:92
+    tags: [same-member, wrapper, config, prefix, unextracted, a025]
+    # why: GET /api/v2/backfills via execute_list operations.py:333; route backfills.py:92 (path="" kwarg; backfills_router /backfills backfills.py:75, /api/v2)
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:481
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/assets.py:922
+    tags: [same-member, config, prefix, lookalike, a026]
+    # why: DELETE /api/v2/dags/{dag_id}/assets/{asset_id}/queuedEvents; base client.py:482; route assets.py:922 (assets_router no prefix, /api/v2)
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:552
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/backfills.py:178
+    tags: [same-member, config, prefix, unextracted, a027]
+    # why: PUT /api/v2/backfills/{backfill_id}/pause; base client.py:482; route backfills.py:178 (path= kwarg; backfills_router /backfills backfills.py:75, /api/v2)
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:882
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/providers.py:38
+    tags: [same-member, wrapper, config, prefix, a028]
+    # why: GET /api/v2/providers via execute_list operations.py:333; route providers.py:38 (providers_router /providers providers.py:34, /api/v2)
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:464
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/assets.py:804
+    tags: [same-member, config, prefix, lookalike, a029]
+    # why: GET /api/v2/dags/{dag_id}/assets/{asset_id}/queuedEvents; base client.py:482; route assets.py:804 (assets_router no prefix, /api/v2)
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:450
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/assets.py:680
+    tags: [same-member, config, prefix, lookalike, a030]
+    # why: GET /api/v2/assets/{asset_id}/queuedEvents; base client.py:482; route assets.py:680 (assets_router no prefix, /api/v2)
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:965
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/task_instances.py:561
+    tags: [same-member, wrapper, config, prefix, unextracted, a031]
+    # why: GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances via execute_list operations.py:333; route task_instances.py:561 (task_instances_prefix :163, router /dags/{dag_id} :162, /api/v2)
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:1045
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/task_state_store.py:370
+    tags: [same-member, config, prefix, lookalike, a032]
+    # why: DELETE /api/v2/dags/{dag_id}/dagRuns/{run_id}/taskInstances/{task_id}/state-store (_build_task_instance_path operations.py:885, map_index None); route task_state_store.py:370 (prefix task_state_store.py:60, /api/v2)
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:799
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/dag_run.py:160
+    tags: [same-member, config, prefix, a033]
+    # why: DELETE /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}; base client.py:482; route dag_run.py:160 (dag_run_router /dags/{dag_id}/dagRuns dag_run.py:132, /api/v2)
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:1230
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/xcom.py:518
+    tags: [same-member, config, prefix, lookalike, a034]
+    # why: DELETE /api/v2/dags/{dag_id}/dagRuns/{run_id}/taskInstances/{task_id}/xcomEntries/{key} (operations.py:885); route xcom.py:518 (prefix xcom.py:81, /api/v2)
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:495
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/asset_state_store.py:124
+    tags: [same-member, config, prefix, lookalike, a035]
+    # why: GET /api/v2/assets/{asset_id}/state-store/{key}; base client.py:482; route asset_state_store.py:124 (prefix asset_state_store.py:43, /api/v2)
+  - caller: airflow:airflow-ctl/src/airflowctl/api/operations.py:1112
+    expect: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/variables.py:56
+    tags: [same-member, config, prefix, lookalike, a036]
+    # why: DELETE /api/v2/variables/{variable_key}; base client.py:482; route variables.py:56 (variables_router /variables variables.py:52, /api/v2); execution_api variables.py:163 lookalike
+  - caller: airflow:task-sdk/src/airflow/sdk/api/client.py:504
+    expect: airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/task_instances.py:1739
+    tags: [same-member, config, prefix, lookalike, a037]
+    # why: GET /execution/task-instances/states; app.py:168 mount /execution; base [core] execution_api_server_url config.yml:561 default {BASE_URL}/execution/; route execution_api/routes/task_instances.py:1739 (routes/__init__.py:62 prefix /task-instances)
+  - caller: airflow:task-sdk/src/airflow/sdk/execution_time/connection_test_supervisor.py:99
+    expect: airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/connection_tests.py:96
+    tags: [same-member, config, prefix, wrapper, lookalike, a038]
+    # why: PATCH /execution/connection-tests/{id}; app.py:168 mount /execution; base [core] execution_api_server_url config.yml:561 default {BASE_URL}/execution/; route execution_api/routes/connection_tests.py:96 (routes/__init__.py:56 prefix /connection-tests; client.py:1271 update_state)
+  - caller: airflow:task-sdk/src/airflow/sdk/execution_time/supervisor.py:2266
+    expect: airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/dag_runs.py:91
+    tags: [same-member, config, prefix, wrapper, lookalike, a039]
+    # why: POST /execution/dag-runs/{dag_id}/{run_id}; app.py:168 mount /execution; base [core] execution_api_server_url config.yml:561 default {BASE_URL}/execution/; route execution_api/routes/dag_runs.py:91 (routes/__init__.py:60 prefix /dag-runs; client.py:1099 trigger)
+  - caller: airflow:task-sdk/src/airflow/sdk/execution_time/callback_supervisor.py:546
+    expect: airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/callbacks.py:92
+    tags: [same-member, config, prefix, wrapper, lookalike, a040]
+    # why: PATCH /execution/callbacks/{id}/state; app.py:168 mount /execution; base [core] execution_api_server_url config.yml:561 default {BASE_URL}/execution/; route execution_api/routes/callbacks.py:92 (routes/__init__.py:59 prefix /callbacks; client.py:1323 finish)
+  - caller: airflow:task-sdk/src/airflow/sdk/execution_time/request_handlers.py:140
+    expect: airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/variables.py:163
+    tags: [same-member, config, prefix, wrapper, lookalike, a041]
+    # why: DELETE /execution/variables/{key}; app.py:168 mount /execution; base [core] execution_api_server_url config.yml:561 default {BASE_URL}/execution/; route execution_api/routes/variables.py:163 (routes/__init__.py:66 prefix /variables; client.py:609 delete)
+  - caller: airflow:task-sdk/dev/generate_task_sdk_models.py:82
+    expect: none
+    tags: [test-client, dev-tool, a042]
+    # why: GET /openapi.json via httpx2.Client(transport=InProcessExecutionAPI().transport) generate_task_sdk_models.py:79-81; in-process ASGI, framework-generated schema route
+  - caller: airflow:task-sdk/src/airflow/sdk/execution_time/connection_test_supervisor.py:58
+    expect: airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/connection_tests.py:46
+    tags: [same-member, config, prefix, wrapper, lookalike, a043]
+    # why: GET /execution/connection-tests/{id}/connection; app.py:168 mount /execution; base [core] execution_api_server_url config.yml:561 default {BASE_URL}/execution/; route execution_api/routes/connection_tests.py:46 (routes/__init__.py:56 prefix /connection-tests; client.py:1258 get_connection)
+  - caller: airflow:task-sdk/src/airflow/sdk/execution_time/supervisor.py:2277
+    expect: airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/dag_runs.py:73
+    tags: [same-member, config, prefix, wrapper, lookalike, a044]
+    # why: GET /execution/dag-runs/{dag_id}/{run_id}; app.py:168 mount /execution; base [core] execution_api_server_url config.yml:561 default {BASE_URL}/execution/; route execution_api/routes/dag_runs.py:73 (routes/__init__.py:60 prefix /dag-runs; client.py:1123 get_detail)
+  - caller: airflow:task-sdk/src/airflow/sdk/execution_time/request_handlers.py:389
+    expect: airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/asset_state_store.py:197
+    tags: [same-member, config, prefix, wrapper, lookalike, a045]
+    # why: DELETE /execution/store/asset/by-name/value; app.py:168 mount /execution; base [core] execution_api_server_url config.yml:561 default {BASE_URL}/execution/; route execution_api/routes/asset_state_store.py:197 (routes/__init__.py:73 prefix /store/asset; client.py:969 delete name= -> _resolve_endpoint by-name)
+  - caller: airflow:task-sdk/src/airflow/sdk/api/client.py:1107
+    expect: airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/dag_runs.py:182
+    tags: [same-member, config, prefix, wrapper, lookalike, a046]
+    # why: POST /execution/dag-runs/{dag_id}/{run_id}/clear; app.py:168 mount /execution; base [core] execution_api_server_url config.yml:561 default {BASE_URL}/execution/; route execution_api/routes/dag_runs.py:182 (routes/__init__.py:60 prefix /dag-runs; self.clear client.py:1117)
+  - caller: airflow:task-sdk/src/airflow/sdk/execution_time/supervisor.py:2350
+    expect: airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/task_state_store.py:88
+    tags: [same-member, config, prefix, wrapper, lookalike, a047]
+    # why: PUT /execution/store/ti/{ti_id}/{key}; app.py:168 mount /execution; base [core] execution_api_server_url config.yml:561 default {BASE_URL}/execution/; route execution_api/routes/task_state_store.py:88 (routes/__init__.py:71 prefix /store/ti; client.py:910 set)
+  - caller: airflow:task-sdk/src/airflow/sdk/execution_time/request_handlers.py:210
+    expect: airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/xcoms.py:880
+    tags: [same-member, config, prefix, wrapper, lookalike, a048]
+    # why: DELETE /execution/xcoms/{dag_id}/{run_id}/{task_id}/{key}; app.py:168 mount /execution; base [core] execution_api_server_url config.yml:561 default {BASE_URL}/execution/; route execution_api/routes/xcoms.py:880 (routes/__init__.py:67 prefix /xcoms; client.py:810 delete)
+  - caller: airflow:task-sdk/src/airflow/sdk/api/client.py:531
+    expect: airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/connections.py:66
+    tags: [same-member, config, prefix, a049]
+    # why: GET /execution/connections/{conn_id}; app.py:168 mount /execution; base [core] execution_api_server_url config.yml:561 default {BASE_URL}/execution/; route execution_api/routes/connections.py:66 (routes/__init__.py:58 prefix /connections)
+  - caller: airflow:task-sdk/src/airflow/sdk/execution_time/supervisor.py:1836
+    expect: airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/task_instances.py:450
+    tags: [same-member, config, prefix, wrapper, lookalike, a050]
+    # why: PATCH /execution/task-instances/{id}/state; app.py:168 mount /execution; base [core] execution_api_server_url config.yml:561 default {BASE_URL}/execution/; route execution_api/routes/task_instances.py:450 (routes/__init__.py:62 prefix /task-instances; client.py:312 finish)
+  - caller: airflow:task-sdk/src/airflow/sdk/execution_time/request_handlers.py:134
+    expect: airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/variables.py:142
+    tags: [same-member, config, prefix, wrapper, lookalike, a051]
+    # why: PUT /execution/variables/{key}; app.py:168 mount /execution; base [core] execution_api_server_url config.yml:561 default {BASE_URL}/execution/; route execution_api/routes/variables.py:142 (routes/__init__.py:66 prefix /variables; client.py:598 set)
+  - caller: airflow:task-sdk/src/airflow/sdk/api/client.py:569
+    expect: airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/variables.py:113
+    tags: [same-member, config, prefix, lookalike, a052]
+    # why: GET /execution/variables/{key}; app.py:168 mount /execution; base [core] execution_api_server_url config.yml:561 default {BASE_URL}/execution/; route execution_api/routes/variables.py:113 (routes/__init__.py:66 prefix /variables; /keys at variables.py:77)
+  - caller: airflow:task-sdk/src/airflow/sdk/execution_time/supervisor.py:2300
+    expect: airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/task_instances.py:1883
+    tags: [same-member, config, prefix, wrapper, a053]
+    # why: GET /execution/task-instances/{id}/validate-inlets-and-outlets; app.py:168 mount /execution; base [core] execution_api_server_url config.yml:561 default {BASE_URL}/execution/; route execution_api/routes/task_instances.py:1883 (routes/__init__.py:62 prefix /task-instances; client.py:518)
+  - caller: airflow:task-sdk/src/airflow/sdk/execution_time/request_handlers.py:301
+    expect: airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/xcoms.py:421
+    tags: [same-member, config, prefix, wrapper, lookalike, a054]
+    # why: GET /execution/xcoms/{dag_id}/{run_id}/{task_id}/{key}/slice; app.py:168 mount /execution; base [core] execution_api_server_url config.yml:561 default {BASE_URL}/execution/; route execution_api/routes/xcoms.py:421 (routes/__init__.py:67 prefix /xcoms; client.py:883 get_sequence_slice + _build_xcom_slice_path client.py:627)
+  - caller: airflow:task-sdk/src/airflow/sdk/api/client.py:760
+    expect: airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/xcoms.py:421
+    tags: [same-member, config, prefix, wrapper, lookalike, a055]
+    # why: GET /execution/xcoms/{dag_id}/{run_id}/{task_id}/{key}/slice; app.py:168 mount /execution; base [core] execution_api_server_url config.yml:561 default {BASE_URL}/execution/; route execution_api/routes/xcoms.py:421 (routes/__init__.py:67 prefix /xcoms; self.get_sequence_slice client.py:883)
+  - caller: airflow:task-sdk/src/airflow/sdk/execution_time/supervisor.py:1902
+    expect: airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/task_instances.py:450
+    tags: [same-member, config, prefix, wrapper, lookalike, a056]
+    # why: PATCH /execution/task-instances/{id}/state; app.py:168 mount /execution; base [core] execution_api_server_url config.yml:561 default {BASE_URL}/execution/; route execution_api/routes/task_instances.py:450 (routes/__init__.py:62 prefix /task-instances; client.py:358 defer)
+  - caller: airflow:task-sdk/src/airflow/sdk/execution_time/request_handlers.py:183
+    expect: airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/task_instances.py:1622
+    tags: [same-member, config, prefix, wrapper, a057]
+    # why: GET /execution/task-instances/previous/{dag_id}/{task_id}; app.py:168 mount /execution; base [core] execution_api_server_url config.yml:561 default {BASE_URL}/execution/; route execution_api/routes/task_instances.py:1622 (routes/__init__.py:62 prefix /task-instances; client.py:476 get_previous)
+  - caller: airflow:task-sdk/src/airflow/sdk/api/client.py:699
+    expect: airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/xcoms.py:618
+    tags: [same-member, config, prefix, lookalike, a058]
+    # why: GET /execution/xcoms/{dag_id}/{run_id}/{task_id}/{key}; app.py:168 mount /execution; base [core] execution_api_server_url config.yml:561 default {BASE_URL}/execution/; route execution_api/routes/xcoms.py:618 (routes/__init__.py:67 prefix /xcoms; item/slice routes at 362/421)
+  - caller: airflow:task-sdk/src/airflow/sdk/execution_time/supervisor.py:1906
+    expect: airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/task_instances.py:450
+    tags: [same-member, config, prefix, wrapper, lookalike, a059]
+    # why: PATCH /execution/task-instances/{id}/state; app.py:168 mount /execution; base [core] execution_api_server_url config.yml:561 default {BASE_URL}/execution/; route execution_api/routes/task_instances.py:450 (routes/__init__.py:62 prefix /task-instances; client.py:363 await_input)
+  - caller: airflow:airflow-core/src/airflow/api_fastapi/core_api/services/public/dag_run.py:543
+    expect: none
+    tags: [not-http, a060]
+    # why: self.session.delete(dag_run) SQLAlchemy ORM
+  - caller: airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/task_instances.py:1680
+    expect: none
+    tags: [not-http, a061]
+    # why: session.get(TI, token.id) SQLAlchemy ORM
+  - caller: airflow:airflow-core/src/airflow/models/dagrun.py:2988
+    expect: none
+    tags: [not-http, a062]
+    # why: session.get(LogTemplate, id) SQLAlchemy ORM
+  - caller: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/ui/partitioned_dag_runs.py:425
+    expect: none
+    tags: [not-http, a063]
+    # why: session.get(DagModel, dag_id) SQLAlchemy ORM
+  - caller: airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/dags.py:499
+    expect: none
+    tags: [not-http, a064]
+    # why: session.get(DagModel, dag_id) SQLAlchemy ORM
+  - caller: airflow:airflow-core/src/airflow/cli/commands/connection_command.py:405
+    expect: none
+    tags: [not-http, a065]
+    # why: session.delete(to_delete) SQLAlchemy ORM
+  - caller: airflow:providers/keycloak/src/airflow/providers/keycloak/auth_manager/keycloak_auth_manager.py:878
+    expect: none
+    tags: [external, config, a066]
+    # why: GET {keycloak server_url}/realms/{realm}/authz/protection/resource_set keycloak_auth_manager.py:877; Keycloak server
+  - caller: airflow:providers/openfaas/src/airflow/providers/openfaas/hooks/openfaas.py:74
+    expect: none
+    tags: [external, config, a067]
+    # why: POST conn.host + DEPLOY_FUNCTION openfaas.py:72; OpenFaaS gateway
+  - caller: airflow:providers/opensearch/src/airflow/providers/opensearch/hooks/opensearch.py:153
+    expect: none
+    tags: [external, a068]
+    # why: opensearch-py client.delete(index, id) opensearch.py:153; OpenSearch cluster
+  - caller: airflow:providers/common/ai/src/airflow/providers/common/ai/hooks/lmstudio.py:124
+    expect: none
+    tags: [external, config, constants, a069]
+    # why: GET {root}{_LIST_MODELS_PATH} lmstudio.py:124; LM Studio server
+  - caller: airflow:providers/dbt/cloud/src/airflow/providers/dbt/cloud/hooks/dbt.py:352
+    expect: none
+    tags: [external, a070]
+    # why: aiohttp GET url dbt.py:352; dbt Cloud API
+  - caller: airflow:providers/databricks/src/airflow/providers/databricks/hooks/databricks_base.py:1240
+    expect: none
+    tags: [external, wrapper, a071]
+    # why: _get_sp_token(_get_oidc_token_service_url()) databricks_base.py:1240; Databricks OIDC token endpoint
+  - caller: airflow:providers/modal/src/airflow/providers/modal/hooks/modal.py:264
+    expect: none
+    tags: [not-http, a072]
+    # why: _async_clients.get(key) dict lookup modal.py:264
+  - caller: airflow:providers/fab/src/airflow/providers/fab/auth_manager/security_manager/override.py:1519
+    expect: none
+    tags: [not-http, a073]
+    # why: self.session.delete(perm) SQLAlchemy ORM override.py:1519
+  - caller: airflow:providers/google/src/airflow/providers/google/cloud/operators/compute.py:604
+    expect: none
+    tags: [external, wrapper, a074]
+    # why: hook.delete_instance(...) compute.py:604; GCP Compute Engine API
+  - caller: airflow:providers/amazon/src/airflow/providers/amazon/aws/hooks/mwaa.py:176
+    expect: none
+    tags: [external, a075]
+    # why: POST https://{WebServerHostname}/pluginsv2/aws_mwaa/login mwaa.py:169-173; AWS MWAA-hosted plugin, no such route in workspace
+  - caller: airflow:providers/apache/druid/src/airflow/providers/apache/druid/hooks/druid.py:174
+    expect: none
+    tags: [external, config, a076]
+    # why: POST {druid indexer url}/{task_id}/shutdown druid.py:174; Druid overlord
+  - caller: airflow:providers/cncf/kubernetes/src/airflow/providers/cncf/kubernetes/executors/kubernetes_executor.py:209
+    expect: none
+    tags: [external, a077]
+    # why: kubernetes DynamicClient.get(resource=pod_resource) kubernetes_executor.py:209; Kubernetes API server
+  - caller: airflow:providers/snowflake/src/airflow/providers/snowflake/hooks/cortex_agent.py:551
+    expect: none
+    tags: [external, wrapper, a078]
+    # why: PUT /api/v2/databases/{db}/schemas/{schema}/agents/{name} via self._request cortex_agent.py:545-551; Snowflake REST API
+  - caller: airflow:providers/edge3/src/airflow/providers/edge3/executors/edge_executor.py:427
+    expect: none
+    tags: [not-http, wrapper, a079]
+    # why: self._delete_job(job, session) -> session.delete(job) edge_executor.py:433 ORM
+  - caller: airflow:devel-common/src/sphinx_exts/extra_provider_files_with_substitutions.py:60
+    expect: none
+    tags: [not-http, external, wrapper, dev-tool, a080]
+    # why: os.environ.get("AIRFLOW_PACKAGE_NAME") env lookup
+  - caller: airflow:devel-common/src/tests_common/test_utils/api_client_helpers.py:52
+    expect: airflow:airflow-core/src/airflow/api_fastapi/auth/managers/simple/routes/login.py:38
+    tags: [same-member, config, prefix, lookalike, a081]
+    # why: POST /auth/token; base host arg / conf [api] base_url api_client_helpers.py:69; route simple/routes/login.py:38 (simple_auth_manager.py:456 include, api_fastapi/app.py:234 mount /auth; docstring says Simple Auth Manager; fab login.py:116 + ui /ui/auth/token lookalikes)
+  - caller: airflow:dev/breeze/src/airflow_breeze/utils/cdxgen.py:658
+    expect: none
+    tags: [external, dev-tool, a082]
+    # why: GET https://api.securityscorecards.dev/projects/{repo} cdxgen.py:657
+  - caller: airflow:dev/validate_version_added_fields_in_config.py:49
+    expect: none
+    tags: [external, dev-tool, a083]
+    # why: GET https://pypi.org/pypi/apache-airflow/json

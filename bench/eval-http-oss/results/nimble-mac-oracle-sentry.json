@@ -1,0 +1,156 @@
+{
+  "workspace": "sentry",
+  "totals": {
+    "cases": 31,
+    "stale": 12,
+    "shortlist_recall": 0,
+    "files_skipped_changed": 0,
+    "files_skipped_missing": 0,
+    "config_dropped": 1803,
+    "urls_stripped": 7,
+    "excerpt_redactions": 11,
+    "oracle": true,
+    "oracle_placed": 1
+  },
+  "deciders": [
+    {
+      "name": "autotrust",
+      "available": true,
+      "counts": {
+        "correct_link": 1,
+        "correct_none": 17,
+        "error": 0,
+        "false_link": 1,
+        "missed": 0,
+        "wrong_link": 0
+      },
+      "precision": 0.5,
+      "recall": 1,
+      "confidence_kind": "probability",
+      "calibration": [
+        {
+          "lo": 0.5,
+          "hi": 0.7,
+          "n": 1,
+          "correct": 1
+        },
+        {
+          "lo": 0.7,
+          "hi": 0.9,
+          "n": 2,
+          "correct": 2
+        },
+        {
+          "lo": 0.9,
+          "hi": 1,
+          "n": 16,
+          "correct": 15
+        }
+      ],
+      "calibration_below": 0,
+      "evidence_valid": 0,
+      "evidence_total": 0,
+      "latency_p50_ms": 32,
+      "latency_p95_ms": 3861,
+      "by_tag": {
+        "config": {
+          "correct_link": 1,
+          "correct_none": 3
+        },
+        "constants": {
+          "correct_link": 1,
+          "correct_none": 1
+        },
+        "cross-language": {
+          "correct_none": 7
+        },
+        "cross-member": {
+          "correct_link": 1
+        },
+        "dev-tool": {
+          "correct_link": 1,
+          "correct_none": 1
+        },
+        "external": {
+          "correct_none": 10
+        },
+        "lookalike": {
+          "correct_link": 1
+        },
+        "not-http": {
+          "correct_none": 7,
+          "false_link": 1
+        },
+        "param": {
+          "correct_none": 1
+        },
+        "s011": {
+          "correct_none": 1
+        },
+        "s014": {
+          "correct_link": 1
+        },
+        "s015": {
+          "correct_none": 1
+        },
+        "s016": {
+          "correct_none": 1
+        },
+        "s017": {
+          "correct_none": 1
+        },
+        "s018": {
+          "correct_none": 1
+        },
+        "s019": {
+          "correct_none": 1
+        },
+        "s020": {
+          "correct_none": 1
+        },
+        "s021": {
+          "correct_none": 1
+        },
+        "s022": {
+          "correct_none": 1
+        },
+        "s023": {
+          "correct_none": 1
+        },
+        "s024": {
+          "correct_none": 1
+        },
+        "s025": {
+          "correct_none": 1
+        },
+        "s026": {
+          "correct_none": 1
+        },
+        "s027": {
+          "correct_none": 1
+        },
+        "s028": {
+          "false_link": 1
+        },
+        "s029": {
+          "correct_none": 1
+        },
+        "s030": {
+          "correct_none": 1
+        },
+        "s031": {
+          "correct_none": 1
+        }
+      },
+      "model": "nimble:9b",
+      "option_limit": 26,
+      "input_limit_tokens": 8192,
+      "input_limit_bytes": 65536,
+      "num_ctx": 0,
+      "fitted": 0,
+      "refitted": 0,
+      "too_large": 0,
+      "capped": 0
+    }
+  ]
+}

@@ -540,6 +540,8 @@ For docs, pair a Gephi screenshot with a small legend:
 
 `lens eval-http` scores ways of linking an HTTP client call in one member to the endpoint it reaches in another, against cases labelled by hand, so the HTTP cross-service resolver can pick a decider on evidence (spec 006). It is hidden from `lens --help`. It reads the index and the member checkouts and stores nothing: no ProjectLens table, no file in a member repository, no migration.
 
+A public benchmark that runs it on three open-source codebases (pinned checkouts, adjudicated cases, `run.sh`, `analyze.py`, results) lives in [`bench/eval-http-oss/`](../bench/eval-http-oss/README.md).
+
 ```bash
 ./bin/lens eval-http candidates --out ~/eval/http-cases.yaml --sample 60
 # set each case's expect: to an endpoint id from the comment lines above it, or none

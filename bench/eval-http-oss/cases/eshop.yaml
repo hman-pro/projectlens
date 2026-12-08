@@ -1,0 +1,187 @@
+# eval-http benchmark cases: labelled twice, blind, by two independent labelers; adjudicated (see ../LABELS.md).
+workspace: eshop
+cases:
+  - caller: eshop:src/ClientApp/Services/Catalog/CatalogService.cs:31
+    expect: eshop:src/Catalog.API/Apis/CatalogApi.cs:27
+    tags: [same-member, config, constants, wrapper, prefix, lookalike, e001]
+    # why: GET /api/catalog//items?type=&brand=&api-version=2.0 (CatalogService.cs:29, note literal double slash); base GatewayCatalogEndpointBase default :11632 mobile-bff (ClientApp/ViewModels/SettingsViewModel.cs:58) -> YARP /api/catalog/{*any} (eShop.AppHost/Extensions.cs:151) -> catalog-api; route CatalogApi.cs:27 v2 (MapGroup api/catalog, CatalogApi.cs:19)
+  - caller: eshop:src/ClientApp/Services/Catalog/CatalogService.cs:40
+    expect: eshop:src/Catalog.API/Apis/CatalogApi.cs:27
+    tags: [same-member, config, constants, wrapper, prefix, lookalike, e002]
+    # why: GET /api/catalog/items?PageSize=100&api-version=2.0 (CatalogService.cs:38); base SettingsViewModel.cs:58 mobile-bff -> AppHost/Extensions.cs:151 -> catalog-api; route CatalogApi.cs:27 v2 (MapGroup api/catalog CatalogApi.cs:19; v1 twin at :22)
+  - caller: eshop:src/ClientApp/Services/Catalog/CatalogService.cs:56
+    expect: eshop:src/Catalog.API/Apis/CatalogApi.cs:37
+    tags: [same-member, config, constants, wrapper, prefix, lookalike, e003]
+    # why: GET /api/catalog/items/{id}?api-version=2.0 (CatalogService.cs:54); base SettingsViewModel.cs:58 -> AppHost/Extensions.cs:151 -> catalog-api; route CatalogApi.cs:37 (MapGroup api/catalog v1+v2, CatalogApi.cs:17)
+  - caller: eshop:src/ClientApp/Services/Catalog/CatalogService.cs:71
+    expect: eshop:src/Catalog.API/Apis/CatalogApi.cs:91
+    tags: [same-member, config, constants, wrapper, prefix, e004]
+    # why: GET /api/catalog/catalogbrands?api-version=2.0 (CatalogService.cs:69); base SettingsViewModel.cs:58 -> AppHost/Extensions.cs:151; route CatalogApi.cs:91 (MapGroup api/catalog CatalogApi.cs:17)
+  - caller: eshop:src/ClientApp/Services/Catalog/CatalogService.cs:80
+    expect: eshop:src/Catalog.API/Apis/CatalogApi.cs:84
+    tags: [same-member, config, constants, wrapper, prefix, e005]
+    # why: GET /api/catalog/catalogtypes?api-version=2.0 (CatalogService.cs:78); base SettingsViewModel.cs:58 -> AppHost/Extensions.cs:151; route CatalogApi.cs:84 (MapGroup api/catalog CatalogApi.cs:17)
+  - caller: eshop:src/ClientApp/Services/Location/LocationService.cs:28
+    expect: none
+    tags: [not-http, e006]
+    # why: line 28 is commented-out code (//await _requestProvider.PostAsync...); no request made; path l/api/v1/locations has no service in workspace anyway
+  - caller: eshop:src/ClientApp/Services/Order/OrderService.cs:100
+    expect: eshop:src/Ordering.API/Apis/OrdersApi.cs:10
+    tags: [same-member, config, constants, wrapper, prefix, e007]
+    # why: PUT /api/orders/cancel?api-version=1.0 (OrderService.cs:92); base GatewayOrdersEndpointBase default :11632 mobile-bff (SettingsViewModel.cs:68) -> YARP /api/orders/{*any} (AppHost/Extensions.cs:155) -> ordering-api; route OrdersApi.cs:10 (MapGroup api/orders OrdersApi.cs:8)
+  - caller: eshop:src/ClientApp/Services/Order/OrderService.cs:39
+    expect: eshop:src/Ordering.API/Apis/OrdersApi.cs:15
+    tags: [same-member, config, constants, wrapper, prefix, lookalike, e008]
+    # why: POST /api/orders?api-version=1.0 (OrderService.cs:37); base SettingsViewModel.cs:68 -> AppHost/Extensions.cs:155 -> ordering-api; route OrdersApi.cs:15 MapPost("/") (MapGroup api/orders OrdersApi.cs:8)
+  - caller: eshop:src/ClientApp/Services/Order/OrderService.cs:54
+    expect: eshop:src/Ordering.API/Apis/OrdersApi.cs:13
+    tags: [same-member, config, constants, wrapper, prefix, lookalike, e009]
+    # why: GET /api/orders?api-version=1.0 (OrderService.cs:51); base SettingsViewModel.cs:68 -> AppHost/Extensions.cs:155; route OrdersApi.cs:13 MapGet("/") (MapGroup api/orders OrdersApi.cs:8)
+  - caller: eshop:src/ClientApp/Services/Order/OrderService.cs:73
+    expect: eshop:src/Ordering.API/Apis/OrdersApi.cs:12
+    tags: [same-member, config, constants, wrapper, prefix, e010]
+    # why: GET /api/orders/{orderId}?api-version=1.0 (OrderService.cs:70); base SettingsViewModel.cs:68 -> AppHost/Extensions.cs:155; route OrdersApi.cs:12 {orderId:int} (MapGroup api/orders OrdersApi.cs:8)
+  - caller: eshop:src/ClientApp/Services/RequestProvider/RequestProvider.cs:109
+    expect: none
+    tags: [param, wrapper, e011]
+    # why: DELETE uri param of RequestProvider.DeleteAsync; no call site in ClientApp (grep DeleteAsync/IRequestProvider consumers: only CatalogService, OrderService)
+  - caller: eshop:src/ClientApp/Services/RequestProvider/RequestProvider.cs:43
+    expect: none
+    tags: [param, wrapper, e012]
+    # why: POST uri param of PostAsync<TRequest,TResult>; no call site (OrderService.cs:39 binds the PostAsync<TRequest> bool overload at :51; TResult not inferable)
+  - caller: eshop:src/ClientApp/Services/RequestProvider/RequestProvider.cs:61
+    expect: eshop:src/Ordering.API/Apis/OrdersApi.cs:15
+    tags: [same-member, param, wrapper, config, constants, prefix, e013]
+    # why: POST uri param of PostAsync<TRequest>; only call site OrderService.cs:39 POST /api/orders?api-version=1.0 via mobile-bff (SettingsViewModel.cs:68, AppHost/Extensions.cs:155); route OrdersApi.cs:15 (MapGroup api/orders)
+  - caller: eshop:src/ClientApp/Services/RequestProvider/RequestProvider.cs:80
+    expect: none
+    tags: [param, wrapper, e014]
+    # why: POST form-urlencoded with basic auth (token-endpoint shape) via PostAsync<TResult>(uri,string,clientId,clientSecret); no call site in ClientApp (IdentityService uses its own OidcClient, MauiProgram.cs:84)
+  - caller: eshop:src/ClientApp/Services/RequestProvider/RequestProvider.cs:98
+    expect: eshop:src/Ordering.API/Apis/OrdersApi.cs:10
+    tags: [same-member, param, wrapper, config, constants, prefix, e015]
+    # why: PUT uri param of PutAsync; only call site OrderService.cs:100 PUT /api/orders/cancel?api-version=1.0 via mobile-bff (SettingsViewModel.cs:68, AppHost/Extensions.cs:155); route OrdersApi.cs:10
+  - caller: eshop:src/ClientApp/Services/Settings/SettingsService.cs:44
+    expect: none
+    tags: [not-http, e016]
+    # why: SecureStorage.GetAsync(UserAccessToken) (MAUI secure key/value storage), not HTTP
+  - caller: eshop:src/HybridApp/Services/CatalogService.cs:16
+    expect: eshop:src/Catalog.API/Apis/CatalogApi.cs:37
+    tags: [same-member, config, constants, prefix, lookalike, e017]
+    # why: GET /api/catalog/items/{id}?api-version=2.0 (CatalogService.cs:15); base MobileBffHost :11632 (HybridApp/MauiProgram.cs:9,30) -> YARP /api/catalog/{*any} (AppHost/Extensions.cs:151) -> catalog-api; route CatalogApi.cs:37 (MapGroup api/catalog CatalogApi.cs:17)
+  - caller: eshop:src/HybridApp/Services/CatalogService.cs:22
+    expect: eshop:src/Catalog.API/Apis/CatalogApi.cs:27
+    tags: [same-member, config, constants, prefix, lookalike, e018]
+    # why: GET /api/catalog/items?...&api-version=2.0 (GetAllCatalogItemsUri CatalogService.cs:67); base MauiProgram.cs:9,30 mobile-bff -> AppHost/Extensions.cs:151; route CatalogApi.cs:27 v2 (MapGroup CatalogApi.cs:19; v1 twin :22)
+  - caller: eshop:src/HybridApp/Services/CatalogService.cs:29
+    expect: eshop:src/Catalog.API/Apis/CatalogApi.cs:32
+    tags: [same-member, config, constants, prefix, lookalike, e019]
+    # why: GET /api/catalog/items/by?ids=..&api-version=2.0 (CatalogService.cs:28); base MauiProgram.cs:9,30 -> AppHost/Extensions.cs:151; route CatalogApi.cs:32 (MapGroup CatalogApi.cs:17)
+  - caller: eshop:src/HybridApp/Services/CatalogService.cs:36
+    expect: eshop:src/Catalog.API/Apis/CatalogApi.cs:67
+    tags: [same-member, config, constants, prefix, lookalike, e020]
+    # why: GET /api/catalog/items/withsemanticrelevance?text=..&api-version=2.0 (CatalogService.cs:35); base MauiProgram.cs:9,30 -> AppHost/Extensions.cs:151; route CatalogApi.cs:67 v2 (MapGroup CatalogApi.cs:19; v1 path-param twin :60)
+  - caller: eshop:src/HybridApp/Services/CatalogService.cs:43
+    expect: eshop:src/Catalog.API/Apis/CatalogApi.cs:91
+    tags: [same-member, config, constants, prefix, e021]
+    # why: GET /api/catalog/catalogBrands?api-version=2.0 (CatalogService.cs:42, routing case-insensitive); base MauiProgram.cs:9,30 -> AppHost/Extensions.cs:151; route CatalogApi.cs:91
+  - caller: eshop:src/HybridApp/Services/CatalogService.cs:50
+    expect: eshop:src/Catalog.API/Apis/CatalogApi.cs:84
+    tags: [same-member, config, constants, prefix, e022]
+    # why: GET /api/catalog/catalogTypes?api-version=2.0 (CatalogService.cs:49, case-insensitive); base MauiProgram.cs:9,30 -> AppHost/Extensions.cs:151; route CatalogApi.cs:84
+  - caller: eshop:src/Ordering.API/Application/Commands/CancelOrderCommandHandler.cs:21
+    expect: none
+    tags: [not-http, e023]
+    # why: _orderRepository.GetAsync(command.OrderNumber) EF repository (Ordering.Domain IOrderRepository.cs:12)
+  - caller: eshop:src/Ordering.API/Application/Commands/SetAwaitingValidationOrderStatusCommandHandler.cs:21
+    expect: none
+    tags: [not-http, e024]
+    # why: _orderRepository.GetAsync(command.OrderNumber) EF repository (IOrderRepository.cs:12)
+  - caller: eshop:src/Ordering.API/Application/Commands/SetPaidOrderStatusCommandHandler.cs:24
+    expect: none
+    tags: [not-http, e025]
+    # why: _orderRepository.GetAsync(command.OrderNumber) EF repository (IOrderRepository.cs:12)
+  - caller: eshop:src/Ordering.API/Application/Commands/SetStockConfirmedOrderStatusCommandHandler.cs:24
+    expect: none
+    tags: [not-http, e026]
+    # why: _orderRepository.GetAsync(command.OrderNumber) EF repository (IOrderRepository.cs:12)
+  - caller: eshop:src/Ordering.API/Application/Commands/SetStockRejectedOrderStatusCommandHandler.cs:24
+    expect: none
+    tags: [not-http, e027]
+    # why: _orderRepository.GetAsync(command.OrderNumber) EF repository (IOrderRepository.cs:12)
+  - caller: eshop:src/Ordering.API/Application/Commands/ShipOrderCommandHandler.cs:21
+    expect: none
+    tags: [not-http, e028]
+    # why: _orderRepository.GetAsync(command.OrderNumber) EF repository (IOrderRepository.cs:12)
+  - caller: eshop:src/Ordering.API/Application/DomainEventHandlers/OrderCancelledDomainEventHandler.cs:27
+    expect: none
+    tags: [not-http, e029]
+    # why: _orderRepository.GetAsync(domainEvent.Order.Id) EF repository (IOrderRepository.cs:12)
+  - caller: eshop:src/Ordering.API/Application/DomainEventHandlers/OrderShippedDomainEventHandler.cs:27
+    expect: none
+    tags: [not-http, e030]
+    # why: _orderRepository.GetAsync(domainEvent.Order.Id) EF repository (IOrderRepository.cs:12)
+  - caller: eshop:src/Ordering.API/Application/DomainEventHandlers/OrderStatusChangedToAwaitingValidationDomainEventHandler.cs:27
+    expect: none
+    tags: [not-http, e031]
+    # why: _orderRepository.GetAsync(domainEvent.OrderId) EF repository (IOrderRepository.cs:12)
+  - caller: eshop:src/Ordering.API/Application/DomainEventHandlers/OrderStatusChangedToPaidDomainEventHandler.cs:26
+    expect: none
+    tags: [not-http, e032]
+    # why: _orderRepository.GetAsync(domainEvent.OrderId) EF repository (IOrderRepository.cs:12)
+  - caller: eshop:src/Ordering.API/Application/DomainEventHandlers/OrderStatusChangedToStockConfirmedDomainEventHandler.cs:27
+    expect: none
+    tags: [not-http, e033]
+    # why: _orderRepository.GetAsync(domainEvent.OrderId) EF repository (IOrderRepository.cs:12)
+  - caller: eshop:src/Ordering.API/Application/DomainEventHandlers/UpdateOrderWhenBuyerAndPaymentMethodVerifiedDomainEventHandler.cs:21
+    expect: none
+    tags: [not-http, e034]
+    # why: _orderRepository.GetAsync(domainEvent.OrderId) EF repository (IOrderRepository.cs:12)
+  - caller: eshop:src/WebApp/Services/OrderingService.cs:14
+    expect: eshop:src/Ordering.API/Apis/OrdersApi.cs:15
+    tags: [same-member, config, constants, prefix, lookalike, e035]
+    # why: POST /api/Orders/ (OrderingService.cs:5,14; sent at :17); base https+http://ordering-api + api-version 1.0 (WebApp/Extensions/Extensions.cs:38-39); route OrdersApi.cs:15 MapPost("/") (MapGroup api/orders OrdersApi.cs:8, case-insensitive)
+  - caller: eshop:src/WebApp/Services/OrderingService.cs:9
+    expect: eshop:src/Ordering.API/Apis/OrdersApi.cs:13
+    tags: [same-member, config, constants, prefix, lookalike, e036]
+    # why: GET /api/Orders/ (OrderingService.cs:5,9); base https+http://ordering-api api-version 1.0 (WebApp/Extensions/Extensions.cs:38-39); route OrdersApi.cs:13 MapGet("/") (MapGroup api/orders OrdersApi.cs:8)
+  - caller: eshop:src/WebAppComponents/Services/CatalogService.cs:14
+    expect: eshop:src/Catalog.API/Apis/CatalogApi.cs:37
+    tags: [same-member, config, constants, prefix, lookalike, e037]
+    # why: GET /api/catalog/items/{id} (CatalogService.cs:9,13); base https+http://catalog-api + api-version 2.0 (WebApp/Extensions/Extensions.cs:34-35); route CatalogApi.cs:37 (MapGroup api/catalog CatalogApi.cs:17)
+  - caller: eshop:src/WebAppComponents/Services/CatalogService.cs:20
+    expect: eshop:src/Catalog.API/Apis/CatalogApi.cs:27
+    tags: [same-member, config, constants, prefix, lookalike, e038]
+    # why: GET /api/catalog/items?type=&brand=&pageIndex&pageSize (CatalogService.cs:82); base catalog-api with AddApiVersion(2.0) (WebApp/Extensions/Extensions.cs:34-35); route CatalogApi.cs:27 v2 (MapGroup CatalogApi.cs:19; v1 twin :22)
+  - caller: eshop:src/WebAppComponents/Services/CatalogService.cs:27
+    expect: eshop:src/Catalog.API/Apis/CatalogApi.cs:32
+    tags: [same-member, config, constants, prefix, lookalike, e039]
+    # why: GET /api/catalog/items/by?ids=.. (CatalogService.cs:26); base catalog-api api-version 2.0 (WebApp/Extensions/Extensions.cs:34-35); route CatalogApi.cs:32
+  - caller: eshop:src/WebAppComponents/Services/CatalogService.cs:34
+    expect: eshop:src/Catalog.API/Apis/CatalogApi.cs:67
+    tags: [same-member, config, constants, prefix, lookalike, e040]
+    # why: GET /api/catalog/items/withsemanticrelevance?text=.. (CatalogService.cs:33); base catalog-api api-version 2.0 (WebApp/Extensions/Extensions.cs:34-35); route CatalogApi.cs:67 v2 (MapGroup CatalogApi.cs:19; v1 path-param twin :60)
+  - caller: eshop:src/WebAppComponents/Services/CatalogService.cs:41
+    expect: eshop:src/Catalog.API/Apis/CatalogApi.cs:91
+    tags: [same-member, config, constants, prefix, e041]
+    # why: GET /api/catalog/catalogBrands (CatalogService.cs:40, case-insensitive); base catalog-api (WebApp/Extensions/Extensions.cs:34-35); route CatalogApi.cs:91
+  - caller: eshop:src/WebAppComponents/Services/CatalogService.cs:48
+    expect: eshop:src/Catalog.API/Apis/CatalogApi.cs:84
+    tags: [same-member, config, constants, prefix, e042]
+    # why: GET /api/catalog/catalogTypes (CatalogService.cs:47, case-insensitive); base catalog-api (WebApp/Extensions/Extensions.cs:34-35); route CatalogApi.cs:84
+  - caller: eshop:src/WebAppComponents/Services/CatalogService.cs:65
+    expect: eshop:src/Catalog.API/Apis/CatalogApi.cs:53
+    tags: [same-member, config, constants, prefix, e043]
+    # why: GET /api/catalog/items/facets?type=&brand= (CatalogService.cs:64); base catalog-api api-version 2.0 (WebApp/Extensions/Extensions.cs:34-35); route CatalogApi.cs:53 (MapGroup CatalogApi.cs:17)
+  - caller: eshop:src/WebhookClient/Services/WebHooksClient.cs:12
+    expect: eshop:src/Webhooks.API/Apis/WebHooksApi.cs:13
+    tags: [same-member, config, prefix, lookalike, e044]
+    # why: GET /api/webhooks; base http://webhooks-api + api-version 1.0 (WebhookClient/Extensions/Extensions.cs:19-20); route WebHooksApi.cs:13 MapGet("/") (MapGroup /api/webhooks WebHooksApi.cs:11)
+  - caller: eshop:src/WebhookClient/Services/WebHooksClient.cs:7
+    expect: eshop:src/Webhooks.API/Apis/WebHooksApi.cs:35
+    tags: [same-member, config, prefix, e045]
+    # why: POST /api/webhooks; base http://webhooks-api api-version 1.0 (WebhookClient/Extensions/Extensions.cs:19-20); route WebHooksApi.cs:35 MapPost("/") (MapGroup /api/webhooks WebHooksApi.cs:11)
+  - caller: eshop:src/Webhooks.API/Apis/WebHooksApi.cs:41
+    expect: eshop:src/WebhookClient/Endpoints/WebhookEndpoints.cs:16
+    tags: [same-member, wrapper, param, unextracted, e046]
+    # why: OPTIONS {GrantUrl} via GrantUrlTesterService.cs:14,21; GrantUrl = "{baseUrl}check" set by WebhookClient (Components/Pages/AddWebhook.razor:44,50); route WebhookEndpoints.cs:16 MapMethods("/check",[Options]) missing from TSV
