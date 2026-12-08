@@ -29,7 +29,10 @@ type RunInput struct {
 	Unavailable func(name string, err error)
 	Errors      func(name string, reasons []ReasonCount)
 	Capped      func(name string, s CapStats)
-	Timeout     time.Duration
+	// Fitted, when set, is called once per available model decider after the
+	// run, with its settings and fit counts, in decider order.
+	Fitted  func(name string, s DeciderSettings)
+	Timeout time.Duration
 }
 
 // capReporter is a decider that can say how often an option limit shortened a question.
@@ -101,6 +104,11 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 		stats CapStats
 	}
 	var caps []capSummary
+	type fitSummary struct {
+		name string
+		s    DeciderSettings
+	}
+	var fits []fitSummary
 	for _, d := range deciders {
 		answers, gone, err := decideAll(ctx, d, questions, in.Timeout)
 		if err != nil {
@@ -109,6 +117,9 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 		di := DeciderInput{Name: d.Name(), Available: gone == nil, Kind: kindOf(d), Answers: answers}
 		if sr, ok := d.(settingsReporter); ok {
 			di.Settings = sr.Settings()
+		}
+		if gone == nil && (di.Settings.Fitted+di.Settings.Refitted+di.Settings.TooLarge) > 0 {
+			fits = append(fits, fitSummary{d.Name(), di.Settings})
 		}
 		if gone != nil {
 			di.Answers = nil
@@ -130,6 +141,11 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 	if in.Errors != nil {
 		for _, s := range summaries {
 			in.Errors(s.name, s.reasons)
+		}
+	}
+	if in.Fitted != nil {
+		for _, f := range fits {
+			in.Fitted(f.name, f.s)
 		}
 	}
 	if in.Capped != nil {

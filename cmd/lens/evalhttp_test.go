@@ -369,3 +369,60 @@ func TestCapLine(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+func TestFitLine(t *testing.T) {
+	var b bytes.Buffer
+	report := reportFit(&b)
+	report("autotrust", httpeval.DeciderSettings{InputTokens: 8192, InputBytes: 20480, Asked: 40, Fitted: 12, Refitted: 2, TooLarge: 1})
+	want := "autotrust: fitted 12 of 40 questions to the input limit (8192 tokens, 20480 bytes); refitted 2; too large 1\n"
+	if got := b.String(); got != want {
+		t.Errorf("with bytes: got %q, want %q", got, want)
+	}
+	b.Reset()
+	report("qwen", httpeval.DeciderSettings{InputTokens: 31744, Asked: 5, Fitted: 5})
+	want = "qwen: fitted 5 of 5 questions to the input limit (31744 tokens); refitted 0; too large 0\n"
+	if got := b.String(); got != want {
+		t.Errorf("without bytes: got %q, want %q", got, want)
+	}
+	b.Reset()
+	report("qwen", httpeval.DeciderSettings{InputTokens: 31744, Asked: 5, Capped: 3})
+	if b.Len() != 0 {
+		t.Errorf("all fit counts zero: got %q, want no line", b.String())
+	}
+}
+
+func TestInputFlagsReachDeciders(t *testing.T) {
+	def := func() (string, error) { return "http://e:1", nil }
+	_, extra, err := buildDeciders([]string{"qwen", "autotrust"}, modelFlags{qwenNumCtx: 16384, autotrustInputLimit: 4000}, def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := extra[0].(*httpeval.Qwen).NumCtx; n != 16384 {
+		t.Errorf("qwen NumCtx %d, want 16384", n)
+	}
+	if n := extra[1].(*httpeval.Autotrust).InputTokens; n != 4000 {
+		t.Errorf("autotrust InputTokens %d, want 4000", n)
+	}
+	if v := newEvalHTTPCmd().Flags().Lookup("qwen-num-ctx").DefValue; v != "32768" {
+		t.Errorf("--qwen-num-ctx default %q, want 32768", v)
+	}
+	if v := newEvalHTTPCmd().Flags().Lookup("autotrust-input-limit").DefValue; v != "0" {
+		t.Errorf("--autotrust-input-limit default %q, want 0", v)
+	}
+}
+
+func TestInputFlagValidation(t *testing.T) {
+	for _, tc := range []struct{ flag, val string }{
+		{"--autotrust-input-limit", "0"}, {"--autotrust-input-limit", "-5"},
+		{"--qwen-num-ctx", "1024"}, {"--qwen-num-ctx", "512"}, {"--qwen-num-ctx", "0"},
+	} {
+		c := newEvalHTTPCmd()
+		c.SetArgs([]string{"--cases", "x.yaml", tc.flag, tc.val})
+		c.SetOut(&bytes.Buffer{})
+		c.SetErr(&bytes.Buffer{})
+		err := c.Execute()
+		if err == nil || !strings.Contains(err.Error(), tc.flag) {
+			t.Errorf("%s %s: err %v, want one naming the flag", tc.flag, tc.val, err)
+		}
+	}
+}

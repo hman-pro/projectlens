@@ -76,10 +76,10 @@ counts. **Independent test**: quickstart §1 bullets 1–4 and §2.
 - [x] T009 [US1] Implement `DeciderSettings` + `settingsReporter` in `internal/httpeval/decider.go`, collect
   them in `internal/httpeval/run.go` (`Run`), render in `internal/httpeval/report.go`; add
   `Settings()` to `Autotrust` (model, option limit, input limits, counts incl. capped) so T008 passes.
-- [ ] T010 [US1] Write failing tests in `cmd/lens/evalhttp_test.go`: `--autotrust-input-limit` reaches the
+- [x] T010 [US1] Write failing tests in `cmd/lens/evalhttp_test.go`: `--autotrust-input-limit` reaches the
   decider; `0` and negative values exit 1 naming the flag (data-model.md "Input limit" validation); the stderr fit line format from
   contracts/cli-eval-http.md appears only when a count is non-zero.
-- [ ] T011 [US1] Implement the flag, validation and stderr line in `cmd/lens/evalhttp.go` so T010 passes.
+- [x] T011 [US1] Implement the flag, validation and stderr line in `cmd/lens/evalhttp.go` so T010 passes.
 
 **Checkpoint**: `make build test vet` green; quickstart §2 works against a local Ollama when available.
 
@@ -96,7 +96,7 @@ quickstart §1 bullet 5 and §3.
   `NumCtx − 1024`, `num_ctx`, `option_limit` 0, counts (FR-008, FR-011, FR-012; data-model.md "Input limit").
 - [x] T013 [US2] Implement `NumCtx`, `qwenReplyReserve`, fitting, the prompt-cut check and `Settings()` in
   `internal/httpeval/qwen.go` so T012 passes.
-- [ ] T014 [US2] Write failing tests in `cmd/lens/evalhttp_test.go`: `--qwen-num-ctx` default 32768 reaches the
+- [x] T014 [US2] Write failing tests in `cmd/lens/evalhttp_test.go`: `--qwen-num-ctx` default 32768 reaches the
   decider; `1024`, `512`, `0` exit 1 naming the flag (data-model.md "Input limit" validation). Implement in `cmd/lens/evalhttp.go`.
 
 **Checkpoint**: `make build test vet` green.

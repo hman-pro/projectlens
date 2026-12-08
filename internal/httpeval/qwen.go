@@ -17,9 +17,9 @@ const DefaultQwenModel = "qwen3-coder:30b"
 // NumCtx says otherwise (research R2).
 const DefaultQwenNumCtx = 32768
 
-// qwenReplyReserve is the part of the context kept for the reply: the input
+// QwenReplyReserve is the part of the context kept for the reply: the input
 // limit is the context size minus it (research R2).
-const qwenReplyReserve = 1024
+const QwenReplyReserve = 1024
 
 // qwenSystem is the qwen decider's instruction; the question itself is
 // PromptMaterial.
@@ -55,7 +55,7 @@ func (d *Qwen) numCtx() int {
 }
 
 // inputLimit is the token budget of the prompt: the context less the reply.
-func (d *Qwen) inputLimit() int { return d.numCtx() - qwenReplyReserve }
+func (d *Qwen) inputLimit() int { return d.numCtx() - QwenReplyReserve }
 
 // Settings reports the model, its limits and the fit counts so far.
 func (d *Qwen) Settings() DeciderSettings {

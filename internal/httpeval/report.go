@@ -149,7 +149,7 @@ func (r Report) WriteText(w io.Writer) error {
 			if st.NumCtx > 0 {
 				parts = append(parts, fmt.Sprintf("num_ctx %d", st.NumCtx))
 			}
-			fmt.Fprintf(tw, "  model\t%s %s\n", st.Model, parenthesized(parts))
+			fmt.Fprintf(tw, "  model\t%s%s\n", st.Model, parenthesized(parts))
 			if st.Fitted+st.Refitted+st.TooLarge+st.Capped > 0 {
 				fmt.Fprintf(tw, "  fitted\t%d of %d; refitted %d; too large %d; capped %d\n",
 					st.Fitted, st.Asked, st.Refitted, st.TooLarge, st.Capped)

@@ -174,6 +174,9 @@ func TestReportTextSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := buf.String()
+	if !strings.Contains(out, "nimble:9b (options") {
+		t.Errorf("model line has a wrong gap before the parts:\n%s", out)
+	}
 	for _, s := range []string{
 		"model\tnimble:9b (options 16, input 8192 tokens, 65536 bytes)",
 		"fitted\t3 of 10; refitted 1; too large 2; capped 4",
