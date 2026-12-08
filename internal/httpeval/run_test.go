@@ -437,3 +437,41 @@ func (d *capDecider) Decide(context.Context, Question) Answer {
 	return Answer{Choice: NoneChoice}
 }
 func (d *capDecider) CapStats() CapStats { return d.stats }
+
+// A model decider that fits trims only its own question: the rules decider and
+// the shortlist keep the full config (FR-009, FR-012).
+func TestAssembleFittingLeavesRulesAndShortlistAlone(t *testing.T) {
+	build := func() *Corpus {
+		c := twoMemberCorpus()
+		for i := 0; i < 6; i++ {
+			c.Config = append(c.Config, ConfigValue{Member: "storefront", File: "c.yaml", Line: i + 1,
+				Key: fmt.Sprintf("unrelated.k%02d.x", i), Value: strings.Repeat("v", 300)})
+		}
+		return c
+	}
+	cf := CaseFile{Cases: []Case{{Caller: "storefront:shop/c.py:5", Expect: "catalog-api:main.go:4"}}}
+	base := mustAssemble(t, context.Background(), build(), RunInput{Workspace: "w", Cases: cf, UseRules: true})
+
+	s := newChatServer(t, replay(recording(t, "systemone_choice_response.json"), http.StatusOK))
+	at := newAutotrust(s.URL)
+	at.InputTokens = 700
+	rep := mustAssemble(t, context.Background(), build(), RunInput{Workspace: "w", Cases: cf, UseRules: true, Extra: []Decider{at}})
+
+	if at.FitStats().Fitted == 0 {
+		t.Fatalf("the autotrust question was not fitted: %+v", at.FitStats())
+	}
+	got, want := rep.Deciders[0], base.Deciders[0]
+	got.LatencyP50, got.LatencyP95, want.LatencyP50, want.LatencyP95 = 0, 0, 0, 0 // timing differs per run
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("rules outcome changed:\n%+v\nwant\n%+v", got, want)
+	}
+	if rep.Totals.ShortlistRecall != base.Totals.ShortlistRecall {
+		t.Errorf("shortlist recall %v, want %v", rep.Totals.ShortlistRecall, base.Totals.ShortlistRecall)
+	}
+	if got := rep.Deciders[1].Settings; got.Model != at.Model || got.Fitted != 1 || got.Asked != 1 || got.InputTokens != 700 {
+		t.Errorf("autotrust settings = %+v", got)
+	}
+	if rep.Deciders[0].Settings != (DeciderSettings{}) {
+		t.Errorf("rules settings = %+v, want zero", rep.Deciders[0].Settings)
+	}
+}

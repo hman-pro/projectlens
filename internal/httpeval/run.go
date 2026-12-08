@@ -107,6 +107,9 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 			return Report{}, err
 		}
 		di := DeciderInput{Name: d.Name(), Available: gone == nil, Kind: kindOf(d), Answers: answers}
+		if sr, ok := d.(settingsReporter); ok {
+			di.Settings = sr.Settings()
+		}
 		if gone != nil {
 			di.Answers = nil
 			if in.Unavailable != nil {

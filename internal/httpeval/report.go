@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strings"
 	"text/tabwriter"
 )
 
@@ -29,6 +30,15 @@ type jsonDecider struct {
 	LatencyP50Ms     int64                      `json:"latency_p50_ms"`
 	LatencyP95Ms     int64                      `json:"latency_p95_ms"`
 	ByTag            map[string]map[Outcome]int `json:"by_tag"`
+	Model            string                     `json:"model"`
+	OptionLimit      int                        `json:"option_limit"`
+	InputLimitTokens int                        `json:"input_limit_tokens"`
+	InputLimitBytes  int                        `json:"input_limit_bytes"`
+	NumCtx           int                        `json:"num_ctx"`
+	Fitted           int                        `json:"fitted"`
+	Refitted         int                        `json:"refitted"`
+	TooLarge         int                        `json:"too_large"`
+	Capped           int                        `json:"capped"`
 }
 
 type jsonTotals struct {
@@ -79,6 +89,9 @@ func (r Report) toJSON() jsonReport {
 			EvidenceValid: d.EvidenceValid, EvidenceTotal: d.EvidenceTotal,
 			LatencyP50Ms: d.LatencyP50.Milliseconds(), LatencyP95Ms: d.LatencyP95.Milliseconds(),
 			ByTag: byTag,
+			Model: d.Settings.Model, OptionLimit: d.Settings.OptionLimit,
+			InputLimitTokens: d.Settings.InputTokens, InputLimitBytes: d.Settings.InputBytes, NumCtx: d.Settings.NumCtx,
+			Fitted: d.Settings.Fitted, Refitted: d.Settings.Refitted, TooLarge: d.Settings.TooLarge, Capped: d.Settings.Capped,
 		})
 	}
 	return out
@@ -122,6 +135,26 @@ func (r Report) WriteText(w io.Writer) error {
 		fmt.Fprintf(tw, "  latency p50/p95\t%dms / %dms\n", d.LatencyP50.Milliseconds(), d.LatencyP95.Milliseconds())
 		fmt.Fprintf(tw, "  evidence valid\t%d / %d\n", d.EvidenceValid, d.EvidenceTotal)
 		fmt.Fprintf(tw, "  confidence\t%s\n", d.ConfidenceKind)
+		if st := d.Settings; st.Model != "" {
+			var parts []string
+			if st.OptionLimit > 0 {
+				parts = append(parts, fmt.Sprintf("options %d", st.OptionLimit))
+			}
+			if st.InputTokens > 0 {
+				parts = append(parts, fmt.Sprintf("input %d tokens", st.InputTokens))
+			}
+			if st.InputBytes > 0 {
+				parts = append(parts, fmt.Sprintf("%d bytes", st.InputBytes))
+			}
+			if st.NumCtx > 0 {
+				parts = append(parts, fmt.Sprintf("num_ctx %d", st.NumCtx))
+			}
+			fmt.Fprintf(tw, "  model\t%s %s\n", st.Model, parenthesized(parts))
+			if st.Fitted+st.Refitted+st.TooLarge+st.Capped > 0 {
+				fmt.Fprintf(tw, "  fitted\t%d of %d; refitted %d; too large %d; capped %d\n",
+					st.Fitted, st.Asked, st.Refitted, st.TooLarge, st.Capped)
+			}
+		}
 		for _, b := range d.Calibration {
 			closer := ")"
 			if b.Hi >= 1 {
@@ -154,4 +187,12 @@ func (r Report) WriteText(w io.Writer) error {
 		return fmt.Errorf("write report: %w", err)
 	}
 	return nil
+}
+
+// parenthesized is " (a, b)" for parts, or "" when there are none.
+func parenthesized(parts []string) string {
+	if len(parts) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(parts, ", ") + ")"
 }

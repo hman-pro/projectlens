@@ -156,6 +156,15 @@ func (d *Autotrust) CapStats() CapStats {
 	return CapStats{Asked: int(d.asked.Load()), Capped: int(d.capped.Load()), Candidates: l - 1, Limit: l}
 }
 
+// Settings reports the model, its limits and the fit and cap counts so far.
+func (d *Autotrust) Settings() DeciderSettings {
+	f, c := d.fit.Snapshot(), d.CapStats()
+	return DeciderSettings{
+		Model: d.Model, OptionLimit: optionLimit(d.Model), InputTokens: d.inputLimit(), InputBytes: systemoneBodyLimit,
+		Asked: f.Asked, Fitted: f.Fitted, Refitted: f.Refitted, TooLarge: f.TooLarge, Capped: c.Capped,
+	}
+}
+
 // Name returns the decider name used in --deciders and reports.
 func (*Autotrust) Name() string { return "autotrust" }
 

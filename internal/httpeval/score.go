@@ -47,6 +47,7 @@ type DeciderInput struct {
 	Available bool
 	Kind      string
 	Answers   map[string]Answer
+	Settings  DeciderSettings
 }
 
 // ScoreInput is everything Score needs; it takes plain values, not a Corpus.
@@ -85,6 +86,7 @@ type DeciderScore struct {
 	LatencyP50       time.Duration
 	LatencyP95       time.Duration
 	ByTag            map[string]map[Outcome]int
+	Settings         DeciderSettings
 }
 
 // Totals are the run-wide figures.
@@ -170,7 +172,7 @@ func outcomeOf(c Case, a Answer, answered bool) Outcome {
 
 func scoreDecider(in ScoreInput, live []Case, d DeciderInput) DeciderScore {
 	s := DeciderScore{
-		Name: d.Name, Available: d.Available, ConfidenceKind: d.Kind,
+		Name: d.Name, Available: d.Available, ConfidenceKind: d.Kind, Settings: d.Settings,
 		Counts: map[Outcome]int{}, ByTag: map[string]map[Outcome]int{},
 	}
 	for _, o := range AllOutcomes {

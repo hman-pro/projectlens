@@ -68,12 +68,12 @@ counts. **Independent test**: quickstart §1 bullets 1–4 and §2.
 - [x] T007 [US1] Implement in `internal/httpeval/autotrust.go`: `inputTokenLimit`, `systemoneBodyLimit`,
   `Autotrust.InputTokens`, body built by a helper, fitting via `fitConfig` with the plan's `fits` predicate,
   one refit on `sizeRejected` with the research R5 target, `FitStats` counting, so T006 passes.
-- [ ] T008 [US1] Write failing tests in `internal/httpeval/report_test.go` and `run_test.go`: the JSON decider
+- [x] T008 [US1] Write failing tests in `internal/httpeval/report_test.go` and `run_test.go`: the JSON decider
   object has `model`, `option_limit`, `input_limit_tokens`, `input_limit_bytes`, `num_ctx`, `fitted`,
   `refitted`, `too_large`, `capped` (key-set test extended; rules decider `""` and zeros; data-model.md "Run
   settings"); the text report shows a settings line per model decider and a fit line when any count is
   non-zero; rules and shortlist receive the full config when a model decider fits (FR-009, FR-012).
-- [ ] T009 [US1] Implement `DeciderSettings` + `settingsReporter` in `internal/httpeval/decider.go`, collect
+- [x] T009 [US1] Implement `DeciderSettings` + `settingsReporter` in `internal/httpeval/decider.go`, collect
   them in `internal/httpeval/run.go` (`Run`), render in `internal/httpeval/report.go`; add
   `Settings()` to `Autotrust` (model, option limit, input limits, counts incl. capped) so T008 passes.
 - [ ] T010 [US1] Write failing tests in `cmd/lens/evalhttp_test.go`: `--autotrust-input-limit` reaches the
