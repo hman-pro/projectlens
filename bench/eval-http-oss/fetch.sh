@@ -27,15 +27,20 @@ while read -r _ws member dir url commit _rest; do
 		exit 1
 	fi
 	echo "fetch $member $url @ ${commit:0:12}"
-	git init -q "$target"
-	git -C "$target" remote add origin "$url"
-	git -C "$target" fetch -q --depth 1 origin "$commit"
-	git -C "$target" checkout -q --detach FETCH_HEAD
-	head=$(git -C "$target" rev-parse HEAD)
+	# Work in $target.partial (ours: reuse it after an interrupted run) and move
+	# it into place only once verified, so $target never holds a half fetch.
+	part=$target.partial
+	git init -q "$part"
+	git -C "$part" remote remove origin 2>/dev/null || true
+	git -C "$part" remote add origin "$url"
+	git -C "$part" fetch -q --depth 1 origin "$commit"
+	git -C "$part" checkout -q --detach FETCH_HEAD
+	head=$(git -C "$part" rev-parse HEAD)
 	if [ "$head" != "$commit" ]; then
 		echo "error: $member HEAD is $head, expected $commit" >&2
 		exit 1
 	fi
+	mv "$part" "$target"
 done <"$here/repos.lock"
 
 # Render with a sed delimiter that cannot appear in a path.
