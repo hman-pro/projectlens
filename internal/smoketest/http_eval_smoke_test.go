@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -122,6 +123,15 @@ func TestSmoke_HTTPEval(t *testing.T) {
 	}
 	if !repO.Totals.Oracle || repO.Totals.ShortlistRecall != rep.Totals.ShortlistRecall {
 		t.Errorf("oracle totals %+v, want oracle true and shortlist_recall %v", repO.Totals, rep.Totals.ShortlistRecall)
+	}
+	// Retrieval lists every answer within the first 15 candidates (recall 1.0),
+	// so the oracle places none, and listed cases must get identical questions:
+	// the rules decider scores the same as in the normal run.
+	if repO.Totals.OraclePlaced != 0 {
+		t.Errorf("oracle_placed = %d, want 0 (every answer already in the first 15)", repO.Totals.OraclePlaced)
+	}
+	if len(repO.Deciders) != 1 || !reflect.DeepEqual(repO.Deciders[0].ByTag, rep.Deciders[0].ByTag) || !reflect.DeepEqual(repO.Deciders[0].Counts, rep.Deciders[0].Counts) {
+		t.Errorf("oracle deciders %+v, want the normal run's by_tag and counts %+v", repO.Deciders, rep.Deciders)
 	}
 	if len(rep.Deciders) != 1 || rep.Deciders[0].Name != "rules" || !rep.Deciders[0].Available {
 		t.Fatalf("deciders %+v, want only rules", rep.Deciders)

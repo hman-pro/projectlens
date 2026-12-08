@@ -76,6 +76,9 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 	// endpoint is gone is stale and excluded from scoring, so asking a model
 	// about it would cost a request for nothing.
 	named := map[string]bool{}
+	// expectOf is last-wins while the first-extracted-endpoint map is
+	// first-wins; they cannot disagree on a caller's answer only because
+	// oracleConflicts has already refused callers with different answers.
 	expectOf := map[string]string{} // oracle: a named caller's expected id
 	for _, cs := range in.Cases.Cases {
 		if _, ok := epSpans[cs.Expect]; ok || cs.Expect == NoneChoice {

@@ -124,3 +124,21 @@ func TestPlaceAnswerListedByID(t *testing.T) {
 		t.Errorf("placed = %v, list changed", placed)
 	}
 }
+
+// An answer listed at 15-19 is re-inserted as the listed candidate itself
+// (FR-004), not the passed-in endpoint that merely shares its id.
+func TestPlaceAnswerReinsertsListedCandidate(t *testing.T) {
+	cands := oracleCands(20)
+	listed := cands[17]
+	listed.Handler = "listed-handler"
+	listed.Template = "listed-template"
+	cands[17] = listed
+	want := Endpoint{Ref: listed.Ref, Handler: "other-handler"}
+	got, placed := placeAnswer(cands, want, callerA)
+	if !placed {
+		t.Fatal("not placed")
+	}
+	if !reflect.DeepEqual(got[2], listed) {
+		t.Errorf("got[2] = %+v, want the listed candidate %+v", got[2], listed)
+	}
+}

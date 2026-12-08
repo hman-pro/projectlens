@@ -96,7 +96,7 @@ type Totals struct {
 	ConfigDropped, URLsStripped, ExcerptRedactions int
 	ShortlistRecall                                float64
 	Oracle                                         bool // the run placed each answer on the candidate list
-	OraclePlaced                                   int  // answers the oracle had to place (they were off the shortlist)
+	OraclePlaced                                   int  // answers moved into or added to the first OracleSlots candidates, one per caller
 }
 
 // Report is the full result of a run.

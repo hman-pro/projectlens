@@ -38,6 +38,7 @@ func placeAnswer(cands []Endpoint, want Endpoint, callerID string) ([]Endpoint, 
 	rest := make([]Endpoint, 0, len(cands))
 	switch {
 	case at >= 0:
+		want = cands[at] // re-insert the listed candidate itself (FR-004)
 		rest = append(rest, cands[:at]...)
 		rest = append(rest, cands[at+1:]...)
 	case len(cands) >= ShortlistSize:
