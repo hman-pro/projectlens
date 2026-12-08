@@ -67,7 +67,9 @@ func TestReportJSONKeys(t *testing.T) {
 	for _, d := range ds {
 		dm := d.(map[string]any)
 		want(dm, "name", "available", "counts", "precision", "recall", "confidence_kind", "calibration",
-			"calibration_below", "evidence_valid", "evidence_total", "latency_p50_ms", "latency_p95_ms", "by_tag")
+			"calibration_below", "evidence_valid", "evidence_total", "latency_p50_ms", "latency_p95_ms", "by_tag",
+			"model", "option_limit", "input_limit_tokens", "input_limit_bytes", "num_ctx",
+			"fitted", "refitted", "too_large", "capped")
 		want(dm["counts"].(map[string]any), "correct_link", "wrong_link", "missed", "false_link", "correct_none", "error")
 		wantCal := 0
 		if dm["confidence_kind"] != "none" {
@@ -125,4 +127,74 @@ func TestReportWriteText(t *testing.T) {
 			t.Errorf("text missing %q:\n%s", s, out)
 		}
 	}
+}
+
+func settingsReport() Report {
+	return Report{Workspace: "w", Deciders: []DeciderScore{
+		{Name: "rules", Available: true, ConfidenceKind: "none"},
+		{Name: "autotrust", Available: true, ConfidenceKind: "probability", Settings: DeciderSettings{
+			Model: "nimble:9b", OptionLimit: 16, InputTokens: 8192, InputBytes: 65536, NumCtx: 0,
+			Asked: 10, Fitted: 3, Refitted: 1, TooLarge: 2, Capped: 4}},
+		{Name: "qwen", Available: true, ConfidenceKind: "self_reported", Settings: DeciderSettings{
+			Model: "qwen3-coder:30b", NumCtx: 32768, Asked: 5}},
+	}}
+}
+
+func TestReportJSONSettings(t *testing.T) {
+	var buf bytes.Buffer
+	if err := settingsReport().WriteJSON(&buf); err != nil {
+		t.Fatal(err)
+	}
+	var m struct {
+		Deciders []map[string]any `json:"deciders"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &m); err != nil {
+		t.Fatal(err)
+	}
+	want := []map[string]any{
+		{"model": "", "option_limit": 0.0, "input_limit_tokens": 0.0, "input_limit_bytes": 0.0, "num_ctx": 0.0,
+			"fitted": 0.0, "refitted": 0.0, "too_large": 0.0, "capped": 0.0},
+		{"model": "nimble:9b", "option_limit": 16.0, "input_limit_tokens": 8192.0, "input_limit_bytes": 65536.0, "num_ctx": 0.0,
+			"fitted": 3.0, "refitted": 1.0, "too_large": 2.0, "capped": 4.0},
+		{"model": "qwen3-coder:30b", "option_limit": 0.0, "input_limit_tokens": 0.0, "input_limit_bytes": 0.0, "num_ctx": 32768.0,
+			"fitted": 0.0, "refitted": 0.0, "too_large": 0.0, "capped": 0.0},
+	}
+	for i, w := range want {
+		for k, v := range w {
+			if got := m.Deciders[i][k]; got != v {
+				t.Errorf("decider %d %s = %v, want %v", i, k, got, v)
+			}
+		}
+	}
+}
+
+func TestReportTextSettings(t *testing.T) {
+	var buf bytes.Buffer
+	if err := settingsReport().WriteText(&buf); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "nimble:9b (options") {
+		t.Errorf("model line has a wrong gap before the parts:\n%s", out)
+	}
+	for _, s := range []string{
+		"model\tnimble:9b (options 16, input 8192 tokens, 65536 bytes)",
+		"fitted\t3 of 10; refitted 1; too large 2; capped 4",
+		"model\tqwen3-coder:30b (num_ctx 32768)",
+	} {
+		// the tabwriter pads with spaces, so compare with whitespace runs collapsed
+		if !strings.Contains(squash(out), squash(s)) {
+			t.Errorf("text report lacks %q:\n%s", s, out)
+		}
+	}
+	if n := strings.Count(out, "\n  fitted"); n != 1 {
+		t.Errorf("fit line printed %d times, want once (only the autotrust counts are non-zero):\n%s", n, out)
+	}
+	if n := strings.Count(out, "  model"); n != 2 {
+		t.Errorf("model lines = %d, want 2 (rules has none):\n%s", n, out)
+	}
+}
+
+func squash(s string) string {
+	return strings.Join(strings.Fields(strings.ReplaceAll(s, "\t", " ")), " ")
 }

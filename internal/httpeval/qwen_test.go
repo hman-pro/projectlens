@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -212,5 +214,154 @@ func TestQwenTimeout(t *testing.T) {
 	}
 	if d := time.Since(start); d > 2*time.Second {
 		t.Errorf("Decide took %v with a 50ms timeout", d)
+	}
+}
+
+// TestQwenFitGolden: a question under the limit sends the bytes the decider
+// sent before fitting existed, plus options.num_ctx and nothing else (spec 007
+// SC-002, FR-011).
+func TestQwenFitGolden(t *testing.T) {
+	s := newChatServer(t, chatContent(`{"choice":"none","confidence":0.5,"evidence":[]}`))
+	if a := newQwen(s.URL).Decide(context.Background(), promptQuestion()); a.Err != nil {
+		t.Fatalf("Decide: %v", a.Err)
+	}
+	old := string(recording(t, "qwen_fit_golden.json"))
+	const from = `"options":{"temperature":0}`
+	if !strings.Contains(old, from) {
+		t.Fatalf("golden has no %s", from)
+	}
+	want := strings.Replace(old, from, `"options":{"num_ctx":32768,"temperature":0}`, 1)
+	if string(s.body) != want {
+		t.Errorf("request differs from the golden plus num_ctx:\n got %s\nwant %s", s.body, want)
+	}
+}
+
+func sentNumCtx(t *testing.T, body []byte) int {
+	t.Helper()
+	var req struct {
+		Options struct {
+			NumCtx *int `json:"num_ctx"`
+		} `json:"options"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil || req.Options.NumCtx == nil {
+		t.Fatalf("no options.num_ctx in %s (%v)", body, err)
+	}
+	return *req.Options.NumCtx
+}
+
+func TestQwenNumCtxPinned(t *testing.T) {
+	s := newChatServer(t, chatContent(`{"choice":"none","confidence":0.5,"evidence":[]}`))
+	d := newQwen(s.URL)
+	d.Decide(context.Background(), promptQuestion())
+	if got := sentNumCtx(t, s.body); got != 32768 {
+		t.Errorf("default num_ctx %d, want 32768", got)
+	}
+	d.NumCtx = 8192
+	d.Decide(context.Background(), promptQuestion())
+	if got := sentNumCtx(t, s.body); got != 8192 {
+		t.Errorf("num_ctx %d, want 8192", got)
+	}
+}
+
+// bigConfigQuestion has n config values of about 400 bytes each.
+func bigConfigQuestion(n int) Question {
+	q := promptQuestion()
+	q.Config = nil
+	for i := 0; i < n; i++ {
+		q.Config = append(q.Config, ConfigValue{Member: "storefront", File: "config.yaml", Line: i + 1,
+			Key: fmt.Sprintf("services.key%d", i), Value: strings.Repeat("v", 400)})
+	}
+	return q
+}
+
+func TestQwenFitsTheInputLimit(t *testing.T) {
+	s := newChatServer(t, chatContent(`{"choice":"none","confidence":0.5,"evidence":[]}`))
+	d := newQwen(s.URL)
+	d.NumCtx = 2048 // limit 1024 tokens = about 2560 bytes
+	q := bigConfigQuestion(30)
+	if a := d.Decide(context.Background(), q); a.Err != nil {
+		t.Fatalf("Decide: %v", a.Err)
+	}
+	var req struct {
+		Messages []struct{ Role, Content string } `json:"messages"`
+		Format   json.RawMessage                  `json:"format"`
+	}
+	if err := json.Unmarshal(s.body, &req); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(req.Messages[1].Content, strings.Repeat("v", 400)); n == 0 || n >= 30 {
+		t.Errorf("%d of 30 config values sent, want some but not all", n)
+	}
+	if est := estimateTokens(len(qwenSystem) + len(req.Messages[1].Content) + len(req.Format)); est > 1024 {
+		t.Errorf("estimate %d tokens over the limit 1024", est)
+	}
+	if st := d.Settings(); st.Asked != 1 || st.Fitted != 1 || st.TooLarge != 0 || st.Refitted != 0 {
+		t.Errorf("settings %+v", st)
+	}
+}
+
+func TestQwenTooLargeSendsNothing(t *testing.T) {
+	s := newChatServer(t, chatContent(`{"choice":"none","confidence":0.5,"evidence":[]}`))
+	d := newQwen(s.URL)
+	d.NumCtx = 1100 // limit 76 tokens: the system prompt alone is over
+	a := d.Decide(context.Background(), bigConfigQuestion(2))
+	if a.Err == nil || ErrorReason(a.Err) != "question too large for the model" {
+		t.Fatalf("err %v, want too large", a.Err)
+	}
+	if s.calls.Load() != 0 {
+		t.Errorf("%d requests, want none", s.calls.Load())
+	}
+	if st := d.Settings(); st.Asked != 1 || st.TooLarge != 1 {
+		t.Errorf("settings %+v", st)
+	}
+}
+
+func chatWithCount(content string, evalCount int) func(w http.ResponseWriter, r *http.Request) {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		reply := map[string]any{"model": "qwen3-coder:30b", "done": true,
+			"message": map[string]string{"role": "assistant", "content": content}}
+		if evalCount >= 0 {
+			reply["prompt_eval_count"] = evalCount
+		}
+		_ = json.NewEncoder(w).Encode(reply)
+	}
+}
+
+func TestQwenPromptCut(t *testing.T) {
+	const ok = `{"choice":"none","confidence":0.5,"evidence":[]}`
+	for _, tc := range []struct {
+		name  string
+		count int
+		cut   bool
+	}{
+		{"below", 32768 - 1025, false},
+		{"at the limit", 32768 - 1024, true},
+		{"full context", 32768, true},
+		{"absent", -1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newChatServer(t, chatWithCount(ok, tc.count))
+			a := newQwen(s.URL).Decide(context.Background(), promptQuestion())
+			if !tc.cut {
+				if a.Err != nil {
+					t.Fatalf("err %v", a.Err)
+				}
+				return
+			}
+			if a.Err == nil || ErrorReason(a.Err) != "prompt may have been cut" {
+				t.Errorf("err %v, want prompt may have been cut", a.Err)
+			}
+		})
+	}
+}
+
+func TestQwenSettings(t *testing.T) {
+	s := newChatServer(t, chatContent(`{"choice":"none","confidence":0.5,"evidence":[]}`))
+	d := newQwen(s.URL)
+	d.Decide(context.Background(), promptQuestion())
+	want := DeciderSettings{Model: "qwen3-coder:30b", InputTokens: 32768 - 1024, NumCtx: 32768, Asked: 1}
+	if got := d.Settings(); got != want {
+		t.Errorf("settings %+v, want %+v", got, want)
 	}
 }

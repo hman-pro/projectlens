@@ -29,7 +29,11 @@ type RunInput struct {
 	Unavailable func(name string, err error)
 	Errors      func(name string, reasons []ReasonCount)
 	Capped      func(name string, s CapStats)
-	Timeout     time.Duration
+	// Fitted, when set, is called after the run once per available decider
+	// with a non-zero fitted, refitted or too-large count, with its settings
+	// and fit counts, in decider order.
+	Fitted  func(name string, s DeciderSettings)
+	Timeout time.Duration
 }
 
 // capReporter is a decider that can say how often an option limit shortened a question.
@@ -101,13 +105,28 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 		stats CapStats
 	}
 	var caps []capSummary
+	type fitSummary struct {
+		name string
+		s    DeciderSettings
+	}
+	var fits []fitSummary
 	for _, d := range deciders {
 		answers, gone, err := decideAll(ctx, d, questions, in.Timeout)
 		if err != nil {
 			return Report{}, err
 		}
 		di := DeciderInput{Name: d.Name(), Available: gone == nil, Kind: kindOf(d), Answers: answers}
+		if sr, ok := d.(settingsReporter); ok {
+			di.Settings = sr.Settings()
+		}
+		if gone == nil && (di.Settings.Fitted+di.Settings.Refitted+di.Settings.TooLarge) > 0 {
+			fits = append(fits, fitSummary{d.Name(), di.Settings})
+		}
 		if gone != nil {
+			// An unavailable decider decided nothing: keep its model and
+			// limits, drop the counts it made before the service failed.
+			di.Settings.Asked, di.Settings.Fitted, di.Settings.Refitted = 0, 0, 0
+			di.Settings.TooLarge, di.Settings.Capped = 0, 0
 			di.Answers = nil
 			if in.Unavailable != nil {
 				in.Unavailable(d.Name(), gone)
@@ -127,6 +146,11 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 	if in.Errors != nil {
 		for _, s := range summaries {
 			in.Errors(s.name, s.reasons)
+		}
+	}
+	if in.Fitted != nil {
+		for _, f := range fits {
+			in.Fitted(f.name, f.s)
 		}
 	}
 	if in.Capped != nil {

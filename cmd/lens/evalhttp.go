@@ -35,6 +35,9 @@ func newEvalHTTPCmd() *cobra.Command {
 			if ctx == nil {
 				ctx = context.Background()
 			}
+			if err := validateInputFlags(cmd, mf); err != nil {
+				return err
+			}
 			names, err := httpeval.ParseDeciders(deciders)
 			if err != nil {
 				return err
@@ -90,7 +93,7 @@ func newEvalHTTPCmd() *cobra.Command {
 			// Whichever deadline fires first, the answer is an error.
 			in := httpeval.RunInput{Workspace: rt.Workspace.Slug, Cases: cf, Timeout: mf.timeout,
 				UseRules: useRules, Extra: extra, Unavailable: reportUnavailable(cmd.ErrOrStderr()),
-				Errors: reportErrors(cmd.ErrOrStderr()), Capped: reportCap(cmd.ErrOrStderr())}
+				Errors: reportErrors(cmd.ErrOrStderr()), Capped: reportCap(cmd.ErrOrStderr()), Fitted: reportFit(cmd.ErrOrStderr())}
 			rep, warnings, err := httpeval.Evaluate(ctx, members, in)
 			if err != nil {
 				return err
@@ -111,6 +114,8 @@ func newEvalHTTPCmd() *cobra.Command {
 	f.StringVar(&mf.qwenModel, "qwen-model", httpeval.DefaultQwenModel, "model for the qwen decider")
 	f.StringVar(&mf.autotrustEndpoint, "autotrust-endpoint", "", "Ollama host for autotrust (default: the embeddings endpoint)")
 	f.StringVar(&mf.autotrustModel, "autotrust-model", httpeval.DefaultAutotrustModel, "model for the autotrust decider")
+	f.IntVar(&mf.qwenNumCtx, "qwen-num-ctx", httpeval.DefaultQwenNumCtx, "context size sent with every qwen request (must be above 1024, the reply reserve)")
+	f.IntVar(&mf.autotrustInputLimit, "autotrust-input-limit", 0, "token limit autotrust fits each question to (default: the model table; must be > 0 when given)")
 	f.DurationVar(&mf.timeout, "timeout", 120*time.Second, "time limit per decision")
 	f.BoolVar(&asJSON, "json", false, "print the report as JSON")
 	_ = cmd.MarkFlagRequired("cases")
@@ -295,6 +300,19 @@ type modelFlags struct {
 	qwenEndpoint, qwenModel           string
 	autotrustEndpoint, autotrustModel string
 	timeout                           time.Duration
+	qwenNumCtx, autotrustInputLimit   int
+}
+
+// validateInputFlags rejects an unusable --qwen-num-ctx or --autotrust-input-limit
+// before any network or database work.
+func validateInputFlags(cmd *cobra.Command, f modelFlags) error {
+	if f.qwenNumCtx <= httpeval.QwenReplyReserve {
+		return fmt.Errorf("eval-http: --qwen-num-ctx %d must be above the %d-token reply reserve", f.qwenNumCtx, httpeval.QwenReplyReserve)
+	}
+	if cmd.Flags().Changed("autotrust-input-limit") && f.autotrustInputLimit <= 0 {
+		return fmt.Errorf("eval-http: --autotrust-input-limit %d must be greater than 0", f.autotrustInputLimit)
+	}
+	return nil
 }
 
 // buildDeciders turns the --deciders names into the rules switch and the
@@ -323,13 +341,13 @@ func buildDeciders(names []string, f modelFlags, defaultEndpoint func() (string,
 			if err != nil {
 				return false, nil, err
 			}
-			extra = append(extra, &httpeval.Qwen{Endpoint: ep, Model: f.qwenModel, HTTP: httpeval.NewModelClient(), Timeout: f.timeout})
+			extra = append(extra, &httpeval.Qwen{Endpoint: ep, Model: f.qwenModel, NumCtx: f.qwenNumCtx, HTTP: httpeval.NewModelClient(), Timeout: f.timeout})
 		case "autotrust":
 			ep, err := endpoint(f.autotrustEndpoint)
 			if err != nil {
 				return false, nil, err
 			}
-			extra = append(extra, &httpeval.Autotrust{Endpoint: ep, Model: f.autotrustModel, HTTP: httpeval.NewModelClient(), Timeout: f.timeout})
+			extra = append(extra, &httpeval.Autotrust{Endpoint: ep, Model: f.autotrustModel, InputTokens: f.autotrustInputLimit, HTTP: httpeval.NewModelClient(), Timeout: f.timeout})
 		}
 	}
 	return useRules, extra, nil
@@ -488,5 +506,22 @@ func reportCap(w io.Writer) func(name string, s httpeval.CapStats) {
 	return func(name string, s httpeval.CapStats) {
 		fmt.Fprintf(w, "%s: shortlist capped at %d candidates for %d of %d questions (model limit %d options)\n",
 			name, s.Candidates, s.Capped, s.Asked, s.Limit)
+	}
+}
+
+// reportFit returns the RunInput.Fitted callback: one stderr line per decider
+// whose questions were fitted, refitted or too large for the input limit.
+// Fixed text and counts; not part of the JSON contract.
+func reportFit(w io.Writer) func(name string, s httpeval.DeciderSettings) {
+	return func(name string, s httpeval.DeciderSettings) {
+		if s.Fitted+s.Refitted+s.TooLarge == 0 {
+			return
+		}
+		limit := fmt.Sprintf("%d tokens", s.InputTokens)
+		if s.InputBytes > 0 {
+			limit += fmt.Sprintf(", %d bytes", s.InputBytes)
+		}
+		fmt.Fprintf(w, "%s: fitted %d of %d questions to the input limit (%s); refitted %d; too large %d\n",
+			name, s.Fitted, s.Asked, limit, s.Refitted, s.TooLarge)
 	}
 }

@@ -255,12 +255,12 @@ confirm neither the output nor anything the service received contains them.
 - **FR-013**: Both model deciders MUST receive the same material for a caller: the call-site
   excerpt, the wrapper excerpt when there is one, the caller repository's configuration values
   after FR-008 and FR-009, and the candidate list. A model only chooses among listed candidates
-  or "none".
+  or "none". (Amended by spec 007 FR-010.)
 - **FR-014**: An answer that names something outside the list, is malformed, or misses the
   per-decision time limit (120 seconds by default, overridable per run) MUST be recorded as an
   error for that case, never as "none". Each decider is asked once per case, with deterministic
   settings where it supports them. After the run, each decider's errors MUST be summarised once on
-  the error output, by reason and count, without prompt or reply text.
+  the error output, by reason and count, without prompt or reply text. (Amended by spec 007 FR-010.)
 - **FR-015**: If a model decider's service does not answer (it lacks the needed route, or, before
   it has answered once, the model or any connection to it), the decider MUST be reported
   unavailable once, be asked nothing more, and the run MUST continue with the others. A timeout,

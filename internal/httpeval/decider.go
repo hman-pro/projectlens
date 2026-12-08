@@ -60,3 +60,15 @@ func ErrorReason(err error) string {
 		return "other error"
 	}
 }
+
+// DeciderSettings are the run settings and fit counts of one model decider,
+// as reported in the JSON and text reports. A decider without them reports the
+// zero value.
+type DeciderSettings struct {
+	Model                                        string
+	OptionLimit, InputTokens, InputBytes, NumCtx int
+	Asked, Fitted, Refitted, TooLarge, Capped    int
+}
+
+// settingsReporter is a decider that can report its run settings after a run.
+type settingsReporter interface{ Settings() DeciderSettings }
