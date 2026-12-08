@@ -563,3 +563,17 @@ func TestAutotrustNoSecondRequestWhenRefitCannotShrink(t *testing.T) {
 		})
 	}
 }
+
+// The oracle placement needs OracleSlots candidates plus "none" in every
+// question (spec 008 FR-012). List every model named in optionLimit's switch
+// here when adding one.
+func TestOptionLimitFitsOracleSlots(t *testing.T) {
+	for _, m := range []string{"autotrust-jev", "nimble", "tev1", "unknown-model"} {
+		if l := optionLimit(m); l < OracleSlots+1 {
+			t.Errorf("optionLimit(%q) = %d, want >= %d", m, l, OracleSlots+1)
+		}
+	}
+	if autotrustDefaultLimit < OracleSlots+1 {
+		t.Errorf("autotrustDefaultLimit = %d, want >= %d", autotrustDefaultLimit, OracleSlots+1)
+	}
+}

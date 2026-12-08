@@ -30,6 +30,7 @@ const autotrustDefaultLimit = 16
 // optionLimit is the most options (candidates plus none) model accepts.
 func optionLimit(model string) int {
 	base, _, _ := strings.Cut(strings.ToLower(model), ":")
+	// New models must also be added to TestOptionLimitFitsOracleSlots.
 	// autotrust-jev: measured (HTTP 400 above 16); nimble and tev1: model pages.
 	switch base {
 	case "autotrust-jev":
