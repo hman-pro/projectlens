@@ -1,3 +1,4 @@
 src/
 workspaces.yaml
 results/logs/
+__pycache__/
