@@ -1,0 +1,127 @@
+# eval-http benchmark cases: labelled twice, blind, by two independent labelers; adjudicated (see ../LABELS.md).
+workspace: sentry
+cases:
+  - caller: sentry:src/sentry/eventstream/snuba.py:496
+    expect: snuba:snuba/web/views.py:620
+    tags: [uncaught-caller, cross-member, config, dev-tool, param, s001]
+    # why: POST /tests/{entity}/eventstream (entity events|transactions|search_issues, eventstream/snuba.py:488-491); base settings.SENTRY_SNUBA via utils/snuba.py:590 (conf/server.py:1862 :1218); route snuba/web/views.py:620 (debug/testing block :561)
+  - caller: sentry:src/sentry/eventstream/snuba.py:517
+    expect: snuba:snuba/web/views.py:614
+    tags: [uncaught-caller, cross-member, config, constants, dev-tool, lookalike, s002]
+    # why: POST /tests/entities/eap_items/insert_bytes (utils/eap.py:2 EAP_ITEMS_INSERT_ENDPOINT); base SENTRY_SNUBA utils/snuba.py:590; route snuba/web/views.py:614 (not :608 /insert)
+  - caller: sentry:src/sentry/utils/snuba_rpc.py:465
+    expect: snuba:snuba/web/views.py:299
+    tags: [uncaught-caller, cross-member, config, param, s003]
+    # why: POST /rpc/{endpoint_name}/{class_version}; base SENTRY_SNUBA _snuba_pool (utils/snuba.py:590); route snuba/web/views.py:299 methods=[POST]
+  - caller: sentry:src/sentry/utils/snuba.py:1530
+    expect: snuba:snuba/web/views.py:336
+    tags: [uncaught-caller, cross-member, config, param, s004]
+    # why: DELETE /{query.storage_name}; base SENTRY_SNUBA utils/snuba.py:590; route snuba/web/views.py:336 /<storage:storage> methods=[DELETE]
+  - caller: sentry:src/sentry/utils/snuba.py:1559
+    expect: snuba:snuba/web/views.py:325
+    tags: [uncaught-caller, cross-member, config, param, lookalike, s005]
+    # why: POST /{dataset}/mql; base SENTRY_SNUBA utils/snuba.py:590; route snuba/web/views.py:325 methods GET,POST (lookalike :307 /snql)
+  - caller: sentry:src/sentry/utils/snuba.py:1587
+    expect: snuba:snuba/web/views.py:307
+    tags: [uncaught-caller, cross-member, config, param, lookalike, s006]
+    # why: POST /{dataset}/snql; base SENTRY_SNUBA utils/snuba.py:590; route snuba/web/views.py:307 methods GET,POST (lookalike :325 /mql)
+  - caller: sentry:src/sentry/replays/lib/eap/snuba_transpiler.py:407
+    expect: snuba:snuba/web/views.py:299
+    tags: [uncaught-caller, cross-member, config, constants, s007]
+    # why: POST /rpc/EndpointTraceItemTable/v1 (snuba_transpiler.py:389); pool from settings.SENTRY_SNUBA snuba_transpiler.py:393; route snuba/web/views.py:299
+  - caller: sentry:src/sentry/snuba/tasks.py:392
+    expect: snuba:snuba/web/views.py:530
+    tags: [uncaught-caller, cross-member, config, param, s008]
+    # why: POST /{dataset}/{entity_key}/subscriptions; base SENTRY_SNUBA _snuba_pool; route snuba/web/views.py:530 methods=[POST]
+  - caller: sentry:src/sentry/snuba/tasks.py:440
+    expect: snuba:snuba/web/views.py:548
+    tags: [uncaught-caller, cross-member, config, param, s009]
+    # why: DELETE /{dataset}/{entity}/subscriptions/{subscription_id}, id = "partition/uuid" (snuba/subscriptions/data.py:100); base SENTRY_SNUBA; route snuba/web/views.py:547-549 <int:partition>/<key> DELETE
+  - caller: sentry:src/sentry/issues/attributes.py:120
+    expect: snuba:snuba/web/views.py:608
+    tags: [uncaught-caller, cross-member, config, dev-tool, lookalike, s010]
+    # why: POST /tests/entities/group_attributes/insert (non-Kafka dev path attributes.py:116); base SENTRY_SNUBA _snuba_pool; route snuba/web/views.py:608 (not :614 insert_bytes)
+  - caller: launchpad:src/launchpad/artifact_processor.py:358
+    expect: none
+    tags: [external, cross-language, config, s011]
+    # why: objectstore_client session.put (artifact_processor.py:16,357); base OBJECTSTORE_URL artifact_processor.py:76; objectstore server (Rust) not in workspace
+  - caller: launchpad:src/launchpad/sentry_client.py:184
+    expect: sentry:src/sentry/preprod/api/endpoints/urls.py:286
+    tags: [cross-member, config, prefix, unextracted, lookalike, s012]
+    # why: HEAD /api/0/internal/{org}/{project}/files/preprodartifacts/{id}/ (sentry_client.py:177); base SENTRY_BASE_URL default http://getsentry.default artifact_processor.py:67,84; route preprod/api/endpoints/urls.py:286 re_path via api/urls.py:3908 INTERNAL_URLS, ^internal/ api/urls.py:4104, ^api/0/ web/urls.py:187
+  - caller: launchpad:src/launchpad/sentry_client.py:207
+    expect: sentry:src/sentry/preprod/api/endpoints/urls.py:286
+    tags: [cross-member, config, prefix, unextracted, lookalike, s013]
+    # why: GET /api/0/internal/{org}/{project}/files/preprodartifacts/{id}/ (sentry_client.py:177); base SENTRY_BASE_URL artifact_processor.py:67,84; route preprod/api/endpoints/urls.py:286 (INTERNAL_URLS api/urls.py:3908 under ^internal/ :4104, ^api/0/ web/urls.py:187)
+  - caller: sentry:src/sentry/replays/lib/eap/write.py:84
+    expect: snuba:snuba/web/views.py:614
+    tags: [cross-member, config, constants, dev-tool, lookalike, s014]
+    # why: POST settings.SENTRY_SNUBA + /tests/entities/eap_items/insert_bytes (utils/eap.py:2; conf/server.py:1862); route snuba/web/views.py:614 (not :608 /insert)
+  - caller: sentry:src/sentry/preprod/snapshots/tasks.py:133
+    expect: none
+    tags: [external, cross-language, s015]
+    # why: objectstore SnapshotStorage session.put (preprod/snapshots/tasks.py:131-134); objectstore server (Rust) not in workspace
+  - caller: sentry:src/sentry/auth/staff.py:148
+    expect: none
+    tags: [not-http, s016]
+    # why: request.session.get(SESSION_KEY) at auth/staff.py:148; Django session dict
+  - caller: sentry:src/sentry/conduit/tasks.py:152
+    expect: none
+    tags: [external, cross-language, config, s017]
+    # why: POST {CONDUIT_PUBLISH_URL}/publish/{org}/{channel}; conf/server.py:3989 :9097; Conduit service not in workspace
+  - caller: sentry:src/sentry/http.py:180
+    expect: none
+    tags: [external, param, s018]
+    # why: fetch_file(url) GET of arbitrary internet URL (http.py:170 "Fetching from the internet")
+  - caller: sentry:src/sentry/web/frontend/signup_email_verification.py:52
+    expect: none
+    tags: [not-http, s019]
+    # why: request.session.get(PENDING_VERIFICATION_SESSION_KEY) signup_email_verification.py:52
+  - caller: sentry:src/social_auth/backends/__init__.py:718
+    expect: none
+    tags: [external, constants, s020]
+    # why: POST cls.ACCESS_TOKEN_URL OAuth provider token refresh (social_auth/backends/__init__.py:716-718)
+  - caller: sentry:src/sentry/debug_files/objectstore_migration/utils.py:217
+    expect: none
+    tags: [external, cross-language, s021]
+    # why: objectstore Session.get(storage_path) utils.py:213-217; objectstore server (Rust) not in workspace
+  - caller: sentry:src/sentry/attachments/base.py:111
+    expect: none
+    tags: [external, cross-language, s022]
+    # why: objectstore get_session(UsecaseId.ATTACHMENTS).get(stored_id) attachments/base.py:110-111; objectstore not in workspace
+  - caller: sentry:src/sentry/monitors/consumers/incident_occurrences_consumer.py:41
+    expect: none
+    tags: [not-http, s023]
+    # why: get_clock_tick_decision(tick) -> redis_client.get (monitors/system_incidents.py:593-595)
+  - caller: sentry:src/sentry/charts/chartcuterie.py:73
+    expect: none
+    tags: [external, cross-language, config, s024]
+    # why: POST {SENTRY_CHART_RENDERING_CHARTCUTERIE.url}/render (chartcuterie.py:29; conf/server.py:3027 :7901); Chartcuterie (TypeScript) not in workspace
+  - caller: sentry:src/sentry/dynamic_sampling/per_org/cache.py:252
+    expect: none
+    tags: [not-http, s025]
+    # why: redis_client.get(cache_key) dynamic_sampling/per_org/cache.py:249-252
+  - caller: sentry:bin/extension_language_map.py:8
+    expect: none
+    tags: [external, s026]
+    # why: GET https://raw.githubusercontent.com/... (bin/extension_language_map.py:8-10)
+  - caller: snuba:scripts/load_uptime_checks.py:49
+    expect: none
+    tags: [external, cross-language, dev-tool, s027]
+    # why: POST http://localhost:8123?query=INSERT... ClickHouse HTTP interface (scripts/load_uptime_checks.py:49-53), not a workspace service
+  - caller: snuba:snuba/replacer.py:530
+    expect: none
+    tags: [not-http, s028]
+    # why: redis_client.delete(key) snuba/replacer.py:530
+  - caller: snuba:snuba/state/cache/redis/backend.py:93
+    expect: none
+    tags: [not-http, s029]
+    # why: self.__client.get(result_key) redis client snuba/state/cache/redis/backend.py:93
+  - caller: snuba:snuba/cli/jobs.py:65
+    expect: none
+    tags: [not-http, s030]
+    # why: get_job_status(job_id) -> _redis_client.get (snuba/manual_jobs/runner.py:80-81)
+  - caller: snuba:snuba/clickhouse/connect.py:411
+    expect: none
+    tags: [not-http, s031]
+    # why: self._clients.get(cache_key) in-process dict snuba/clickhouse/connect.py:411
