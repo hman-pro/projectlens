@@ -260,7 +260,7 @@ confirm neither the output nor anything the service received contains them.
   per-decision time limit (120 seconds by default, overridable per run) MUST be recorded as an
   error for that case, never as "none". Each decider is asked once per case, with deterministic
   settings where it supports them. After the run, each decider's errors MUST be summarised once on
-  the error output, by reason and count, without prompt or reply text.
+  the error output, by reason and count, without prompt or reply text. (Amended by spec 007 FR-010.)
 - **FR-015**: If a model decider's service does not answer (it lacks the needed route, or, before
   it has answered once, the model or any connection to it), the decider MUST be reported
   unavailable once, be asked nothing more, and the run MUST continue with the others. A timeout,
