@@ -1,0 +1,6 @@
+# workspace member dir url commit
+eshop     eshop      eShop           https://github.com/dotnet/eShop.git            f75cb1d7f56b6a65dbe0eb578a3e8317a542d6bd
+airflow   airflow    apache-airflow  https://github.com/apache/airflow.git          1b14e23039625d162004dbf8e1d2ce1cb5c41576
+sentry    sentry     sentry          https://github.com/getsentry/sentry.git        cb8ec9662443cf538b3975a461f3a7f7a281728b
+sentry    snuba      snuba           https://github.com/getsentry/snuba.git         099f97515b2c9bcfc2bff268383d740b4935f3e7
+sentry    launchpad  launchpad       https://github.com/getsentry/launchpad.git     c0a8633e25c605f3805efdd5b25e6b2887fd1a84
