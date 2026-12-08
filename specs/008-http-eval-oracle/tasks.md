@@ -94,7 +94,7 @@ repository or service name.
   conflicting cases; link the 008 contract.
 - [x] T011 [P] Update `docs/tasks.md`: the spec 008 row is done in this PR (the benchmark package now
   depends on nothing unbuilt).
-- [ ] T012 Run `make build test vet`, `make smoke`, `go vet -tags smoke ./...`, `go vet -tags integration
+- [x] T012 Run `make build test vet`, `make smoke`, `go vet -tags smoke ./...`, `go vet -tags integration
   ./...`, `CGO_ENABLED=0 go build ./cmd/lens-mcp ./cmd/lens-tui`; then opt-in quickstart §4 on the public
   benchmark's eShop workspace with `rules`: `oracle_placed` matches the links retrieval missed or ranked
   15–19, `shortlist_recall` equal in both runs (record in the PR).
