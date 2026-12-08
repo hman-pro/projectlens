@@ -56,7 +56,7 @@ repository or service name.
 **Goal**: `autotrust` fits each question to its input limit, retries once on a size rejection, and reports
 counts. **Independent test**: quickstart §1 bullets 1–4 and §2.
 
-- [ ] T006 [US1] Write failing tests in `internal/httpeval/autotrust_test.go` with an httptest server that
+- [x] T006 [US1] Write failing tests in `internal/httpeval/autotrust_test.go` with an httptest server that
   records bodies: (a) a question under the limit produces a body byte-identical to today's (golden from the
   current code before the change; spec SC-002); (b) with `InputTokens` small, the body keeps only the related
   config values in original order and its estimate and byte length are within both limits (FR-005, SC-003);
@@ -65,7 +65,7 @@ counts. **Independent test**: quickstart §1 bullets 1–4 and §2.
   requests, second smaller, `Refitted` 1, answer OK (FR-007); (e) 413 twice → error with reason `question too large for the model`, `TooLarge` 1, exactly two
   requests; (f) the option cap applies before fitting (FR-003); (g) `inputTokenLimit("nimble:9b")` 8192,
   unknown model 8192, `InputTokens` > 0 overrides (FR-002; data-model.md "Input limit" tokens/bytes).
-- [ ] T007 [US1] Implement in `internal/httpeval/autotrust.go`: `inputTokenLimit`, `systemoneBodyLimit`,
+- [x] T007 [US1] Implement in `internal/httpeval/autotrust.go`: `inputTokenLimit`, `systemoneBodyLimit`,
   `Autotrust.InputTokens`, body built by a helper, fitting via `fitConfig` with the plan's `fits` predicate,
   one refit on `sizeRejected` with the research R5 target, `FitStats` counting, so T006 passes.
 - [ ] T008 [US1] Write failing tests in `internal/httpeval/report_test.go` and `run_test.go`: the JSON decider

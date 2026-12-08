@@ -260,6 +260,11 @@ func TestPostSizeRejected(t *testing.T) {
 		t.Errorf("413: err=%v sr=%v reason=%q", err, sr, ErrorReason(err))
 	}
 	sr = nil
+	err = post(400, []byte(`{"error":"prompt 0 has 9000 tokens; expected 1-8192 (input is never truncated)"}`))
+	if !errors.As(err, &sr) || sr.Measured != 9000 || sr.Limit != 8192 {
+		t.Errorf("400 ascii hyphen: err=%v sr=%v", err, sr)
+	}
+	sr = nil
 	err = post(400, []byte(`{"error":"bad schema"}`))
 	if errors.As(err, &sr) || ErrorReason(err) != "status 400" {
 		t.Errorf("other 400: err=%v reason=%q", err, ErrorReason(err))

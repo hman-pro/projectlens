@@ -1,7 +1,6 @@
 package httpeval
 
 import (
-	"fmt"
 	"reflect"
 	"sync"
 	"testing"
@@ -40,7 +39,7 @@ func TestRelatedness(t *testing.T) {
 		"unrelated.key":        0,
 	}
 	for key, want := range cases {
-		if got := relatedness(q.Caller, key); got != want {
+		if got := relatedness(callerWords(q.Caller), key); got != want {
 			t.Errorf("relatedness(%q) = %d, want %d", key, got, want)
 		}
 	}
@@ -139,5 +138,4 @@ func TestFitStatsSnapshot(t *testing.T) {
 	if got := s.Snapshot(); got != want {
 		t.Errorf("snapshot = %+v, want %+v", got, want)
 	}
-	_ = fmt.Sprint(reasonTooLarge, reasonPromptCut)
 }

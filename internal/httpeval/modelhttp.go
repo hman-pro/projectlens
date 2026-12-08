@@ -119,8 +119,11 @@ func (m modelCall) post(ctx context.Context, body any) ([]byte, error) {
 
 // sizeRejected is a service's answer that the request was too big: Measured
 // is the size it saw and Limit the size it allows (tokens for a 400, bytes for
-// a 413).
-type sizeRejected struct{ Measured, Limit int }
+// a 413; Bytes is true for a 413).
+type sizeRejected struct {
+	Measured, Limit int
+	Bytes           bool
+}
 
 func (s *sizeRejected) Error() string {
 	return fmt.Sprintf("request too large: %d, limit %d", s.Measured, s.Limit)
@@ -146,7 +149,7 @@ var tokenLimitRe = regexp.MustCompile(`has (\d+) tokens; expected 1[–-](\d+)`)
 func rejectedForSize(status int, reply []byte, sent int) *sizeRejected {
 	switch status {
 	case http.StatusRequestEntityTooLarge:
-		return &sizeRejected{Measured: sent, Limit: bodyLimitBytes}
+		return &sizeRejected{Measured: sent, Limit: bodyLimitBytes, Bytes: true}
 	case http.StatusBadRequest:
 		m := tokenLimitRe.FindSubmatch(reply)
 		if m == nil {

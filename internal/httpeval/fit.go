@@ -31,10 +31,10 @@ var commonSegments = map[string]bool{
 	"and": true, "for": true, "string": true, "str": true, "json": true, "response": true,
 }
 
-// relatedness counts the distinct segments (length >= 3, not common) of key
-// that also appear in the caller's URL expression, symbol and excerpt or in
-// its wrapper's symbol, parameter, URL expression and excerpt.
-func relatedness(c Caller, key string) int {
+// callerWords is the set of name segments in the caller's URL expression,
+// symbol and excerpt and in its wrapper's symbol, parameter, URL expression
+// and excerpt.
+func callerWords(c Caller) map[string]bool {
 	seen := map[string]bool{}
 	texts := []string{c.URLExpr, c.Symbol, c.Snippet}
 	if w := c.Wrapper; w != nil {
@@ -45,6 +45,12 @@ func relatedness(c Caller, key string) int {
 			seen[s] = true
 		}
 	}
+	return seen
+}
+
+// relatedness counts the distinct segments (length >= 3, not common) of key
+// that also appear in the caller's segment set (see callerWords).
+func relatedness(seen map[string]bool, key string) int {
 	counted := map[string]bool{}
 	n := 0
 	for _, s := range nameSegments(key) {
@@ -59,10 +65,11 @@ func relatedness(c Caller, key string) int {
 // dropOrder lists the indexes of q.Config in the order values are dropped:
 // relatedness ascending, then index descending.
 func dropOrder(q Question) []int {
+	seen := callerWords(q.Caller)
 	rel := make([]int, len(q.Config))
 	order := make([]int, len(q.Config))
 	for i, c := range q.Config {
-		rel[i] = relatedness(q.Caller, c.Key)
+		rel[i] = relatedness(seen, c.Key)
 		order[i] = i
 	}
 	sort.SliceStable(order, func(a, b int) bool {
