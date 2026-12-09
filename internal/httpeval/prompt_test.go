@@ -161,6 +161,17 @@ func TestPromptShowsResolvedPath(t *testing.T) {
 	}
 }
 
+func TestPromptNamesPathHoles(t *testing.T) {
+	q := promptQuestion()
+	for _, mode := range []resolvedMode{resolvedStrict, resolvedUnchecked, resolvedTail} {
+		q.resolved, q.resolvedMode = "/pools/{}/slots/{}", mode
+		p := PromptMaterial(q)
+		if !strings.Contains(p, ": /pools/{param}/slots/{param}") || strings.Contains(p, "{}") {
+			t.Errorf("mode %d: holes not shown as {param}:\n%s", mode, p)
+		}
+	}
+}
+
 func TestPromptMarksUncheckedPath(t *testing.T) {
 	q := promptQuestion()
 	q.resolved, q.resolvedMode = "/items/list", resolvedUnchecked
