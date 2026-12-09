@@ -77,6 +77,18 @@ func TestProjectFor_CSharpTestProjectDetection(t *testing.T) {
 		"apptests/AppTestsHelper.csproj":   plainCsproj, // name does not end in .Tests/.Test
 		"weird/Lower.tests.csproj":         plainCsproj,
 		"another/Another.UnitTests.csproj": plainCsproj,
+
+		"logger/Logger.csproj":           `<Project><ItemGroup><PackageReference Include="XunitXml.TestLogger" Version="3.0.0" /></ItemGroup></Project>`,
+		"loggerxunit/LoggerXunit.csproj": `<Project><ItemGroup><PackageReference Include="XunitXml.TestLogger" /><PackageReference Include="xunit" /></ItemGroup></Project>`,
+		"comment/Comment.csproj":         `<Project><!-- run with xunit --></Project>`,
+		"optout/OptOut.csproj":           `<Project><PropertyGroup><IsTestProject>false</IsTestProject></PropertyGroup><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" /></ItemGroup></Project>`,
+		"optin/OptIn.csproj":             `<Project><PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup></Project>`,
+		"mssdk/MsSdk.csproj":             `<Project Sdk="MSTest.Sdk/3.6.0"></Project>`,
+		"sdkelem/SdkElem.csproj":         `<Project><Sdk Name="MSTest.Sdk" /></Project>`,
+		"oldstyle/OldStyle.csproj":       `<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003"><ItemGroup><Reference Include="nunit.framework, Version=2.6.4.14350, Culture=neutral" /></ItemGroup></Project>`,
+		"multiline/Multiline.csproj":     "<Project><ItemGroup><PackageReference\n  Include=\"xunit.v3\"\n  Version=\"1.0.0\" /></ItemGroup></Project>",
+		"malformed/Malformed.csproj":     `<Project><ItemGroup><PackageReference Include="Serilog" />`,
+		"named/Foo.Tests.csproj":         `<Project><PropertyGroup><IsTestProject>false</IsTestProject></PropertyGroup></Project>`,
 	}
 	markers := make([]string, 0, len(files))
 	for p := range files {
@@ -107,6 +119,17 @@ func TestProjectFor_CSharpTestProjectDetection(t *testing.T) {
 		{"apptests/A.cs", false},
 		{"weird/W.cs", true},
 		{"another/A.cs", false}, // ".UnitTests" is not ".Tests"; content rules cover real test projects
+		{"logger/L.cs", false},  // a test logger is not a test framework
+		{"loggerxunit/L.cs", true},
+		{"comment/C.cs", false},
+		{"optout/O.cs", false},
+		{"optin/O.cs", true},
+		{"mssdk/M.cs", true},
+		{"sdkelem/S.cs", true},
+		{"oldstyle/O.cs", true},
+		{"multiline/M.cs", true},
+		{"malformed/M.cs", false},
+		{"named/F.cs", true}, // the name rule runs before IsTestProject
 	}
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {

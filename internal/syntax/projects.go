@@ -1,6 +1,8 @@
 package syntax
 
 import (
+	"bytes"
+	"encoding/xml"
 	"path"
 	"sort"
 	"strings"
@@ -36,8 +38,25 @@ var pythonMarkers = map[string]bool{
 	"setup.cfg":      true,
 }
 
-// Substrings in a .csproj that mark a test project (research R10), lower case.
-var testProjectRefs = []string{"xunit", "nunit", "mstest", "microsoft.net.test.sdk"}
+// testProjectIDs are the exact, lower-case package and assembly ids that mark a
+// C# test project (research R10). Read-only after init.
+var testProjectIDs = map[string]bool{
+	"xunit":                  true,
+	"xunit.core":             true,
+	"xunit.v3":               true,
+	"xunit.v3.core":          true,
+	"nunit":                  true,
+	"nunit.framework":        true,
+	"mstest":                 true,
+	"mstest.testframework":   true,
+	"microsoft.net.test.sdk": true,
+	"tunit":                  true,
+	"tunit.core":             true,
+	"microsoft.visualstudio.qualitytools.unittestframework": true,
+	"microsoft.visualstudio.testplatform.testframework":     true,
+}
+
+const testSDKName = "mstest.sdk"
 
 // IsProjectMarker reports whether the repo-relative path names a project
 // marker file the census should collect (*.csproj, pyproject.toml, setup.py,
@@ -126,8 +145,11 @@ func (idx *ProjectIndex) PythonModulePath(relPath string) string {
 	return strings.ReplaceAll(rel, "/", ".")
 }
 
-// isTestCsproj applies research R10: the project name ends in .Tests or .Test,
-// or the file references a test framework (case-insensitive).
+// isTestCsproj applies research R10, in order: the project name ends in .Tests
+// or .Test; an explicit <IsTestProject> decides (last value wins, Conditions
+// ignored); otherwise a test framework id or the MSTest.Sdk is declared. Calling
+// a production project "test" drops its code from the index, so anything else,
+// including an unreadable file, is production.
 func isTestCsproj(csproj string, readFile func(string) ([]byte, error)) bool {
 	name := strings.ToLower(strings.TrimSuffix(path.Base(csproj), ".csproj"))
 	if strings.HasSuffix(name, ".tests") || strings.HasSuffix(name, ".test") {
@@ -140,9 +162,86 @@ func isTestCsproj(csproj string, readFile func(string) ([]byte, error)) bool {
 	if err != nil {
 		return false
 	}
-	lower := strings.ToLower(string(content))
-	for _, ref := range testProjectRefs {
-		if strings.Contains(lower, ref) {
+	explicit, hasExplicit, hasRef := scanCsproj(content)
+	if hasExplicit {
+		return explicit
+	}
+	return hasRef
+}
+
+// scanCsproj walks the project XML and reports the last explicit IsTestProject
+// value and whether a test framework reference or test SDK was declared. A
+// decode error stops the walk and keeps what was parsed so far.
+func scanCsproj(content []byte) (explicit, hasExplicit, hasRef bool) {
+	dec := xml.NewDecoder(bytes.NewReader(content))
+	dec.Strict = false
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return explicit, hasExplicit, hasRef
+		}
+		start, ok := tok.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		switch strings.ToLower(start.Name.Local) {
+		case "istestproject":
+			var text string
+			if dec.DecodeElement(&text, &start) != nil {
+				return explicit, hasExplicit, hasRef
+			}
+			switch strings.ToLower(strings.TrimSpace(text)) {
+			case "true":
+				explicit, hasExplicit = true, true
+			case "false":
+				explicit, hasExplicit = false, true
+			}
+		case "packagereference", "reference":
+			if isTestID(attrValue(start, "include")) {
+				hasRef = true
+			}
+		case "project", "import":
+			if hasTestSDK(attrValue(start, "sdk")) {
+				hasRef = true
+			}
+		case "sdk":
+			if hasTestSDK(attrValue(start, "name")) {
+				hasRef = true
+			}
+		}
+	}
+}
+
+// attrValue returns the value of the attribute with the given local name,
+// compared case-insensitively.
+func attrValue(el xml.StartElement, name string) string {
+	for _, a := range el.Attr {
+		if strings.EqualFold(a.Name.Local, name) {
+			return a.Value
+		}
+	}
+	return ""
+}
+
+// isTestID reports whether an Include value names a test framework id. The
+// value may hold several ids separated by ";"; a Reference id ends at the
+// first comma ("nunit.framework, Version=...").
+func isTestID(include string) bool {
+	for _, id := range strings.Split(include, ";") {
+		id, _, _ = strings.Cut(id, ",")
+		if testProjectIDs[strings.ToLower(strings.TrimSpace(id))] {
+			return true
+		}
+	}
+	return false
+}
+
+// hasTestSDK reports whether an Sdk value (";"-separated, each "Name/version")
+// names the MSTest.Sdk.
+func hasTestSDK(value string) bool {
+	for _, sdk := range strings.Split(value, ";") {
+		sdk, _, _ = strings.Cut(sdk, "/")
+		if strings.ToLower(strings.TrimSpace(sdk)) == testSDKName {
 			return true
 		}
 	}
