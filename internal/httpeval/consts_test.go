@@ -313,3 +313,11 @@ func TestWrapperNamesReadInWrapperScope(t *testing.T) {
 		t.Errorf("call-site local resolved to %q", p)
 	}
 }
+
+func TestPathConstsMultilineStringOpener(t *testing.T) {
+	src := "DOC = \"\"\"\nsome text\n\"\"\"\nBASE = \"/items\"\n"
+	p := buildPathConsts([]FileText{ft(classifier.LangPython, "a.py", src)})["m"]
+	if v, ok := p.lookup("BASE"); !ok || v != "/items" {
+		t.Errorf("BASE = %q, %v", v, ok)
+	}
+}

@@ -354,10 +354,14 @@ func operandParts(op string) []part {
 		i++
 	}
 	prefix := strings.ToLower(op[:i])
-	if i < len(op) && (op[i] == '"' || op[i] == '\'' || op[i] == '`') && skipString(op, i) == len(op)-1 {
+	if i < len(op) && len(op)-i >= 2 && (op[i] == '"' || op[i] == '\'' || op[i] == '`') && skipString(op, i) == len(op)-1 {
 		q := op[i]
 		body := op[i+1 : len(op)-1]
-		if strings.HasPrefix(op[i:], string(q)+string(q)+string(q)) && len(op)-i >= 6 {
+		if strings.HasPrefix(op[i:], string(q)+string(q)+string(q)) {
+			if len(op)-i < 6 {
+				// an opener or a stub such as """, never a complete literal
+				return []part{{expr: op, isExpr: true}}
+			}
 			body = op[i+3 : len(op)-3]
 		}
 		if strings.ContainsAny(prefix, "f$") {
@@ -399,7 +403,14 @@ func interpolate(body string) []part {
 				}
 			}
 			flush()
-			out = append(out, part{expr: body[i+1 : j-1], isExpr: true})
+			end := j - 1
+			if depth > 0 || end < i+1 {
+				end = len(body) // unterminated hole: the rest is the expression
+				if i+1 > end {
+					end = i + 1
+				}
+			}
+			out = append(out, part{expr: body[i+1 : end], isExpr: true})
 			i = j - 1
 		default:
 			lit.WriteByte(c)

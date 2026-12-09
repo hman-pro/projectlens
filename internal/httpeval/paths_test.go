@@ -24,3 +24,17 @@ func TestNormalize(t *testing.T) {
 		}
 	}
 }
+
+func TestParseExprLoneQuoteIsOpaque(t *testing.T) {
+	for _, in := range []string{`"`, `'`, `""`, `"""`, `f"`, `'''`, "`", `f"{`, `f"{x`} {
+		parts := parseExpr(in)
+		if in == `""` {
+			continue // an empty literal is legitimate
+		}
+		for _, pt := range parts {
+			if !pt.isExpr && pt.lit != "" {
+				t.Errorf("parseExpr(%q) produced literal %q", in, pt.lit)
+			}
+		}
+	}
+}
