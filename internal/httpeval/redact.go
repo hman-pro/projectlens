@@ -90,6 +90,30 @@ func (r *Redactor) Excerpt(s string) string {
 	return capBytes(r.maskAll(out), maxExcerptBytes)
 }
 
+var tokenSegment = regexp.MustCompile(`^[A-Za-z0-9+=_-]{32,}$`)
+
+// Path redacts a resolved URL path. Excerpt masks a long token only when it
+// sits in quotes, and a resolved path is unquoted text, so a secret held in a
+// path constant (`/hooks/<32+ characters>`) would pass it. Path runs Excerpt,
+// then replaces every "/"-separated segment of 32 or more base64/hex
+// characters with [REDACTED], and counts one excerpt redaction when that
+// changed the path.
+func (r *Redactor) Path(p string) string {
+	out := r.Excerpt(p)
+	segs := strings.Split(out, "/")
+	changed := false
+	for i, sg := range segs {
+		if tokenSegment.MatchString(sg) {
+			segs[i], changed = redacted, true
+		}
+	}
+	if !changed {
+		return out
+	}
+	r.counts.ExcerptRedactions++
+	return strings.Join(segs, "/")
+}
+
 // mayHoldPassword reports whether s has a "pw" or "pa" (any case), which
 // every connPassword keyword starts with, before its last "="; a byte scan
 // spares the regexp most text.

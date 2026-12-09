@@ -109,7 +109,7 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 			}
 			resolved := ""
 			if p, ok := resolvePath(cl, cfg, hostSet); ok {
-				resolved = c.Redactor.Excerpt(p)
+				resolved = c.Redactor.Path(p)
 			}
 			questions = append(questions, Question{Caller: cl, Config: cfg, Candidates: cands, resolved: resolved})
 		}

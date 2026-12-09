@@ -679,3 +679,38 @@ func TestAssembleQuestionCarriesResolvedPath(t *testing.T) {
 		t.Errorf("resolved paths %v, want /config/license for line 7 and none for line 11", got)
 	}
 }
+
+// TestAssembleResolvedPathMasksTokens: a secret-like path segment never
+// reaches the prompt, and the masking is counted.
+func TestAssembleResolvedPathMasksTokens(t *testing.T) {
+	src := "import requests\n\nHOOK = \"/hooks/AbCdEf0123456789AbCdEf0123456789xyz\"\n\n\n" +
+		"def fire():\n    return requests.post(HOOK)\n"
+	c := &Corpus{Redactor: NewRedactor(), Files: []FileText{memFile("connector", "svc/h.py", "python", src,
+		SymbolSpan{ID: 1, Name: "fire", Start: 6, End: 7})}}
+	cf := CaseFile{Cases: []Case{{Caller: "connector:svc/h.py:7", Expect: "none"}}}
+	fake := &recordingDecider{}
+	mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, Extra: []Decider{fake}})
+	if len(fake.qs) != 1 || fake.qs[0].resolved != "/hooks/[REDACTED]" {
+		t.Fatalf("questions %+v, want resolved /hooks/[REDACTED]", fake.qs)
+	}
+	if p := PromptMaterial(fake.qs[0]); !strings.Contains(p, "  resolved path: /hooks/[REDACTED]\n") || strings.Contains(p, "AbCdEf") {
+		t.Errorf("prompt leaks or lacks the masked path:\n%s", p)
+	}
+	if n := c.Redactor.Counts().ExcerptRedactions; n < 1 {
+		t.Errorf("ExcerptRedactions = %d, want at least 1", n)
+	}
+}
+
+func TestRedactorPath(t *testing.T) {
+	r := NewRedactor()
+	if got := r.Path("/config/license"); got != "/config/license" || r.Counts().ExcerptRedactions != 0 {
+		t.Errorf("normal path changed: %q %+v", got, r.Counts())
+	}
+	jwt := "/auth/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc"
+	if got := r.Path(jwt); strings.Contains(got, "eyJ") {
+		t.Errorf("jwt-shaped segment kept: %q", got)
+	}
+	if got := r.Path("/k/AbCdEf0123456789AbCdEf0123456789xyz/x"); got != "/k/[REDACTED]/x" {
+		t.Errorf("got %q", got)
+	}
+}
