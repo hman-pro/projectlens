@@ -134,3 +134,24 @@ func TestComposeKeepsIDs(t *testing.T) {
 		t.Errorf("input mutated: %q", before[0].Template)
 	}
 }
+
+func TestComposeCSharpRedeclaredGroupScoped(t *testing.T) {
+	src := "static void MapOrders(this WebApplication app)\n{\n    var group = app.MapGroup(\"/orders\");\n    group.MapGet(\"/{id}\", h);\n}\nstatic void MapItems(this WebApplication app)\n{\n    var group = app.MapGroup(\"/items\");\n    group.MapGet(\"/{id}\", h);\n}\n"
+	f := ft(classifier.LangCSharp, "Endpoints.cs", src,
+		SymbolSpan{Name: "MapOrders", Start: 1, End: 5}, SymbolSpan{Name: "MapItems", Start: 6, End: 10})
+	wantTemplates(t, composeFiles(f), "/orders/{id}", "/items/{id}")
+}
+
+func TestComposeRedeclaredSameScopeStaysUnprefixed(t *testing.T) {
+	src := "static void MapAll(this WebApplication app)\n{\n    var group = app.MapGroup(\"/orders\");\n    group.MapGet(\"/a\", h);\n    var group2 = 1;\n    group = app.MapGroup(\"/items\");\n    group.MapGet(\"/b\", h);\n}\n"
+	f := ft(classifier.LangCSharp, "Endpoints.cs", src, SymbolSpan{Name: "MapAll", Start: 1, End: 8})
+	wantTemplates(t, composeFiles(f), "/a", "/b")
+}
+
+func TestComposePythonRedeclaredSelfRouterScoped(t *testing.T) {
+	src := "class A:\n    def __init__(self):\n        self.router = APIRouter(prefix=\"/a\")\n        self.router.add_api_route(\"/x\", h)\n\nclass B:\n    def __init__(self):\n        self.router = APIRouter(prefix=\"/b\")\n        self.router.add_api_route(\"/x\", h)\n"
+	f := ft(classifier.LangPython, "svc.py", src,
+		SymbolSpan{Name: "A", Start: 1, End: 4}, SymbolSpan{Name: "__init__", Start: 2, End: 4},
+		SymbolSpan{Name: "B", Start: 6, End: 9}, SymbolSpan{Name: "__init__", Start: 7, End: 9})
+	wantTemplates(t, composeFiles(f), "/a/x", "/b/x")
+}

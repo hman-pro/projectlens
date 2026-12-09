@@ -1,6 +1,7 @@
 package httpeval
 
 import (
+	"math"
 	"path"
 	"regexp"
 	"strings"
@@ -34,13 +35,20 @@ type redge struct {
 	ok     bool
 }
 
+// rdecl is one declaration of a router name. The scope is the innermost
+// symbol containing it (the whole file when none), so the same name declared
+// in two methods of one file stays two routers.
+type rdecl struct {
+	start, end int
+	prefix     string
+	unknown    bool // the prefix is not a plain literal
+}
+
 type rgraph struct {
-	own      map[rnode]string // own prefix of a declared router
-	unknown  map[rnode]bool   // own prefix is not a plain literal
-	declared map[rnode]bool
-	in       map[rnode][]redge
-	files    map[string][]FileText // member -> files
-	routes   map[rnode]bool        // nodes with routes registered on them
+	decls  map[rnode][]rdecl
+	in     map[rnode][]redge
+	files  map[string][]FileText // member -> files
+	routes map[rnode]bool        // nodes with routes registered on them
 }
 
 var (
@@ -93,8 +101,8 @@ func fileBase(p string) string {
 // guessing change; ids never do.
 func composePrefixes(files []FileText, eps []Endpoint) []Endpoint {
 	g := &rgraph{
-		own: map[rnode]string{}, unknown: map[rnode]bool{}, declared: map[rnode]bool{},
-		in: map[rnode][]redge{}, files: map[string][]FileText{}, routes: map[rnode]bool{},
+		decls: map[rnode][]rdecl{},
+		in:    map[rnode][]redge{}, files: map[string][]FileText{}, routes: map[rnode]bool{},
 	}
 	for _, e := range eps {
 		g.routes[rnode{e.Member, e.File, e.router}] = true
@@ -116,13 +124,17 @@ func composePrefixes(files []FileText, eps []Endpoint) []Endpoint {
 			g.pyIncludes(f, newSrcText(f))
 		}
 	}
+	fileOf := map[[2]string]FileText{}
+	for _, f := range files {
+		fileOf[[2]string{f.Member, f.Path}] = f
+	}
 	out := make([]Endpoint, len(eps))
 	copy(out, eps)
 	for i, e := range out {
 		if e.Language == classifier.LangGo {
 			continue
 		}
-		if p := g.full(rnode{e.Member, e.File, e.router}); p != "" {
+		if p := g.full(rnode{e.Member, e.File, e.router}, e.Line); p != "" {
 			out[i].Template = joinPrefix(p, e.Template)
 			out[i].Norm = Normalize(out[i].Template)
 		}
@@ -137,12 +149,13 @@ func (g *rgraph) pyDecls(f FileText, s srcText) {
 		if !ok {
 			continue
 		}
-		g.declared[n] = true
+		d := g.newDecl(f, s.line(m[2]))
 		if v, found, lit := kwPrefix(args); found && !lit {
-			g.unknown[n] = true
+			d.unknown = true
 		} else if found {
-			g.own[n] = v
+			d.prefix = v
 		}
+		g.decls[n] = append(g.decls[n], d)
 	}
 }
 
@@ -150,9 +163,10 @@ func (g *rgraph) csGroups(f FileText, s srcText) {
 	for _, m := range csGroupRe.FindAllStringSubmatchIndex(s.text, -1) {
 		n := rnode{f.Member, f.Path, s.text[m[2]:m[3]]}
 		recv := rnode{f.Member, f.Path, s.text[m[4]:m[5]]}
+		declLine := s.line(m[2])
 		prefix, ok := "", true
-		if g.declared[recv] {
-			prefix, ok = g.own[recv], !g.unknown[recv]
+		if len(g.decls[recv]) > 0 {
+			prefix, ok = g.ownAt(recv, declLine)
 		}
 		pos := m[1] - 1 // the "(" of the first MapGroup
 		first := true
@@ -186,13 +200,53 @@ func (g *rgraph) csGroups(f FileText, s srcText) {
 			}
 			pos = open
 		}
-		g.declared[n] = true
-		if ok {
-			g.own[n] = prefix
-		} else {
-			g.unknown[n] = true
+		d := g.newDecl(f, declLine)
+		d.prefix, d.unknown = prefix, !ok
+		g.decls[n] = append(g.decls[n], d)
+	}
+}
+
+func (g *rgraph) newDecl(f FileText, line int) rdecl {
+	if sp, ok := f.Enclosing(line); ok {
+		return rdecl{start: sp.Start, end: sp.End}
+	}
+	return rdecl{start: 0, end: math.MaxInt}
+}
+
+// ownAt is the own prefix of n for a use at line: the declarations whose
+// scope holds the line, innermost first; without one, the file's declarations.
+// ok is false when the candidates disagree or the prefix is not literal.
+func (g *rgraph) ownAt(n rnode, line int) (string, bool) {
+	var cand []rdecl
+	for _, d := range g.decls[n] {
+		if line < d.start || line > d.end {
+			continue
+		}
+		if len(cand) == 0 || d.end-d.start < cand[0].end-cand[0].start {
+			cand = []rdecl{d}
+		} else if d.start == cand[0].start && d.end == cand[0].end {
+			cand = append(cand, d)
 		}
 	}
+	if len(cand) == 0 {
+		cand = g.decls[n]
+	}
+	return agree(cand)
+}
+
+// nodeOwn is the own prefix of n when all its declarations agree.
+func (g *rgraph) nodeOwn(n rnode) (string, bool) { return agree(g.decls[n]) }
+
+func agree(ds []rdecl) (string, bool) {
+	if len(ds) == 0 {
+		return "", true
+	}
+	for _, d := range ds {
+		if d.unknown || d.prefix != ds[0].prefix {
+			return "", false
+		}
+	}
+	return ds[0].prefix, true
 }
 
 func literalArg(args []arg) (string, bool) {
@@ -208,7 +262,7 @@ func (g *rgraph) resolveChild(f FileText, expr string) (rnode, bool) {
 	if !pyDottedRe.MatchString(expr) {
 		return rnode{}, false
 	}
-	known := func(n rnode) bool { return g.declared[n] || g.routes[n] }
+	known := func(n rnode) bool { return len(g.decls[n]) > 0 || g.routes[n] }
 	if i := strings.LastIndexByte(expr, '.'); i >= 0 {
 		mod, name := expr[:i], expr[i+1:]
 		mod = mod[strings.LastIndexByte(mod, '.')+1:]
@@ -225,7 +279,7 @@ func (g *rgraph) resolveChild(f FileText, expr string) (rnode, bool) {
 	}
 	var found []rnode
 	for _, c := range g.files[f.Member] {
-		if n := (rnode{f.Member, c.Path, expr}); g.declared[n] {
+		if n := (rnode{f.Member, c.Path, expr}); len(g.decls[n]) > 0 {
 			found = append(found, n)
 		}
 	}
@@ -276,13 +330,17 @@ func (g *rgraph) pyIncludes(f FileText, s srcText) {
 	}
 }
 
-// full is the prefix a node's routes sit under: the own prefix when no
-// include reaches it, or when the includes disagree or cannot be followed.
-func (g *rgraph) full(n rnode) string {
-	if g.unknown[n] {
+// full is the prefix the routes of n registered at line sit under: the own
+// prefix when no include reaches the node, or when the includes disagree or
+// cannot be followed.
+func (g *rgraph) full(n rnode, line int) string {
+	own, ok := g.ownAt(n, line)
+	if !ok {
 		return ""
 	}
-	own := g.own[n]
+	if _, agreed := g.nodeOwn(n); !agreed {
+		return own
+	}
 	p, ok := g.chain(n, 0, map[rnode]bool{})
 	if !ok {
 		return own
@@ -293,10 +351,10 @@ func (g *rgraph) full(n rnode) string {
 // chain returns the full prefix of n through its include edges. ok is false
 // when it is ambiguous, cyclic, too deep or runs through an unknown prefix.
 func (g *rgraph) chain(n rnode, depth int, seen map[rnode]bool) (string, bool) {
-	if g.unknown[n] || depth > maxPrefixDepth || seen[n] {
+	own, ok := g.nodeOwn(n)
+	if !ok || depth > maxPrefixDepth || seen[n] {
 		return "", false
 	}
-	own := g.own[n]
 	edges := g.in[n]
 	if len(edges) == 0 {
 		return own, true
