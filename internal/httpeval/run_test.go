@@ -696,8 +696,8 @@ func TestAssembleResolvedPathMasksTokens(t *testing.T) {
 	if p := PromptMaterial(fake.qs[0]); !strings.Contains(p, "  resolved path: /hooks/[REDACTED]\n") || strings.Contains(p, "AbCdEf") {
 		t.Errorf("prompt leaks or lacks the masked path:\n%s", p)
 	}
-	if n := c.Redactor.Counts().ExcerptRedactions; n < 1 {
-		t.Errorf("ExcerptRedactions = %d, want at least 1", n)
+	if n := c.Redactor.Counts().ExcerptRedactions; n != 1 {
+		t.Errorf("ExcerptRedactions = %d, want 1", n)
 	}
 }
 
@@ -705,6 +705,14 @@ func TestRedactorPath(t *testing.T) {
 	r := NewRedactor()
 	if got := r.Path("/config/license"); got != "/config/license" || r.Counts().ExcerptRedactions != 0 {
 		t.Errorf("normal path changed: %q %+v", got, r.Counts())
+	}
+	for _, keep := range []string{"/config/connectors/sync-status-for-all-registered-items", "/a//b"} {
+		if got := r.Path(keep); got != keep {
+			t.Errorf("path %q changed to %q", keep, got)
+		}
+	}
+	if got := r.Path("/t/AbCdEfGhIjKlMnOpQrStUvWxYzAbCdEfGh"); got != "/t/[REDACTED]" {
+		t.Errorf("letter-only mixed-case token: %q", got)
 	}
 	jwt := "/auth/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc"
 	if got := r.Path(jwt); strings.Contains(got, "eyJ") {

@@ -90,20 +90,36 @@ func (r *Redactor) Excerpt(s string) string {
 	return capBytes(r.maskAll(out), maxExcerptBytes)
 }
 
-var tokenSegment = regexp.MustCompile(`^[A-Za-z0-9+=_-]{32,}$`)
+var (
+	tokenSegment = regexp.MustCompile(`^[A-Za-z0-9+=_-]{32,}$`)
+	digitRe      = regexp.MustCompile(`[0-9]`)
+	upperRe      = regexp.MustCompile(`[A-Z]`)
+	lowerRe      = regexp.MustCompile(`[a-z]`)
+)
+
+// tokenShaped reports whether a path segment looks like a secret rather than a
+// long descriptive route name: 32 or more base64/hex characters with a digit,
+// or with both cases and no "-" or "_".
+func tokenShaped(sg string) bool {
+	if !tokenSegment.MatchString(sg) {
+		return false
+	}
+	return digitRe.MatchString(sg) ||
+		(upperRe.MatchString(sg) && lowerRe.MatchString(sg) && !strings.ContainsAny(sg, "-_"))
+}
 
 // Path redacts a resolved URL path. Excerpt masks a long token only when it
 // sits in quotes, and a resolved path is unquoted text, so a secret held in a
 // path constant (`/hooks/<32+ characters>`) would pass it. Path runs Excerpt,
-// then replaces every "/"-separated segment of 32 or more base64/hex
-// characters with [REDACTED], and counts one excerpt redaction when that
+// then replaces every "/"-separated token-shaped segment (tokenShaped) with
+// [REDACTED], and counts one excerpt redaction when that
 // changed the path.
 func (r *Redactor) Path(p string) string {
 	out := r.Excerpt(p)
 	segs := strings.Split(out, "/")
 	changed := false
 	for i, sg := range segs {
-		if tokenSegment.MatchString(sg) {
+		if tokenShaped(sg) {
 			segs[i], changed = redacted, true
 		}
 	}
