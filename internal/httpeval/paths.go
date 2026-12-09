@@ -56,6 +56,7 @@ type part struct {
 	lit    string
 	expr   string
 	isExpr bool
+	wrap   bool // from a wrapper's own URL expression, read in Caller.wscope
 }
 
 var sprintfVerb = regexp.MustCompile(`%[-+# 0-9.*]*[a-zA-Z%]`)
@@ -80,9 +81,16 @@ func resolvePath(c Caller, cfg []ConfigValue, hosts map[string]bool) (string, bo
 		return "", false
 	}
 	var sb strings.Builder
+	// slashed: the config base ended in "/" and no literal has followed it
+	// yet; a relative literal then keeps that "/" instead of gluing on.
+	slashed := false
 	for i, p := range parts {
 		switch {
 		case !p.isExpr:
+			if slashed && p.lit != "" && !strings.ContainsAny(p.lit[:1], "/?#") {
+				sb.WriteByte('/')
+			}
+			slashed = slashed && p.lit == ""
 			sb.WriteString(p.lit)
 		case i == 0:
 			v, ok := configBase(p.expr, cfg)
@@ -90,7 +98,9 @@ func resolvePath(c Caller, cfg []ConfigValue, hosts map[string]bool) (string, bo
 				return "", false
 			}
 			sb.WriteString(strings.TrimRight(v, "/"))
+			slashed = strings.HasSuffix(v, "/")
 		default:
+			slashed = false
 			sb.WriteString("{}")
 		}
 	}
@@ -111,17 +121,27 @@ func resolvePath(c Caller, cfg []ConfigValue, hosts map[string]bool) (string, bo
 }
 
 // callerParts parses the caller's URL expression, substituting the bound
-// argument into the wrapper's expression for a wrapper caller.
+// argument into the wrapper's expression for a wrapper caller, and replaces
+// every name that resolves to a path constant (read in its own scope) by the
+// constant's value.
 func callerParts(c Caller) ([]part, bool) {
 	parts, ok := rawCallerParts(c)
 	for i, p := range parts {
 		if p.isExpr {
-			if v, found := c.consts.lookup(p.expr); found {
-				parts[i] = part{lit: v}
+			if v, found := c.consts.lookupIn(p.expr, c.partScope(p)); found {
+				parts[i] = part{lit: v, wrap: p.wrap}
 			}
 		}
 	}
 	return parts, ok
+}
+
+// partScope is the scope a part's names are read in.
+func (c Caller) partScope(p part) nameScope {
+	if p.wrap {
+		return c.wscope
+	}
+	return c.scope
 }
 
 func rawCallerParts(c Caller) ([]part, bool) {
@@ -137,6 +157,7 @@ func rawCallerParts(c Caller) ([]part, bool) {
 			found = true
 			continue
 		}
+		p.wrap = true
 		out = append(out, p)
 	}
 	return out, found

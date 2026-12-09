@@ -155,3 +155,24 @@ func TestComposePythonRedeclaredSelfRouterScoped(t *testing.T) {
 		SymbolSpan{Name: "B", Start: 6, End: 9}, SymbolSpan{Name: "__init__", Start: 7, End: 9})
 	wantTemplates(t, composeFiles(f), "/a/x", "/b/x")
 }
+
+func TestComposeRegisterBlueprintURLPrefixReplacesOwn(t *testing.T) {
+	items := ft(classifier.LangPython, "app/items.py", "bp = Blueprint(\"items\", __name__, url_prefix=\"/items\")\n\n@bp.route(\"/<int:id>\")\ndef item(id): pass\n")
+	replaced := ft(classifier.LangPython, "app/main.py", "app.register_blueprint(items.bp, url_prefix=\"/api/items\")\n")
+	wantTemplates(t, composeFiles(items, replaced), "/api/items/<int:id>")
+	kept := ft(classifier.LangPython, "app/main.py", "api = Blueprint(\"api\", __name__, url_prefix=\"/api\")\napi.register_blueprint(items.bp)\n")
+	wantTemplates(t, composeFiles(items, kept), "/api/items/<int:id>")
+	nested := ft(classifier.LangPython, "app/main.py", "api = Blueprint(\"api\", __name__, url_prefix=\"/api\")\napi.register_blueprint(items.bp, url_prefix=\"/v2\")\n")
+	wantTemplates(t, composeFiles(items, nested), "/api/v2/<int:id>")
+	router := ft(classifier.LangPython, "app/items.py", "router = APIRouter(prefix=\"/items\")\n\n@router.get(\"/{id}\")\ndef get_item(id): pass\n")
+	include := ft(classifier.LangPython, "app/main.py", "app.include_router(items.router, prefix=\"/api\")\n")
+	wantTemplates(t, composeFiles(router, include), "/api/items/{id}")
+}
+
+func TestComposeIgnoresCommentedOutCode(t *testing.T) {
+	a := ft(classifier.LangPython, "routes/items.py", "router = APIRouter()\n\n@router.get(\"/{id}\")\ndef get_item(id): pass\n")
+	b := ft(classifier.LangPython, "routes/main.py", "# app.include_router(items.router, prefix=\"/old\")\nx = \"# not a comment\"\n")
+	wantTemplates(t, composeFiles(a, b), "/{id}")
+	cs := "var g = app.MapGroup(\"/api\");\n// var g = app.MapGroup(\"/old\");\n/* var g = app.MapGroup(\"/older\"); */\ng.MapGet(\"/{id}\", h);\n"
+	wantTemplates(t, composeFiles(ft(classifier.LangCSharp, "Program.cs", cs)), "/api/{id}")
+}

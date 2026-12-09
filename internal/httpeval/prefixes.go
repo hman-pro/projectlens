@@ -28,11 +28,14 @@ func joinPrefix(prefix, tmpl string) string {
 type rnode struct{ member, file, name string }
 
 // redge is one include of child into parent. ok is false when the include's
-// prefix is not a plain literal, which leaves the child uncomposed.
+// prefix is not a plain literal, which leaves the child uncomposed. replace is
+// set for a Flask register_blueprint with url_prefix, which takes the place of
+// the blueprint's own prefix instead of going in front of it.
 type redge struct {
-	parent rnode
-	prefix string
-	ok     bool
+	parent  rnode
+	prefix  string
+	ok      bool
+	replace bool
 }
 
 // rdecl is one declaration of a router name. The scope is the innermost
@@ -53,7 +56,7 @@ type rgraph struct {
 
 var (
 	pyRouterDeclRe = regexp.MustCompile(`(?m)^[ \t]*(?:self\.)?(\w+)\s*(?::[^=\n]+)?=\s*[\w.]*?(Router|Blueprint)\(`)
-	pyIncludeRe    = regexp.MustCompile(`\b([\w.]+)\.(?:include_router|register_blueprint)\(`)
+	pyIncludeRe    = regexp.MustCompile(`\b([\w.]+)\.(include_router|register_blueprint)\(`)
 	pyIncludeArgRe = regexp.MustCompile(`^include\(\s*["']([\w.]+)["']\s*\)$`)
 	csGroupRe      = regexp.MustCompile(`\b(?:var\s+)?(\w+)\s*=\s*(\w+)\s*\.MapGroup\(`)
 	csChainRe      = regexp.MustCompile(`^\s*\.\s*(\w+)\s*(?:<[^<>()]*>)?\s*\(`)
@@ -111,7 +114,7 @@ func composePrefixes(files []FileText, eps []Endpoint) []Endpoint {
 		g.files[f.Member] = append(g.files[f.Member], f)
 	}
 	for _, f := range files {
-		s := newSrcText(f)
+		s := codeText(f)
 		switch f.Language {
 		case classifier.LangPython:
 			g.pyDecls(f, s)
@@ -121,7 +124,7 @@ func composePrefixes(files []FileText, eps []Endpoint) []Endpoint {
 	}
 	for _, f := range files {
 		if f.Language == classifier.LangPython {
-			g.pyIncludes(f, newSrcText(f))
+			g.pyIncludes(f, codeText(f))
 		}
 	}
 	fileOf := map[[2]string]FileText{}
@@ -140,6 +143,19 @@ func composePrefixes(files []FileText, eps []Endpoint) []Endpoint {
 		}
 	}
 	return out
+}
+
+// codeText is f's text with its comments blanked out (offsets kept), so
+// commented-out code never feeds the prefix graph.
+func codeText(f FileText) srcText {
+	s := newSrcText(f)
+	switch f.Language {
+	case classifier.LangPython:
+		s.text = blankPyComments(s.text)
+	case classifier.LangCSharp:
+		s.text = blankCComments(s.text)
+	}
+	return s
 }
 
 func (g *rgraph) pyDecls(f FileText, s srcText) {
@@ -305,7 +321,8 @@ func (g *rgraph) pyIncludes(f FileText, s srcText) {
 		}
 		v, found, lit := kwPrefix(args[1:])
 		parent := rnode{f.Member, f.Path, lastSeg(s.text[m[2]:m[3]])}
-		g.in[child] = append(g.in[child], redge{parent: parent, prefix: v, ok: !found || lit})
+		replace := found && s.text[m[4]:m[5]] == "register_blueprint"
+		g.in[child] = append(g.in[child], redge{parent: parent, prefix: v, ok: !found || lit, replace: replace})
 	}
 	for _, m := range pyPathRe.FindAllStringIndex(s.text, -1) {
 		args, ok := parseArgs(s.text, m[1]-1, 2)
@@ -370,7 +387,10 @@ func (g *rgraph) chain(n rnode, depth int, seen map[rnode]bool) (string, bool) {
 		if !ok {
 			return "", false
 		}
-		p := joinPrefix(joinPrefix(pp, e.prefix), own)
+		p := joinPrefix(pp, e.prefix)
+		if !e.replace {
+			p = joinPrefix(p, own)
+		}
 		if i > 0 && p != result {
 			return "", false
 		}

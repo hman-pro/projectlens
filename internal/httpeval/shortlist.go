@@ -35,8 +35,10 @@ func callerSegments(c Caller, cfg []ConfigValue, resolved string, ok bool) map[s
 				segs[s] = true
 			}
 		} else {
-			vals := c.consts.refsIn(p.expr)
-			vals = append(vals, c.locals[strings.TrimSpace(p.expr)]...)
+			vals := c.consts.refsInScope(p.expr, c.partScope(p))
+			if !p.wrap {
+				vals = append(vals, c.locals[strings.TrimSpace(p.expr)]...)
+			}
 			for _, v := range vals {
 				for s := range literalSegments(v) {
 					segs[s] = true

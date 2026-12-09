@@ -107,6 +107,8 @@ type Caller struct {
 	Wrapper                                    *WrapperSite
 	consts                                     *pathConsts         // the caller member's path constants; nil is empty
 	locals                                     map[string][]string // bare local names in the URL expression to the literal path texts of their one assignment; scoring only
+	scope                                      nameScope           // where names in URLExpr are read: the call's enclosing function and class
+	wscope                                     nameScope           // the same for names in Wrapper.URLExpr (the wrapper's raw call)
 }
 
 // Question asks a Decider to pick the endpoint a caller reaches.

@@ -63,3 +63,18 @@ func TestResolvePathAmbiguousConfig(t *testing.T) {
 		t.Errorf("same-valued config: %q %v", p, ok)
 	}
 }
+
+func TestResolvePathRelativeLiteralAfterBase(t *testing.T) {
+	cfg := []ConfigValue{{Key: "services.items.base_url", Value: "http://items-api/"}}
+	consts := buildPathConsts([]FileText{{Member: "m", Path: "c.py", Language: "python", Lines: []string{`ME = "items/me"`}}})["m"]
+	for _, expr := range []string{`ITEMS_BASE_URL + ME`, `ITEMS_BASE_URL + "items/me"`, `ITEMS_BASE_URL + "/items/me"`} {
+		if got, ok := ResolvePath(Caller{URLExpr: expr, consts: consts}, cfg); !ok || got != "/items/me" {
+			t.Errorf("ResolvePath(%q) = %q,%v want /items/me", expr, got, ok)
+		}
+	}
+	// A base without a trailing "/" is concatenated exactly as written.
+	bare := []ConfigValue{{Key: "services.items.base_url", Value: "http://items-api/v1"}}
+	if got, ok := ResolvePath(Caller{URLExpr: `ITEMS_BASE_URL + "items/me"`}, bare); !ok || got != "/v1items/me" {
+		t.Errorf("no trailing slash: %q,%v want /v1items/me", got, ok)
+	}
+}

@@ -9,8 +9,10 @@ import (
 )
 
 // pathConsts maps the names a member's source gives to path-shaped string
-// constants (a plain literal starting with "/") to their values. A name bound
-// to two different values is ambiguous and never resolves.
+// constants (a plain literal starting with "/", or a relative path) to their
+// values. A name resolves only when every binding it has is that one path
+// value: a name bound to two different values, or also to anything else (a
+// non-path literal, an interpolation, a computed value), never resolves.
 //
 // Partial entries (a constant built from an interpolation or a concatenation
 // whose literal parts hold a "/") live apart: only refsIn, which feeds
@@ -20,10 +22,19 @@ type pathConsts struct {
 	amb     map[string]bool
 	part    map[string][]string
 	partAmb map[string]bool
+	other   map[string]bool // bound to something neither a path literal nor a partial
 }
 
 func newPathConsts() *pathConsts {
-	return &pathConsts{vals: map[string]string{}, amb: map[string]bool{}, part: map[string][]string{}, partAmb: map[string]bool{}}
+	return &pathConsts{vals: map[string]string{}, amb: map[string]bool{}, part: map[string][]string{},
+		partAmb: map[string]bool{}, other: map[string]bool{}}
+}
+
+// bound reports whether key has any binding at all.
+func (p *pathConsts) bound(key string) bool {
+	_, full := p.vals[key]
+	_, part := p.part[key]
+	return full || part || p.amb[key] || p.partAmb[key] || p.other[key]
 }
 
 // mediaFamilies are the first segments of media types ("application/json"),
@@ -44,8 +55,10 @@ func isPathValue(val string) bool {
 	return !mediaFamilies[strings.ToLower(val[:strings.Index(val, "/")])]
 }
 
-// addPartial records the literal parts of an interpolated or concatenated
-// value when one holds a "/" and another part is opaque.
+// addPartial records a value that is not one plain literal: the literal parts
+// of an interpolated or concatenated value when one holds a "/" and another
+// part is opaque, else a binding to something other than a path. A single
+// plain literal is add's job and is skipped.
 func (p *pathConsts) addPartial(key, expr string) {
 	parts := parseExpr(strings.TrimSpace(expr))
 	var lits []string
@@ -59,7 +72,11 @@ func (p *pathConsts) addPartial(key, expr string) {
 			slash = slash || strings.Contains(pt.lit, "/")
 		}
 	}
+	if !opaque && len(parts) <= 1 {
+		return
+	}
 	if !opaque || !slash {
+		p.other[key] = true
 		return
 	}
 	if old, ok := p.part[key]; ok && strings.Join(old, "\x00") != strings.Join(lits, "\x00") {
@@ -71,6 +88,7 @@ func (p *pathConsts) addPartial(key, expr string) {
 
 func (p *pathConsts) add(key, val string) {
 	if !isPathValue(val) {
+		p.other[key] = true
 		return
 	}
 	if old, ok := p.vals[key]; ok && old != val {
@@ -187,10 +205,18 @@ func (p *pathConsts) addPython(f FileText) {
 			}
 			p.add(key, val)
 		}
+		// opaque records a binding of name to a value that is no path.
+		opaque := func() {
+			if class != "" {
+				p.other[class+"."+name] = true
+			}
+			p.other[name] = true
+		}
 		// partial keeps a single-line interpolated or concatenated value.
 		partial := func() {
 			if i+1 < len(inside) && inside[i+1] {
-				return // continues on the next line
+				opaque() // continues on the next line
+				return
 			}
 			expr := stripPyComment(l[indent+len(m[0]):])
 			if class != "" {
@@ -212,6 +238,7 @@ func (p *pathConsts) addPython(f FileText) {
 				partial()
 			}
 		case pyCall.MatchString(rest):
+			opaque()
 			open := off + strings.IndexByte(rest, '(')
 			args, ok := parseArgs(s.text, open, 0)
 			if !ok {
@@ -225,6 +252,7 @@ func (p *pathConsts) addPython(f FileText) {
 				}
 			}
 		case rest != "" && rest[0] == '{':
+			opaque()
 			args, ok := parseArgs(s.text, off, 0)
 			if !ok {
 				continue
@@ -265,16 +293,34 @@ func stripPyComment(s string) string {
 	return strings.TrimSpace(s)
 }
 
+// nameScope is where a URL expression's names are read: the bare names its
+// enclosing function assigns or takes as a parameter (those never name a
+// member constant) and its enclosing class (for self., cls. and this.). The
+// zero value reads every name member-wide.
+type nameScope struct {
+	local map[string]bool
+	class string
+}
+
 // candidates are the table keys an expression may name, most specific first.
-func constCandidates(expr string) []string {
+// A bare name the scope binds locally names none; a self./cls./this. name
+// inside a known class names Class.X when the table binds it.
+func (p *pathConsts) candidates(expr string, sc nameScope) []string {
 	e := strings.TrimSpace(expr)
+	member := false
 	for _, pre := range []string{"self.", "cls.", "this."} {
 		if strings.HasPrefix(e, pre) {
-			e = e[len(pre):]
+			e, member = e[len(pre):], true
 			break
 		}
 	}
 	e = strings.ReplaceAll(e, "'", `"`)
+	if member && sc.class != "" && p.bound(sc.class+"."+e) {
+		return []string{sc.class + "." + e}
+	}
+	if !member && sc.local[e] {
+		return nil
+	}
 	out := []string{e}
 	if segs := strings.Split(e, "."); len(segs) >= 3 {
 		out = append(out, strings.Join(segs[len(segs)-2:], "."))
@@ -282,30 +328,38 @@ func constCandidates(expr string) []string {
 	return out
 }
 
-// lookup resolves a constant reference to its path value. Partial entries are
-// never consulted.
-func (p *pathConsts) lookup(expr string) (string, bool) {
+// lookup resolves a constant reference member-wide (no scope).
+func (p *pathConsts) lookup(expr string) (string, bool) { return p.lookupIn(expr, nameScope{}) }
+
+// lookupIn resolves a constant reference to its path value: the first
+// candidate key with a binding decides, and it resolves only when that one
+// path value is its only binding. Partial entries are never consulted.
+func (p *pathConsts) lookupIn(expr string, sc nameScope) (string, bool) {
 	if p == nil {
 		return "", false
 	}
-	for _, k := range constCandidates(expr) {
-		if p.amb[k] {
+	for _, k := range p.candidates(expr, sc) {
+		if !p.bound(k) {
+			continue
+		}
+		v, full := p.vals[k]
+		_, part := p.part[k]
+		if !full || part || p.amb[k] || p.partAmb[k] || p.other[k] {
 			return "", false
 		}
-		if v, ok := p.vals[k]; ok {
-			return v, true
-		}
+		return v, true
 	}
 	return "", false
 }
 
-// refValues is lookup extended with partial entries: the literal parts of a
-// partial constant. A key with both a full and a partial value is ambiguous.
-func (p *pathConsts) refValues(expr string) []string {
-	for _, k := range constCandidates(expr) {
+// refValues is lookupIn extended with partial entries: the literal parts of a
+// partial constant. A key with both a full and a partial value, or any other
+// binding, is ambiguous.
+func (p *pathConsts) refValues(expr string, sc nameScope) []string {
+	for _, k := range p.candidates(expr, sc) {
 		v, full := p.vals[k]
 		lits, part := p.part[k]
-		if p.amb[k] || p.partAmb[k] || full && part {
+		if p.amb[k] || p.partAmb[k] || p.other[k] || full && part {
 			return nil
 		}
 		if full {
@@ -321,8 +375,11 @@ func (p *pathConsts) refValues(expr string) []string {
 var refChain = regexp.MustCompile(`^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:\[\s*(?:"[^"]*"|'[^']*')\s*\])*`)
 
 // refsIn returns the values of every constant named anywhere inside expr, in
-// order of appearance. String literals are skipped.
-func (p *pathConsts) refsIn(expr string) []string {
+// order of appearance, member-wide (no scope).
+func (p *pathConsts) refsIn(expr string) []string { return p.refsInScope(expr, nameScope{}) }
+
+// refsInScope is refsIn reading names in sc. String literals are skipped.
+func (p *pathConsts) refsInScope(expr string, sc nameScope) []string {
 	if p == nil {
 		return nil
 	}
@@ -334,7 +391,7 @@ func (p *pathConsts) refsIn(expr string) []string {
 			i = skipString(expr, i) + 1
 		case c == '_' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z':
 			m := refChain.FindString(expr[i:])
-			out = append(out, p.refValues(m)...)
+			out = append(out, p.refValues(m, sc)...)
 			i += len(m)
 		default:
 			i++
@@ -425,7 +482,7 @@ func localPathTexts(f FileText, c Caller) map[string][]string {
 		var texts []string
 		for _, ep := range parseExpr(exprs[0]) {
 			if ep.isExpr {
-				texts = append(texts, c.consts.refsIn(ep.expr)...)
+				texts = append(texts, c.consts.refsInScope(ep.expr, c.scope)...)
 			} else if ep.lit != "" {
 				texts = append(texts, ep.lit)
 			}
@@ -453,4 +510,103 @@ func blankPyComments(t string) string {
 		}
 	}
 	return string(b)
+}
+
+// blankCComments replaces C# `//` and `/* */` comments outside string literals
+// with spaces, keeping every byte offset and line break.
+func blankCComments(t string) string {
+	b := []byte(t)
+	for i := 0; i < len(b); i++ {
+		switch {
+		case b[i] == '"' || b[i] == '\'':
+			i = skipString(t, i)
+		case b[i] == '/' && i+1 < len(b) && b[i+1] == '/':
+			for ; i < len(b) && b[i] != '\n'; i++ {
+				b[i] = ' '
+			}
+		case b[i] == '/' && i+1 < len(b) && b[i+1] == '*':
+			end := strings.Index(t[i+2:], "*/")
+			stop := len(b)
+			if end >= 0 {
+				stop = i + 2 + end + 2
+			}
+			for ; i < stop; i++ {
+				if b[i] != '\n' {
+					b[i] = ' '
+				}
+			}
+			i--
+		}
+	}
+	return string(b)
+}
+
+var (
+	pyClassSig = regexp.MustCompile(`(?:^|\s)class\s+([A-Za-z_]\w*)\s*[(:]`)
+	pyDefSig   = regexp.MustCompile(`(?:^|\s)(?:async\s+)?def\s`)
+	csTypeSig  = regexp.MustCompile(`\b(?:class|struct|record|interface)\s+([A-Za-z_]\w*)`)
+)
+
+// typeName returns the type a symbol declares ("" for any other symbol).
+func typeName(lang, sig string) string {
+	switch lang {
+	case classifier.LangPython:
+		if pyDefSig.MatchString(sig) {
+			return ""
+		}
+		if m := pyClassSig.FindStringSubmatch(sig); m != nil {
+			return m[1]
+		}
+	case classifier.LangCSharp:
+		loc := csTypeSig.FindStringSubmatchIndex(sig)
+		if loc != nil && (strings.IndexByte(sig, '(') < 0 || loc[0] < strings.IndexByte(sig, '(')) {
+			return sig[loc[2]:loc[3]]
+		}
+	}
+	return ""
+}
+
+// scopeAt is the name scope of code at line in f: the bare names the innermost
+// enclosing function assigns anywhere in its body or takes as a parameter, and
+// the innermost enclosing class.
+func scopeAt(f FileText, line int) nameScope {
+	var sc nameScope
+	var cls SymbolSpan
+	for _, s := range f.Symbols {
+		if line < s.Start || line > s.End {
+			continue
+		}
+		if n := typeName(f.Language, s.Signature); n != "" && (sc.class == "" || s.End-s.Start < cls.End-cls.Start) {
+			sc.class, cls = n, s
+		}
+	}
+	sym, ok := f.Enclosing(line)
+	if !ok || typeName(f.Language, sym.Signature) != "" {
+		return sc
+	}
+	sc.local = map[string]bool{}
+	sig := sym.Signature
+	if f.Language == classifier.LangPython {
+		loc := pyDefSig.FindStringIndex(sig)
+		if loc == nil {
+			sig = "" // a module variable or other non-function symbol: no parameters
+		} else {
+			sig = sig[loc[0]:] // past any decorator arguments
+		}
+	}
+	if sig != "" {
+		for _, n := range paramNames(f.Language, sig) {
+			sc.local[n] = true
+		}
+	}
+	for ln := max(sym.Start, 1); ln <= sym.End && ln <= len(f.Lines); ln++ {
+		l := f.Lines[ln-1]
+		if t := strings.TrimSpace(l); strings.HasPrefix(t, "//") || strings.HasPrefix(t, "#") {
+			continue
+		}
+		if m := assignLine.FindStringSubmatch(l); m != nil {
+			sc.local[m[1]] = true
+		}
+	}
+	return sc
 }
