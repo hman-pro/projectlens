@@ -44,13 +44,13 @@ The full tables (per workspace, per tag, oracle pairing, latency, calibration) a
   (the compose default, see [docs/operations.md](../../docs/operations.md#setup)).
 - Ollama with `qwen3-embedding:0.6b`. `eval-http` does not use embeddings, but `lens reindex` embeds chunks anyway
   and fails at that step without the model. Model runs also need the decider models on their hosts.
-- Python 3.9 or newer (standard library only), git, and about 1 GB of disk for the checkouts in `src/`.
+- Python 3.9 or newer (standard library only), git, and about 1 GB of disk for the checkouts in `_src/`.
 
 ## Run it
 
 ```bash
 cd bench/eval-http-oss
-./fetch.sh                  # pinned shallow checkouts into ./src, renders workspaces.yaml
+./fetch.sh                  # pinned shallow checkouts into ./_src, renders workspaces.yaml
 
 # once on a fresh database: migrates and indexes the eshop workspace
 ../../bin/lens bootstrap --registry workspaces.yaml --workspace eshop
@@ -99,14 +99,14 @@ python3 -m unittest test_analyze
 
 The files in this directory are under the ProjectLens licence ([LICENSE](../../LICENSE)). The fetched code stays under
 its own licences: eShop MIT, Apache Airflow Apache-2.0, Sentry, Snuba and Launchpad FSL-1.1-Apache-2.0. It is not
-redistributed: `src/` is gitignored, and cases hold repository-relative paths, line numbers and one-line evidence
+redistributed: `_src/` is gitignored, and cases hold repository-relative paths, line numbers and one-line evidence
 notes.
 
 ## Layout
 
 | Path | Role |
 |---|---|
-| `fetch.sh` | Fetches the pinned checkouts into `src/` and renders `workspaces.yaml` |
+| `fetch.sh` | Fetches the pinned checkouts into `_src/` (the `_` keeps Go tooling out of them) and renders `workspaces.yaml` |
 | `repos.lock` | Workspace, member, directory, URL and commit of each checkout |
 | `workspaces.template.yaml` | Registry template; `fetch.sh` fills in the checkout paths |
 | `index.yaml` | Index config shared by the workspaces (code stage, no summaries) |

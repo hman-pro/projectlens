@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
-# Shallow-fetch the pinned benchmark repos into $BENCH_SRC (default ./src) and
-# render workspaces.yaml from workspaces.template.yaml.
+# Shallow-fetch the pinned benchmark repos into $BENCH_SRC and render
+# workspaces.yaml from workspaces.template.yaml. The default, ./_src, starts with
+# an underscore so `go list ./...` (and `make test`/`make vet`) skips the fetched code.
 # Usage: ./fetch.sh [member-slug ...]   (no args: every member in repos.lock)
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-src=${BENCH_SRC:-$here/src}
+if [ -z "${BENCH_SRC:-}" ] && [ -d "$here/src" ] && [ ! -d "$here/_src" ]; then
+	echo "error: checkouts are in the old $here/src; move them with: mv '$here/src' '$here/_src'" >&2
+	exit 1
+fi
+src=${BENCH_SRC:-$here/_src}
 mkdir -p "$src"
 src=$(cd "$src" && pwd)
 
