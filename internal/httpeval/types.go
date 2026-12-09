@@ -77,6 +77,9 @@ type Endpoint struct {
 	Ref
 	Language, Method, Template, Norm, Handler string
 	ShownTemplate, ShownHandler               string
+	// router is the last name segment of the receiver the route was registered
+	// on; unexported so it never reaches output. Empty for Django and Go.
+	router string
 }
 
 // RawCall is one client call found in source.

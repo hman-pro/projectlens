@@ -199,16 +199,23 @@ func extractAll(c *Corpus) ([]Endpoint, map[string]Span, map[string]Endpoint, []
 	first := map[string]Endpoint{}
 	var raw []RawCall
 	epSpans := map[string]Span{}
+	var all []Endpoint
 	for _, f := range c.Files {
-		for _, e := range ExtractEndpoints(f) {
-			e.ShownTemplate, e.ShownHandler = c.Redactor.Excerpt(e.Template), c.Redactor.Excerpt(e.Handler)
-			eps = append(eps, e)
-			epSpans[e.ID()] = spanOf(f, e.Line)
-			if _, seen := first[e.ID()]; !seen {
-				first[e.ID()] = e
-			}
-		}
+		all = append(all, ExtractEndpoints(f)...)
 		raw = append(raw, ExtractCalls(f)...)
+	}
+	all = composePrefixes(c.Files, all)
+	fileOf := map[[2]string]FileText{}
+	for _, f := range c.Files {
+		fileOf[[2]string{f.Member, f.Path}] = f
+	}
+	for _, e := range all {
+		e.ShownTemplate, e.ShownHandler = c.Redactor.Excerpt(e.Template), c.Redactor.Excerpt(e.Handler)
+		eps = append(eps, e)
+		epSpans[e.ID()] = spanOf(fileOf[[2]string{e.Member, e.File}], e.Line)
+		if _, seen := first[e.ID()]; !seen {
+			first[e.ID()] = e
+		}
 	}
 	callers := BuildCallers(c, raw)
 	consts := buildPathConsts(c.Files)
