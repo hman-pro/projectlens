@@ -699,8 +699,8 @@ func TestAssembleUncheckedResolvedPath(t *testing.T) {
 		t.Fatalf("questions = %d, want 1", len(fake.qs))
 	}
 	q := fake.qs[0]
-	if q.resolved != "/items/list" || !q.resolvedUnchecked {
-		t.Fatalf("resolved %q unchecked %v, want /items/list true", q.resolved, q.resolvedUnchecked)
+	if q.resolved != "/items/list" || q.resolvedMode != resolvedUnchecked {
+		t.Fatalf("resolved %q mode %v, want /items/list unchecked", q.resolved, q.resolvedMode)
 	}
 	if p := PromptMaterial(q); !strings.Contains(p, "  resolved path: /items/list (base URL not checked)\n") {
 		t.Errorf("prompt lacks the unchecked suffix:\n%s", p)
@@ -755,5 +755,38 @@ func TestRedactorPath(t *testing.T) {
 	}
 	if got := r.Path("/k/AbCdEf0123456789AbCdEf0123456789xyz/x"); got != "/k/[REDACTED]/x" {
 		t.Errorf("got %q", got)
+	}
+}
+
+// TestAssembleTailAfterUnresolvedBase: a wrapper building f"{self.url}{path}"
+// with a variable base shows only the known path tail; a tail that is only a
+// placeholder shows nothing; rules still answer none.
+func TestAssembleTailAfterUnresolvedBase(t *testing.T) {
+	run := func(arg string) Question {
+		src := "import requests\n\nitems = SimpleNamespace(list_items=\"/items/list\")\n\n\n" +
+			"def list_all(self):\n    return self.get_url(path=" + arg + ")\n\n\n" +
+			"def get_url(self, path):\n    return requests.get(f\"{self.url}{path}\")\n"
+		c := &Corpus{Redactor: NewRedactor(), sites: map[symKey][]CallSite{{"connector", 2}: {{Member: "connector",
+			Caller: SymbolSpan{ID: 1, Name: "list_all", Start: 6, End: 7}, File: "svc/c.py", Line: 7}}},
+			Files: []FileText{memFile("connector", "svc/c.py", "python", src,
+				SymbolSpan{ID: 1, Name: "list_all", Signature: "def list_all(self)", Start: 6, End: 7},
+				SymbolSpan{ID: 2, Name: "get_url", Signature: "def get_url(self, path)", Start: 10, End: 11})}}
+		cf := CaseFile{Cases: []Case{{Caller: "connector:svc/c.py:7", Expect: "none"}}}
+		fake := &recordingDecider{}
+		mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, Extra: []Decider{fake}})
+		if len(fake.qs) != 1 {
+			t.Fatalf("questions = %d, want 1", len(fake.qs))
+		}
+		return fake.qs[0]
+	}
+	q := run("items.list_items")
+	if p := PromptMaterial(q); !strings.Contains(p, "\n  path after an unresolved base: /items/list\n") {
+		t.Errorf("prompt lacks the tail line:\n%s", p)
+	}
+	if a := (&Rules{}).Decide(context.Background(), q); a.Choice != "none" {
+		t.Errorf("rules answered %+v, want none", a)
+	}
+	if p := PromptMaterial(run("x")); strings.Contains(p, "resolved path") || strings.Contains(p, "unresolved base") {
+		t.Errorf("placeholder-only tail shows a path line:\n%s", p)
 	}
 }

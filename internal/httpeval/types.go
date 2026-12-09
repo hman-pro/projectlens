@@ -119,11 +119,11 @@ type Question struct {
 
 	// resolved is the redacted path the rules decider would resolve for the
 	// caller, computed from the full config before input fitting; empty when
-	// the path does not resolve. When only the host-unchecked resolution
-	// succeeds (the base is not a config value), resolvedUnchecked is set; the
-	// rules decider ignores both fields.
-	resolved          string
-	resolvedUnchecked bool
+	// the path does not resolve. resolvedMode says how: strict, host-unchecked
+	// (resolvedUnchecked) or only the tail after an unresolved base
+	// (resolvedTail). The rules decider ignores these fields.
+	resolved     string
+	resolvedMode resolvedMode
 }
 
 // LineRef is evidence cited by a decider.
@@ -140,3 +140,12 @@ type Answer struct {
 	Latency  time.Duration
 	Err      error
 }
+
+// resolvedMode records how Question.resolved was obtained.
+type resolvedMode int
+
+const (
+	resolvedStrict    resolvedMode = iota // the path the rules decider uses
+	resolvedUnchecked                     // host check off; base URL not confirmed
+	resolvedTail                          // only the part after an unresolved base
+)

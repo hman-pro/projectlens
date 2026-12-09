@@ -163,11 +163,11 @@ func TestPromptShowsResolvedPath(t *testing.T) {
 
 func TestPromptMarksUncheckedPath(t *testing.T) {
 	q := promptQuestion()
-	q.resolved, q.resolvedUnchecked = "/items/list", true
+	q.resolved, q.resolvedMode = "/items/list", resolvedUnchecked
 	if p := PromptMaterial(q); !strings.Contains(p, "\n  resolved path: /items/list (base URL not checked)\n") {
 		t.Errorf("prompt lacks the unchecked suffix:\n%s", p)
 	}
-	q.resolvedUnchecked = false
+	q.resolvedMode = resolvedStrict
 	if p := PromptMaterial(q); strings.Contains(p, "not checked") {
 		t.Errorf("strict path carries the suffix:\n%s", p)
 	}

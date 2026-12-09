@@ -107,13 +107,15 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 					placed++
 				}
 			}
-			resolved, unchecked := "", false
+			resolved, mode := "", resolvedStrict
 			if p, ok := resolvePath(cl, cfg, hostSet); ok {
 				resolved = c.Redactor.Path(p)
 			} else if p, ok := resolvePath(cl, cfg, nil); ok {
-				resolved, unchecked = c.Redactor.Path(p), true
+				resolved, mode = c.Redactor.Path(p), resolvedUnchecked
+			} else if p, ok := pathTail(cl); ok {
+				resolved, mode = c.Redactor.Path(p), resolvedTail
 			}
-			questions = append(questions, Question{Caller: cl, Config: cfg, Candidates: cands, resolved: resolved, resolvedUnchecked: unchecked})
+			questions = append(questions, Question{Caller: cl, Config: cfg, Candidates: cands, resolved: resolved, resolvedMode: mode})
 		}
 		infos[id] = info
 	}

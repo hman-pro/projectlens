@@ -419,3 +419,38 @@ func interpolate(body string) []part {
 	flush()
 	return out
 }
+
+// pathTail is the path that follows the last opaque part of the caller's URL
+// (a variable with no known value, such as a wrapper's self.url): everything
+// after it must be literal text or an interpolation standing in a path
+// segment (directly after a "/"). It reports false unless the tail starts
+// with "/" and holds a non-placeholder segment. It only informs model
+// deciders; the rules decider never uses it.
+func pathTail(c Caller) (string, bool) {
+	parts, ok := callerParts(c)
+	if !ok {
+		return "", false
+	}
+	var sb strings.Builder
+	for _, p := range parts {
+		switch {
+		case !p.isExpr:
+			sb.WriteString(p.lit)
+		case strings.HasSuffix(sb.String(), "/"):
+			sb.WriteString("{}")
+		default:
+			sb.Reset()
+		}
+	}
+	tail := sb.String()
+	if !strings.HasPrefix(tail, "/") || strings.Contains(tail, "://") {
+		return "", false
+	}
+	path := Normalize(tail)
+	for _, s := range strings.Split(path, "/") {
+		if s != "" && !strings.Contains(s, "{}") {
+			return path, true
+		}
+	}
+	return "", false
+}
