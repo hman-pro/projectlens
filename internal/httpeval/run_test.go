@@ -680,6 +680,36 @@ func TestAssembleQuestionCarriesResolvedPath(t *testing.T) {
 	}
 }
 
+// TestAssembleUncheckedResolvedPath: a wrapper-style caller whose base is a
+// literal host no config value names fails the strict resolution; the question still carries
+// the path with the host-unchecked flag, a strict one does not carry it, and
+// the rules decider still answers none for the unchecked caller.
+func TestAssembleUncheckedResolvedPath(t *testing.T) {
+	src := "import requests\n\nitems = SimpleNamespace(list_items=\"/items/list\")\n\n\n" +
+		"def list_all(self):\n    return self.get_url(path=items.list_items)\n\n\n" +
+		"def get_url(self, path):\n    return requests.get(f\"http://items-svc:8080{path}\")\n"
+	c := &Corpus{Redactor: NewRedactor(), sites: map[symKey][]CallSite{{"connector", 2}: {{Member: "connector",
+		Caller: SymbolSpan{ID: 1, Name: "list_all", Start: 6, End: 7}, File: "svc/c.py", Line: 7}}},
+		Files: []FileText{memFile("connector", "svc/c.py", "python", src,
+			SymbolSpan{ID: 1, Name: "list_all", Signature: "def list_all(self)", Start: 6, End: 7}, SymbolSpan{ID: 2, Name: "get_url", Signature: "def get_url(self, path)", Start: 10, End: 11})}}
+	cf := CaseFile{Cases: []Case{{Caller: "connector:svc/c.py:7", Expect: "none"}}}
+	fake := &recordingDecider{}
+	mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, Extra: []Decider{fake}})
+	if len(fake.qs) != 1 {
+		t.Fatalf("questions = %d, want 1", len(fake.qs))
+	}
+	q := fake.qs[0]
+	if q.resolved != "/items/list" || !q.resolvedUnchecked {
+		t.Fatalf("resolved %q unchecked %v, want /items/list true", q.resolved, q.resolvedUnchecked)
+	}
+	if p := PromptMaterial(q); !strings.Contains(p, "  resolved path: /items/list (base URL not checked)\n") {
+		t.Errorf("prompt lacks the unchecked suffix:\n%s", p)
+	}
+	if got := (&Rules{}).Decide(context.Background(), q); got.Choice != "none" {
+		t.Errorf("rules answered %+v for an unchecked caller, want none", got)
+	}
+}
+
 // TestAssembleResolvedPathMasksTokens: a secret-like path segment never
 // reaches the prompt, and the masking is counted.
 func TestAssembleResolvedPathMasksTokens(t *testing.T) {

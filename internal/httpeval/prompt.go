@@ -29,7 +29,11 @@ func PromptMaterial(q Question) string {
 	fmt.Fprintf(&b, "  method: %s\n", methodText(c.Method, "(not read)"))
 	fmt.Fprintf(&b, "  url expression: %s\n", c.URLExpr)
 	if q.resolved != "" {
-		fmt.Fprintf(&b, "  resolved path: %s\n", q.resolved)
+		note := ""
+		if q.resolvedUnchecked {
+			note = " (base URL not checked)"
+		}
+		fmt.Fprintf(&b, "  resolved path: %s%s\n", q.resolved, note)
 	}
 	excerpt(&b, c.Snippet, c.SnippetStart)
 

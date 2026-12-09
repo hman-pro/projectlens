@@ -119,8 +119,11 @@ type Question struct {
 
 	// resolved is the redacted path the rules decider would resolve for the
 	// caller, computed from the full config before input fitting; empty when
-	// the path does not resolve.
-	resolved string
+	// the path does not resolve. When only the host-unchecked resolution
+	// succeeds (the base is not a config value), resolvedUnchecked is set; the
+	// rules decider ignores both fields.
+	resolved          string
+	resolvedUnchecked bool
 }
 
 // LineRef is evidence cited by a decider.
