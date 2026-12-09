@@ -130,6 +130,24 @@ Rules (per member; a node is (file, router name)):
 - [ ] **Step 2: Run** `make test`. Expected: PASS.
 - [ ] **Step 3: Commit** `git commit -m "Docs: eval-http path constants and router prefixes"`
 
+### Task 5: Remaining caller-side gaps (found on the development set)
+
+Added after Task 3, from the development set only (the held-out set was still unread): with Tasks 1-3 the
+shortlist still missed 32 of 76 development links. These four gaps cover most of them. 5c and 5d feed
+shortlist scoring only (`refsIn`/`callerSegments`), never `lookup` or `resolvePath`, so they cannot make the
+Rules decider link anything.
+
+**Files:**
+- Modify: `internal/httpeval/consts.go`, `internal/httpeval/shortlist.go`
+- Test: `internal/httpeval/consts_test.go`, `internal/httpeval/shortlist_test.go`
+
+- 5a. Wrapper callers: when the path does not resolve, `callerSegments` scores the parts after wrapper substitution (`callerParts`), so a wrapper whose raw call is `requests.get(f"{url}/manage/state")` gives `manage`, `state` to every call site of the wrapper. Test `TestShortlistWrapperTailSegments`.
+- 5b. Relative path constants: a plain literal with no whitespace and no `://`, containing `/` but not starting with it (`"user/me"`, C# relative URIs against a base address), also enters the table, unless its first segment is a media-type family (`application`, `text`, `image`, `audio`, `video`, `multipart`, `font`, `model`, `message`). Test: `const string ProbePath = "items/me";` resolves; `const string Json = "application/json";` does not.
+- 5c. Partial constants, scoring only: a constant whose value is an interpolated string or a concatenation with at least one literal part holding `/` (Python f-string or `+`; C# `$"..."`, `+`, and the expression-bodied property `string Name { get => $"{Base}/items/result"; }` or `string Name => ...`) is kept as a partial entry. `refsIn` returns the literal parts' text for it (`/items/result`); `lookup` reports false. Ambiguity rules as for full entries.
+- 5d. Local variables, scoring only: an opaque part that is a bare name, assigned exactly once in the caller's enclosing symbol on a line before the call (`name = expr`, `var name = expr`, `string name = expr`), contributes the literal segments of that expression's string literals plus `refsIn` of it. Zero or two-plus assignments contribute nothing. Test `TestShortlistLocalVariableSegments` (a C# `var url = $"{baseUrl}/items/ready";` then `client.GetAsync(url)` ranks `/items/ready` first; a variable assigned twice contributes nothing).
+
+- [ ] Step 1: write the failing tests above; Step 2: run them and see them fail; Step 3: implement; Step 4: `make test && make vet`; Step 5: commit `eval-http: score wrapper tails, relative and partial constants, and local path variables`.
+
 ## Measurement (controller, not a subagent task)
 
 - Two private case sets, both labelled blind and twice. The development set is the cases the rules were designed from. The held-out set is labelled separately and is not read by anyone writing or fixing rules: its labels stay unadjudicated until Task 3 is merged into the branch, and no rule is added after it is read.
