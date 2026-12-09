@@ -92,6 +92,14 @@ shows it matters.
 Ranking in `Shortlist` stays as it is: complete templates raise the shared-segment score and let
 the exact-match flag fire.
 
+### 4. Model deciders see the resolved path (added after measurement)
+
+The first measurement showed the model picking a deprecated alias route of the right handler although the shortlist
+ranked the right route first: the prompt showed only the raw URL expression. The question now carries the strict
+resolved path (the one the Rules decider uses; never a scoring-only signal), redacted like all prompt text, and the
+prompt shows it when there is one. Added at the user's request after the held-out set was read, so the held-out
+numbers for this change are not blind.
+
 ## Measurement
 
 - Two private sets. The development set is the 124 round-2 cases the rules were designed from. The held-out set

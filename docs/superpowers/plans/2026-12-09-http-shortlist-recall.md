@@ -148,6 +148,31 @@ Rules decider link anything.
 
 - [ ] Step 1: write the failing tests above; Step 2: run them and see them fail; Step 3: implement; Step 4: `make test && make vet`; Step 5: commit `eval-http: score wrapper tails, relative and partial constants, and local path variables`.
 
+### Task 6: Show the resolved path to model deciders
+
+Added after the measurement, at the user's request. With Tasks 1-5 the shortlist often ranks the right endpoint first, but the
+model never sees the resolved path: the prompt shows only the raw URL expression (`connector_apis.config_save_license`), and
+a handler with stacked alias routes (a deprecated `/save-license` above `/license`) shows the same handler name twice, so
+the model picks by name. The question now carries the path the Rules decider would resolve, and the prompt shows it.
+
+**Files:**
+- Modify: `internal/httpeval/types.go` (Question gains an unexported `resolved string`), `internal/httpeval/run.go`
+  (set it where questions are assembled), `internal/httpeval/prompt.go`, `internal/httpeval/qwen.go` (system text)
+- Test: `internal/httpeval/prompt_test.go`, `internal/httpeval/run_test.go` or the existing assembly test file
+
+- The path is the strict one: `resolvePath` with the same host set the Rules decider uses (config hosts plus the
+  workspace's known hosts), computed once per question from the full config, before any input fitting, so fitting
+  never changes it. Scoring-only signals (wrapper tails, partial constants, locals) never reach it.
+- It goes through `Redactor.Excerpt` like every other prompt text.
+- `PromptMaterial` prints `  resolved path: <path>` in the Caller section, after `url expression`, only when resolution
+  succeeded; nothing when it did not. The qwen system text names it in one clause ("the resolved path, when shown, is
+  the path the URL expression evaluates to"). No JSON key, CLI flag or report field changes.
+- Tests: `TestPromptShowsResolvedPath` (a question with `resolved` set prints the line; one without prints no
+  `resolved path` line); an assembly test where `connector.save_license` resolves through a namespace constant to
+  `/config/license` and the question carries it; a caller whose path does not resolve carries none.
+
+- [ ] Step 1: write the failing tests; Step 2: run them and see them fail; Step 3: implement; Step 4: `make test && make vet && make smoke`; Step 5: commit `eval-http: show the resolved path to model deciders`.
+
 ## Measurement (controller, not a subagent task)
 
 - Two private case sets, both labelled blind and twice. The development set is the cases the rules were designed from. The held-out set is labelled separately and is not read by anyone writing or fixing rules: its labels stay unadjudicated until Task 3 is merged into the branch, and no rule is added after it is read.
