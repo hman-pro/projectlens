@@ -1,7 +1,7 @@
 # Design: C# test-project detection by exact ids
 
 Task: `docs/tasks.md` P0 row "C# test-project detection matches package names by substring".
-Rule being replaced: spec 001 [research R10](../../../specs/001-multi-language-indexing/research.md#r10-test-project-detection-for-c).
+Rule being replaced: spec 001 [research R10](../../../../specs/001-multi-language-indexing/research.md#r10-test-project-detection-for-c).
 
 ## Problem
 
