@@ -67,8 +67,9 @@ Classification rules (glob semantics, applied to the repo-relative path):
 - **Test:**
   - Go: `*_test.go`.
   - Python: `test_*.py`, `*_test.py`, `conftest.py`, `**/tests/**`, `**/test/**`.
-  - C#: files under a project whose `.csproj` name ends in `.Tests` or `.Test`, or whose
-    `.csproj` references `xunit`, `nunit`, `MSTest`, or `Microsoft.NET.Test.Sdk`.
+  - C#: files under a test project: a `.csproj` named `*.Tests`/`*.Test`, or one that sets
+    `<IsTestProject>true` or references a test framework or test SDK by its exact package id
+    (rule and id list: [research R10](research.md#r10-test-project-detection-for-c)).
 - **User config:** `index.include_patterns`, `exclude_patterns`, and `generated_markers` in
   the project's index config replace the global defaults when set and apply to every
   language; the built-in per-language rules still apply on top (see

@@ -143,10 +143,27 @@ arm64 (Go 1.27.4 toolchain, `go 1.26.1` in go.mod) and in Docker
 
 ## R10. Test-project detection for C#
 
-- **Decision:** A `.csproj` counts as a test project when its file name ends in `.Tests` or
-  `.Test`, or its text contains `xunit`, `nunit`, `MSTest` or `Microsoft.NET.Test.Sdk`
-  (case-insensitive substring). Every `.cs` file under it is `is_test`.
-- **Rationale:** FR-008. This needs only a file read and no XML or MSBuild evaluation.
+- **Decision:** A `.csproj` counts as a test project, checked in this order, when:
+  1. its file name ends in `.Tests` or `.Test` (case-insensitive);
+  2. otherwise, it sets `<IsTestProject>` to `true` (an explicit `false` makes it production;
+     the last value in the file wins; `Condition` is not evaluated);
+  3. otherwise, it declares a `PackageReference` or `Reference` whose `Include` id is exactly
+     (case-insensitive) one of `xunit`, `xunit.core`, `xunit.v3`, `xunit.v3.core`, `nunit`,
+     `nunit.framework`, `mstest`, `mstest.testframework`,
+     `microsoft.visualstudio.qualitytools.unittestframework`,
+     `microsoft.visualstudio.testplatform.testframework`, `microsoft.net.test.sdk`, `tunit`,
+     `tunit.core` (a `Reference` id is the text before its first comma), or uses the
+     `MSTest.Sdk` SDK.
+
+  Anything else, including an unreadable file, is production. Every `.cs` file under a test
+  project is `is_test`. The file is read with an XML token decoder (`isTestCsproj` in
+  `internal/syntax/projects.go`); imported `.props`/`.targets` files are not read.
+- **Rationale:** FR-008, with no toolchain or MSBuild evaluation. Revised 2026-12-09: the first
+  rule matched those names as substrings anywhere in the file, so a production project
+  referencing a test logger package (`XunitXml.TestLogger`) was dropped from the index whole.
+  The two errors are not symmetric: a production project called test loses its code silently,
+  a test project called production only adds noise. So only explicit evidence makes a test
+  project, and assertion or mocking packages alone (`xunit.assert`, `Moq`) do not.
 
 ## R11. Per-language run metrics
 
