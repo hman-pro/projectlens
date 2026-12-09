@@ -132,4 +132,6 @@ Rules (per member; a node is (file, router name)):
 
 ## Measurement (controller, not a subagent task)
 
-After Tasks 1, 2 and 3, the controller re-runs the private multi-repo kit (`nimble:9b`, real and `--oracle`) and records recall, precision, the 0.9 calibration bucket and the stale count in the private ledger only. After Task 3 it also re-runs `bench/eval-http-oss` and updates its results.
+- Two private case sets, both labelled blind and twice. The development set is the cases the rules were designed from. The held-out set is labelled separately and is not read by anyone writing or fixing rules: its labels stay unadjudicated until Task 3 is merged into the branch, and no rule is added after it is read.
+- The controller runs both sets once before Task 1 is merged (baseline) and once after Task 3 (`nimble:9b`, real and `--oracle`), and reports recall, precision, the 0.9 calibration bucket and the stale count per set, in the private ledger only. If held-out recall is much lower than development recall, the rules are too narrow; that is reported, not patched.
+- After Task 3 it also re-runs `bench/eval-http-oss` and updates its results.

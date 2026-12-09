@@ -14,7 +14,7 @@ match. The same extraction then becomes the starting point of the HTTP resolver 
 ## Goals
 
 - Recall with the real shortlist within 0.10 of the oracle recall, measured with `nimble:9b` on the
-  private kit (`~/source/projectlens-private/acceptance-006-r2`, 124 double-labelled cases).
+  private kit, on both its development and held-out sets (see Measurement).
 - `nimble:9b` links scored 0.9 or more correct at least 90% of the time with the real shortlist.
 - Fewer stale cases (routes the extractor misses: 19 today).
 - Each extraction rule lands with a unit test on generic fixtures.
@@ -94,11 +94,12 @@ the exact-match flag fire.
 
 ## Measurement
 
-- After each step: run `make test`, then re-run the private kit (`tools/run-gpu.sh`, then
-  `tools/analyze.py`) on the borrowed GPU, about 20 minutes. Report recall, precision, the 0.9
-  calibration bucket and the stale count, in chat only.
-- Stale cases that become visible are scored from then on; report the scored set's size with each
-  run so the numbers compare.
+- Two private sets. The development set is the 124 round-2 cases the rules were designed from. The held-out set
+  is a new round of more than 100 labelled callers, labelled blind and twice, and read by no one writing rules
+  until the rules are done; it is scored once at the end. Lower recall there than on the development set means
+  the rules are too narrow.
+- Both sets run before the work and after it (`nimble:9b`, real and `--oracle`), reported in chat only.
+  Stale cases that become visible are scored from then on; each run reports its scored set's size.
 - `bench/eval-http-oss` runs once at the end as a regression check, and its results replace
   `RESULTS.md`.
 
