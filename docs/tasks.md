@@ -25,13 +25,13 @@ backlogs should be folded here instead of creating another competing list.
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
-| — | None. Pick from Next Tasks. | — | — | — |
+| `P1` | Raise HTTP shortlist recall: the ceiling on every decider | Active | Design: [2026-12-09-http-shortlist-recall-design](superpowers/specs/2026-12-09-http-shortlist-recall-design.md). Measured on the private multi-repo round (recall 0.45 real vs 0.91 oracle; TypeScript callers out of scope), the public benchmark as a regression check (0.58 vs 0.85). Fix in `internal/httpeval`, by cases lost there: (1) a path held in a module or class constant (`apis.items = "/items"`, a C# `const`), also bound through a wrapper; (2) routes not extracted: FastAPI `add_api_route`, `path=` keyword decorators, ASP.NET `MapHealthChecks` and `MapMethods`; (3) router prefixes not composed into endpoint templates (FastAPI `APIRouter(prefix=...)`, also multi-line, `include_router(prefix=...)`, Flask blueprints, ASP.NET `MapGroup`, Django `include()`), which also lets a dev fake that registers full paths outrank the real route. These carry into the HTTP resolver spec as its extraction. | On the private round, nimble's recall with the real shortlist is within 0.10 of its oracle recall, its links scored 0.9 or more hold at least 90% of the time (69% there, 76% on the public benchmark), and the stale count drops; the public benchmark does not regress; each fix has a test. |
 
 ## Next Tasks
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
-| `P1` | Raise HTTP shortlist recall: the ceiling on every decider | Next | The decision run showed retrieval, not the decider, limits recall: nimble's recall is 0.58 with the real shortlist and 0.85 with the right endpoint placed on it (public benchmark; a private multi-repo round gave 0.45 and 0.91). Fix in `internal/httpeval`, by cases lost: (1) a path held in a module or class constant or a variable (`apis.items = "/items"`, `healthUrl`), and a path parameter passed one call up; (2) router prefixes not composed into endpoint templates (FastAPI `APIRouter(prefix=...)`, also multi-line, `include_router(prefix=...)`, Django `include()`), which also lets a dev fake that registers full paths outrank the real route; (3) routes not extracted: FastAPI `add_api_route` and ASP.NET `MapHealthChecks`. These carry into the HTTP resolver spec as its extraction. | `bench/eval-http-oss` recall with the real shortlist is within 0.10 of the oracle recall for nimble, nimble's links scored 0.9 or more hold at least 90% of the time with the real shortlist (76% today), and the stale count drops, each fix with a test. |
+| — | None. The cross-service edges spec follows the Active row. | — | — | — |
 
 ## Planned Tasks
 
