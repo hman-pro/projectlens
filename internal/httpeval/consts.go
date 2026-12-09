@@ -81,7 +81,11 @@ type pyScope struct {
 func (p *pathConsts) addPython(f FileText) {
 	s := newSrcText(f)
 	var stack []pyScope
+	inside := linesInsideBrackets(s)
 	for i, l := range f.Lines {
+		if inside[i] {
+			continue // a continuation line of a multi-line bracket, never a statement
+		}
 		body := strings.TrimLeft(l, " \t")
 		if body == "" || strings.HasPrefix(body, "#") {
 			continue
@@ -224,6 +228,36 @@ func (p *pathConsts) refsIn(expr string) []string {
 		default:
 			i++
 		}
+	}
+	return out
+}
+
+// linesInsideBrackets reports, per line, whether the line starts inside an
+// open (, [ or { opened on an earlier line. Strings and comments are skipped.
+func linesInsideBrackets(s srcText) []bool {
+	out := make([]bool, len(s.starts))
+	depth, line := 0, 0
+	for i := 0; i < len(s.text); i++ {
+		for line+1 < len(s.starts) && s.starts[line+1] <= i {
+			line++
+			out[line] = depth > 0
+		}
+		switch c := s.text[i]; c {
+		case '"', '\'':
+			i = skipString(s.text, i)
+		case '#':
+			i = s.lineEnd(i) - 1
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth > 0 {
+				depth--
+			}
+		}
+	}
+	for line+1 < len(s.starts) {
+		line++
+		out[line] = depth > 0
 	}
 	return out
 }

@@ -70,3 +70,29 @@ func TestPathConstsRefsIn(t *testing.T) {
 		t.Errorf("got %v", got)
 	}
 }
+
+func TestPathConstsSkipsContinuationLines(t *testing.T) {
+	src := `@router.get(
+    path="/items"
+)
+def list_items(): pass
+
+class Api:
+    call = make(
+        url="/orders"
+    )
+    ROOT = "/root"
+`
+	p := buildPathConsts([]FileText{ft(classifier.LangPython, "a.py", src)})["m"]
+	for _, k := range []string{"path", "url", "Api.url", "Api.path"} {
+		if v, ok := p.lookup(k); ok {
+			t.Errorf("lookup(%q) = %q, want none", k, v)
+		}
+	}
+	if v, ok := p.lookup("Api.ROOT"); !ok || v != "/root" {
+		t.Errorf("Api.ROOT: %q %v", v, ok)
+	}
+	if v, ok := p.lookup("call.url"); !ok || v != "/orders" {
+		t.Errorf("call.url: %q %v", v, ok)
+	}
+}
