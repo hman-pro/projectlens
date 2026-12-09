@@ -159,3 +159,32 @@ func TestPartialPathConstants(t *testing.T) {
 		t.Errorf("NO %v", got)
 	}
 }
+
+func TestPythonCommentsInsideNamespaceCall(t *testing.T) {
+	src := "apis = SimpleNamespace(\n    # base, \"x\"\n    access=\"/access\",\n    # legacy=\"/old\",  # deprecated, don't use\n    items=\"/items\",\n)\n"
+	p := buildPathConsts([]FileText{ft(classifier.LangPython, "a.py", src)})["m"]
+	for k, want := range map[string]string{"apis.access": "/access", "apis.items": "/items"} {
+		if v, ok := p.lookup(k); !ok || v != want {
+			t.Errorf("lookup(%q) = %q %v", k, v, ok)
+		}
+	}
+	if v, ok := p.lookup("apis.legacy"); ok {
+		t.Errorf("apis.legacy resolved to %q", v)
+	}
+}
+
+func TestLocalCompoundAssignmentContributesNothing(t *testing.T) {
+	for lang, src := range map[string]string{
+		"csharp": "void M() {\n var url = $\"{b}/items\";\n url += \"/x\";\n c.Get(url);\n}",
+		"python": "def m():\n    url = f\"{b}/items\"\n    url += \"/x\"\n    c.get(url)",
+	} {
+		f := ft(lang, "f", src, SymbolSpan{Start: 1, End: 5})
+		c := Caller{Ref: Ref{Line: 4}, URLExpr: "url"}
+		if lang == "python" {
+			c.Line = 4
+		}
+		if got := localPathTexts(f, c); len(got) != 0 {
+			t.Errorf("%s: %v", lang, got)
+		}
+	}
+}

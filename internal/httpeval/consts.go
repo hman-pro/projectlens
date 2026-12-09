@@ -144,6 +144,7 @@ type pyScope struct {
 
 func (p *pathConsts) addPython(f FileText) {
 	s := newSrcText(f)
+	s.text = blankPyComments(s.text)
 	var stack []pyScope
 	inside := linesInsideBrackets(s)
 	for i, l := range f.Lines {
@@ -372,6 +373,9 @@ func linesInsideBrackets(s srcText) []bool {
 	return out
 }
 
+// assignLine matches `[var|Type] name [: T] [op]= expr`; group 2 is a compound operator.
+var assignLine = regexp.MustCompile(`^\s*(?:(?:var|[A-Za-z_][\w<>\[\],.?]*)\s+)?([A-Za-z_]\w*)\s*(?::\s*[\w\[\], .]+?)?\s*([+\-*/|&?]*)=\s*([^=>].*)$`)
+
 var bareName = regexp.MustCompile(`^[A-Za-z_]\w*$`)
 
 // localPathTexts finds, for every bare name in the caller's URL expression,
@@ -385,27 +389,36 @@ func localPathTexts(f FileText, c Caller) map[string][]string {
 	if !ok {
 		return nil
 	}
-	var out map[string][]string
+	names := map[string]bool{}
 	for _, pt := range parseExpr(strings.TrimSpace(c.URLExpr)) {
-		name := strings.TrimSpace(pt.expr)
-		if !pt.isExpr || !bareName.MatchString(name) {
+		if name := strings.TrimSpace(pt.expr); pt.isExpr && bareName.MatchString(name) {
+			names[name] = true
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	assigned := map[string][]string{} // a compound assignment counts as an extra one
+	for ln := sym.Start; ln < c.Line && ln <= len(f.Lines); ln++ {
+		if ln < 1 {
 			continue
 		}
-		re := regexp.MustCompile(`^\s*(?:(?:var|[A-Za-z_][\w<>\[\],.?]*)\s+)?` + regexp.QuoteMeta(name) +
-			`\s*(?::\s*[\w\[\], .]+?)?\s*=\s*([^=>].*)$`)
-		var exprs []string
-		for ln := sym.Start; ln < c.Line && ln <= len(f.Lines); ln++ {
-			if ln < 1 {
-				continue
-			}
-			l := f.Lines[ln-1]
-			if t := strings.TrimSpace(l); strings.HasPrefix(t, "//") || strings.HasPrefix(t, "#") {
-				continue
-			}
-			if m := re.FindStringSubmatch(l); m != nil {
-				exprs = append(exprs, strings.TrimRight(strings.TrimSpace(m[1]), "; \t"))
-			}
+		l := f.Lines[ln-1]
+		if t := strings.TrimSpace(l); strings.HasPrefix(t, "//") || strings.HasPrefix(t, "#") {
+			continue
 		}
+		m := assignLine.FindStringSubmatch(l)
+		if m == nil || !names[m[1]] {
+			continue
+		}
+		e := strings.TrimRight(strings.TrimSpace(m[3]), "; \t")
+		assigned[m[1]] = append(assigned[m[1]], e)
+		if m[2] != "" {
+			assigned[m[1]] = append(assigned[m[1]], e)
+		}
+	}
+	var out map[string][]string
+	for name, exprs := range assigned {
 		if len(exprs) != 1 {
 			continue
 		}
@@ -423,4 +436,21 @@ func localPathTexts(f FileText, c Caller) map[string][]string {
 		out[name] = texts
 	}
 	return out
+}
+
+// blankPyComments replaces `#` comments outside string literals with spaces,
+// keeping every byte offset.
+func blankPyComments(t string) string {
+	b := []byte(t)
+	for i := 0; i < len(b); i++ {
+		switch b[i] {
+		case '"', '\'':
+			i = skipString(t, i)
+		case '#':
+			for ; i < len(b) && b[i] != '\n'; i++ {
+				b[i] = ' '
+			}
+		}
+	}
+	return string(b)
 }
