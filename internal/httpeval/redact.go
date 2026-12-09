@@ -92,20 +92,25 @@ func (r *Redactor) Excerpt(s string) string {
 
 var (
 	tokenSegment = regexp.MustCompile(`^[A-Za-z0-9+=_-]{32,}$`)
-	digitRe      = regexp.MustCompile(`[0-9]`)
-	upperRe      = regexp.MustCompile(`[A-Z]`)
-	lowerRe      = regexp.MustCompile(`[a-z]`)
+	wordPart     = regexp.MustCompile(`^(?:[a-z]{1,20}|v[0-9]{1,3})$`)
 )
 
-// tokenShaped reports whether a path segment looks like a secret rather than a
-// long descriptive route name: 32 or more base64/hex characters with a digit,
-// or with both cases and no "-" or "_".
+// tokenShaped fails closed: any segment of 32 or more base64/hex characters is
+// a token unless it is a descriptive name, that is words (1-20 lowercase
+// letters) or version tags (v2) joined by "-" or "_".
 func tokenShaped(sg string) bool {
 	if !tokenSegment.MatchString(sg) {
 		return false
 	}
-	return digitRe.MatchString(sg) ||
-		(upperRe.MatchString(sg) && lowerRe.MatchString(sg) && !strings.ContainsAny(sg, "-_"))
+	if !strings.ContainsAny(sg, "-_") {
+		return true
+	}
+	for _, part := range strings.FieldsFunc(sg, func(r rune) bool { return r == '-' || r == '_' }) {
+		if !wordPart.MatchString(part) {
+			return true
+		}
+	}
+	return false
 }
 
 // Path redacts a resolved URL path. Excerpt masks a long token only when it

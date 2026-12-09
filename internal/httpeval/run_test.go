@@ -706,13 +706,18 @@ func TestRedactorPath(t *testing.T) {
 	if got := r.Path("/config/license"); got != "/config/license" || r.Counts().ExcerptRedactions != 0 {
 		t.Errorf("normal path changed: %q %+v", got, r.Counts())
 	}
-	for _, keep := range []string{"/config/connectors/sync-status-for-all-registered-items", "/a//b"} {
+	for _, keep := range []string{"/config/connectors/sync-status-for-all-registered-items", "/a//b", "/x/items-v2-for-all-registered-users-list"} {
 		if got := r.Path(keep); got != keep {
 			t.Errorf("path %q changed to %q", keep, got)
 		}
 	}
 	if got := r.Path("/t/AbCdEfGhIjKlMnOpQrStUvWxYzAbCdEfGh"); got != "/t/[REDACTED]" {
 		t.Errorf("letter-only mixed-case token: %q", got)
+	}
+	for _, mask := range []string{strings.Repeat("a", 36), strings.Repeat("Q", 33), "123e4567-e89b-12d3-a456-426614174000"} {
+		if got := r.Path("/t/" + mask); got != "/t/[REDACTED]" {
+			t.Errorf("segment %q: %q", mask, got)
+		}
 	}
 	jwt := "/auth/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc"
 	if got := r.Path(jwt); strings.Contains(got, "eyJ") {
