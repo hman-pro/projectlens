@@ -105,7 +105,8 @@ type Caller struct {
 	Language, Method, URLExpr, Symbol, Snippet string
 	SnippetStart                               int
 	Wrapper                                    *WrapperSite
-	consts                                     *pathConsts // the caller member's path constants; nil is empty
+	consts                                     *pathConsts         // the caller member's path constants; nil is empty
+	locals                                     map[string][]string // bare local names in the URL expression to the literal path texts of their one assignment; scoring only
 }
 
 // Question asks a Decider to pick the endpoint a caller reaches.

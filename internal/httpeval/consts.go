@@ -3,6 +3,7 @@ package httpeval
 import (
 	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/hman-pro/projectlens/internal/classifier"
 )
@@ -10,13 +11,66 @@ import (
 // pathConsts maps the names a member's source gives to path-shaped string
 // constants (a plain literal starting with "/") to their values. A name bound
 // to two different values is ambiguous and never resolves.
+//
+// Partial entries (a constant built from an interpolation or a concatenation
+// whose literal parts hold a "/") live apart: only refsIn, which feeds
+// shortlist scoring, reads them; lookup never does.
 type pathConsts struct {
-	vals map[string]string
-	amb  map[string]bool
+	vals    map[string]string
+	amb     map[string]bool
+	part    map[string][]string
+	partAmb map[string]bool
+}
+
+func newPathConsts() *pathConsts {
+	return &pathConsts{vals: map[string]string{}, amb: map[string]bool{}, part: map[string][]string{}, partAmb: map[string]bool{}}
+}
+
+// mediaFamilies are the first segments of media types ("application/json"),
+// which a relative path constant is never.
+var mediaFamilies = map[string]bool{"application": true, "text": true, "image": true, "audio": true, "video": true,
+	"multipart": true, "font": true, "model": true, "message": true}
+
+// isPathValue reports whether a plain literal is path-shaped: it starts with
+// "/", or is a relative path (a "/" inside, no whitespace, no "://", and not a
+// media type).
+func isPathValue(val string) bool {
+	if strings.HasPrefix(val, "/") {
+		return true
+	}
+	if !strings.Contains(val, "/") || strings.Contains(val, "://") || strings.IndexFunc(val, unicode.IsSpace) >= 0 {
+		return false
+	}
+	return !mediaFamilies[strings.ToLower(val[:strings.Index(val, "/")])]
+}
+
+// addPartial records the literal parts of an interpolated or concatenated
+// value when one holds a "/" and another part is opaque.
+func (p *pathConsts) addPartial(key, expr string) {
+	parts := parseExpr(strings.TrimSpace(expr))
+	var lits []string
+	opaque, slash := false, false
+	for _, pt := range parts {
+		switch {
+		case pt.isExpr:
+			opaque = true
+		case pt.lit != "":
+			lits = append(lits, pt.lit)
+			slash = slash || strings.Contains(pt.lit, "/")
+		}
+	}
+	if !opaque || !slash {
+		return
+	}
+	if old, ok := p.part[key]; ok && strings.Join(old, "\x00") != strings.Join(lits, "\x00") {
+		p.partAmb[key] = true
+		return
+	}
+	p.part[key] = lits
 }
 
 func (p *pathConsts) add(key, val string) {
-	if !strings.HasPrefix(val, "/") {
+	if !isPathValue(val) {
 		return
 	}
 	if old, ok := p.vals[key]; ok && old != val {
@@ -32,9 +86,12 @@ var (
 	pyDef        = regexp.MustCompile(`^(?:async\s+)?def\s`)
 	pyCall       = regexp.MustCompile(`^[A-Za-z_][\w.]*\(`)
 	constClassRe = regexp.MustCompile(`\bclass\s+([A-Za-z_]\w*)`)
-	csConst      = regexp.MustCompile(`\b(?:const\s+string|static\s+readonly\s+string)\s+([A-Za-z_]\w*)\s*=\s*"(/[^"]*)"\s*;`)
-	csProp       = regexp.MustCompile(`\bstring\s+([A-Za-z_]\w*)\s*\{\s*get;(?:\s*(?:init|set);)?\s*\}\s*=\s*"(/[^"]*)"\s*;`)
-	kwArg        = regexp.MustCompile(`^([A-Za-z_]\w*)\s*=\s*`)
+	csConst      = regexp.MustCompile(`\b(?:const\s+string|static\s+readonly\s+string)\s+([A-Za-z_]\w*)\s*=\s*"([^"]*)"\s*;`)
+	csProp       = regexp.MustCompile(`\bstring\s+([A-Za-z_]\w*)\s*\{\s*get;(?:\s*(?:init|set);)?\s*\}\s*=\s*"([^"]*)"\s*;`)
+	// csPartial: a class-level string built from an interpolation or a
+	// concatenation, or an expression-bodied property (never a plain local).
+	csPartial = regexp.MustCompile(`(?:\b(?:const|static|readonly)\s+(?:\w+\s+)*string\s+([A-Za-z_]\w*)\s*=\s*|\bstring\s+([A-Za-z_]\w*)\s*(?:=>|\{\s*get\s*=>)\s*)(.+?)\s*;`)
+	kwArg     = regexp.MustCompile(`^([A-Za-z_]\w*)\s*=\s*`)
 )
 
 // buildPathConsts builds one table per member from its Python and C# files.
@@ -43,7 +100,7 @@ func buildPathConsts(files []FileText) map[string]*pathConsts {
 	for _, f := range files {
 		p := out[f.Member]
 		if p == nil {
-			p = &pathConsts{vals: map[string]string{}, amb: map[string]bool{}}
+			p = newPathConsts()
 			out[f.Member] = p
 		}
 		switch f.Language {
@@ -69,6 +126,13 @@ func (p *pathConsts) addCSharp(f FileText) {
 				}
 				p.add(m[1], m[2])
 			}
+		}
+		for _, m := range csPartial.FindAllStringSubmatch(l, -1) {
+			name := m[1] + m[2]
+			if class != "" {
+				p.addPartial(class+"."+name, m[3])
+			}
+			p.addPartial(name, m[3])
 		}
 	}
 }
@@ -122,6 +186,17 @@ func (p *pathConsts) addPython(f FileText) {
 			}
 			p.add(key, val)
 		}
+		// partial keeps a single-line interpolated or concatenated value.
+		partial := func() {
+			if i+1 < len(inside) && inside[i+1] {
+				return // continues on the next line
+			}
+			expr := stripPyComment(l[indent+len(m[0]):])
+			if class != "" {
+				p.addPartial(class+"."+name, expr)
+			}
+			p.addPartial(name, expr)
+		}
 		switch {
 		case rest != "" && (rest[0] == '"' || rest[0] == '\''):
 			end := skipString(rest, 0)
@@ -132,6 +207,8 @@ func (p *pathConsts) addPython(f FileText) {
 			}
 			if end < len(lineRest) && rest[end] == rest[0] && (tail == "" || strings.HasPrefix(tail, "#")) {
 				add(name, rest[1:end])
+			} else {
+				partial()
 			}
 		case pyCall.MatchString(rest):
 			open := off + strings.IndexByte(rest, '(')
@@ -168,15 +245,27 @@ func (p *pathConsts) addPython(f FileText) {
 					add(name+`["`+k+`"]`, v)
 				}
 			}
+		default:
+			partial()
 		}
 	}
 }
 
-// lookup resolves a constant reference to its path value.
-func (p *pathConsts) lookup(expr string) (string, bool) {
-	if p == nil {
-		return "", false
+// stripPyComment drops a trailing "# comment" outside strings.
+func stripPyComment(s string) string {
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '"', '\'':
+			i = skipString(s, i)
+		case '#':
+			return strings.TrimSpace(s[:i])
+		}
 	}
+	return strings.TrimSpace(s)
+}
+
+// candidates are the table keys an expression may name, most specific first.
+func constCandidates(expr string) []string {
 	e := strings.TrimSpace(expr)
 	for _, pre := range []string{"self.", "cls.", "this."} {
 		if strings.HasPrefix(e, pre) {
@@ -185,24 +274,47 @@ func (p *pathConsts) lookup(expr string) (string, bool) {
 		}
 	}
 	e = strings.ReplaceAll(e, "'", `"`)
-	try := func(k string) (string, bool) {
+	out := []string{e}
+	if segs := strings.Split(e, "."); len(segs) >= 3 {
+		out = append(out, strings.Join(segs[len(segs)-2:], "."))
+	}
+	return out
+}
+
+// lookup resolves a constant reference to its path value. Partial entries are
+// never consulted.
+func (p *pathConsts) lookup(expr string) (string, bool) {
+	if p == nil {
+		return "", false
+	}
+	for _, k := range constCandidates(expr) {
 		if p.amb[k] {
 			return "", false
 		}
-		v, ok := p.vals[k]
-		return v, ok
-	}
-	if v, ok := try(e); ok {
-		return v, true
-	}
-	if p.amb[e] {
-		return "", false
-	}
-	segs := strings.Split(e, ".")
-	if len(segs) >= 3 {
-		return try(strings.Join(segs[len(segs)-2:], "."))
+		if v, ok := p.vals[k]; ok {
+			return v, true
+		}
 	}
 	return "", false
+}
+
+// refValues is lookup extended with partial entries: the literal parts of a
+// partial constant. A key with both a full and a partial value is ambiguous.
+func (p *pathConsts) refValues(expr string) []string {
+	for _, k := range constCandidates(expr) {
+		v, full := p.vals[k]
+		lits, part := p.part[k]
+		if p.amb[k] || p.partAmb[k] || full && part {
+			return nil
+		}
+		if full {
+			return []string{v}
+		}
+		if part {
+			return lits
+		}
+	}
+	return nil
 }
 
 var refChain = regexp.MustCompile(`^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:\[\s*(?:"[^"]*"|'[^']*')\s*\])*`)
@@ -221,9 +333,7 @@ func (p *pathConsts) refsIn(expr string) []string {
 			i = skipString(expr, i) + 1
 		case c == '_' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z':
 			m := refChain.FindString(expr[i:])
-			if v, ok := p.lookup(m); ok {
-				out = append(out, v)
-			}
+			out = append(out, p.refValues(m)...)
 			i += len(m)
 		default:
 			i++
@@ -258,6 +368,59 @@ func linesInsideBrackets(s srcText) []bool {
 	for line+1 < len(s.starts) {
 		line++
 		out[line] = depth > 0
+	}
+	return out
+}
+
+var bareName = regexp.MustCompile(`^[A-Za-z_]\w*$`)
+
+// localPathTexts finds, for every bare name in the caller's URL expression,
+// the one assignment to it (`name = expr`, `var name = expr`, `T name = expr`)
+// on a line before the call inside the caller's enclosing symbol, and keeps
+// the literal text of that expression's string literals plus the values of the
+// constants it names. A name assigned zero times or twice has no entry. The
+// result only feeds shortlist scoring.
+func localPathTexts(f FileText, c Caller) map[string][]string {
+	sym, ok := f.Enclosing(c.Line)
+	if !ok {
+		return nil
+	}
+	var out map[string][]string
+	for _, pt := range parseExpr(strings.TrimSpace(c.URLExpr)) {
+		name := strings.TrimSpace(pt.expr)
+		if !pt.isExpr || !bareName.MatchString(name) {
+			continue
+		}
+		re := regexp.MustCompile(`^\s*(?:(?:var|[A-Za-z_][\w<>\[\],.?]*)\s+)?` + regexp.QuoteMeta(name) +
+			`\s*(?::\s*[\w\[\], .]+?)?\s*=\s*([^=>].*)$`)
+		var exprs []string
+		for ln := sym.Start; ln < c.Line && ln <= len(f.Lines); ln++ {
+			if ln < 1 {
+				continue
+			}
+			l := f.Lines[ln-1]
+			if t := strings.TrimSpace(l); strings.HasPrefix(t, "//") || strings.HasPrefix(t, "#") {
+				continue
+			}
+			if m := re.FindStringSubmatch(l); m != nil {
+				exprs = append(exprs, strings.TrimRight(strings.TrimSpace(m[1]), "; \t"))
+			}
+		}
+		if len(exprs) != 1 {
+			continue
+		}
+		var texts []string
+		for _, ep := range parseExpr(exprs[0]) {
+			if ep.isExpr {
+				texts = append(texts, c.consts.refsIn(ep.expr)...)
+			} else if ep.lit != "" {
+				texts = append(texts, ep.lit)
+			}
+		}
+		if out == nil {
+			out = map[string][]string{}
+		}
+		out[name] = texts
 	}
 	return out
 }

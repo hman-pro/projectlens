@@ -221,6 +221,9 @@ func extractAll(c *Corpus) ([]Endpoint, map[string]Span, map[string]Endpoint, []
 	consts := buildPathConsts(c.Files)
 	for i := range callers {
 		callers[i].consts = consts[callers[i].Member]
+		if f, ok := c.file(callers[i].Member, callers[i].File); ok {
+			callers[i].locals = localPathTexts(f, callers[i])
+		}
 	}
 	return eps, epSpans, first, callers
 }

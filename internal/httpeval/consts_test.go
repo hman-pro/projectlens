@@ -96,3 +96,66 @@ class Api:
 		t.Errorf("call.url: %q %v", v, ok)
 	}
 }
+
+func TestRelativePathConstants(t *testing.T) {
+	cs := buildPathConsts([]FileText{ft(classifier.LangCSharp, "A.cs", `class Paths {
+    const string ProbePath = "items/me";
+    const string Json = "application/json";
+    const string Plain = "items";
+    const string Spaced = "a b/c";
+    const string Abs = "https://x/items";
+}`)})["m"]
+	if v, ok := cs.lookup("ProbePath"); !ok || v != "items/me" {
+		t.Errorf("ProbePath %q %v", v, ok)
+	}
+	for _, k := range []string{"Json", "Plain", "Spaced", "Abs"} {
+		if v, ok := cs.lookup(k); ok {
+			t.Errorf("lookup(%q) want false, got %q", k, v)
+		}
+	}
+	py := buildPathConsts([]FileText{ft(classifier.LangPython, "a.py", "ME = \"user/me\"\nCT = \"text/plain\"\n")})["m"]
+	if v, ok := py.lookup("ME"); !ok || v != "user/me" {
+		t.Errorf("ME %q %v", v, ok)
+	}
+	if _, ok := py.lookup("CT"); ok {
+		t.Error("media type must not enter the table")
+	}
+}
+
+func TestPartialPathConstants(t *testing.T) {
+	cs := buildPathConsts([]FileText{ft(classifier.LangCSharp, "A.cs", `class Paths {
+    static readonly string Result = $"{Base}/items/result";
+    public string Ready { get => $"{Base}/items/ready"; }
+    string Done => Base + "/items/done";
+    const string Dup = $"{Base}/items/a";
+    const string Dup2 = "/items/full";
+    void M() { string local = $"{b}/items/local"; }
+}`), ft(classifier.LangCSharp, "B.cs", `class Other {
+    static readonly string Dup = $"{Base}/items/b";
+    static readonly string Dup2 = $"{Base}/items/partial";
+}`)})["m"]
+	for k, want := range map[string]string{"Result": "/items/result", "Ready": "/items/ready", "Done": "/items/done"} {
+		got := cs.refsIn(k)
+		if len(got) != 1 || got[0] != want {
+			t.Errorf("refsIn(%q) = %v, want [%s]", k, got, want)
+		}
+		if v, ok := cs.lookup(k); ok {
+			t.Errorf("lookup(%q) must be false, got %q", k, v)
+		}
+	}
+	for _, k := range []string{"Dup", "Dup2", "local"} {
+		if got := cs.refsIn(k); len(got) != 0 {
+			t.Errorf("refsIn(%q) = %v, want none", k, got)
+		}
+	}
+	py := buildPathConsts([]FileText{ft(classifier.LangPython, "a.py", "URL = f\"{BASE}/items/result\"  # c\nTAIL = BASE + \"/items/tail\"\nNO = f\"{BASE}x\"\n")})["m"]
+	if got := py.refsIn("URL"); len(got) != 1 || got[0] != "/items/result" {
+		t.Errorf("URL %v", got)
+	}
+	if got := py.refsIn("TAIL"); len(got) != 1 || got[0] != "/items/tail" {
+		t.Errorf("TAIL %v", got)
+	}
+	if got := py.refsIn("NO"); len(got) != 0 {
+		t.Errorf("NO %v", got)
+	}
+}
