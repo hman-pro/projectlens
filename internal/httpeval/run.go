@@ -210,7 +210,12 @@ func extractAll(c *Corpus) ([]Endpoint, map[string]Span, map[string]Endpoint, []
 		}
 		raw = append(raw, ExtractCalls(f)...)
 	}
-	return eps, epSpans, first, BuildCallers(c, raw)
+	callers := BuildCallers(c, raw)
+	consts := buildPathConsts(c.Files)
+	for i := range callers {
+		callers[i].consts = consts[callers[i].Member]
+	}
+	return eps, epSpans, first, callers
 }
 
 // Shortlists lists every caller of the corpus in id order, each with its

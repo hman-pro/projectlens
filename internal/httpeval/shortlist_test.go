@@ -96,3 +96,17 @@ func TestShortlistCSharpSegmentsIgnoreCase(t *testing.T) {
 		t.Errorf("resolved shortlist %v, want the C# route first", got)
 	}
 }
+
+func TestShortlistUsesPathConstants(t *testing.T) {
+	consts := buildPathConsts([]FileText{ft("python", "a.py", "apis = SimpleNamespace(list_items=\"/items/active\")")})["m"]
+	all := []Endpoint{
+		ep("m", "a.py", 1, "GET", "/items/{id}"),
+		ep("m", "a.py", 2, "GET", "/orders/active"),
+		ep("m", "a.py", 3, "GET", "/items/active"),
+	}
+	c := Caller{Method: "GET", URLExpr: "self.get_url(path=apis.list_items)", consts: consts}
+	got := Shortlist(c, nil, all)
+	if got[0].ID() != "m:a.py:3" {
+		t.Errorf("got %v", ids(got))
+	}
+}

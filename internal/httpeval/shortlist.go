@@ -31,6 +31,12 @@ func callerSegments(c Caller, cfg []ConfigValue, resolved string, ok bool) map[s
 			for s := range literalSegments(p.lit) {
 				segs[s] = true
 			}
+		} else {
+			for _, v := range c.consts.refsIn(p.expr) {
+				for s := range literalSegments(v) {
+					segs[s] = true
+				}
+			}
 		}
 	}
 	if len(parts) > 0 && parts[0].isExpr {

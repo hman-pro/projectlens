@@ -113,6 +113,18 @@ func resolvePath(c Caller, cfg []ConfigValue, hosts map[string]bool) (string, bo
 // callerParts parses the caller's URL expression, substituting the bound
 // argument into the wrapper's expression for a wrapper caller.
 func callerParts(c Caller) ([]part, bool) {
+	parts, ok := rawCallerParts(c)
+	for i, p := range parts {
+		if p.isExpr {
+			if v, found := c.consts.lookup(p.expr); found {
+				parts[i] = part{lit: v}
+			}
+		}
+	}
+	return parts, ok
+}
+
+func rawCallerParts(c Caller) ([]part, bool) {
 	if c.Wrapper == nil {
 		return parseExpr(strings.TrimSpace(c.URLExpr)), true
 	}
