@@ -439,6 +439,9 @@ func pathTail(c Caller) (string, bool) {
 		case strings.HasSuffix(sb.String(), "/"):
 			sb.WriteString("{}")
 		default:
+			if strings.ContainsAny(sb.String(), "?#") {
+				return "", false
+			}
 			sb.Reset()
 		}
 	}

@@ -164,7 +164,7 @@ func TestPromptShowsResolvedPath(t *testing.T) {
 func TestPromptMarksUncheckedPath(t *testing.T) {
 	q := promptQuestion()
 	q.resolved, q.resolvedMode = "/items/list", resolvedUnchecked
-	if p := PromptMaterial(q); !strings.Contains(p, "\n  resolved path: /items/list (base URL not checked)\n") {
+	if p := PromptMaterial(q); !strings.Contains(p, "\n  resolved path: /items/list (host not found in config)\n") {
 		t.Errorf("prompt lacks the unchecked suffix:\n%s", p)
 	}
 	q.resolvedMode = resolvedStrict
@@ -174,7 +174,7 @@ func TestPromptMarksUncheckedPath(t *testing.T) {
 }
 
 func TestQwenSystemNamesResolvedPath(t *testing.T) {
-	if !strings.Contains(qwenSystem, "resolved path") || !strings.Contains(qwenSystem, "base URL not checked") {
+	if !strings.Contains(qwenSystem, "resolved path") || !strings.Contains(qwenSystem, "host not found in config") {
 		t.Errorf("qwen system text does not explain the resolved path line")
 	}
 }

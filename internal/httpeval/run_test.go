@@ -702,7 +702,7 @@ func TestAssembleUncheckedResolvedPath(t *testing.T) {
 	if q.resolved != "/items/list" || q.resolvedMode != resolvedUnchecked {
 		t.Fatalf("resolved %q mode %v, want /items/list unchecked", q.resolved, q.resolvedMode)
 	}
-	if p := PromptMaterial(q); !strings.Contains(p, "  resolved path: /items/list (base URL not checked)\n") {
+	if p := PromptMaterial(q); !strings.Contains(p, "  resolved path: /items/list (host not found in config)\n") {
 		t.Errorf("prompt lacks the unchecked suffix:\n%s", p)
 	}
 	if got := (&Rules{}).Decide(context.Background(), q); got.Choice != "none" {
@@ -788,5 +788,17 @@ func TestAssembleTailAfterUnresolvedBase(t *testing.T) {
 	}
 	if p := PromptMaterial(run("x")); strings.Contains(p, "resolved path") || strings.Contains(p, "unresolved base") {
 		t.Errorf("placeholder-only tail shows a path line:\n%s", p)
+	}
+}
+
+// TestPathTailStopsAtQuery: text before an opaque part that holds a query or
+// fragment marker never yields a tail.
+func TestPathTailStopsAtQuery(t *testing.T) {
+	cl := Caller{URLExpr: `f"{base}/items?next={u}/more"`}
+	if p, ok := pathTail(cl); ok {
+		t.Errorf("pathTail = %q, want none", p)
+	}
+	if p, ok := pathTail(Caller{URLExpr: `f"{base}/items/{i}/more"`}); !ok || p != "/items/{}/more" {
+		t.Errorf("pathTail = %q %v, want /items/{}/more", p, ok)
 	}
 }

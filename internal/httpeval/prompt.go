@@ -31,7 +31,7 @@ func PromptMaterial(q Question) string {
 	if q.resolved != "" {
 		switch q.resolvedMode {
 		case resolvedUnchecked:
-			fmt.Fprintf(&b, "  resolved path: %s (base URL not checked)\n", q.resolved)
+			fmt.Fprintf(&b, "  resolved path: %s (host not found in config)\n", q.resolved)
 		case resolvedTail:
 			fmt.Fprintf(&b, "  path after an unresolved base: %s\n", q.resolved)
 		default:
