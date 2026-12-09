@@ -652,3 +652,30 @@ func TestAssembleOracleConflict(t *testing.T) {
 	}}
 	mustAssemble(t, context.Background(), oracleCorpus(), RunInput{Workspace: "w", Cases: ok, Oracle: true, Extra: []Decider{&recordingDecider{}}})
 }
+
+// TestAssembleQuestionCarriesResolvedPath: a caller whose URL goes through a
+// namespace constant carries the path the rules decider resolves; one whose
+// path does not resolve carries none.
+func TestAssembleQuestionCarriesResolvedPath(t *testing.T) {
+	src := "import requests\n\napis = SimpleNamespace(save_license=\"/config/license\")\n\n\n" +
+		"def save():\n    return requests.post(apis.save_license)\n\n\n" +
+		"def other(p):\n    return requests.post(p)\n"
+	c := &Corpus{Redactor: NewRedactor(), Files: []FileText{memFile("connector", "svc/c.py", "python", src,
+		SymbolSpan{ID: 1, Name: "save", Start: 6, End: 7}, SymbolSpan{ID: 2, Name: "other", Start: 10, End: 11})}}
+	cf := CaseFile{Cases: []Case{
+		{Caller: "connector:svc/c.py:7", Expect: "none"},
+		{Caller: "connector:svc/c.py:11", Expect: "none"},
+	}}
+	fake := &recordingDecider{}
+	mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, Extra: []Decider{fake}})
+	if len(fake.qs) != 2 {
+		t.Fatalf("questions = %d, want 2", len(fake.qs))
+	}
+	got := map[int]string{}
+	for _, q := range fake.qs {
+		got[q.Caller.Line] = q.resolved
+	}
+	if got[7] != "/config/license" || got[11] != "" {
+		t.Errorf("resolved paths %v, want /config/license for line 7 and none for line 11", got)
+	}
+}

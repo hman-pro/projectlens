@@ -147,3 +147,22 @@ func TestSnippetBounds(t *testing.T) {
 		t.Errorf("top-level bounds = %d..%d, want 1..3", lo, hi)
 	}
 }
+
+func TestPromptShowsResolvedPath(t *testing.T) {
+	q := promptQuestion()
+	q.resolved = "/config/license"
+	p := PromptMaterial(q)
+	want := "  url expression: " + q.Caller.URLExpr + "\n  resolved path: /config/license\n"
+	if !strings.Contains(p, want) {
+		t.Errorf("prompt lacks the resolved path right after the url expression:\n%s", p)
+	}
+	if strings.Contains(PromptMaterial(promptQuestion()), "resolved path") {
+		t.Errorf("prompt shows a resolved path line for a question without one")
+	}
+}
+
+func TestQwenSystemNamesResolvedPath(t *testing.T) {
+	if !strings.Contains(qwenSystem, "resolved path") {
+		t.Errorf("qwen system text does not explain the resolved path line")
+	}
+}

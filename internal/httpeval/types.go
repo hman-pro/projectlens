@@ -116,6 +116,11 @@ type Question struct {
 	Caller     Caller
 	Config     []ConfigValue
 	Candidates []Endpoint
+
+	// resolved is the redacted path the rules decider would resolve for the
+	// caller, computed from the full config before input fitting; empty when
+	// the path does not resolve.
+	resolved string
 }
 
 // LineRef is evidence cited by a decider.

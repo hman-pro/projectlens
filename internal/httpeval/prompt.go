@@ -28,6 +28,9 @@ func PromptMaterial(q Question) string {
 	fmt.Fprintf(&b, "  language: %s\n", orDash(c.Language))
 	fmt.Fprintf(&b, "  method: %s\n", methodText(c.Method, "(not read)"))
 	fmt.Fprintf(&b, "  url expression: %s\n", c.URLExpr)
+	if q.resolved != "" {
+		fmt.Fprintf(&b, "  resolved path: %s\n", q.resolved)
+	}
 	excerpt(&b, c.Snippet, c.SnippetStart)
 
 	if w := c.Wrapper; w != nil {

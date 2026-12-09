@@ -90,6 +90,7 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 	placed := 0
 	infos := make(map[string]CallerInfo, len(callers))
 	var questions []Question
+	hostSet := configHosts(c.Config) // the host set NewRules(c.Config) decides with
 	for _, cl := range callers {
 		id := cl.ID()
 		info := CallerInfo{Spans: callerSpans(c, cl)}
@@ -106,7 +107,11 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 					placed++
 				}
 			}
-			questions = append(questions, Question{Caller: cl, Config: cfg, Candidates: cands})
+			resolved := ""
+			if p, ok := resolvePath(cl, cfg, hostSet); ok {
+				resolved = c.Redactor.Excerpt(p)
+			}
+			questions = append(questions, Question{Caller: cl, Config: cfg, Candidates: cands, resolved: resolved})
 		}
 		infos[id] = info
 	}
