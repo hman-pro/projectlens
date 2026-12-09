@@ -88,6 +88,13 @@ func TestProjectFor_CSharpTestProjectDetection(t *testing.T) {
 		"oldstyle/OldStyle.csproj":       `<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003"><ItemGroup><Reference Include="nunit.framework, Version=2.6.4.14350, Culture=neutral" /></ItemGroup></Project>`,
 		"multiline/Multiline.csproj":     "<Project><ItemGroup><PackageReference\n  Include=\"xunit.v3\"\n  Version=\"1.0.0\" /></ItemGroup></Project>",
 		"malformed/Malformed.csproj":     `<Project><ItemGroup><PackageReference Include="Serilog" />`,
+		"charset/Charset.csproj":         "<?xml version=\"1.0\" encoding=\"windows-1252\"?><Project><ItemGroup><PackageReference Include=\"xunit\" /></ItemGroup></Project>",
+		"importsdk/ImportSdk.csproj":     `<Project><Import Project="Sdk.props" Sdk="MSTest.Sdk" /></Project>`,
+		"semi/Semi.csproj":               `<Project><ItemGroup><PackageReference Include="Serilog;xunit" /></ItemGroup></Project>`,
+		"semisdk/SemiSdk.csproj":         `<Project Sdk="Microsoft.NET.Sdk;MSTest.Sdk"></Project>`,
+		"lastwins/LastWins.csproj":       `<Project><PropertyGroup><IsTestProject>true</IsTestProject><IsTestProject>false</IsTestProject></PropertyGroup><ItemGroup><PackageReference Include="xunit" /></ItemGroup></Project>`,
+		"nonbool/NonBool.csproj":         `<Project><PropertyGroup><IsTestProject>$(IsTest)</IsTestProject></PropertyGroup><ItemGroup><PackageReference Include="xunit" /></ItemGroup></Project>`,
+		"malrefbefore/MalRef.csproj":     `<Project><ItemGroup><PackageReference Include="xunit" /></ItemGroup><Foo>`,
 		"named/Foo.Tests.csproj":         `<Project><PropertyGroup><IsTestProject>false</IsTestProject></PropertyGroup></Project>`,
 	}
 	markers := make([]string, 0, len(files))
@@ -129,6 +136,13 @@ func TestProjectFor_CSharpTestProjectDetection(t *testing.T) {
 		{"oldstyle/O.cs", true},
 		{"multiline/M.cs", true},
 		{"malformed/M.cs", false},
+		{"charset/C.cs", true},
+		{"importsdk/I.cs", true},
+		{"semi/S.cs", true},
+		{"semisdk/S.cs", true},
+		{"lastwins/L.cs", false}, // last IsTestProject wins
+		{"nonbool/N.cs", true},   // a non-boolean value falls through to references
+		{"malrefbefore/M.cs", true},
 		{"named/F.cs", true}, // the name rule runs before IsTestProject
 	}
 	for _, tt := range tests {

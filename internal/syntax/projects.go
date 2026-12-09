@@ -3,6 +3,7 @@ package syntax
 import (
 	"bytes"
 	"encoding/xml"
+	"io"
 	"path"
 	"sort"
 	"strings"
@@ -175,6 +176,8 @@ func isTestCsproj(csproj string, readFile func(string) ([]byte, error)) bool {
 func scanCsproj(content []byte) (explicit, hasExplicit, hasRef bool) {
 	dec := xml.NewDecoder(bytes.NewReader(content))
 	dec.Strict = false
+	// Every id is ASCII, so passing bytes through is safe for ASCII-compatible charsets.
+	dec.CharsetReader = func(_ string, r io.Reader) (io.Reader, error) { return r, nil }
 	for {
 		tok, err := dec.Token()
 		if err != nil {
