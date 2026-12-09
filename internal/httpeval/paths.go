@@ -354,12 +354,15 @@ func operandParts(op string) []part {
 		i++
 	}
 	prefix := strings.ToLower(op[:i])
-	if i < len(op) && len(op)-i >= 2 && (op[i] == '"' || op[i] == '\'' || op[i] == '`') && skipString(op, i) == len(op)-1 {
+	if i < len(op) && len(op)-i >= 2 && (op[i] == '"' || op[i] == '\'' || op[i] == '`') && skipString(op, i) == len(op)-1 && op[len(op)-1] == op[i] {
 		q := op[i]
 		body := op[i+1 : len(op)-1]
 		if strings.HasPrefix(op[i:], string(q)+string(q)+string(q)) {
 			if len(op)-i < 6 {
 				// an opener or a stub such as """, never a complete literal
+				return []part{{expr: op, isExpr: true}}
+			}
+			if !strings.HasSuffix(op, string(q)+string(q)+string(q)) {
 				return []part{{expr: op, isExpr: true}}
 			}
 			body = op[i+3 : len(op)-3]
@@ -404,11 +407,8 @@ func interpolate(body string) []part {
 			}
 			flush()
 			end := j - 1
-			if depth > 0 || end < i+1 {
+			if depth > 0 {
 				end = len(body) // unterminated hole: the rest is the expression
-				if i+1 > end {
-					end = i + 1
-				}
 			}
 			out = append(out, part{expr: body[i+1 : end], isExpr: true})
 			i = j - 1
