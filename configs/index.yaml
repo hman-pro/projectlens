@@ -65,3 +65,10 @@ history:
   min_commits_per_file: 5
   coupling_min_cochanges: 5
   coupling_exclude_max_files: 20
+
+http_links:
+  decider:
+    enabled: true                     # off switch: no model is contacted
+    endpoint: http://localhost:11434  # an Ollama with /v1/systemone; env PROJECTLENS_HTTP_DECIDER_ENDPOINT overrides
+    model: nimble:9b
+    timeout_seconds: 120              # per decision

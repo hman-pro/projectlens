@@ -17,6 +17,36 @@ type Config struct {
 	Datastore     DatastoreConfig     `yaml:"datastore"`
 	History       HistoryConfig       `yaml:"history"`
 	Resolution    ResolutionConfig    `yaml:"resolution"`
+	HTTPLinks     HTTPLinksConfig     `yaml:"http_links"`
+}
+
+// HTTPLinksConfig controls cross-service HTTP links (contracts/config.md).
+type HTTPLinksConfig struct {
+	Decider HTTPDeciderConfig `yaml:"decider"`
+}
+
+// HTTPDeciderConfig configures the model that decides ambiguous HTTP links.
+type HTTPDeciderConfig struct {
+	Enabled        *bool  `yaml:"enabled"` // nil = default true
+	Endpoint       string `yaml:"endpoint"`
+	Model          string `yaml:"model"`
+	TimeoutSeconds int    `yaml:"timeout_seconds"`
+}
+
+// On reports whether the decider is enabled; an unset key means on.
+func (d HTTPDeciderConfig) On() bool { return d.Enabled == nil || *d.Enabled }
+
+// Validate rejects a negative timeout (0 is replaced by the default before
+// this runs) and an empty model while the decider is on.
+func (c HTTPLinksConfig) Validate() error {
+	d := c.Decider
+	if d.TimeoutSeconds <= 0 {
+		return fmt.Errorf("http_links.decider.timeout_seconds must be > 0, got %d", d.TimeoutSeconds)
+	}
+	if d.On() && d.Model == "" {
+		return fmt.Errorf("http_links.decider.model must not be empty when the decider is enabled")
+	}
+	return nil
 }
 
 // DefaultAmbiguityCap is the default resolution.ambiguity_cap.
@@ -164,8 +194,23 @@ func applyEnvAndDefaults(cfg *Config) {
 		cfg.Resolution.AmbiguityCap = DefaultAmbiguityCap
 	}
 
+	if cfg.HTTPLinks.Decider.Endpoint == "" {
+		cfg.HTTPLinks.Decider.Endpoint = "http://localhost:11434"
+	}
+	if cfg.HTTPLinks.Decider.Model == "" {
+		cfg.HTTPLinks.Decider.Model = "nimble:9b"
+	}
+	if cfg.HTTPLinks.Decider.TimeoutSeconds == 0 {
+		cfg.HTTPLinks.Decider.TimeoutSeconds = 120
+	}
+
 	if v := os.Getenv("PROJECTLENS_DATABASE_URL"); v != "" {
 		cfg.DatabaseURL = v
+	}
+	// Separate from PROJECTLENS_OLLAMA_ENDPOINT so the decider and the
+	// embeddings can live on different hosts.
+	if v := os.Getenv("PROJECTLENS_HTTP_DECIDER_ENDPOINT"); v != "" {
+		cfg.HTTPLinks.Decider.Endpoint = v
 	}
 	if v := os.Getenv("PROJECTLENS_REPO_PATH"); v != "" {
 		cfg.RepoPath = v
