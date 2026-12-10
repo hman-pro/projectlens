@@ -285,6 +285,26 @@ func TestComputeModelNotFound(t *testing.T) {
 	}
 }
 
+// TestComputeNoRoute: a stock Ollama without /v1/systemone (a plain-text
+// 404) is unavailable with its own reason, not "cannot connect".
+func TestComputeNoRoute(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte("404 page not found"))
+	}))
+	defer srv.Close()
+	in := onInput(nil)
+	in.Decider.Endpoint = srv.URL
+	in.NewDecider = nil // the real Autotrust decider
+	_, sum, err := compute(context.Background(), in, unitMembers(), nil, noLookup, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Model.Available || sum.Model.Reason != ReasonNoRoute {
+		t.Errorf("model %+v", sum.Model)
+	}
+}
+
 // TestComputeLookupError: a failed cache lookup is returned with the summary
 // as far as it got.
 func TestComputeLookupError(t *testing.T) {

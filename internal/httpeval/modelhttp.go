@@ -33,6 +33,8 @@ const routeMissing = "404 page not found"
 // deciders. gone is set once the service is found not to answer (see post);
 // every call after that returns ErrUnavailable without a request. answered is
 // set by the first 200 reply. model names the model in the messages.
+// noRoute is the printable reason of a missing route (default
+// ReasonNoRoute, the systemone route).
 type modelCall struct {
 	client   *http.Client
 	url      string
@@ -40,16 +42,18 @@ type modelCall struct {
 	timeout  time.Duration
 	gone     *atomic.Bool
 	answered *atomic.Bool
+	noRoute  string
 }
 
 // post sends body and returns the 200 reply body. A service that does not
 // answer is ErrUnavailable, once and for the rest of the run: a route it
 // lacks (plain-text 404), a model it lacks (Ollama's JSON 404 "model … not
 // found"), or a connection that cannot be established (refused, unreachable,
-// unknown host); its printable reason is "model not found" for a missing
-// model, else "cannot connect". Once the service has answered, a missing model or a failed
-// connection is only an error for that case (reasons "model not found",
-// "cannot connect"): the decider keeps its earlier answers and is asked on. A
+// unknown host); its printable reason is the no-route reason for a missing
+// route, "model not found" for a missing model, else "cannot connect". Once
+// the service has answered, a missing route or model or a failed connection
+// is only an error for that case (same reasons): the decider keeps its
+// earlier answers and is asked on. A
 // timeout, any other status or any other transport error is an ordinary error
 // with a printable reason (ErrorReason).
 func (m modelCall) post(ctx context.Context, body any) ([]byte, error) {
@@ -99,9 +103,11 @@ func (m modelCall) post(ctx context.Context, body any) ([]byte, error) {
 	}
 	if resp.StatusCode == http.StatusNotFound {
 		switch {
+		case strings.TrimSpace(string(reply)) == routeMissing && m.answered.Load():
+			return nil, reasonf(m.noRouteReason(), "POST %s answered %s", m.url, routeMissing)
 		case strings.TrimSpace(string(reply)) == routeMissing:
 			m.gone.Store(true)
-			return nil, withReason(ReasonCannotConnect, fmt.Errorf("%w: POST %s answered %s", ErrUnavailable, m.url, routeMissing))
+			return nil, withReason(m.noRouteReason(), fmt.Errorf("%w: POST %s answered %s", ErrUnavailable, m.url, routeMissing))
 		case modelMissing(reply) && m.answered.Load():
 			return nil, reasonf(ReasonModelNotFound, "POST %s answered 404: model %s not found", m.url, m.model)
 		case modelMissing(reply):
@@ -119,6 +125,14 @@ func (m modelCall) post(ctx context.Context, body any) ([]byte, error) {
 	}
 	m.answered.Store(true)
 	return reply, nil
+}
+
+// noRouteReason is the printable reason of a missing route.
+func (m modelCall) noRouteReason() string {
+	if m.noRoute != "" {
+		return m.noRoute
+	}
+	return ReasonNoRoute
 }
 
 // sizeRejected is a service's answer that the request was too big: Measured

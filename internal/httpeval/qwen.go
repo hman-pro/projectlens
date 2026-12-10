@@ -141,7 +141,7 @@ func (d *Qwen) Decide(ctx context.Context, q Question) Answer {
 		return Answer{Err: reasonf(reasonTooLarge, "qwen: question does not fit %d tokens", limit)}
 	}
 	body, opts, _ := d.build(sent)
-	call := modelCall{client: d.HTTP, url: endpointURL(d.Endpoint, "/api/chat"), model: d.Model, timeout: d.Timeout, gone: &d.gone, answered: &d.answered}
+	call := modelCall{client: d.HTTP, url: endpointURL(d.Endpoint, "/api/chat"), model: d.Model, timeout: d.Timeout, gone: &d.gone, answered: &d.answered, noRoute: reasonNoChatRoute}
 	raw, err := call.post(ctx, body)
 	if err != nil {
 		return Answer{Err: fmt.Errorf("qwen: %w", err)}

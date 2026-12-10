@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -85,5 +86,35 @@ func TestBreakerWithRealDeciderAfterServiceDies(t *testing.T) {
 	}
 	if !tripped {
 		t.Error("breaker did not trip on connection failures after an answer")
+	}
+}
+
+// TestBreakerNoRouteAfterAnswering: a route lost after the service answered
+// is, like a lost model, an error that is not an outage.
+func TestBreakerNoRouteAfterAnswering(t *testing.T) {
+	var n atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n.Add(1) == 1 {
+			_, _ = w.Write([]byte(`{"answers":{"endpoint":{"type":"choice","choice":"none","probabilities":{"m:f.go:1":0.1,"none":0.9}}}}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte("404 page not found"))
+	}))
+	defer srv.Close()
+	d := &httpeval.Autotrust{Endpoint: srv.URL, Model: "m:1", HTTP: &http.Client{}, Timeout: 2 * time.Second}
+	q := httpeval.Question{
+		Caller:     httpeval.Caller{Ref: httpeval.Ref{Member: "a", File: "c.go", Line: 1}, URLExpr: `"/x"`},
+		Candidates: []httpeval.Endpoint{{Ref: httpeval.Ref{Member: "m", File: "f.go", Line: 1}, Template: "/x", ShownTemplate: "/x"}},
+	}
+	if a := d.Decide(context.Background(), q); a.Err != nil {
+		t.Fatalf("first answer: %v", a.Err)
+	}
+	a := d.Decide(context.Background(), q)
+	if a.Err == nil || errors.Is(a.Err, httpeval.ErrUnavailable) || httpeval.ErrorReason(a.Err) != httpeval.ReasonNoRoute {
+		t.Fatalf("after an answer: %v (reason %q), want a no-route error", a.Err, httpeval.ErrorReason(a.Err))
+	}
+	if IsOutage(a.Err) {
+		t.Error("a missing route counted as an outage")
 	}
 }

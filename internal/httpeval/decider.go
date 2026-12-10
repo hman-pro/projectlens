@@ -45,6 +45,13 @@ func reasonf(reason, format string, a ...any) error {
 // Printable reasons shared with the link step, which treats the first two as
 // an outage of the model service.
 const (
+	// ReasonNoRoute is the reason of a service without the systemone route: a
+	// stock Ollama answers its plain-text "404 page not found". Like a missing
+	// model it is not an outage; the operator must point the decider at an
+	// Ollama build that serves /v1/systemone.
+	ReasonNoRoute = "no /v1/systemone route"
+	// reasonNoChatRoute is the qwen baseline's missing-route reason.
+	reasonNoChatRoute = "no /api/chat route"
 	// ReasonTimeout is the reason of a decision that ran out of time.
 	ReasonTimeout = "no answer within the time limit"
 	// ReasonCannotConnect is the reason of a failed connection to the model

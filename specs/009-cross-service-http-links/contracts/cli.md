@@ -26,7 +26,7 @@ commands); `--repo` is refused ("index-links is workspace-wide").
 ```
 
 `model.reason` is set when unavailable: `cannot connect`, `model not found`,
-`3 consecutive timeouts or connection failures`. Text output: one line per count group plus a line per member without
+`no /v1/systemone route`, `3 consecutive timeouts or connection failures`. Text output: one line per count group plus a line per member without
 facts ("legacy: no HTTP facts, re-index").
 
 ## Hooks on index commands

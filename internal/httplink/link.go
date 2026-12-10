@@ -52,16 +52,19 @@ const StatusCompleted = "completed"
 const (
 	ReasonCannotConnect = httpeval.ReasonCannotConnect
 	ReasonModelNotFound = httpeval.ReasonModelNotFound
+	ReasonNoRoute       = httpeval.ReasonNoRoute
 	// ReasonOther is the note of a decider answer naming no candidate; it is
 	// the text httpeval.ErrorReason gives an error without a reason.
 	ReasonOther = "other error"
 )
 
 // unavailableReason is the printable reason of an ErrUnavailable answer:
-// "model not found" when the service lacks the model, else "cannot connect".
+// "model not found" when the service lacks the model, the no-route reason
+// when it lacks the systemone route, else "cannot connect".
 func unavailableReason(err error) string {
-	if httpeval.ErrorReason(err) == ReasonModelNotFound {
-		return ReasonModelNotFound
+	switch r := httpeval.ErrorReason(err); r {
+	case ReasonModelNotFound, ReasonNoRoute:
+		return r
 	}
 	return ReasonCannotConnect
 }
