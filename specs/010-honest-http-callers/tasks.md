@@ -37,7 +37,7 @@ Story 1, so its extraction half is in Phase 2 and its answer half in Phase 4.
 
 **Goal**: `get_http_links mode=callers` lists, counts and caps the calls that cannot be ruled out.
 
-**Independent Test**: smoke scenario on testdata/http-workspace: the `wrapper-chain` caller of `catalog-api:main.go:10` is in `not_ruled_out`; a contradicting call and the external call are not.
+**Independent Test**: smoke scenario on testdata/http-workspace: a storefront caller whose path is a parameter its callers pass, and whose candidate list does not hold the target endpoint, is in that endpoint's `not_ruled_out` (rule a); the `wrapper-chain` caller, linked `possible`, is in `callers.possible`, not twice; a contradicting call and the external call are not listed.
 
 - [x] T011 [P] [US1] Add fixture cases to testdata/http-workspace: a `contradict` caller in storefront whose literal path segments cannot reach `GET /items/{id}`, a caller whose path is a field, one whose path is a local, and one linked `possible` elsewhere by the stand-in decider while its path is unresolved; document them in testdata/http-workspace/README.md and testdata/http-workspace/links-expect.yaml
 - [x] T012 [P] [US1] Storage query `NotRuledOutCandidates(ctx, endpoint HTTPLinkEndpointRow, repo string)` in internal/storage/httplinks_read.go returning calls with state not `resolved`, outcome not `external`, `placed_repo` null or the endpoint's member, method compatible (`?`, empty methods, or listed), not linked to the endpoint, and not an `unresolved` call listing it as a candidate, plus every call linked `possible`/`model_linked` elsewhere that lists the endpoint among its candidates (any path state; spec FR-002); integration test in internal/storage/httplinks_integration_test.go
