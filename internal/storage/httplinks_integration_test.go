@@ -241,3 +241,81 @@ func TestLockHTTPLinksSerialises(t *testing.T) {
 		t.Fatal("second lock not acquired after release")
 	}
 }
+
+// summaryRunID is the run_id stored in a run's summary JSON.
+func summaryRunID(t *testing.T, r storage.HTTPLinkRun) int64 {
+	t.Helper()
+	var s struct {
+		RunID *int64 `json:"run_id"`
+	}
+	if err := json.Unmarshal(r.Summary, &s); err != nil || s.RunID == nil {
+		t.Fatalf("summary %s: run_id missing (%v)", r.Summary, err)
+	}
+	return *s.RunID
+}
+
+// TestHTTPLinkRunSummaryCarriesRunID (Ruling R-j): the stored summary's
+// run_id is the run row's id, other keys kept.
+func TestHTTPLinkRunSummaryCarriesRunID(t *testing.T) {
+	_, db := migrateScratchCatalog(t)
+	ctx := context.Background()
+	r := run("index-links")
+	r.Summary = json.RawMessage(`{"workspace":"w","run_id":0,"counts":{"matched":1}}`)
+	id, err := db.ReplaceHTTPLinks(ctx, storage.HTTPLinkSet{}, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest, _, err := db.LatestHTTPLinkRun(ctx)
+	if err != nil || latest.ID != id || summaryRunID(t, latest) != id {
+		t.Fatalf("latest %+v id %d err %v", latest, id, err)
+	}
+	var s map[string]json.RawMessage
+	_ = json.Unmarshal(latest.Summary, &s)
+	if string(s["workspace"]) != `"w"` || string(s["counts"]) != `{"matched": 1}` && string(s["counts"]) != `{"matched":1}` {
+		t.Errorf("summary keys lost: %s", latest.Summary)
+	}
+	// An empty summary still gets the run id.
+	id2, err := db.ReplaceHTTPLinks(ctx, storage.HTTPLinkSet{}, storage.HTTPLinkRun{StartedAt: time.Now(), CompletedAt: time.Now(), Trigger: "x", Status: "completed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest, _, _ = db.LatestHTTPLinkRun(ctx)
+	if summaryRunID(t, latest) != id2 {
+		t.Errorf("empty summary run id: %s", latest.Summary)
+	}
+}
+
+// TestRecordFailedHTTPLinkRun (Ruling R-i): a failed run is one runs row
+// with status failed and its run_id; the link set and decisions stay; runs
+// beyond 20 are pruned.
+func TestRecordFailedHTTPLinkRun(t *testing.T) {
+	_, db := migrateScratchCatalog(t)
+	ctx := context.Background()
+	set := storage.HTTPLinkSet{Endpoints: linkEndpoints(3), Calls: linkCalls(2), Decisions: []storage.HTTPDecisionRow{decision("k1")}}
+	if _, err := db.ReplaceHTTPLinks(ctx, set, run("bootstrap")); err != nil {
+		t.Fatal(err)
+	}
+	r := run("index-links")
+	r.Status = "completed" // ignored: a recorded failure is always failed
+	r.Summary = json.RawMessage(`{"error":"boom"}`)
+	id, err := db.RecordFailedHTTPLinkRun(ctx, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest, _, err := db.LatestHTTPLinkRun(ctx)
+	if err != nil || latest.ID != id || latest.Status != "failed" || latest.Trigger != "index-links" || summaryRunID(t, latest) != id {
+		t.Fatalf("failed run %+v err %v", latest, err)
+	}
+	if countRows(t, db, "http_link_endpoints") != 3 || countRows(t, db, "http_link_calls") != 3 ||
+		countRows(t, db, "http_link_candidates") != 4 || countRows(t, db, "http_link_decisions") != 1 {
+		t.Fatal("a failed run touched the link set")
+	}
+	for i := 0; i < 22; i++ {
+		if _, err := db.RecordFailedHTTPLinkRun(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := countRows(t, db, "http_link_runs"); n != 20 {
+		t.Fatalf("runs kept: %d", n)
+	}
+}

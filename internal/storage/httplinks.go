@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -69,7 +70,8 @@ type HTTPLinkSet struct {
 }
 
 // ReplaceHTTPLinks replaces the workspace's link set in one transaction and
-// records the run, returning its id. The decision cache is upserted with the
+// records the run, returning its id (also stored as summary.run_id; the
+// summary must be a JSON object). The decision cache is upserted with the
 // used rows and pruned of the rest; only the latest 20 runs are kept.
 func (db *DB) ReplaceHTTPLinks(ctx context.Context, set HTTPLinkSet, run HTTPLinkRun) (int64, error) {
 	tx, err := db.Pool.Begin(ctx)
@@ -158,20 +160,9 @@ func (db *DB) ReplaceHTTPLinks(ctx context.Context, set HTTPLinkSet, run HTTPLin
 		return 0, fmt.Errorf("storage: replace http links: prune decisions: %w", err)
 	}
 
-	summary := []byte(run.Summary)
-	if len(summary) == 0 {
-		summary = []byte("{}")
-	}
-	var runID int64
-	if err := tx.QueryRow(ctx, `
-		INSERT INTO http_link_runs (started_at, completed_at, trigger, status, summary)
-		VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-		run.StartedAt, run.CompletedAt, run.Trigger, run.Status, summary).Scan(&runID); err != nil {
-		return 0, fmt.Errorf("storage: replace http links: insert run: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM http_link_runs WHERE id NOT IN (SELECT id FROM http_link_runs ORDER BY id DESC LIMIT $1)`, httpRunsKept); err != nil {
-		return 0, fmt.Errorf("storage: replace http links: prune runs: %w", err)
+	runID, err := insertHTTPLinkRun(ctx, tx, run)
+	if err != nil {
+		return 0, fmt.Errorf("storage: replace http links: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, fmt.Errorf("storage: replace http links: commit: %w", err)
@@ -253,4 +244,60 @@ func (db *DB) LockHTTPLinks(ctx context.Context) (func(), error) {
 		}
 		conn.Release()
 	}, nil
+}
+
+// HTTPLinkRunFailed is the status of a link step that wrote no set.
+const HTTPLinkRunFailed = "failed"
+
+// RecordFailedHTTPLinkRun records a failed link step: one http_link_runs row
+// with status failed (run.Status is ignored) and the summary given, runs
+// beyond the latest 20 pruned. The link set and the decision cache are not
+// touched. It returns the run id, which is also stored as summary.run_id.
+func (db *DB) RecordFailedHTTPLinkRun(ctx context.Context, run HTTPLinkRun) (int64, error) {
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("storage: record failed http link run: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	run.Status = HTTPLinkRunFailed
+	id, err := insertHTTPLinkRun(ctx, tx, run)
+	if err != nil {
+		return 0, fmt.Errorf("storage: record failed http link run: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("storage: record failed http link run: commit: %w", err)
+	}
+	return id, nil
+}
+
+// insertHTTPLinkRun reserves the run's id, stores it as summary.run_id (the
+// summary must be a JSON object; empty means {}), inserts the row and prunes
+// runs beyond the latest httpRunsKept.
+func insertHTTPLinkRun(ctx context.Context, tx pgx.Tx, run HTTPLinkRun) (int64, error) {
+	var id int64
+	if err := tx.QueryRow(ctx, `SELECT nextval(pg_get_serial_sequence('http_link_runs', 'id'))`).Scan(&id); err != nil {
+		return 0, fmt.Errorf("reserve run id: %w", err)
+	}
+	fields := map[string]json.RawMessage{}
+	if len(run.Summary) > 0 {
+		if err := json.Unmarshal(run.Summary, &fields); err != nil {
+			return 0, fmt.Errorf("summary is not a JSON object: %w", err)
+		}
+	}
+	fields["run_id"] = json.RawMessage(strconv.FormatInt(id, 10))
+	summary, err := json.Marshal(fields)
+	if err != nil {
+		return 0, fmt.Errorf("marshal summary: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO http_link_runs (id, started_at, completed_at, trigger, status, summary)
+		VALUES ($1, $2, $3, $4, $5, $6)`,
+		id, run.StartedAt, run.CompletedAt, run.Trigger, run.Status, summary); err != nil {
+		return 0, fmt.Errorf("insert run: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM http_link_runs WHERE id NOT IN (SELECT id FROM http_link_runs ORDER BY id DESC LIMIT $1)`, httpRunsKept); err != nil {
+		return 0, fmt.Errorf("prune runs: %w", err)
+	}
+	return id, nil
 }
