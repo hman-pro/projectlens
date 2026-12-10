@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -171,5 +172,59 @@ func TestLoad_RejectsInvalidHTTPLinks(t *testing.T) {
 	}
 	if _, err := Load(p); err != nil {
 		t.Fatalf("defaults must validate: %v", err)
+	}
+}
+
+func TestLoad_HTTPLinksMembers(t *testing.T) {
+	cfg := loadHTTPYAML(t, `http_links:
+  members:
+    - member: billing-api
+      hosts: [Billing.Internal, "http://billing-api:8080/v1", "https://Pay.Example.com"]
+      config_keys: [BILLING_API_URL, services.billing.base_url]
+    - member: catalog-api
+      config_keys: [CATALOG_URL]
+`)
+	got := cfg.HTTPLinks.Members
+	if len(got) != 2 {
+		t.Fatalf("members = %+v, want 2 entries", got)
+	}
+	want := []string{"billing.internal", "billing-api", "pay.example.com"}
+	if got[0].Member != "billing-api" || !reflect.DeepEqual(got[0].Hosts, want) ||
+		!reflect.DeepEqual(got[0].ConfigKeys, []string{"BILLING_API_URL", "services.billing.base_url"}) {
+		t.Errorf("entry 0 = %+v, want hosts %v reduced to lower-cased hosts", got[0], want)
+	}
+	if got[1].Member != "catalog-api" || len(got[1].Hosts) != 0 || !reflect.DeepEqual(got[1].ConfigKeys, []string{"CATALOG_URL"}) {
+		t.Errorf("entry 1 = %+v", got[1])
+	}
+	if n := len(NewWithDefaults().HTTPLinks.Members); n != 0 {
+		t.Errorf("defaults hold %d members, want none", n)
+	}
+}
+
+func TestLoad_RejectsInvalidHTTPMembers(t *testing.T) {
+	tests := []struct{ name, yaml, want string }{
+		{"empty entry", "http_links:\n  members:\n    - member: a\n", "http_links.members[0]"},
+		{"empty strings", "http_links:\n  members:\n    - member: a\n      hosts: [\"\"]\n", "http_links.members[0]"},
+		{"no member", "http_links:\n  members:\n    - hosts: [a.internal]\n", "http_links.members[0].member"},
+		{"host twice", "http_links:\n  members:\n    - member: a\n      hosts: [x.internal]\n    - member: b\n      hosts: [\"http://X.internal:80\"]\n", `host "x.internal"`},
+		{"key twice", "http_links:\n  members:\n    - member: a\n      config_keys: [K]\n    - member: b\n      config_keys: [K]\n", `config key "K"`},
+		{"host twice in one entry", "http_links:\n  members:\n    - member: a\n      hosts: [x.internal, \"http://x.internal\"]\n", `host "x.internal"`},
+	}
+	for _, tt := range tests {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "index.yaml")
+		if err := os.WriteFile(p, []byte(tt.yaml), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(p); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: Load err = %v, want it to contain %q", tt.name, err, tt.want)
+		}
+	}
+	// A host listed in two entries names both.
+	dir := t.TempDir()
+	p := filepath.Join(dir, "index.yaml")
+	_ = os.WriteFile(p, []byte("http_links:\n  members:\n    - member: a\n      hosts: [x]\n    - member: b\n      hosts: [x]\n"), 0o644)
+	if _, err := Load(p); err == nil || !strings.Contains(err.Error(), "members[0]") || !strings.Contains(err.Error(), "members[1]") {
+		t.Errorf("duplicate err = %v, want both entries named", err)
 	}
 }

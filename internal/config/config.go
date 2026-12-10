@@ -2,7 +2,9 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -23,6 +25,79 @@ type Config struct {
 // HTTPLinksConfig controls cross-service HTTP links (contracts/config.md).
 type HTTPLinksConfig struct {
 	Decider HTTPDeciderConfig `yaml:"decider"`
+	// Members is the optional host map (spec 010 FR-012): which hosts and
+	// config keys name which workspace member. Only the workspace config may
+	// carry it; the registry rejects it in a member's own config.
+	Members []HTTPMemberHosts `yaml:"members"`
+}
+
+// HTTPMemberHosts is one host-map entry: the hosts (a URL is reduced to its
+// lower-cased host by Load) and config keys that reach Member.
+type HTTPMemberHosts struct {
+	Member     string   `yaml:"member"`
+	Hosts      []string `yaml:"hosts"`
+	ConfigKeys []string `yaml:"config_keys"`
+}
+
+// HostOf reduces a host or URL to its lower-cased host without port; "" when
+// it names none.
+func HostOf(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	if !strings.Contains(s, "://") {
+		s = "//" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
+}
+
+// validateMembers checks the host map and reduces every host to its
+// lower-cased host in place: each entry names a member and at least one host
+// or key, and a host or key appears in one entry only.
+func (c *HTTPLinksConfig) validateMembers() error {
+	hostAt := map[string]int{}
+	keyAt := map[string]int{}
+	for i := range c.Members {
+		e := &c.Members[i]
+		if strings.TrimSpace(e.Member) == "" {
+			return fmt.Errorf("http_links.members[%d].member must name a workspace member", i)
+		}
+		var hosts, keys []string
+		for _, h := range e.Hosts {
+			if strings.TrimSpace(h) == "" {
+				continue
+			}
+			host := HostOf(h)
+			if host == "" {
+				return fmt.Errorf("http_links.members[%d].hosts: %q names no host", i, h)
+			}
+			if j, dup := hostAt[host]; dup {
+				return fmt.Errorf("http_links.members[%d]: host %q is already listed in http_links.members[%d]", i, host, j)
+			}
+			hostAt[host] = i
+			hosts = append(hosts, host)
+		}
+		for _, k := range e.ConfigKeys {
+			if strings.TrimSpace(k) == "" {
+				continue
+			}
+			if j, dup := keyAt[k]; dup {
+				return fmt.Errorf("http_links.members[%d]: config key %q is already listed in http_links.members[%d]", i, k, j)
+			}
+			keyAt[k] = i
+			keys = append(keys, k)
+		}
+		if len(hosts) == 0 && len(keys) == 0 {
+			return fmt.Errorf("http_links.members[%d] (%s) needs at least one host or config key", i, e.Member)
+		}
+		e.Hosts, e.ConfigKeys = hosts, keys
+	}
+	return nil
 }
 
 // HTTPDeciderConfig configures the model that decides ambiguous HTTP links.
@@ -152,6 +227,9 @@ func Load(path string) (*Config, error) {
 
 	applyEnvAndDefaults(&cfg)
 	if err := cfg.HTTPLinks.Validate(); err != nil {
+		return nil, fmt.Errorf("config %s: %w", path, err)
+	}
+	if err := cfg.HTTPLinks.validateMembers(); err != nil {
 		return nil, fmt.Errorf("config %s: %w", path, err)
 	}
 	return &cfg, nil
