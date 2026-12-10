@@ -79,7 +79,7 @@ candidate set with one query (path state not `resolved`, outcome not `external`,
 or the endpoint's member, method compatible, not linked to this endpoint, not an `unresolved` call
 that already lists this endpoint as a candidate) and filters it in Go with `MayReach`. A call
 linked `possible`/`model_linked` elsewhere that lists this endpoint among its candidates is shown
-here (it appears nowhere today). The `unresolved_repo` argument narrows this part the same way it
+here whatever its path state (it appears nowhere today). The `unresolved_repo` argument narrows this part the same way it
 narrows the unresolved part.
 
 **Rationale**: a stored (endpoint, call) set is quadratic: on the private workspace about 250
@@ -139,8 +139,8 @@ user's workspace); operator-supplied numbers (a later option; nothing stops it).
 ## R7. Measuring the spec on labelled sets
 
 **Decision**: `lens eval-http` reports, per labelled link case, the caller's path state and source,
-whether the case is covered (the expected endpoint is on the shortlist, or the call is not
-`resolved` and `MayReach` the endpoint and the host map does not place it elsewhere), and the size
+whether the case is covered (the expected endpoint is on the shortlist and the call is not matched
+by rules to another endpoint, or the call is not `resolved` and `MayReach` the endpoint and the host map does not place it elsewhere), and the size
 of the cannot-be-ruled-out part for the expected endpoint (every call of the workspace counted
 with the same rule, all outcomes ignored except a resolved rule match elsewhere). `lens eval-http
 candidates` gains a hidden `--shortlist-size N` (0 = every endpoint) so the depth curve

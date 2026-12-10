@@ -58,5 +58,6 @@ measured" for no entry or `N < 10`.
 
 - **Cannot-be-ruled-out call** for endpoint E: a catalog call with `path_state` not `resolved`,
   outcome not `external`, `placed_repo` null or E's member, method compatible with E, not linked
-  to E, not an `unresolved` call listing E as a candidate, and `MayReach(path_pattern, E.norm)`.
+  to E, not an `unresolved` call listing E as a candidate, and `MayReach(path_pattern, E.norm)`;
+  plus any call linked `possible`/`model_linked` to another endpoint with E among its candidates.
   Ordered by shared literal segments with E (descending), then repo, file, line.
