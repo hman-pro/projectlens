@@ -13,20 +13,28 @@ These are the gates a Spec Kit plan must pass. The detail and history behind eac
 
 Rationale: users point ProjectLens at codebases they own; a tool that edits them loses that trust.
 
-### II. Local-First, Injected Providers
+### II. Operator-Chosen Models, Injected Providers
 
-- Defaults MUST run locally (Ollama embeddings, summarization off), and the public build MUST NOT
-  ship a remote provider integration enabled by default.
-- Embedding and summarization providers MUST be config-driven and constructor-injected, so tests
-  can replace them.
-- A feature that sends data off the machine MUST include a privacy design
-  (`docs/2026-05-21-privacy-egress-and-redaction-lessons.md`).
+- Model stages (embeddings, summarization, HTTP link decisions) MAY run by default. Defaults MUST
+  point at the operator's own model service (Ollama on `localhost`), and the public build MUST NOT
+  ship a hosted, third-party provider integration enabled by default.
+- Code and documents MAY be sent only to an open-weight model on an endpoint the operator
+  configures (local, or a host the operator controls), or to a coding agent the operator already
+  uses on that code. Nothing else may receive them.
+- Before anything is sent, secrets MUST be stripped: secret-looking configuration values dropped,
+  URL credentials and query strings removed, token-like strings masked
+  (`docs/2026-05-21-privacy-egress-and-redaction-lessons.md`). Only files tracked by version
+  control are read for configuration.
+- Embedding, summarization and decider providers MUST be config-driven and constructor-injected,
+  so tests can replace them; each endpoint MUST be configurable on its own.
+- A feature that adds a new kind of egress MUST extend the privacy design doc in the same PR.
 - Credentials MUST NOT be stored in plaintext: not in config files, the repo, or settings files.
   They MUST live in the OS keyring (macOS Keychain; gnome-keyring via `secret-tool` on Linux),
   be referenced indirectly, and be exposed only to the process that needs them.
 
-Rationale: indexed code and documents are sensitive; leaks happen through defaults and stray
-tokens, not through deliberate choices.
+Rationale: models are how this project earns its keep, so model stages run by default; indexed
+code and documents are still sensitive, and leaks happen through defaults and stray tokens, so
+egress is limited to endpoints the operator chose, after redaction.
 
 ### III. Typed Graph, Not Flat RAG
 
@@ -126,4 +134,4 @@ record the justification in Complexity Tracking, or change the design.
 removing or redefining a principle, MINOR for adding a principle or materially expanding one,
 PATCH for wording.
 
-**Version**: 1.3.0 | **Ratified**: 2026-11-28 | **Last Amended**: 2026-12-10
+**Version**: 2.0.0 | **Ratified**: 2026-11-28 | **Last Amended**: 2026-12-10

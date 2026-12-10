@@ -118,7 +118,7 @@ them. When changing a skill or hook in a way users need to notice, update
 
 Each line is the rule; the link holds the detail.
 
-- **Local-first defaults**: Ollama embeddings, summarization off by default; the public alpha ships no remote provider integrations. See [operations](docs/operations.md#setup).
+- **Operator-chosen models**: model stages may run by default against the operator's own model service (Ollama on localhost by default); code goes only to an open-weight model on an endpoint the operator configures, or to a coding agent the operator already uses on that code, after secrets are stripped; nothing else receives code, and the public build ships no hosted provider enabled by default. See [privacy design](docs/2026-05-21-privacy-egress-and-redaction-lessons.md) and [operations](docs/operations.md#setup).
 - **Provider abstraction**: embedding and summarization providers are config-driven and constructor-injected. See [architecture](docs/architecture.md#runtime-components).
 - **Typed graph, not flat RAG**: code, history, knowledge and documents stay typed nodes and edges, never a flat text-chunk store; documents join through typed links. See [ingestion lessons](docs/2026-05-21-jira-confluence-ingestion-lessons.md).
 - **Workspaces, one schema per member**: each member gets schema `ws_<w>__<r>` and its own pinned pgx pool; each workspace a catalog `ws_<w>`; `lens-mcp` fans out by `repo`. See [spec 002](specs/002-workspaces/) and [architecture](docs/architecture.md#workspace-layer).
