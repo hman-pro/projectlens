@@ -22,6 +22,7 @@ import (
 	"github.com/hman-pro/projectlens/internal/embeddings"
 	"github.com/hman-pro/projectlens/internal/gitenv"
 	"github.com/hman-pro/projectlens/internal/graph"
+	"github.com/hman-pro/projectlens/internal/httpeval"
 	"github.com/hman-pro/projectlens/internal/logger"
 	"github.com/hman-pro/projectlens/internal/parser"
 	"github.com/hman-pro/projectlens/internal/storage"
@@ -44,6 +45,7 @@ type Indexer struct {
 	data              *dataaccess.Compiled // nil: no data declaration
 	embedIdentity     string               // captured from embedder.EmbedIdentity() at construction
 	summarizeIdentity string               // captured from summarizer.SummaryIdentity()
+	httpFactsLoad     httpCorpusLoader     // loads the member corpus for the HTTP facts step; tests replace it
 }
 
 // Stats records what the pipeline produced.
@@ -82,6 +84,8 @@ func New(db *storage.DB, embedder embeddings.Embedder, summarizer summaries.Pack
 		cfg:          cfg,
 		ambiguityCap: opts.AmbiguityCap,
 		data:         opts.Data,
+
+		httpFactsLoad: httpeval.LoadCorpus,
 	}
 	if idx.ambiguityCap < 1 {
 		idx.ambiguityCap = config.DefaultAmbiguityCap
@@ -255,6 +259,17 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 		dataMetrics, err := idx.dataStep(ctx, syntaxFiles, links)
 		if err != nil {
 			return nil, err
+		}
+		// A member indexed before spec 009, or by an older extractor,
+		// gets its HTTP facts on a plain reindex.
+		if meta, ok, merr := idx.db.HTTPFactsMeta(ctx); merr != nil {
+			logger.Warn("HTTP facts: reading the facts meta failed; step skipped", "error", merr)
+		} else if !ok || meta.ExtractorVersion != httpeval.FactsVersion() {
+			if hc, herr := gitOutput(idx.repo, "rev-parse", "HEAD"); herr != nil {
+				logger.Warn("HTTP facts: git rev-parse HEAD failed; step skipped", "error", herr)
+			} else {
+				idx.httpFactsStep(ctx, hc)
+			}
 		}
 		// Record a zero-work completed run so the Pipeline view
 		// reflects the just-confirmed up-to-date state instead of
@@ -534,6 +549,9 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 	if err != nil {
 		return nil, err
 	}
+
+	// ── Step 9c: HTTP facts ─────────────────────────────────────────────
+	idx.httpFactsStep(ctx, commitSHA)
 
 	// ── Step 10: Summarize packages ─────────────────────────────────────
 	logger.Step("Step 10: Summarize packages")

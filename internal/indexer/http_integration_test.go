@@ -1,0 +1,144 @@
+//go:build integration
+
+package indexer
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/hman-pro/projectlens/internal/classifier"
+	"github.com/hman-pro/projectlens/internal/httpeval"
+	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/internal/testdb"
+)
+
+func httpMemberRepo(t *testing.T) string {
+	t.Helper()
+	src, err := filepath.Abs("../../testdata/http-workspace/storefront")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := t.TempDir()
+	copyTree(t, src, dst)
+	runGit(t, dst, "init", "-q", "-b", "main")
+	commitAll(t, dst, "fixture")
+	return dst
+}
+
+func headSHA(t *testing.T, repo string) string {
+	t.Helper()
+	sha, err := gitOutput(repo, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sha
+}
+
+func httpMeta(t *testing.T, db *storage.DB) (storage.HTTPFactsMeta, bool) {
+	t.Helper()
+	m, ok, err := db.HTTPFactsMeta(context.Background())
+	if err != nil {
+		t.Fatalf("HTTPFactsMeta: %v", err)
+	}
+	return m, ok
+}
+
+func stageRuns(t *testing.T, db *storage.DB, stage, status string) int {
+	t.Helper()
+	return count(t, db, `SELECT count(*) FROM index_runs WHERE stage = $1 AND status = $2`, stage, status)
+}
+
+// TestHTTPFacts_StoredByCodeRun: indexing a member stores its facts at HEAD
+// with the current extractor version and records a completed http_facts run.
+func TestHTTPFacts_StoredByCodeRun(t *testing.T) {
+	db := testdb.Scratch(t, "ix_httpfacts")
+	repo := httpMemberRepo(t)
+	runIndexer(t, db, repo, true)
+
+	m, ok := httpMeta(t, db)
+	if !ok {
+		t.Fatal("no http facts meta after the code run")
+	}
+	if m.CommitSHA != headSHA(t, repo) || m.ExtractorVersion != httpeval.FactsVersion() {
+		t.Errorf("meta = %s / %s", m.CommitSHA, m.ExtractorVersion)
+	}
+	for _, tbl := range []string{"http_calls", "http_config_values"} {
+		if count(t, db, `SELECT count(*) FROM `+tbl) == 0 {
+			t.Errorf("%s is empty", tbl)
+		}
+	}
+	if stageRuns(t, db, "http_facts", "completed") != 1 {
+		t.Error("want one completed http_facts stage run")
+	}
+}
+
+// TestHTTPFacts_NoOpRun: an up-to-date run leaves present facts alone; a
+// member without a meta row (indexed before the feature) is filled.
+func TestHTTPFacts_NoOpRun(t *testing.T) {
+	db := testdb.Scratch(t, "ix_httpfacts_noop")
+	repo := httpMemberRepo(t)
+	runIndexer(t, db, repo, true)
+	first, _ := httpMeta(t, db)
+
+	runIndexer(t, db, repo, false)
+	second, _ := httpMeta(t, db)
+	if !second.ExtractedAt.Equal(first.ExtractedAt) {
+		t.Error("no-op run rewrote the facts")
+	}
+
+	if _, err := db.Pool.Exec(context.Background(), `DELETE FROM http_facts_meta`); err != nil {
+		t.Fatal(err)
+	}
+	runIndexer(t, db, repo, false)
+	if _, ok := httpMeta(t, db); !ok {
+		t.Error("no-op run did not fill the missing facts")
+	}
+}
+
+// TestHTTPFacts_FailureKeepsPrevious: a failing facts step never fails the
+// code run, keeps the previous facts and records a failed stage run.
+func TestHTTPFacts_FailureKeepsPrevious(t *testing.T) {
+	db := testdb.Scratch(t, "ix_httpfacts_fail")
+	repo := httpMemberRepo(t)
+	runIndexer(t, db, repo, true)
+	first, _ := httpMeta(t, db)
+
+	writeFile(t, filepath.Join(repo, "shop", "extra.py"), "def extra():\n    return 1\n")
+	commitAll(t, repo, "second")
+
+	idx := New(db, nil, nil, repo, classifier.DefaultConfig(), Options{})
+	idx.httpFactsLoad = func(context.Context, []httpeval.MemberSource, *httpeval.Redactor) (*httpeval.Corpus, error) {
+		return nil, errors.New("injected")
+	}
+	if _, err := idx.Run(context.Background(), false); err != nil {
+		t.Fatalf("code run failed with the facts step: %v", err)
+	}
+	after, _ := httpMeta(t, db)
+	if after.CommitSHA != first.CommitSHA || !after.ExtractedAt.Equal(first.ExtractedAt) {
+		t.Error("facts changed despite the failed step")
+	}
+	if stageRuns(t, db, "http_facts", "failed") != 1 {
+		t.Error("want one failed http_facts stage run")
+	}
+}
+
+// TestHTTPFacts_UntrackedConfigIgnored is T028: only tracked config files
+// are read.
+func TestHTTPFacts_UntrackedConfigIgnored(t *testing.T) {
+	db := testdb.Scratch(t, "ix_httpfacts_untracked")
+	repo := httpMemberRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, "untracked.yaml"), []byte("billing_url: https://secret-host.example/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runIndexer(t, db, repo, true)
+
+	if n := count(t, db, `SELECT count(*) FROM http_config_values WHERE value LIKE '%secret-host%'`); n != 0 {
+		t.Errorf("untracked config reached storage (%d rows)", n)
+	}
+	if n := count(t, db, `SELECT count(*) FROM http_config_values WHERE value LIKE '%billing-api%'`); n == 0 {
+		t.Error("tracked config value missing")
+	}
+}
