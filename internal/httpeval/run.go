@@ -38,6 +38,9 @@ type RunInput struct {
 	// candidates of its question (spec 008), so deciders are measured apart
 	// from retrieval. CallerInfo.Shortlist keeps the real shortlist.
 	Oracle bool
+	// Placement is the host map and external-host rule of the link step; the
+	// coverage figures use them exactly as the callers answer does.
+	Placement Placement
 }
 
 // capReporter is a decider that can say how often an option limit shortened a question.
@@ -185,6 +188,7 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 	rep := Score(ScoreInput{
 		Workspace: in.Workspace, Cases: in.Cases.Cases, Callers: infos, Endpoints: epSpans,
 		Stats: c.Stats, Redaction: c.Redactor.Counts(), Deciders: inputs,
+		Coverage: measureCoverage(ctx, c, callers, eps, firstEP, in.Cases.Cases, in.Placement),
 	})
 	rep.Totals.Oracle = in.Oracle
 	rep.Totals.OraclePlaced = placed
@@ -269,9 +273,9 @@ func extractAll(c *Corpus) ([]Endpoint, map[string]Span, map[string]Endpoint, []
 }
 
 // Shortlists lists every caller of the corpus in id order, each with its
-// shortlist (against the caller member's own config values), for the
-// candidates file. No decider runs.
-func Shortlists(c *Corpus) ([]Caller, map[string][]Endpoint) {
+// shortlist of at most size endpoints (0: every endpoint; against the caller
+// member's own config values), for the candidates file. No decider runs.
+func Shortlists(c *Corpus, size int) ([]Caller, map[string][]Endpoint) {
 	eps, _, _, callers := extractAll(c)
 	cfgOf := map[string][]ConfigValue{}
 	for _, v := range c.Config {
@@ -280,19 +284,19 @@ func Shortlists(c *Corpus) ([]Caller, map[string][]Endpoint) {
 	sort.SliceStable(callers, func(i, j int) bool { return callers[i].ID() < callers[j].ID() })
 	short := make(map[string][]Endpoint, len(callers))
 	for _, cl := range callers {
-		short[cl.ID()] = Shortlist(cl, cfgOf[cl.Member], eps)
+		short[cl.ID()] = ShortlistN(cl, cfgOf[cl.Member], eps, size)
 	}
 	return callers, short
 }
 
 // LoadShortlists loads the corpus of every member and runs Shortlists. The
 // returned warnings come from the corpus load.
-func LoadShortlists(ctx context.Context, members []MemberSource) ([]Caller, map[string][]Endpoint, []string, error) {
+func LoadShortlists(ctx context.Context, members []MemberSource, size int) ([]Caller, map[string][]Endpoint, []string, error) {
 	c, err := LoadCorpus(ctx, members, NewRedactor())
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("eval-http: %w", err)
 	}
-	callers, short := Shortlists(c)
+	callers, short := Shortlists(c, size)
 	return callers, short, c.Warnings, nil
 }
 

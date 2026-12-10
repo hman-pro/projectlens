@@ -12,7 +12,9 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/hman-pro/projectlens/internal/config"
 	"github.com/hman-pro/projectlens/internal/httpeval"
+	"github.com/hman-pro/projectlens/internal/httplink"
 	"github.com/hman-pro/projectlens/internal/workspace"
 )
 
@@ -91,8 +93,18 @@ func newEvalHTTPCmd() *cobra.Command {
 			// model decider's own Timeout bounds its HTTP request (its error
 			// names the limit), RunInput.Timeout bounds the whole Decide call.
 			// Whichever deadline fires first, the answer is an error.
+			// Coverage is measured with the workspace's own host map and the
+			// link step's external-host rule, so it is the answer's measure.
+			wcfg, err := sc.Workspace.LoadConfig()
+			if err != nil {
+				return err
+			}
+			if err := wcfg.HTTPLinks.Validate(); err != nil {
+				return err
+			}
 			in := httpeval.RunInput{Workspace: rt.Workspace.Slug, Cases: cf, Timeout: mf.timeout, Oracle: oracle,
-				UseRules: useRules, Extra: extra, Unavailable: reportUnavailable(cmd.ErrOrStderr()),
+				Placement: placementFor(wcfg.HTTPLinks.Members),
+				UseRules:  useRules, Extra: extra, Unavailable: reportUnavailable(cmd.ErrOrStderr()),
 				Errors: reportErrors(cmd.ErrOrStderr()), Capped: reportCap(cmd.ErrOrStderr()), Fitted: reportFit(cmd.ErrOrStderr())}
 			rep, warnings, err := httpeval.Evaluate(ctx, members, in)
 			if err != nil {
@@ -122,6 +134,13 @@ func newEvalHTTPCmd() *cobra.Command {
 	_ = cmd.MarkFlagRequired("cases")
 	cmd.AddCommand(newEvalHTTPCandidatesCmd())
 	return cmd
+}
+
+// placementFor is the eval-http placement of a workspace's declared host map
+// (none when members is empty): the link step's HostMap.Place and ExternalHost.
+func placementFor(members []config.HTTPMemberHosts) httpeval.Placement {
+	hm := httplink.NewHostMap(members)
+	return httpeval.Placement{Place: hm.Place, Hosts: hm.Hosts(), External: httplink.ExternalHost}
 }
 
 // refuseCatalogMembers refuses path when it is inside a member the catalog
@@ -164,6 +183,7 @@ func newEvalHTTPCandidatesCmd() *cobra.Command {
 		out    string
 		sample int
 		seed   int64
+		size   int
 	)
 	cmd := &cobra.Command{
 		Use:   "candidates",
@@ -176,6 +196,9 @@ func newEvalHTTPCandidatesCmd() *cobra.Command {
 			}
 			if sample < 0 {
 				return fmt.Errorf("eval-http candidates: --sample must not be negative")
+			}
+			if size < 0 {
+				return fmt.Errorf("eval-http candidates: --shortlist-size must not be negative")
 			}
 			if cmd.Flags().Changed("seed") && sample == 0 {
 				return fmt.Errorf("eval-http candidates: --seed needs --sample")
@@ -210,7 +233,7 @@ func newEvalHTTPCandidatesCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			callers, shortlists, warnings, err := httpeval.LoadShortlists(ctx, members)
+			callers, shortlists, warnings, err := httpeval.LoadShortlists(ctx, members, size)
 			if err != nil {
 				return err
 			}
@@ -240,6 +263,8 @@ func newEvalHTTPCandidatesCmd() *cobra.Command {
 	f.StringVar(&out, "out", "", "candidates file to write (required; must not exist; outside every member repository)")
 	f.IntVar(&sample, "sample", 0, "list only N callers, drawn at random, spread across repositories (0 = all)")
 	f.Int64Var(&seed, "seed", 0, "sampling seed (default: random, written into the file); needs --sample")
+	f.IntVar(&size, "shortlist-size", httpeval.ShortlistSize, "candidates listed per caller (0 = every endpoint; the depth curve of the benchmark)")
+	_ = f.MarkHidden("shortlist-size")
 	_ = cmd.MarkFlagRequired("out")
 	return cmd
 }

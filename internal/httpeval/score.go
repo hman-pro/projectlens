@@ -62,6 +62,18 @@ type ScoreInput struct {
 	Stats     CorpusStats
 	Redaction RedactionCounts
 	Deciders  []DeciderInput
+	// Coverage is each caller's coverage facts for its labelled endpoint,
+	// keyed by caller id; a caller without an entry reads as unresolved and
+	// not covered.
+	Coverage map[string]CaseCoverage
+}
+
+// CaseCoverage is what eval-http measures about one case besides the decider's
+// answer (spec 010 R7).
+type CaseCoverage struct {
+	PathState, PathSource string
+	Covered               bool
+	NotRuledOut           int
 }
 
 // Bucket is one calibration band on the chosen option's probability.
@@ -82,6 +94,11 @@ type CaseAnswer struct {
 	Score   *float64
 	Outcome Outcome
 	Tags    []string
+	// The case's path and coverage facts (spec 010 R7); the same for every
+	// decider. PathSource is "" for a resolved path.
+	PathState, PathSource string
+	Covered               bool
+	NotRuledOut           int
 }
 
 // DeciderScore is one decider's scores.
@@ -109,8 +126,13 @@ type Totals struct {
 	FilesSkippedChanged, FilesSkippedMissing       int
 	ConfigDropped, URLsStripped, ExcerptRedactions int
 	ShortlistRecall                                float64
-	Oracle                                         bool // the run placed each answer on the candidate list
-	OraclePlaced                                   int  // answers moved into or added to the first OracleSlots candidates, one per caller
+	// Over the live link cases: how many there are, how many are covered (the
+	// labelled endpoint is the call's link target, on its candidate list, or the
+	// call cannot be ruled out for it) and the median and p90 size of the
+	// labelled endpoints' cannot-be-ruled-out parts.
+	LinkCases, Covered, NotRuledOutMedian, NotRuledOutP90 int
+	Oracle                                                bool // the run placed each answer on the candidate list
+	OraclePlaced                                          int  // answers moved into or added to the first OracleSlots candidates, one per caller
 }
 
 // Report is the full result of a run.
@@ -161,6 +183,19 @@ func Score(in ScoreInput) Report {
 	if links > 0 {
 		t.ShortlistRecall = float64(hits) / float64(links)
 	}
+	var sizes []int
+	for _, c := range live {
+		if c.Expect == NoneChoice {
+			continue
+		}
+		cv := in.Coverage[c.Caller]
+		t.LinkCases++
+		if cv.Covered {
+			t.Covered++
+		}
+		sizes = append(sizes, cv.NotRuledOut)
+	}
+	t.NotRuledOutMedian, t.NotRuledOutP90 = intPercentile(sizes, 0.5), intPercentile(sizes, 0.9)
 
 	rep := Report{Workspace: in.Workspace, Totals: t}
 	for _, d := range in.Deciders {
@@ -220,7 +255,12 @@ func scoreDecider(in ScoreInput, live []Case, d DeciderInput) DeciderScore {
 		if c.Expect != NoneChoice {
 			links++
 		}
-		ca := CaseAnswer{Caller: c.Caller, Expect: c.Expect, Outcome: o, Tags: c.Tags}
+		cv := in.Coverage[c.Caller]
+		if cv.PathState == "" {
+			cv.PathState = StateUnresolved
+		}
+		ca := CaseAnswer{Caller: c.Caller, Expect: c.Expect, Outcome: o, Tags: c.Tags,
+			PathState: cv.PathState, PathSource: cv.PathSource, Covered: cv.Covered, NotRuledOut: cv.NotRuledOut}
 		if answered && a.Err == nil {
 			ca.Choice = a.Choice
 			if withConf {
@@ -303,4 +343,15 @@ func percentile(ds []time.Duration, p float64) time.Duration {
 		i = 0
 	}
 	return s[i]
+}
+
+// intPercentile is the nearest-rank percentile; 0 for no samples.
+func intPercentile(xs []int, p float64) int {
+	if len(xs) == 0 {
+		return 0
+	}
+	s := append([]int(nil), xs...)
+	sort.Ints(s)
+	i := int(math.Ceil(p*float64(len(s)))) - 1
+	return s[max(i, 0)]
 }

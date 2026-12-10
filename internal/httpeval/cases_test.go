@@ -222,11 +222,38 @@ func TestWriteCandidatesCallLine(t *testing.T) {
 	}
 	want := "cases:\n" +
 		"  # call: POST f\"{BASE}/invoices expect: injected\"\n" +
+		"  # path: unresolved unknown\n" +
 		"  # catalog-api:main.go:10  GET    /items/{id}  getItem\n" +
 		"  - caller: storefront:shop/a.py:3\n    expect:\n    tags: []\n" +
 		"  # call: ? url\n" +
+		"  # path: unresolved unknown\n" +
 		"  - caller: storefront:shop/b.py:9\n    expect:\n    tags: []\n"
 	if got := out.String(); !strings.HasSuffix(got, want) {
 		t.Errorf("got\n%s\nwant suffix\n%s", got, want)
+	}
+}
+
+// TestWriteCandidatesPathComment: each caller's block carries its path state
+// and, when not resolved, its source on one comment line.
+func TestWriteCandidatesPathComment(t *testing.T) {
+	a := candCaller("storefront", "shop/a.py", 3)
+	a.Res = &Resolution{State: StateUnresolved, Source: SourceParameter}
+	b := candCaller("storefront", "shop/b.py", 9)
+	b.Res = &Resolution{State: StateResolved, Full: "http://x/y"}
+	c := candCaller("storefront", "shop/c.py", 1)
+	var out strings.Builder
+	if err := WriteCandidates(&out, "w", []Caller{a, b, c}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"  # path: unresolved parameter\n", "  # path: resolved\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in\n%s", want, out.String())
+		}
+	}
+	if n := strings.Count(out.String(), "# path:"); n != 3 {
+		t.Errorf("%d path lines, want 3 (a caller with no resolution reads unresolved)", n)
+	}
+	if !strings.Contains(out.String(), "  # path: unresolved unknown\n") {
+		t.Errorf("caller without resolution should read unresolved unknown:\n%s", out.String())
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hman-pro/projectlens/internal/config"
 	"github.com/hman-pro/projectlens/internal/httpeval"
 	"github.com/hman-pro/projectlens/internal/workspace"
 )
@@ -452,5 +453,44 @@ func TestInputFlagValidation(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.flag) {
 			t.Errorf("%s %s: err %v, want one naming the flag", tc.flag, tc.val, err)
 		}
+	}
+}
+
+// --shortlist-size belongs to candidates only, defaults to the answer's 20 and
+// refuses a negative size before any work (spec 010 R7).
+func TestShortlistSizeFlag(t *testing.T) {
+	cand := newEvalHTTPCandidatesCmd()
+	f := cand.Flags().Lookup("shortlist-size")
+	if f == nil || f.DefValue != "20" || !f.Hidden {
+		t.Fatalf("--shortlist-size on candidates: %+v, want a hidden flag defaulting to 20", f)
+	}
+	if newEvalHTTPCmd().Flags().Lookup("shortlist-size") != nil {
+		t.Error("--shortlist-size belongs to candidates, not to eval-http")
+	}
+	c := newEvalHTTPCmd()
+	c.SetArgs([]string{"candidates", "--out", "x", "--shortlist-size", "-1"})
+	c.SetOut(&bytes.Buffer{})
+	c.SetErr(&bytes.Buffer{})
+	if err := c.Execute(); err == nil || !strings.Contains(err.Error(), "--shortlist-size") {
+		t.Errorf("err %v, want a refusal naming --shortlist-size", err)
+	}
+}
+
+// TestPlacementFromConfig: eval-http places calls with the link step's own
+// host map and external-host rule.
+func TestPlacementFromConfig(t *testing.T) {
+	pl := placementFor([]config.HTTPMemberHosts{{Member: "api", Hosts: []string{"api.internal"}, ConfigKeys: []string{"Services.Api"}}})
+	if mem, ok := pl.Place(httpeval.Resolution{BaseHost: "api.internal"}); !ok || mem != "api" {
+		t.Errorf("Place = %q, %v, want api", mem, ok)
+	}
+	if !pl.Hosts["api.internal"] {
+		t.Errorf("hosts %v, want the declared host", pl.Hosts)
+	}
+	cl := httpeval.Caller{Res: &httpeval.Resolution{Full: "http://other.example/x", Host: "other.example"}}
+	if got := pl.External(cl, map[string]bool{}); got != "other.example" {
+		t.Errorf("External = %q, want other.example", got)
+	}
+	if pl := placementFor(nil); pl.Place == nil || len(pl.Hosts) != 0 {
+		t.Errorf("no map: %+v, want a Place that places nothing", pl)
 	}
 }

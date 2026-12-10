@@ -145,6 +145,7 @@ func WriteCandidates(w io.Writer, workspace string, callers []Caller, shortlists
 			method = "?"
 		}
 		fmt.Fprintf(&b, "  # call: %s %s\n", method, oneLine(c.URLExpr))
+		fmt.Fprintf(&b, "  # path: %s\n", pathComment(c))
 		eps := shortlists[c.ID()]
 		width := 0
 		for _, e := range eps {
@@ -171,4 +172,34 @@ func WriteCandidates(w io.Writer, workspace string, callers []Caller, shortlists
 		return fmt.Errorf("write candidates: %w", err)
 	}
 	return nil
+}
+
+// pathComment is the caller's path state, and for a path not resolved its
+// source: "resolved" or "<state> <source>". A caller with no stored
+// resolution reads as unresolved with an unknown source.
+func pathComment(c Caller) string {
+	state, source := callerPath(c)
+	if state == StateResolved {
+		return state
+	}
+	return state + " " + source
+}
+
+// callerPath is the caller's path state and source ("" when resolved).
+func callerPath(c Caller) (state, source string) {
+	if c.Res == nil {
+		return StateUnresolved, SourceUnknown
+	}
+	state = c.Res.State
+	if state == "" {
+		state = c.Res.pathState()
+	}
+	if state == StateResolved {
+		return state, ""
+	}
+	source = c.Res.Source
+	if source == "" {
+		source = SourceUnknown
+	}
+	return state, source
 }
