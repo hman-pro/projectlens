@@ -149,6 +149,9 @@ func Load(path string) (*Config, error) {
 	}
 
 	applyEnvAndDefaults(&cfg)
+	if err := cfg.HTTPLinks.Validate(); err != nil {
+		return nil, fmt.Errorf("config %s: %w", path, err)
+	}
 	return &cfg, nil
 }
 

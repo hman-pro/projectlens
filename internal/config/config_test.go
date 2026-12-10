@@ -2,6 +2,8 @@ package config
 
 import (
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -152,5 +154,22 @@ func TestHTTPLinksConfig_Validate(t *testing.T) {
 		if err := tt.c.Validate(); (err != nil) != tt.wantErr {
 			t.Errorf("%s: err = %v, wantErr %v", tt.name, err, tt.wantErr)
 		}
+	}
+}
+
+func TestLoad_RejectsInvalidHTTPLinks(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "index.yaml")
+	if err := os.WriteFile(p, []byte("http_links:\n  decider:\n    timeout_seconds: -3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(p); err == nil || !strings.Contains(err.Error(), "http_links.decider.timeout_seconds") {
+		t.Fatalf("Load err = %v, want the timeout_seconds error", err)
+	}
+	if err := os.WriteFile(p, []byte("http_links:\n  decider:\n    model: \"\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(p); err != nil {
+		t.Fatalf("defaults must validate: %v", err)
 	}
 }

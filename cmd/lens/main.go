@@ -112,6 +112,7 @@ func newRootCmd() *cobra.Command {
 		newWorkspaceCmd(),
 		newAgentCmd(),
 		newEvalHTTPCmd(),
+		newIndexLinksCmd(),
 	)
 
 	if os.Getenv("PROJECTLENS_DEBUG_HOLD_LOCK") == "1" {
@@ -215,6 +216,7 @@ func newBootstrapCmd() *cobra.Command {
 			printStats(stats)
 			return nil
 		})
+	addLinkStep(cmd, "bootstrap")
 	return cmd
 }
 
@@ -252,6 +254,7 @@ func newReindexCmd() *cobra.Command {
 			printStats(stats)
 			return nil
 		})
+	addLinkStep(cmd, "reindex")
 	return cmd
 }
 
@@ -787,6 +790,7 @@ func newIndexAllCmd() *cobra.Command {
 			logger.Info("all stages complete", "total_time", time.Since(startTime).Round(time.Millisecond))
 			return nil
 		})
+	addLinkStep(cmd, "index-all")
 	return cmd
 }
 
