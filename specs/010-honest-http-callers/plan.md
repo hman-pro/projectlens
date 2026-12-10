@@ -18,7 +18,7 @@ eval-http` and `analyze.py` measure coverage and the size of the new part on lab
 
 ## Technical Context
 
-**Language/Version**: Go 1.25 (module `github.com/hman-pro/projectlens`); Python 3.9+ stdlib for the benchmark analysis
+**Language/Version**: Go 1.26 (module `github.com/hman-pro/projectlens`); Python 3.9+ stdlib for the benchmark analysis
 
 **Primary Dependencies**: pgx v5, mark3labs/mcp-go, cobra, gopkg.in/yaml.v3 (all existing)
 
