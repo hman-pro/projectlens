@@ -1,0 +1,191 @@
+package storage
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// HTTPLinkReader reads the workspace catalog's link tables inside one
+// REPEATABLE READ READ ONLY snapshot, so several reads of one answer cannot
+// mix the sets of two link steps. It is valid only inside the
+// HTTPLinkSnapshot callback.
+type HTTPLinkReader struct{ tx pgx.Tx }
+
+// HTTPLinkSnapshot runs fn with a reader over one consistent snapshot of the
+// catalog's link tables.
+func (db *DB) HTTPLinkSnapshot(ctx context.Context, fn func(*HTTPLinkReader) error) error {
+	tx, err := db.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return fmt.Errorf("storage: http link snapshot: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	return fn(&HTTPLinkReader{tx: tx})
+}
+
+// LatestRun returns the most recent link run, failed or not.
+func (r *HTTPLinkReader) LatestRun(ctx context.Context) (HTTPLinkRun, bool, error) {
+	return r.run(ctx, ``)
+}
+
+// LatestCompletedRun returns the most recent completed link run: the one the
+// stored link set belongs to.
+func (r *HTTPLinkReader) LatestCompletedRun(ctx context.Context) (HTTPLinkRun, bool, error) {
+	return r.run(ctx, `WHERE status = 'completed'`)
+}
+
+func (r *HTTPLinkReader) run(ctx context.Context, where string) (HTTPLinkRun, bool, error) {
+	var run HTTPLinkRun
+	var summary []byte
+	err := r.tx.QueryRow(ctx, `
+		SELECT id, started_at, completed_at, trigger, status, summary
+		FROM http_link_runs `+where+` ORDER BY id DESC LIMIT 1`).
+		Scan(&run.ID, &run.StartedAt, &run.CompletedAt, &run.Trigger, &run.Status, &summary)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return HTTPLinkRun{}, false, nil
+	}
+	if err != nil {
+		return HTTPLinkRun{}, false, fmt.Errorf("storage: http link run: %w", err)
+	}
+	run.Summary = summary
+	return run, true, nil
+}
+
+const httpLinkEndpointCols = `identity, repo, language, methods, norm, shown_template, shown_handler, handler_scip, file_path, line, facts_commit`
+
+func (r *HTTPLinkReader) endpoints(ctx context.Context, where string, args ...any) ([]HTTPLinkEndpointRow, error) {
+	rows, err := r.tx.Query(ctx, `SELECT `+httpLinkEndpointCols+` FROM http_link_endpoints WHERE `+where+` ORDER BY repo, norm, identity`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("storage: http link endpoints: %w", err)
+	}
+	defer rows.Close()
+	var out []HTTPLinkEndpointRow
+	for rows.Next() {
+		var e HTTPLinkEndpointRow
+		var scip *string
+		if err := rows.Scan(&e.Identity, &e.Repo, &e.Language, &e.Methods, &e.Norm, &e.ShownTemplate,
+			&e.ShownHandler, &scip, &e.FilePath, &e.Line, &e.FactsCommit); err != nil {
+			return nil, fmt.Errorf("storage: scan http link endpoint: %w", err)
+		}
+		e.HandlerScip = derefString(scip)
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: http link endpoints: %w", err)
+	}
+	return out, nil
+}
+
+// HTTPLinkEndpointsByRepo lists a member's endpoints, ordered by route.
+func (r *HTTPLinkReader) HTTPLinkEndpointsByRepo(ctx context.Context, repo string) ([]HTTPLinkEndpointRow, error) {
+	return r.endpoints(ctx, `repo = $1`, repo)
+}
+
+// HTTPLinkEndpointsByHandler lists the endpoints whose handler is arg: its
+// SCIP id, its shown text, or its last name segment (after a '.', '/' or
+// ':'), case-sensitive. repo "" searches every member.
+func (r *HTTPLinkReader) HTTPLinkEndpointsByHandler(ctx context.Context, repo, scipOrName string) ([]HTTPLinkEndpointRow, error) {
+	return r.endpoints(ctx, `($1 = '' OR repo = $1) AND (handler_scip = $2 OR shown_handler = $2
+		OR regexp_replace(shown_handler, '^.*[./:]', '') = $2)`, repo, scipOrName)
+}
+
+const httpLinkCallCols = `c.repo, c.file_path, c.line, c.symbol_name, c.symbol_scip, c.language, c.method, c.url_expr, c.outcome,
+	c.endpoint_identity, c.external_host, c.provenance, c.confidence_class, c.confidence, c.model, c.model_digest,
+	c.model_note, c.evidence, c.facts_commit, c.decided_at`
+
+func (r *HTTPLinkReader) calls(ctx context.Context, query string, extra int, args ...any) ([]HTTPLinkCallRow, error) {
+	rows, err := r.tx.Query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("storage: http link calls: %w", err)
+	}
+	defer rows.Close()
+	var out []HTTPLinkCallRow
+	for rows.Next() {
+		var c HTTPLinkCallRow
+		var scip, ident, host, prov, class, model, digest, note, evidence *string
+		dest := []any{&c.Repo, &c.FilePath, &c.Line, &c.SymbolName, &scip, &c.Language, &c.Method, &c.URLExpr, &c.Outcome,
+			&ident, &host, &prov, &class, &c.Confidence, &model, &digest, &note, &evidence, &c.FactsCommit, &c.DecidedAt}
+		if extra > 0 {
+			dest = append(dest, &c.Rank)
+		}
+		if err := rows.Scan(dest...); err != nil {
+			return nil, fmt.Errorf("storage: scan http link call: %w", err)
+		}
+		c.SymbolScip, c.EndpointIdentity, c.ExternalHost = derefString(scip), derefString(ident), derefString(host)
+		c.Provenance, c.ConfidenceClass = derefString(prov), derefString(class)
+		c.Model, c.ModelDigest, c.ModelNote, c.Evidence = derefString(model), derefString(digest), derefString(note), derefString(evidence)
+		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: http link calls: %w", err)
+	}
+	return out, nil
+}
+
+// HTTPLinkCallsToEndpoint lists the calls linked to an endpoint (matched,
+// model_linked, possible), ordered by repo, file and line. Candidates are
+// not loaded.
+func (r *HTTPLinkReader) HTTPLinkCallsToEndpoint(ctx context.Context, identity string) ([]HTTPLinkCallRow, error) {
+	return r.calls(ctx, `SELECT `+httpLinkCallCols+` FROM http_link_calls c
+		WHERE c.endpoint_identity = $1 AND c.outcome IN ('matched', 'model_linked', 'possible')
+		ORDER BY c.repo, c.file_path, c.line, c.id`, 0, identity)
+}
+
+// HTTPUnresolvedForEndpoint lists the unresolved calls whose candidates
+// contain the endpoint, with Rank set to the endpoint's rank, ordered by
+// rank, repo, file and line; total counts them all. repo "" is every member;
+// limit 0 is no limit.
+func (r *HTTPLinkReader) HTTPUnresolvedForEndpoint(ctx context.Context, identity, repo string, limit int) ([]HTTPLinkCallRow, int, error) {
+	var total int
+	if err := r.tx.QueryRow(ctx, `
+		SELECT count(*) FROM http_link_candidates k JOIN http_link_calls c ON c.id = k.call_id
+		WHERE k.endpoint_identity = $1 AND c.outcome = 'unresolved' AND ($2 = '' OR c.repo = $2)`,
+		identity, repo).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("storage: count unresolved http calls: %w", err)
+	}
+	rows, err := r.calls(ctx, `SELECT `+httpLinkCallCols+`, k.rank FROM http_link_candidates k
+		JOIN http_link_calls c ON c.id = k.call_id
+		WHERE k.endpoint_identity = $1 AND c.outcome = 'unresolved' AND ($2 = '' OR c.repo = $2)
+		ORDER BY k.rank, c.repo, c.file_path, c.line, c.id
+		LIMIT CASE WHEN $3 > 0 THEN $3 END`, 1, identity, repo, limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	return rows, total, nil
+}
+
+// HTTPLinkCallsBySymbol lists the calls a symbol makes, every outcome,
+// ordered by file and line.
+func (r *HTTPLinkReader) HTTPLinkCallsBySymbol(ctx context.Context, repo, scip string) ([]HTTPLinkCallRow, error) {
+	return r.calls(ctx, `SELECT `+httpLinkCallCols+` FROM http_link_calls c
+		WHERE c.repo = $1 AND c.symbol_scip = $2 ORDER BY c.file_path, c.line, c.id`, 0, repo, scip)
+}
+
+// HTTPLinkRunMembersWithoutFacts returns, sorted, the members that had no
+// HTTP facts in the latest completed run (summary members.<slug>.no_facts).
+func (r *HTTPLinkReader) HTTPLinkRunMembersWithoutFacts(ctx context.Context) ([]string, error) {
+	run, ok, err := r.LatestCompletedRun(ctx)
+	if err != nil || !ok {
+		return nil, err
+	}
+	var s struct {
+		Members map[string]struct {
+			NoFacts bool `json:"no_facts"`
+		} `json:"members"`
+	}
+	if err := json.Unmarshal(run.Summary, &s); err != nil {
+		return nil, fmt.Errorf("storage: http link run summary: %w", err)
+	}
+	var out []string
+	for slug, m := range s.Members {
+		if m.NoFacts {
+			out = append(out, slug)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}

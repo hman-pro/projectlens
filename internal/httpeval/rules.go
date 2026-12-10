@@ -84,3 +84,9 @@ func segmentsMatch(path, tmpl string, fold bool) bool {
 // ASP.NET Core routing ignores case (and a [controller] token keeps the
 // class's PascalCase), while Flask, FastAPI, Django and Go routers do not.
 func foldsCase(e Endpoint) bool { return e.Language == classifier.LangCSharp }
+
+// RouteMatches reports whether a resolved path (or a normalised route
+// template) matches an endpoint's normalised route by the segment rule
+// calls use: a {} segment of norm matches any segment; foldCase compares
+// literal segments case-insensitively.
+func RouteMatches(path, norm string, foldCase bool) bool { return segmentsMatch(path, norm, foldCase) }

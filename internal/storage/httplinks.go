@@ -41,6 +41,8 @@ type HTTPLinkCallRow struct {
 	FactsCommit                             string
 	DecidedAt                               time.Time
 	Candidates                              []string
+	// Rank is the 1-based candidate rank, set only by HTTPUnresolvedForEndpoint.
+	Rank int
 }
 
 // HTTPDecisionRow is one http_link_decisions cache row. UsedAt is set by the

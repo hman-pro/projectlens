@@ -275,3 +275,20 @@ func TestRulesResolvesConstantPart(t *testing.T) {
 		t.Errorf("got %v", got.Choice)
 	}
 }
+
+func TestRouteMatches(t *testing.T) {
+	for _, c := range []struct {
+		path, norm string
+		fold, want bool
+	}{
+		{"/orders/42", "/orders/{}", false, true},
+		{"/orders/42", "/orders", false, false},
+		{"/Orders/42", "/orders/{}", false, false},
+		{"/Orders/42", "/orders/{}", true, true},
+		{"/orders/{}", "/orders/{}", false, true},
+	} {
+		if got := RouteMatches(c.path, c.norm, c.fold); got != c.want {
+			t.Errorf("RouteMatches(%q, %q, %v) = %v", c.path, c.norm, c.fold, got)
+		}
+	}
+}
