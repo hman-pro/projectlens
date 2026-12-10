@@ -63,6 +63,9 @@ func FactsFromRows(member string, f storage.HTTPFacts) (MemberFacts, error) {
 		if err := json.Unmarshal(r.Caller, &c); err != nil {
 			return MemberFacts{}, fmt.Errorf("httpeval: decode caller %s:%d: %w", r.FilePath, r.Line, err)
 		}
+		if c.Res != nil && c.Res.State == "" {
+			c.Res.State = c.Res.pathState() // facts of extractor version 1
+		}
 		c.Member = member
 		if c.Wrapper != nil {
 			c.Wrapper.Member = member

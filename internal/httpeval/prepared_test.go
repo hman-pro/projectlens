@@ -247,7 +247,7 @@ func TestPreparedFixtureEquivalent(t *testing.T) {
 			t.Errorf("no caller %s", id)
 			continue
 		}
-		if cl.Res == nil || !reflect.DeepEqual(*cl.Res, want) {
+		if cl.Res == nil || !reflect.DeepEqual(legacyRes(*cl.Res), want) {
 			t.Errorf("%s: Res = %+v, want %+v", id, cl.Res, want)
 		}
 	}
@@ -280,7 +280,7 @@ func TestPreparedRichEquivalent(t *testing.T) {
 			t.Errorf("no caller %s", id)
 			continue
 		}
-		if cl.Res == nil || !reflect.DeepEqual(*cl.Res, want) {
+		if cl.Res == nil || !reflect.DeepEqual(legacyRes(*cl.Res), want) {
 			t.Errorf("%s: Res = %+v, want %+v", id, cl.Res, want)
 		}
 	}
@@ -323,4 +323,12 @@ func TestPrepareFullMeansResolvesWithHostCheckOff(t *testing.T) {
 			t.Errorf("%s: Full=%q Host=%q, want %q %q", tc.expr, r.Full, r.Host, tc.full, tc.host)
 		}
 	}
+}
+
+// legacyRes is r without the fields added in extractor version 2 (State,
+// Pattern, Source, SourceName, BaseKey, BaseHost), which prepare_test.go and
+// pathsource_test.go assert.
+func legacyRes(r Resolution) Resolution {
+	r.State, r.Pattern, r.Source, r.SourceName, r.BaseKey, r.BaseHost = "", "", "", "", "", ""
+	return r
 }

@@ -41,5 +41,12 @@ func prepare(c Caller, cfg []ConfigValue) *Resolution {
 	}
 	slices.Sort(r.Segments)
 	r.Tail, _ = pathTail(c)
+	r.State = r.pathState()
+	pattern, key, host := joinPattern(c, cfg)
+	r.BaseKey, r.BaseHost = key, host
+	if r.State != StateResolved {
+		r.Pattern = pattern
+		r.Source, r.SourceName = classifySource(c, cfg)
+	}
 	return r
 }

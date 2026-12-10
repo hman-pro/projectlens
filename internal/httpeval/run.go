@@ -260,6 +260,7 @@ func extractAll(c *Corpus) ([]Endpoint, map[string]Span, map[string]Endpoint, []
 		}
 		if f, ok := c.file(cl.Member, cl.File); ok {
 			cl.scope = scopeAt(f, cl.Line)
+			cl.fn = fnInfoAt(f, cl.Line)
 			cl.locals = localPathTexts(f, *cl)
 		}
 	}

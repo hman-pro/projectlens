@@ -131,6 +131,7 @@ type Caller struct {
 	locals map[string][]string // bare local names in the URL expression to the literal path texts of their one assignment; scoring only
 	scope  nameScope           // where names in URLExpr are read: the call's enclosing function and class
 	wscope nameScope           // the same for names in Wrapper.URLExpr (the wrapper's raw call)
+	fn     fnInfo              // the function holding the call (for a wrapper caller, the call site's), for path-source classification
 }
 
 // Resolution is a caller's URL resolution against its own member's config
@@ -141,6 +142,52 @@ type Resolution struct {
 	Host     string   `json:"host,omitempty"`     // lower-cased absolute host in Full, "" when Full is not absolute
 	Segments []string `json:"segments,omitempty"` // sorted literal segments Shortlist scores with (callerSegments result)
 	Tail     string   `json:"tail,omitempty"`     // pathTail result; "" when none
+
+	// State says how much of the path the extractor knows: StateResolved
+	// (Full is set), StatePartial (only literal Segments) or StateUnresolved.
+	State string `json:"state,omitempty"`
+	// Pattern is the caller's path with "*" for every opaque part, no scheme,
+	// host, query or fragment (see MayReach); "" when resolved. An empty
+	// Pattern means "*".
+	Pattern string `json:"pattern,omitempty"`
+	// Source and SourceName classify the first opaque part of an unresolved
+	// call (Source* constants): "" when resolved. SourceName is an identifier
+	// already visible in URLExpr, "" when there is none.
+	Source     string `json:"source,omitempty"`
+	SourceName string `json:"source_name,omitempty"`
+	// BaseKey is the config key the leading variable resolved through; BaseHost
+	// the lower-cased host (no port) of the URL's absolute base, whether it is
+	// a literal or a config value. Both are "" when there is none.
+	BaseKey  string `json:"base_key,omitempty"`
+	BaseHost string `json:"base_host,omitempty"`
+}
+
+// Path states of a Resolution.
+const (
+	StateResolved   = "resolved"
+	StatePartial    = "partial"
+	StateUnresolved = "unresolved"
+)
+
+// Path sources of an unresolved Resolution.
+const (
+	SourceParameter  = "parameter"
+	SourceLocal      = "local"
+	SourceField      = "field"
+	SourceCallResult = "call_result"
+	SourceUnknown    = "unknown"
+)
+
+// pathState derives the state of a resolution that lacks one (facts of
+// extractor version 1) from Full and Segments.
+func (r *Resolution) pathState() string {
+	switch {
+	case r.Full != "":
+		return StateResolved
+	case len(r.Segments) > 0:
+		return StatePartial
+	}
+	return StateUnresolved
 }
 
 // Question asks a Decider to pick the endpoint a caller reaches.

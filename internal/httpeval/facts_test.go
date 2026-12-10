@@ -2,11 +2,15 @@ package httpeval
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
 	"reflect"
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/hman-pro/projectlens/internal/storage"
 )
 
 // scipOf is the synthetic SCIP id the fact tests give a symbol.
@@ -370,7 +374,7 @@ func TestFactsCallerJSONRoundTrip(t *testing.T) {
 			id := cl.ID()
 			stored := storedCopy(t, cl)
 			want := cl
-			want.consts, want.locals, want.scope, want.wscope = nil, nil, nameScope{}, nameScope{}
+			want.consts, want.locals, want.scope, want.wscope, want.fn = nil, nil, nameScope{}, nameScope{}, fnInfo{}
 			if !reflect.DeepEqual(stored, want) {
 				t.Errorf("%s: exported fields changed\n got  %+v\n want %+v", id, stored, want)
 			}
@@ -411,7 +415,42 @@ func TestFactsCallerJSONRoundTrip(t *testing.T) {
 }
 
 func TestFactsVersion(t *testing.T) {
-	if got := FactsVersion(); got != "1.1" {
+	if got := FactsVersion(); got != "2.1" {
 		t.Errorf("FactsVersion = %q", got)
+	}
+}
+
+// TestFactsFromRowsVersion1 reads callers stored by extractor version 1 (no
+// state, pattern, source or base fields): the state is derived from Full and
+// Segments and the other new fields stay empty (research R9).
+func TestFactsFromRowsVersion1(t *testing.T) {
+	b, err := os.ReadFile("testdata/callers_v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raws []json.RawMessage
+	if err := json.Unmarshal(b, &raws); err != nil {
+		t.Fatal(err)
+	}
+	var rows storage.HTTPFacts
+	for _, r := range raws {
+		rows.Calls = append(rows.Calls, storage.HTTPCallRow{Caller: r})
+	}
+	f, err := FactsFromRows("svc", rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{StatePartial, StateResolved, StateUnresolved}
+	if len(f.Calls) != len(want) {
+		t.Fatalf("calls = %d", len(f.Calls))
+	}
+	for i, c := range f.Calls {
+		r := c.Res
+		if r.State != want[i] {
+			t.Errorf("call %d: State = %q, want %q", i, r.State, want[i])
+		}
+		if r.Pattern != "" || r.Source != "" || r.SourceName != "" || r.BaseKey != "" || r.BaseHost != "" {
+			t.Errorf("call %d: new fields not empty: %+v", i, r)
+		}
 	}
 }

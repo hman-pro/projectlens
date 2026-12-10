@@ -17,7 +17,7 @@ func sampleMemberFacts() MemberFacts {
 		Calls: []Caller{{
 			Ref: Ref{File: "c.go", Line: 4}, Language: "go", Method: "GET", URLExpr: "/users/1",
 			Symbol: "Fetch", SymbolScip: "scip f", Snippet: "x", SnippetStart: 3,
-			Res:     &Resolution{Full: "/users/1", Segments: []string{"users"}},
+			Res:     &Resolution{Full: "/users/1", Segments: []string{"users"}, State: StateResolved},
 			Wrapper: &WrapperSite{Ref: Ref{File: "w.go", Line: 8}, Symbol: "Wrap", URLExpr: "u", SymbolScip: "scip w"},
 		}, {
 			Ref: Ref{File: "d.go", Line: 1}, Language: "go", Method: "POST", URLExpr: "/x", Symbol: "<top-level>",

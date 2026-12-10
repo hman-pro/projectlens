@@ -268,21 +268,30 @@ func baseShape(expr string) bool {
 // services.billing.base_url). Keys need at least two segments and values a
 // scheme; several matches must agree.
 func configBase(expr string, cfg []ConfigValue) (string, bool) {
+	v, _, ok := configBaseKey(expr, cfg)
+	return v, ok
+}
+
+// configBaseKey is configBase that also reports the matched key (the
+// smallest one when several keys agree on the value).
+func configBaseKey(expr string, cfg []ConfigValue) (value, key string, found bool) {
 	if !baseShape(expr) {
-		return "", false
+		return "", "", false
 	}
 	name := tokens(expr)
-	value, found := "", false
 	for _, v := range cfg {
 		if !strings.Contains(v.Value, "://") || !keyMatches(name, v.Key) {
 			continue
 		}
 		if found && v.Value != value {
-			return "", false
+			return "", "", false
+		}
+		if !found || v.Key < key {
+			key = v.Key
 		}
 		value, found = v.Value, true
 	}
-	return value, found
+	return value, key, found
 }
 
 func keyMatches(name []string, key string) bool {
