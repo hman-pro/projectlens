@@ -51,6 +51,14 @@ is the next spec (`docs/tasks.md`, "Resolve more caller paths").
   the true endpoint.
 - Q: Which precision numbers may ship? → A: Only public-benchmark numbers; private numbers stay
   with the maintainer (`bench/eval-http-oss/CUTOFF.md`).
+- Q: How is a call's path state decided? → A: `resolved` when the extractor joins the call's full
+  path; `partial` when it does not but the path has at least one literal segment; `unresolved`
+  otherwise.
+- Q: Does the text form of the callers answer show the new part? → A: Yes: counts per member, the
+  capped list, and a line saying the answer is not closed while the part is non-empty.
+- Q: Do status and the link run summary report calls by path state? → A: Yes, per member counts of
+  `resolved`, `partial` and `unresolved` calls, so an operator sees how much of a workspace is
+  unresolved.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -215,12 +223,15 @@ cannot-be-ruled-out part and in no other member's.
   so that partly resolved calls with literal segments shared with the route come first, then by
   member, file and line.
 - **FR-006**: The answer MUST say whether a host map is declared, and name members whose calls
-  have no stored path state.
+  have no stored path state. The text form MUST show the counts per member, the capped list, and a
+  line saying the answer is not closed while the part is non-empty.
 
 **Path state and source**
 
 - **FR-007**: Every HTTP call in a callers answer, a member's dependencies or dependents answer, and
-  a symbol context's HTTP block MUST carry a path state: `resolved`, `partial` or `unresolved`.
+  a symbol context's HTTP block MUST carry a path state: `resolved` (the extractor joins the call's
+  full path), `partial` (it does not, but the path has at least one literal segment) or
+  `unresolved` (neither).
 - **FR-008**: A call whose path state is not `resolved` MUST carry a path source: `parameter`,
   `local`, `field`, `call_result` or `unknown`, with the name where there is one, as far as the
   extractor can tell from the call's enclosing function. The source is a hint for the agent and
@@ -249,7 +260,7 @@ cannot-be-ruled-out part and in no other member's.
 - **FR-014**: The link step MUST use the same map: a call placed in a member MUST NOT be linked,
   shortlisted or ruled in for another member's endpoints.
 - **FR-015**: Status and the link run summary MUST say whether a map is declared and how many
-  entries it holds.
+  entries it holds, and give per member the counts of `resolved`, `partial` and `unresolved` calls.
 
 **Contracts and documentation**
 
