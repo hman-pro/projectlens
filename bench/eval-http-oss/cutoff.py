@@ -23,6 +23,7 @@ reports the cutoff is only a development estimate and the report says so.
 import argparse
 import json
 import math
+import re
 import sys
 
 MIN_PRECISION = 0.90
@@ -69,6 +70,50 @@ def find_cutoff(choices, min_precision=MIN_PRECISION, min_n=MIN_N):
         if n >= min_n and k / n >= min_precision:
             best = s
     return best
+
+
+LINK_OUTCOMES = ("correct_link", "wrong_link", "false_link")
+CASE_ID = re.compile(r"^[a-z]\d{3}$")
+
+
+def case_outcomes(report, decider=None):
+    """{case id: outcome} from a report's by_tag (one key per case id, each naming its outcome)."""
+    for d in report.get("deciders", []):
+        if decider is None or d.get("name") == decider:
+            return {k: next(iter(v)) for k, v in (d.get("by_tag") or {}).items() if CASE_ID.match(k)}
+    return {}
+
+
+def per_label(rules_runs, model_runs):
+    """Per-label (correct, n): a case takes the rules decider's link when it has one (matched),
+    else the model's link (possible). Each argument is a list of reports, one per workspace, in the
+    same workspace order; case ids are unique within a workspace."""
+    counts = {"matched": [0, 0], "possible": [0, 0]}
+    for rules, model in zip(rules_runs, model_runs):
+        r, m = case_outcomes(rules), case_outcomes(model)
+        for case in sorted(set(r) | set(m)):
+            label, outcome = None, None
+            if r.get(case) in LINK_OUTCOMES:
+                label, outcome = "matched", r[case]
+            elif m.get(case) in LINK_OUTCOMES:
+                label, outcome = "possible", m[case]
+            if label:
+                counts[label][1] += 1
+                counts[label][0] += outcome == "correct_link"
+    return {k: tuple(v) for k, v in counts.items()}
+
+
+def label_rows(counts):
+    """Markdown rows of the per-label table, interval to two places."""
+    rows = []
+    for label in ("matched", "model_linked", "possible"):
+        k, n = counts.get(label, (0, 0))
+        if n == 0:
+            rows.append(f"| {label} | 0 | - | - |")
+        else:
+            lo, hi = wilson(k, n)
+            rows.append(f"| {label} | {n} | {k / n:.2f} | [{lo:.2f}-{hi:.2f}] |")
+    return rows
 
 
 def fmt_row(label, choices, s):

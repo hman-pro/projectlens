@@ -40,6 +40,12 @@ settle, which is every model link while there is no cutoff; `model_linked` is em
 | model_linked | 0 | - | - |
 | possible | 57 | 0.77 | [0.65-0.86] |
 
+The table is in [`internal/httplink/precision.go`](../../internal/httplink/precision.go); `get_http_links`
+reports it as `measured` on each linked caller (an entry with fewer than 10 cases, or none, reads as not
+measured). `test_cutoff.py` recomputes it with `cutoff.per_label` from the committed
+`results/rules-*.json` and `results/nimble-mac-*.json` (their per-case `by_tag` outcomes) and fails when
+the Go table differs.
+
 `matched` is reported, not gated. The public set has a single scored cross-member link case, so
 cross-service quality rests on the private set.
 

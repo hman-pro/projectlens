@@ -109,3 +109,57 @@ func TestToHTTPCallerPathState(t *testing.T) {
 		})
 	}
 }
+
+// TestToHTTPCallerMeasured pins the measured precision of a linked caller's
+// label for its decider: present on matched, model_linked and possible, absent
+// on unresolved and external calls.
+func TestToHTTPCallerMeasured(t *testing.T) {
+	const nimble = "13ae0a50610239c7cc52589608fc86f8405c5cf1daddd98798771a159e549792"
+	row := func(label, prov, model, digest string) storage.HTTPLinkCallRow {
+		return storage.HTTPLinkCallRow{Repo: "web", FilePath: "a.py", Line: 3, SymbolName: "f", Method: "GET", URLExpr: "u",
+			Outcome: label, Provenance: prov, Model: model, ModelDigest: digest, PathState: "resolved"}
+	}
+	t.Run("rules matched", func(t *testing.T) {
+		got := toHTTPCaller(row("matched", "http_rule", "", ""))
+		m := got.Measured
+		if m == nil || m.Precision == nil || *m.Precision != 0.84 || m.N != 19 || *m.Low != 0.62 || *m.High != 0.94 ||
+			m.Source != "bench/eval-http-oss CUTOFF.md, 2026-12-10" {
+			t.Fatalf("measured = %+v", m)
+		}
+		if text := callerText(got); !strings.HasSuffix(text, " measured 0.84 [0.62-0.94] n=19") {
+			t.Errorf("text %q", text)
+		}
+	})
+	t.Run("model possible", func(t *testing.T) {
+		m := toHTTPCaller(row("possible", "http_model", "nimble:9b", nimble)).Measured
+		if m == nil || m.Precision == nil || *m.Precision != 0.77 || m.N != 57 {
+			t.Fatalf("measured = %+v", m)
+		}
+	})
+	t.Run("model_linked has no entry", func(t *testing.T) {
+		got := toHTTPCaller(row("model_linked", "http_model", "nimble:9b", nimble))
+		if got.Measured == nil || got.Measured.Status != "not_measured" || got.Measured.Precision != nil {
+			t.Fatalf("measured = %+v", got.Measured)
+		}
+		if text := callerText(got); !strings.HasSuffix(text, " not measured") {
+			t.Errorf("text %q", text)
+		}
+		raw, _ := json.Marshal(got.Measured)
+		if string(raw) != `{"status":"not_measured"}` {
+			t.Errorf("json %s", raw)
+		}
+	})
+	t.Run("other digest is not measured", func(t *testing.T) {
+		got := toHTTPCaller(row("possible", "http_model", "nimble:9b", "other"))
+		if got.Measured == nil || got.Measured.Status != "not_measured" {
+			t.Fatalf("measured = %+v", got.Measured)
+		}
+	})
+	t.Run("unlinked calls carry none", func(t *testing.T) {
+		for _, l := range []string{"unresolved", "external"} {
+			if got := toHTTPCaller(row(l, "http_rule", "", "")); got.Measured != nil {
+				t.Errorf("%s: measured = %+v", l, got.Measured)
+			}
+		}
+	})
+}

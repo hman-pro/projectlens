@@ -578,6 +578,21 @@ type HTTPCaller struct {
 	PathState      string `json:"path_state"`
 	PathSource     string `json:"path_source,omitempty"`
 	PathSourceName string `json:"path_source_name,omitempty"`
+	// Measured is the measured precision of the call's label for the decider
+	// that linked it (spec 010); only on linked callers.
+	Measured *HTTPMeasured `json:"measured,omitempty"`
+}
+
+// HTTPMeasured is a measured label precision with its 95% interval and
+// sample size, or Status "not_measured" when the label has no entry for the
+// decider or fewer than 10 measured cases.
+type HTTPMeasured struct {
+	Status    string   `json:"status,omitempty"`
+	Precision *float64 `json:"precision,omitempty"`
+	N         int      `json:"n,omitempty"`
+	Low       *float64 `json:"low,omitempty"`
+	High      *float64 `json:"high,omitempty"`
+	Source    string   `json:"source,omitempty"`
 }
 
 // HTTPEndpoint is one HTTP endpoint of a member; Route and Handler are the

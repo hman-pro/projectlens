@@ -11,6 +11,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/hman-pro/projectlens/internal/httpeval"
+	"github.com/hman-pro/projectlens/internal/httplink"
 	"github.com/hman-pro/projectlens/internal/storage"
 	"github.com/hman-pro/projectlens/internal/workspace"
 )
@@ -265,7 +266,23 @@ func toHTTPCaller(c storage.HTTPLinkCallRow) HTTPCaller {
 	if state != "resolved" {
 		out.PathSource, out.PathSourceName = c.PathSource, c.PathSourceName
 	}
+	switch c.Outcome {
+	case "matched", "model_linked", "possible":
+		out.Measured = measuredFor(c)
+	}
 	return out
+}
+
+// measuredFor is the measured precision of a linked call's label for the
+// decider that produced it: http_rule is the rules decider, http_model the
+// call's model and digest.
+func measuredFor(c storage.HTTPLinkCallRow) *HTTPMeasured {
+	e, ok := httplink.Precision(c.Provenance, c.Model, c.ModelDigest, c.Outcome)
+	if !ok {
+		return &HTTPMeasured{Status: "not_measured"}
+	}
+	p, lo, hi := e.Precision, e.Low, e.High
+	return &HTTPMeasured{Precision: &p, N: e.N, Low: &lo, High: &hi, Source: e.Source}
 }
 
 // symbolHTTP reads the http block of get_symbol_context for the symbol with
@@ -381,6 +398,13 @@ func callerText(c HTTPCaller) string {
 	}
 	if c.Endpoint != "" {
 		s += " -> " + c.Endpoint
+	}
+	if c.Measured != nil {
+		if c.Measured.Precision == nil {
+			s += " not measured"
+		} else {
+			s += fmt.Sprintf(" measured %.2f [%.2f-%.2f] n=%d", *c.Measured.Precision, *c.Measured.Low, *c.Measured.High, c.Measured.N)
+		}
 	}
 	if c.Rank > 0 {
 		s += fmt.Sprintf(" (candidate rank %d)", c.Rank)
