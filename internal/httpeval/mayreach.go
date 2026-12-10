@@ -67,7 +67,11 @@ func templateTokens(tmpl string) []tok {
 		case s == "*":
 			out = append(out, tok{kind: tokAny})
 		case isCatchAll(s):
-			out = append(out, tok{kind: tokOne}, tok{kind: tokAny})
+			if catchAllMayBeEmpty(s) {
+				out = append(out, tok{kind: tokAny})
+			} else {
+				out = append(out, tok{kind: tokOne}, tok{kind: tokAny})
+			}
 		case strings.HasPrefix(s, ":") || strings.ContainsAny(s, "{<"):
 			out = append(out, tok{kind: tokOne})
 		default:
@@ -93,14 +97,30 @@ func isCatchAll(s string) bool {
 	return false
 }
 
+// catchAllMayBeEmpty reports whether a catch-all segment matches an empty
+// remainder: ASP.NET {*x} and {**x} and Go {x...} do, {x:path} and <path:x>
+// need at least one segment.
+func catchAllMayBeEmpty(s string) bool {
+	if s[0] != '{' {
+		return false
+	}
+	in := s[1 : len(s)-1]
+	return strings.HasPrefix(in, "*") || strings.HasSuffix(in, "...")
+}
+
 // MayReach reports whether some concrete path fits both a caller's path
 // pattern ("*" matches any text, slashes included; see Resolution.Pattern)
-// and an endpoint's template (raw or normalised: a parameter is one segment,
-// a catch-all parameter any run of segments). fold compares literal segments
+// and an endpoint's route template. template is the raw template
+// (FactEndpoint.Template or Endpoint.Template), never Norm: Normalize
+// collapses catch-all parameters to "{}". A parameter is one segment; a
+// catch-all parameter is any run of segments ({*x}, {**x} and {x...} may be
+// empty). A pattern segment mixing literal text and "*" matches one segment
+// by glob, or a run of segments whose first starts with its literal prefix and
+// whose last ends with its literal suffix. fold compares literals
 // case-insensitively (C#). It is exact for this token model and never rules a
 // call out on a guess; an empty pattern is "*" and contradicts nothing.
-func MayReach(pattern, norm string, fold bool) bool {
-	p, t := patternTokens(pattern), templateTokens(norm)
+func MayReach(pattern, template string, fold bool) bool {
+	p, t := patternTokens(pattern), templateTokens(template)
 	// reach[i][j]: the first i pattern tokens and first j template tokens can
 	// be matched against each other.
 	reach := make([][]bool, len(p)+1)
@@ -130,6 +150,18 @@ func MayReach(pattern, norm string, fold bool) bool {
 			if i < len(p) && j < len(t) && segFits(p[i], t[j], fold) {
 				reach[i+1][j+1] = true
 			}
+			if i < len(p) && j < len(t) && p[i].kind == tokMix {
+				// The "*" may hold slashes: a run of segments j..k, the first
+				// starting with the prefix and the last ending with the suffix.
+				pre, suf := mixAffixes(p[i].text)
+				if edgeFits(t[j], pre, fold, true) {
+					for k := j + 1; k < len(t); k++ {
+						if edgeFits(t[k], suf, fold, false) {
+							reach[i+1][k+1] = true
+						}
+					}
+				}
+			}
 		}
 	}
 	return reach[len(p)][len(t)]
@@ -145,6 +177,27 @@ func segFits(p, t tok, fold bool) bool {
 		return globMatch(p.text, t.text, fold)
 	}
 	return segEqual(p.text, t.text, fold)
+}
+
+// mixAffixes is the literal text before the first and after the last "*".
+func mixAffixes(seg string) (pre, suf string) {
+	return seg[:strings.Index(seg, "*")], seg[strings.LastIndex(seg, "*")+1:]
+}
+
+// edgeFits reports whether template token t can start (start) or end a run
+// with the literal affix.
+func edgeFits(t tok, affix string, fold, start bool) bool {
+	if t.kind != tokLit {
+		return true
+	}
+	s := t.text
+	if fold {
+		s, affix = strings.ToLower(s), strings.ToLower(affix)
+	}
+	if start {
+		return strings.HasPrefix(s, affix)
+	}
+	return strings.HasSuffix(s, affix)
 }
 
 func segEqual(a, b string, fold bool) bool {
@@ -178,9 +231,9 @@ func globMatch(pat, s string, fold bool) bool {
 // SharedLiterals counts the literal segments of a path pattern that also
 // appear, once each, as literal segments of an endpoint template. It orders
 // candidates that MayReach lets through; it never rules one out.
-func SharedLiterals(pattern, norm string, fold bool) int {
+func SharedLiterals(pattern, template string, fold bool) int {
 	var avail []string
-	for _, t := range templateTokens(norm) {
+	for _, t := range templateTokens(template) {
 		if t.kind == tokLit {
 			avail = append(avail, t.text)
 		}

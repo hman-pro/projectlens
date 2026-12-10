@@ -449,7 +449,10 @@ func TestFactsFromRowsVersion1(t *testing.T) {
 		if r.State != want[i] {
 			t.Errorf("call %d: State = %q, want %q", i, r.State, want[i])
 		}
-		if r.Pattern != "" || r.Source != "" || r.SourceName != "" || r.BaseKey != "" || r.BaseHost != "" {
+		if wantSrc := map[string]string{StateResolved: "", StatePartial: SourceUnknown, StateUnresolved: SourceUnknown}[want[i]]; r.Source != wantSrc {
+			t.Errorf("call %d: Source = %q, want %q", i, r.Source, wantSrc)
+		}
+		if r.Pattern != "" || r.SourceName != "" || r.BaseKey != "" || r.BaseHost != "" {
 			t.Errorf("call %d: new fields not empty: %+v", i, r)
 		}
 	}
