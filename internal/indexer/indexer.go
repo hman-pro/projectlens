@@ -260,21 +260,24 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 		if err != nil {
 			return nil, err
 		}
-		// A member indexed before spec 009, or by an older extractor,
-		// gets its HTTP facts on a plain reindex.
+		// HTTP facts are re-extracted when they are missing (a member
+		// indexed before spec 009), come from an older extractor, or sit at
+		// another commit: a commit that changes only tracked config is a
+		// no-op for the code stage but not for the facts, and a facts step
+		// that failed on an earlier run is retried here.
+		commitSHA, herr := gitOutput(idx.repo, "rev-parse", "HEAD")
 		if meta, ok, merr := idx.db.HTTPFactsMeta(ctx); merr != nil {
 			logger.Warn("HTTP facts: reading the facts meta failed; step skipped", "error", merr)
-		} else if !ok || meta.ExtractorVersion != httpeval.FactsVersion() {
-			if hc, herr := gitOutput(idx.repo, "rev-parse", "HEAD"); herr != nil {
+		} else if !ok || meta.ExtractorVersion != httpeval.FactsVersion() || meta.CommitSHA != commitSHA {
+			if herr != nil {
 				logger.Warn("HTTP facts: git rev-parse HEAD failed; step skipped", "error", herr)
 			} else {
-				idx.httpFactsStep(ctx, hc)
+				idx.httpFactsStep(ctx, commitSHA)
 			}
 		}
 		// Record a zero-work completed run so the Pipeline view
 		// reflects the just-confirmed up-to-date state instead of
 		// keeping a stale failed row as latest.
-		commitSHA, _ := gitOutput(idx.repo, "rev-parse", "HEAD")
 		now := time.Now()
 		bg, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

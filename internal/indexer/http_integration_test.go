@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/hman-pro/projectlens/internal/classifier"
@@ -179,5 +180,66 @@ func TestHTTPFacts_StoresEndpoints(t *testing.T) {
 	runIndexer(t, db, repo, true)
 	if count(t, db, `SELECT count(*) FROM http_endpoints`) == 0 {
 		t.Error("no endpoint rows for catalog-api")
+	}
+}
+
+// TestHTTPFacts_ConfigOnlyCommit: a commit that changes only tracked config
+// is a no-op for the code stage, but the facts move to HEAD with the new
+// config value.
+func TestHTTPFacts_ConfigOnlyCommit(t *testing.T) {
+	db := testdb.Scratch(t, "ix_httpfacts_cfgonly")
+	repo := httpMemberRepo(t)
+	runIndexer(t, db, repo, true)
+
+	cfg := filepath.Join(repo, "config.yaml")
+	raw, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, cfg, strings.Replace(string(raw), "billing-api:5000", "billing-v2:5000", 1))
+	commitAll(t, repo, "config only")
+
+	runIndexer(t, db, repo, false)
+	m, ok := httpMeta(t, db)
+	if !ok || m.CommitSHA != headSHA(t, repo) {
+		t.Fatalf("facts commit = %q, want HEAD %q", m.CommitSHA, headSHA(t, repo))
+	}
+	if count(t, db, `SELECT count(*) FROM http_config_values WHERE value LIKE '%billing-v2%'`) == 0 {
+		t.Error("changed config value not stored")
+	}
+	if n := count(t, db, `SELECT count(*) FROM http_config_values WHERE value LIKE '%billing-api%'`); n != 0 {
+		t.Errorf("stale config value kept (%d rows)", n)
+	}
+}
+
+// TestHTTPFacts_ExtractorVersionChange: with an unchanged HEAD, facts from an
+// older extractor are re-extracted on a no-op run.
+func TestHTTPFacts_ExtractorVersionChange(t *testing.T) {
+	db := testdb.Scratch(t, "ix_httpfacts_ver")
+	repo := httpMemberRepo(t)
+	runIndexer(t, db, repo, true)
+	if _, err := db.Pool.Exec(context.Background(), `UPDATE http_facts_meta SET extractor_version = 'old'`); err != nil {
+		t.Fatal(err)
+	}
+
+	runIndexer(t, db, repo, false)
+	m, _ := httpMeta(t, db)
+	if m.ExtractorVersion != httpeval.FactsVersion() {
+		t.Errorf("extractor version = %q, want %q", m.ExtractorVersion, httpeval.FactsVersion())
+	}
+	if n := stageRuns(t, db, "http_facts", "completed"); n != 2 {
+		t.Errorf("completed http_facts runs = %d, want 2", n)
+	}
+}
+
+// TestHTTPFacts_UpToDateNotReextracted: unchanged HEAD and current extractor
+// version run no new facts stage.
+func TestHTTPFacts_UpToDateNotReextracted(t *testing.T) {
+	db := testdb.Scratch(t, "ix_httpfacts_uptodate")
+	repo := httpMemberRepo(t)
+	runIndexer(t, db, repo, true)
+	runIndexer(t, db, repo, false)
+	if n := count(t, db, `SELECT count(*) FROM index_runs WHERE stage = 'http_facts'`); n != 1 {
+		t.Errorf("http_facts runs = %d, want 1", n)
 	}
 }
