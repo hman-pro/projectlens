@@ -49,7 +49,19 @@ const StatusCompleted = "completed"
 const (
 	ReasonCannotConnect = httpeval.ReasonCannotConnect
 	ReasonModelNotFound = httpeval.ReasonModelNotFound
+	// ReasonOther is the note of a decider answer naming no candidate; it is
+	// the text httpeval.ErrorReason gives an error without a reason.
+	ReasonOther = "other error"
 )
+
+// unavailableReason is the printable reason of an ErrUnavailable answer:
+// "model not found" when the service lacks the model, else "cannot connect".
+func unavailableReason(err error) string {
+	if httpeval.ErrorReason(err) == ReasonModelNotFound {
+		return ReasonModelNotFound
+	}
+	return ReasonCannotConnect
+}
 
 // Run is the workspace link step (research R5, R6, R8): under the catalog's
 // HTTP link lock (a second step waits) it loads every member's stored facts,
@@ -273,6 +285,7 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 	version := httpeval.FactsVersion()
 
 	ms := availability(ctx, in)
+	prune := ms.available
 
 	// Rule pass: external host, then Rules; the rest get a cache key.
 	var calls []pending
@@ -288,7 +301,7 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 				if a := rules.Decide(ctx, p.q); a.Choice != httpeval.NoneChoice {
 					p.rule = identityOf(a.Choice, p.cands, p.ids)
 				}
-				if p.rule == "" && ms.available {
+				if p.rule == "" && ms.available && len(p.cands) > 0 {
 					p.key = CacheKey(version, in.Decider.Model, ms.digest, httpeval.CallerMaterial(p.q), p.ids)
 					keys = append(keys, p.key)
 				}
@@ -320,7 +333,7 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 		oin := Inputs{ExternalHost: p.ext, RuleMatch: p.rule, Cutoff: ms.cutoff, HasCutoff: ms.hasCutoff}
 		var dec *storage.HTTPDecisionRow
 		decidedAt := now
-		if p.ext == "" && p.rule == "" {
+		if p.ext == "" && p.rule == "" && len(p.cands) > 0 {
 			hit, isHit := cached[p.key]
 			switch {
 			case !ms.on:
@@ -343,7 +356,7 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 				ans := decide(ctx, decider, p.q, in.Decider.Timeout)
 				switch {
 				case ans.Err != nil && errors.Is(ans.Err, httpeval.ErrUnavailable):
-					ms.available, ms.reason = false, ReasonCannotConnect
+					ms.available, ms.reason = false, unavailableReason(ans.Err)
 					oin.Model = ModelUnavailable
 				case ans.Err != nil:
 					sum.Decisions.Errors++
@@ -361,7 +374,7 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 						// Autotrust refuses a choice outside the options, so
 						// this is a decider fault: an error, not a decision.
 						sum.Decisions.Errors++
-						oin.Model, oin.Answer = ModelAnswered, ModelAnswer{ErrReason: "other error"}
+						oin.Model, oin.Answer = ModelAnswered, ModelAnswer{ErrReason: ReasonOther}
 						break
 					}
 					sum.Decisions.Sent++
@@ -378,6 +391,11 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 			}
 		}
 		o := Classify(oin)
+		if p.ext == "" && p.rule == "" && len(p.cands) == 0 {
+			// No endpoint to choose from: plainly unresolved, with no model
+			// question, note or decision (research R5 step 4).
+			o = Outcome{Label: Unresolved}
+		}
 		sum.Counts.add(o.Label)
 		row := storage.HTTPLinkCallRow{
 			Repo: p.m.slug, FilePath: p.call.File, Line: p.call.Line, SymbolName: p.call.Symbol, SymbolScip: p.call.SymbolScip,
@@ -397,6 +415,11 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 	for _, k := range usedOrder {
 		set.Decisions = append(set.Decisions, used[k])
 	}
+	// Only a run that looked up every call's key may prune the cache: with
+	// the model off or down at lookup no key was computed, and pruning would
+	// empty the cache (Ruling R-l). A breaker trip later in the run still
+	// prunes, since every key was looked up once.
+	set.PruneDecisions = prune
 
 	for _, m := range members {
 		for _, fe := range m.facts.Endpoints {

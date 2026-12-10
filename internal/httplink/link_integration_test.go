@@ -633,3 +633,56 @@ func TestLinkFailureRecorded(t *testing.T) {
 		t.Errorf("failed summary %s: %v", latest.Summary, err)
 	}
 }
+
+// TestLinkCacheSurvivesModelOffAndDown (Ruling R-l): runs with the model off
+// or unavailable keep the decision cache, so the next run with the model
+// reuses every decision and gives the same outcomes.
+func TestLinkCacheSurvivesModelOffAndDown(t *testing.T) {
+	members, catalog := fixtureWorkspace(t)
+	dec := &fakeDecider{answers: map[string]httpeval.Answer{
+		cStats:   choose("catalog-api:admin.go:8", 0.95),
+		cGetJSON: choose("billing-api:Program.cs:6", 0.5),
+	}}
+	in := input(members, catalog, dec, 0.9, true)
+	s1 := run(t, in)
+	dec.reset()
+	first := storedCalls(t, catalog)
+	cachedRows := count(t, catalog, `SELECT count(*) FROM http_link_decisions`)
+	if s1.Decisions.Sent != len(modelCalls) || cachedRows != len(modelCalls) {
+		t.Fatalf("first run decisions %+v, %d cached", s1.Decisions, cachedRows)
+	}
+
+	off := in
+	off.Decider.On = false
+	run(t, off)
+	if n := count(t, catalog, `SELECT count(*) FROM http_link_decisions`); n != cachedRows {
+		t.Fatalf("model off left %d decisions, want %d", n, cachedRows)
+	}
+
+	down := in
+	down.Digest = func(context.Context, httplink.DeciderSettings) (string, error) {
+		return "", fmt.Errorf("tags: %w", httplink.ErrCannotConnect)
+	}
+	s3 := run(t, down)
+	if s3.Decisions.Sent != 0 || s3.Model.Available {
+		t.Errorf("model down run %+v %+v", s3.Decisions, s3.Model)
+	}
+	if n := count(t, catalog, `SELECT count(*) FROM http_link_decisions`); n != cachedRows {
+		t.Fatalf("model down left %d decisions, want %d", n, cachedRows)
+	}
+
+	s4 := run(t, in)
+	if got := dec.reset(); len(got) != 0 {
+		t.Errorf("fourth run asked %v", got)
+	}
+	if s4.Decisions != (httplink.Decisions{Reused: len(modelCalls)}) || s4.Counts != s1.Counts {
+		t.Errorf("fourth run %+v %+v, first %+v", s4.Decisions, s4.Counts, s1.Counts)
+	}
+	for id, c := range storedCalls(t, catalog) {
+		f := first[id]
+		reused := contains(modelCalls, id) // a cached decision keeps its time
+		if c.Outcome != f.Outcome || c.Endpoint != f.Endpoint || c.Note != f.Note || reused && !c.DecidedAt.Equal(f.DecidedAt) {
+			t.Errorf("%s: %+v, first run %+v", id, c, f)
+		}
+	}
+}

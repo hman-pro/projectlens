@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"sort"
 	"strings"
 	"testing"
@@ -202,7 +205,96 @@ func TestComputeModelOff(t *testing.T) {
 	if len(set.Endpoints) != 1 || set.Endpoints[0].Identity != "b|/items/{}|getItem" || set.Endpoints[0].FactsCommit != "cb" || set.Endpoints[0].Repo != "b" {
 		t.Errorf("endpoints %+v", set.Endpoints)
 	}
-	if len(set.Decisions) != 0 {
-		t.Errorf("decisions %+v", set.Decisions)
+	if len(set.Decisions) != 0 || set.PruneDecisions {
+		t.Errorf("decisions %+v prune %v: a run with the model off keeps the cache", set.Decisions, set.PruneDecisions)
+	}
+}
+
+func onInput(dec httpeval.Decider) Input {
+	return Input{Workspace: "w", Trigger: "index-links",
+		Decider:    DeciderSettings{On: true, Model: "m"},
+		NewDecider: func(DeciderSettings) httpeval.Decider { return dec },
+		Digest:     func(context.Context, DeciderSettings) (string, error) { return "d", nil },
+		Cutoff:     func(string, string) (float64, bool) { return 0, false },
+	}
+}
+
+func noLookup(context.Context, []string) (map[string]storage.HTTPDecisionRow, error) { return nil, nil }
+
+// TestComputeNoCandidates: with no endpoint in the workspace a call is
+// plainly unresolved: no model question, no decision row, no model fields.
+func TestComputeNoCandidates(t *testing.T) {
+	dec := &countingDecider{}
+	members := unitMembers()[:1] // the caller member only
+	var keys []string
+	lookup := func(_ context.Context, k []string) (map[string]storage.HTTPDecisionRow, error) {
+		keys = append(keys, k...)
+		return nil, nil
+	}
+	set, sum, err := compute(context.Background(), onInput(dec), members, nil, lookup, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dec.n != 0 || len(keys) != 0 {
+		t.Fatalf("decider asked %d times, %d keys looked up; want 0", dec.n, len(keys))
+	}
+	if sum.Decisions != (Decisions{}) || len(set.Decisions) != 0 {
+		t.Errorf("decisions %+v %+v", sum.Decisions, set.Decisions)
+	}
+	if sum.Counts != (Counts{Unresolved: 2, External: 1}) {
+		t.Errorf("counts %+v", sum.Counts)
+	}
+	for _, c := range set.Calls {
+		if c.Outcome != "unresolved" {
+			continue
+		}
+		if c.ModelNote != "" || c.Model != "" || c.ModelDigest != "" || c.Evidence != "" || c.Confidence != nil || len(c.Candidates) != 0 {
+			t.Errorf("call without candidates %+v", c)
+		}
+	}
+	if !set.PruneDecisions {
+		t.Error("an available model run prunes the cache")
+	}
+}
+
+// TestComputeModelNotFound: a service without the model is unavailable with
+// the reason "model not found", not "cannot connect".
+func TestComputeModelNotFound(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":"model \"m\" not found, try pulling it first"}`))
+	}))
+	defer srv.Close()
+	in := onInput(nil)
+	in.Decider.Endpoint = srv.URL
+	in.NewDecider = nil // the real Autotrust decider
+	set, sum, err := compute(context.Background(), in, unitMembers(), nil, noLookup, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Model.Available || sum.Model.Reason != ReasonModelNotFound {
+		t.Errorf("model %+v", sum.Model)
+	}
+	for _, c := range set.Calls {
+		if c.Line == 5 && c.ModelNote != NoteUnavailable {
+			t.Errorf("unsettled call %+v", c)
+		}
+	}
+	if !set.PruneDecisions {
+		t.Error("the keys were looked up while the model was available, so the run prunes")
+	}
+}
+
+// TestComputeLookupError: a failed cache lookup is returned with the summary
+// as far as it got.
+func TestComputeLookupError(t *testing.T) {
+	boom := errors.New("lookup down")
+	lookup := func(context.Context, []string) (map[string]storage.HTTPDecisionRow, error) { return nil, boom }
+	_, sum, err := compute(context.Background(), onInput(&countingDecider{}), unitMembers(), []string{"z"}, lookup, time.Now())
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v", err)
+	}
+	if sum.Workspace != "w" || sum.Members["a"].FactsCommit != "ca" || !sum.Members["z"].NoFacts || sum.Redaction.ConfigDropped != 2 {
+		t.Errorf("partial summary %+v", sum)
 	}
 }
