@@ -97,7 +97,9 @@ Every non-external call keeps its full candidate list in `http_link_candidates` 
 ## R6. Decision cache (FR-011, SC-004)
 
 **Decision**: `http_link_decisions` in the catalog, keyed by
-`sha256(cache_version, model, digest, caller material, candidate identities in rank order)`,
+`sha256(cache_version, prompt version, model, digest, caller material, candidates in rank order)`,
+each candidate its identity plus its sorted methods (the prompt shows the method), the prompt
+version being `httpeval.DeciderPromptVersion` (bumped when the decider prompt changes),
 where *caller material* is `PromptMaterial`'s caller, wrapper and config sections (everything
 before the candidate list) and `cache_version` combines `httpeval.ExtractorVersion` and
 `httpeval.RedactorVersion` (constants bumped when either changes). The value is the chosen

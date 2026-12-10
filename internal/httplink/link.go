@@ -275,11 +275,13 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 	sum := Summary{Workspace: in.Workspace, Trigger: in.Trigger, Members: map[string]MemberSummary{}}
 	var allCfg []httpeval.ConfigValue
 	var allEps []httpeval.Endpoint
+	methods := map[string][]string{}
 	for i := range members {
 		m := &members[i]
 		sum.Members[m.slug] = MemberSummary{FactsCommit: m.commit}
 		allCfg = append(allCfg, m.facts.Config...)
 		allEps = append(allEps, httpeval.ExpandEndpoints(m.slug, m.facts.Endpoints)...)
+		addMethods(methods, m.slug, m.facts.Endpoints)
 		sum.Redaction.ConfigDropped += m.facts.Metrics.ConfigDropped
 		sum.Redaction.Stripped += m.facts.Metrics.Redaction.URLsStripped
 		sum.Redaction.Masked += m.facts.Metrics.Redaction.ExcerptRedactions
@@ -310,7 +312,11 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 					p.rule = identityOf(a.Choice, p.cands, p.ids)
 				}
 				if p.rule == "" && ms.available && len(p.cands) > 0 {
-					p.key = CacheKey(version, in.Decider.Model, ms.digest, httpeval.CallerMaterial(p.q), p.ids)
+					p.key = CacheKey(KeyInput{
+						Version: version, PromptVersion: httpeval.DeciderPromptVersion,
+						Model: in.Decider.Model, Digest: ms.digest,
+						CallerMaterial: httpeval.CallerMaterial(p.q), Candidates: keyCandidates(p.ids, methods),
+					})
 					keys = append(keys, p.key)
 				}
 			}

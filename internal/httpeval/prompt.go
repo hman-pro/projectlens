@@ -5,6 +5,13 @@ import (
 	"strings"
 )
 
+// DeciderPromptVersion versions what a model decider is sent beyond the
+// facts: PromptMaterial and CallerMaterial's layout, and the autotrust
+// question, instructions and criteria. It is part of the link step's
+// decision cache key, so bump it whenever any of them changes and cached
+// answers to the old prompt are asked again.
+const DeciderPromptVersion = "1"
+
 // noneOption describes the "none" option to a model decider.
 const noneOption = "no listed endpoint matches"
 
