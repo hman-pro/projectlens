@@ -101,9 +101,10 @@ func TestFactsFixtureHandlers(t *testing.T) {
 		key, scip    string
 		methods      []string
 	}{
-		{"catalog-api", "main.go", 10, "/items/{}|main", scipOf("catalog-api", "main"), []string{"GET"}},
-		{"catalog-api", "main.go", 11, "/items/{}/reviews|main", scipOf("catalog-api", "main"), []string{"GET"}},
-		{"catalog-api", "admin.go", 8, "/stats|adminMux", scipOf("catalog-api", "adminMux"), []string{"GET"}},
+		{"catalog-api", "main.go", 10, "/items/{}|getItem", scipOf("catalog-api", "getItem"), []string{"GET"}},
+		{"catalog-api", "main.go", 11, "/items/{}/reviews|listReviews", scipOf("catalog-api", "listReviews"), []string{"GET"}},
+		{"catalog-api", "main.go", 12, "/admin|adminMux", scipOf("catalog-api", "adminMux"), nil},
+		{"catalog-api", "admin.go", 8, "/stats|itemStats", scipOf("catalog-api", "itemStats"), []string{"GET"}},
 		{"billing-api", "Controllers/InvoicesController.cs", 9, "/api/invoices/{}|Get", scipOf("billing-api", "Get"), []string{"GET"}},
 		{"billing-api", "Controllers/InvoicesController.cs", 15, "/api/invoices|Create", scipOf("billing-api", "Create"), []string{"POST"}},
 		// a minimal-API lambda at top level has no handler symbol

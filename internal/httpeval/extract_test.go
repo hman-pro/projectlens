@@ -97,20 +97,31 @@ app.MapMethods("/hm", new[] { HttpMethods.Options }, h);`), []epWant{
 			{"OPTIONS", "/hm", TopLevel, 4},
 		}},
 		{"go forms", ft("go", "m.go", "package main\n"+`func main() {
-	http.HandleFunc("/plain", h)
-	mux.HandleFunc("GET /y/{id}", h)
-	mux.Handle("POST /z", h)
-	r.Get("/chi/{id}", h)
-	r.Post("/chi", h)
-	gr.HandleFunc("/g/{id}", h).Methods("PUT")
+	http.HandleFunc("/plain", getItem)
+	mux.HandleFunc("GET /y/{id}", h.show)
+	mux.Handle("POST /z", http.HandlerFunc(create))
+	r.Get("/chi/{id}",
+		h.list)
+	r.Post("/chi", func(w http.ResponseWriter, r *http.Request) { createChi(w, r) })
+	gr.HandleFunc("/g/{id}", func(w http.ResponseWriter, r *http.Request) { a(w); b(w) }).Methods("PUT")
+	mux.Handle("/admin/", http.StripPrefix("/admin", adminMux()))
+	r.Delete("/chi/{id}", newHandler("x(", other()))
+	r.Put("/chi/{id}", newHandler(db, "y()"))
 	resp, _ := http.Get("http://other/x")
-}`, SymbolSpan{Name: "main", Start: 2, End: 10}), []epWant{
-			{"", "/plain", "main", 3},
-			{"GET", "/y/{id}", "main", 4},
-			{"POST", "/z", "main", 5},
-			{"GET", "/chi/{id}", "main", 6},
-			{"POST", "/chi", "main", 7},
-			{"PUT", "/g/{id}", "main", 8},
+}`, SymbolSpan{Name: "main", Start: 2, End: 14}), []epWant{
+			// the handler argument: a name or selector as written
+			{"", "/plain", "getItem", 3},
+			{"GET", "/y/{id}", "h.show", 4},
+			// one call target inside a conversion, a func literal or a wrapper call
+			{"POST", "/z", "create", 5},
+			{"GET", "/chi/{id}", "h.list", 6},
+			{"POST", "/chi", "createChi", 8},
+			// several call targets: the enclosing function, as before
+			{"PUT", "/g/{id}", "main", 9},
+			{"", "/admin/", "adminMux", 10},
+			{"DELETE", "/chi/{id}", "main", 11},
+			// a constructor call is the one target; strings hold none
+			{"PUT", "/chi/{id}", "newHandler", 12},
 		}},
 	}
 	for _, tc := range tests {
@@ -139,7 +150,7 @@ func TestExtractEndpointsNegativeAndMulti(t *testing.T) {
 	}
 	g := ft("go", "m.go", "r.HandleFunc(\"/a\", h).Methods(\"GET\", \"POST\")\nr.HandleFunc(\"/b\", h).\n\tMethods(\"put\")")
 	got = gotEndpoints(ExtractEndpoints(g))
-	want = []epWant{{"", "/a", TopLevel, 1}, {"PUT", "/b", TopLevel, 2}}
+	want = []epWant{{"", "/a", "h", 1}, {"PUT", "/b", "h", 2}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("gorilla: got %+v want %+v", got, want)
 	}

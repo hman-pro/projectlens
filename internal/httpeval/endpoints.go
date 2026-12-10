@@ -178,7 +178,7 @@ func goEndpoints(f FileText, s srcText) []Endpoint {
 			}
 		}
 		line := s.line(m[2])
-		out = append(out, Endpoint{Ref: Ref{Line: line}, Method: method, Template: path, Handler: handlerAt(f, line)})
+		out = append(out, Endpoint{Ref: Ref{Line: line}, Method: method, Template: path, Handler: goHandler(f, s, m[0], line)})
 	}
 	for _, m := range goChiRe.FindAllStringSubmatchIndex(s.text, -1) {
 		if s.text[m[2]:m[3]] == "http" {
@@ -186,9 +186,73 @@ func goEndpoints(f FileText, s srcText) []Endpoint {
 		}
 		line := s.line(m[6])
 		out = append(out, Endpoint{Ref: Ref{Line: line}, Method: strings.ToUpper(s.text[m[4]:m[5]]),
-			Template: s.text[m[6]:m[7]], Handler: handlerAt(f, line)})
+			Template: s.text[m[6]:m[7]], Handler: goHandler(f, s, m[0], line)})
 	}
 	return out
+}
+
+var (
+	goSelectorRe = regexp.MustCompile(`^[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*$`)
+	goNameRe     = regexp.MustCompile(`[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*`)
+	goStringRe   = regexp.MustCompile(`"(?:\\.|[^"\\])*"|` + "`[^`]*`" + `|'(?:\\.|[^'\\])*'`)
+)
+
+// goHandler is the handler of the Go route registration whose call starts at
+// off: its second argument when that is a name or selector (whitespace
+// removed), else the one name inside it (see goInnerHandler), else the
+// enclosing function at line.
+func goHandler(f FileText, s srcText, off, line int) string {
+	open := off + strings.IndexByte(s.text[off:], '(')
+	if args, _ := parseArgs(s.text, open, 2); len(args) == 2 {
+		if h, ok := goHandlerName(args[1].text); ok {
+			return h
+		}
+	}
+	return handlerAt(f, line)
+}
+
+// goHandlerName reads a handler argument: a plain name or selector, else the
+// one identifier-like call target in it (string literals ignored), when there
+// is exactly one: func(w, r) { h(w, r) } or newHandler(db). An outer net/http
+// adapter (http.HandlerFunc(h), http.StripPrefix("/x", mux())) is not a
+// target itself; the names passed to it count as targets.
+func goHandlerName(a string) (string, bool) {
+	a = strings.TrimSpace(a)
+	if goSelectorRe.MatchString(a) {
+		return strings.Join(strings.Fields(a), ""), true
+	}
+	code := goStringRe.ReplaceAllString(a, `""`)
+	names := map[string]bool{}
+	outer := false
+	if loc := goNameRe.FindStringIndex(code); loc != nil && loc[0] == 0 && strings.HasPrefix(strings.TrimSpace(code[loc[1]:]), "(") &&
+		strings.HasPrefix(strings.Join(strings.Fields(code[:loc[1]]), ""), "http.") {
+		outer = true
+		open := loc[1] + strings.IndexByte(code[loc[1]:], '(')
+		if args, ok := parseArgs(code, open, 0); ok {
+			for _, x := range args {
+				if goSelectorRe.MatchString(x.text) {
+					names[strings.Join(strings.Fields(x.text), "")] = true
+				}
+			}
+		}
+	}
+	for i, loc := range goNameRe.FindAllStringIndex(code, -1) {
+		if i == 0 && outer {
+			continue // the outer adapter itself (http.HandlerFunc, http.StripPrefix)
+		}
+		name := strings.Join(strings.Fields(code[loc[0]:loc[1]]), "")
+		if name == "func" || !strings.HasPrefix(strings.TrimSpace(code[loc[1]:]), "(") {
+			continue
+		}
+		names[name] = true
+	}
+	if len(names) != 1 {
+		return "", false
+	}
+	for n := range names {
+		return n, true
+	}
+	return "", false
 }
 
 // chainTail returns the rest of the statement at off: the remainder of its

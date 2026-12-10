@@ -51,8 +51,9 @@ type MemberFacts struct {
 	Metrics   FactsMetrics
 }
 
-// ExtractFacts extracts the HTTP facts of a corpus, normally one member's.
-// Endpoints fold by EndpointKey within their member; callers are prepared at
+// ExtractFacts extracts the HTTP facts of a corpus, which must hold a single
+// member (FactEndpoint carries no member, so endpoints of several members
+// could not be told apart). Endpoints fold by EndpointKey within their member; callers are prepared at
 // extraction and sorted by id. Nothing depends on the member slug, so a
 // corpus loaded with slug "" gives the same facts.
 func ExtractFacts(c *Corpus) MemberFacts {
