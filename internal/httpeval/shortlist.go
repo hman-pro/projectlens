@@ -1,6 +1,7 @@
 package httpeval
 
 import (
+	"slices"
 	"sort"
 	"strings"
 )
@@ -64,12 +65,21 @@ func methodsCompatible(a, b string) bool {
 // Shortlist picks at most ShortlistSize endpoints for a caller: method-
 // compatible endpoints first, ranked by literal path segments shared with the
 // caller (then by id), then mismatched methods as filler. A C# endpoint's
-// segments compare case-insensitively (foldsCase). all is not modified.
+// segments compare case-insensitively (foldsCase). all is not modified. A
+// prepared caller (Res set) is ranked from Res and cfg is not read.
 func Shortlist(c Caller, cfg []ConfigValue, all []Endpoint) []Endpoint {
 	// The shortlist only ranks: the external-host rule is Rules' job, and the
 	// other members' hosts are not known here, so the host check is off.
 	resolved, resolvedOK := resolvePath(c, cfg, nil)
-	segs := callerSegments(c, cfg, resolved, resolvedOK)
+	var segs map[string]bool
+	if c.Res != nil {
+		segs = make(map[string]bool, len(c.Res.Segments))
+		for _, s := range c.Res.Segments {
+			segs[s] = true
+		}
+	} else {
+		segs = callerSegments(c, cfg, resolved, resolvedOK)
+	}
 	folded := make(map[string]bool, len(segs))
 	for s := range segs {
 		folded[strings.ToLower(s)] = true
@@ -123,4 +133,39 @@ func Shortlist(c Caller, cfg []ConfigValue, all []Endpoint) []Endpoint {
 		}
 	}
 	return out
+}
+
+// PrepareCallers sets each caller's Res from the live resolution against its
+// own member's config values (cfg holds every member's; a caller reads only
+// those of its Member), so the caller can be stored and decided on without
+// the member's source. It runs after the callers' constants, scopes and
+// locals are set; a caller already prepared is prepared again.
+func PrepareCallers(callers []Caller, cfg []ConfigValue) {
+	cfgOf := map[string][]ConfigValue{}
+	for _, v := range cfg {
+		cfgOf[v.Member] = append(cfgOf[v.Member], v)
+	}
+	for i := range callers {
+		callers[i].Res = prepare(callers[i], cfgOf[callers[i].Member])
+	}
+}
+
+// prepare computes a caller's Resolution from its live state and its member's
+// config values.
+func prepare(c Caller, cfg []ConfigValue) *Resolution {
+	c.Res = nil
+	r := &Resolution{}
+	if full, ok := joinCaller(c, cfg); ok {
+		r.Full = full
+		if strings.Contains(full, "://") {
+			r.Host = hostOf(full)
+		}
+	}
+	resolved, ok := resolvePath(c, cfg, nil)
+	for s := range callerSegments(c, cfg, resolved, ok) {
+		r.Segments = append(r.Segments, s)
+	}
+	slices.Sort(r.Segments)
+	r.Tail, _ = pathTail(c)
+	return r
 }

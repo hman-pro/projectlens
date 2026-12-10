@@ -105,10 +105,26 @@ type Caller struct {
 	Language, Method, URLExpr, Symbol, Snippet string
 	SnippetStart                               int
 	Wrapper                                    *WrapperSite
-	consts                                     *pathConsts         // the caller member's path constants; nil is empty
-	locals                                     map[string][]string // bare local names in the URL expression to the literal path texts of their one assignment; scoring only
-	scope                                      nameScope           // where names in URLExpr are read: the call's enclosing function and class
-	wscope                                     nameScope           // the same for names in Wrapper.URLExpr (the wrapper's raw call)
+	// Res is the caller's URL resolution against its own member's config
+	// values, set by PrepareCallers at extraction. When set, every reader
+	// after extraction (Shortlist, Rules, Assemble, the prompt) uses it
+	// instead of the unexported state below, so a stored Caller decides
+	// the same without the member's source.
+	Res    *Resolution         `json:"res,omitempty"`
+	consts *pathConsts         // the caller member's path constants; nil is empty
+	locals map[string][]string // bare local names in the URL expression to the literal path texts of their one assignment; scoring only
+	scope  nameScope           // where names in URLExpr are read: the call's enclosing function and class
+	wscope nameScope           // the same for names in Wrapper.URLExpr (the wrapper's raw call)
+}
+
+// Resolution is a caller's URL resolution against its own member's config
+// values, computed once at extraction (PrepareCallers) so a Caller can be
+// stored and decided on without the member's source.
+type Resolution struct {
+	Full     string   `json:"full,omitempty"`     // joined URL before normalisation; "" when it does not resolve (host check off)
+	Host     string   `json:"host,omitempty"`     // lower-cased absolute host in Full, "" when Full is not absolute
+	Segments []string `json:"segments,omitempty"` // sorted literal segments Shortlist scores with (callerSegments result)
+	Tail     string   `json:"tail,omitempty"`     // pathTail result; "" when none
 }
 
 // Question asks a Decider to pick the endpoint a caller reaches.
