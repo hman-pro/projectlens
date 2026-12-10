@@ -142,3 +142,42 @@ func TestHTTPFacts_UntrackedConfigIgnored(t *testing.T) {
 		t.Error("tracked config value missing")
 	}
 }
+
+// TestHTTPFacts_MemberWithoutSources: a member with no Go, C# or Python file
+// still gets a facts row (empty, at HEAD) and its tracked config values.
+func TestHTTPFacts_MemberWithoutSources(t *testing.T) {
+	db := testdb.Scratch(t, "ix_httpfacts_nosrc")
+	repo := tempRepo(t, map[string]string{
+		"README.md":   "# docs only\n",
+		"config.yaml": "services:\n  billing:\n    base_url: http://billing-api:5000/api\n",
+	})
+	runIndexer(t, db, repo, true)
+
+	m, ok := httpMeta(t, db)
+	if !ok || m.CommitSHA != headSHA(t, repo) || m.ExtractorVersion != httpeval.FactsVersion() {
+		t.Fatalf("meta = %+v ok=%v", m, ok)
+	}
+	if n := count(t, db, `SELECT count(*) FROM http_endpoints`) + count(t, db, `SELECT count(*) FROM http_calls`); n != 0 {
+		t.Errorf("%d endpoint/call rows for a member without sources", n)
+	}
+	if count(t, db, `SELECT count(*) FROM http_config_values WHERE value LIKE '%billing-api%'`) == 0 {
+		t.Error("tracked config value missing")
+	}
+}
+
+// TestHTTPFacts_StoresEndpoints: a member that serves routes has endpoint rows.
+func TestHTTPFacts_StoresEndpoints(t *testing.T) {
+	db := testdb.Scratch(t, "ix_httpfacts_ep")
+	src, err := filepath.Abs("../../testdata/http-workspace/catalog-api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := t.TempDir()
+	copyTree(t, src, repo)
+	runGit(t, repo, "init", "-q", "-b", "main")
+	commitAll(t, repo, "fixture")
+	runIndexer(t, db, repo, true)
+	if count(t, db, `SELECT count(*) FROM http_endpoints`) == 0 {
+		t.Error("no endpoint rows for catalog-api")
+	}
+}

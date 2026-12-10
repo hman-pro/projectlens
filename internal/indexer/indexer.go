@@ -722,6 +722,11 @@ func (idx *Indexer) completeWithoutSources(ctx context.Context, stats *Stats, de
 	logger.Warn(OutcomeNoSupportedFiles+": nothing to index (looked for .go, .cs and .py files)", "repo", idx.repo)
 	stats.Outcome = OutcomeNoSupportedFiles
 	commitSHA, _ := gitOutput(idx.repo, "rev-parse", "HEAD")
+	// Tracked config still counts: store (empty) HTTP facts so the member is
+	// not reported as never indexed.
+	if commitSHA != "" {
+		idx.httpFactsStep(ctx, commitSHA)
+	}
 	now := time.Now()
 	if err := idx.db.RecordStageRun(ctx, commitSHA, "code", "completed", now, now,
 		storage.RunProviders{Embed: idx.embedIdentity, Summarize: idx.summarizeIdentity},
