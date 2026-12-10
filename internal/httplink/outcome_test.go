@@ -1,0 +1,65 @@
+package httplink
+
+import (
+	"testing"
+
+	"github.com/hman-pro/projectlens/internal/httpeval"
+)
+
+func fp(f float64) *float64 { return &f }
+
+func TestClassify(t *testing.T) {
+	const ep = "orders|/orders/{}|Get"
+	cases := []struct {
+		name string
+		in   Inputs
+		want Outcome
+	}{
+		{"external beats rule match", Inputs{ExternalHost: "x.org", RuleMatch: ep, Model: ModelAnswered, Answer: ModelAnswer{Choice: ep, Score: 1}},
+			Outcome{Label: External, Provenance: ProvRule, Class: ClassInferred, Confidence: fp(1), ExternalHost: "x.org"}},
+		{"rule match", Inputs{RuleMatch: ep, Model: ModelOff},
+			Outcome{Label: Matched, Provenance: ProvRule, Class: ClassInferred, Confidence: fp(1), EndpointIdentity: ep}},
+		{"model above cutoff", Inputs{Model: ModelAnswered, Answer: ModelAnswer{Choice: ep, Score: 0.9}, Cutoff: 0.8, HasCutoff: true},
+			Outcome{Label: ModelLinked, Provenance: ProvModel, Class: ClassInferred, Confidence: fp(0.9), EndpointIdentity: ep}},
+		{"cutoff equality counts", Inputs{Model: ModelAnswered, Answer: ModelAnswer{Choice: ep, Score: 0.8}, Cutoff: 0.8, HasCutoff: true},
+			Outcome{Label: ModelLinked, Provenance: ProvModel, Class: ClassInferred, Confidence: fp(0.8), EndpointIdentity: ep}},
+		{"below cutoff", Inputs{Model: ModelAnswered, Answer: ModelAnswer{Choice: ep, Score: 0.79}, Cutoff: 0.8, HasCutoff: true},
+			Outcome{Label: Possible, Provenance: ProvModel, Class: ClassAmbiguous, Confidence: fp(0.79), EndpointIdentity: ep}},
+		{"no cutoff possible even at 1.0", Inputs{Model: ModelAnswered, Answer: ModelAnswer{Choice: ep, Score: 1}},
+			Outcome{Label: Possible, Provenance: ProvModel, Class: ClassAmbiguous, Confidence: fp(1), EndpointIdentity: ep}},
+		{"none", Inputs{Model: ModelAnswered, Answer: ModelAnswer{Choice: "none", Score: 0.7}},
+			Outcome{Label: Unresolved, Confidence: fp(0.7), Note: NoteNone}},
+		{"error", Inputs{Model: ModelAnswered, Answer: ModelAnswer{Choice: ep, Score: 1, ErrReason: "other error"}},
+			Outcome{Label: Unresolved, Note: "other error"}},
+		{"model off", Inputs{Model: ModelOff}, Outcome{Label: Unresolved, Note: NoteOff}},
+		{"model unavailable", Inputs{Model: ModelUnavailable}, Outcome{Label: Unresolved, Note: NoteUnavailable}},
+	}
+	for _, tc := range cases {
+		got := Classify(tc.in)
+		if got.Label != tc.want.Label || got.Provenance != tc.want.Provenance || got.Class != tc.want.Class ||
+			got.EndpointIdentity != tc.want.EndpointIdentity || got.ExternalHost != tc.want.ExternalHost || got.Note != tc.want.Note ||
+			(got.Confidence == nil) != (tc.want.Confidence == nil) || got.Confidence != nil && *got.Confidence != *tc.want.Confidence {
+			t.Errorf("%s: got %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestExternalHost(t *testing.T) {
+	hosts := map[string]bool{"orders.internal": true}
+	cases := []struct {
+		name string
+		c    httpeval.Caller
+		want string
+	}{
+		{"nil res", httpeval.Caller{}, ""},
+		{"unresolvable base never external", httpeval.Caller{Res: &httpeval.Resolution{}}, ""},
+		{"member host", httpeval.Caller{Res: &httpeval.Resolution{Full: "http://orders.internal/x", Host: "orders.internal"}}, ""},
+		{"relative", httpeval.Caller{Res: &httpeval.Resolution{Full: "/x"}}, ""},
+		{"unknown host", httpeval.Caller{Res: &httpeval.Resolution{Full: "https://other.org/x", Host: "other.org"}}, "other.org"},
+	}
+	for _, tc := range cases {
+		if got := ExternalHost(tc.c, hosts); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
