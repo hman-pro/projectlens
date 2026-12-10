@@ -40,7 +40,7 @@ func snippetBounds(f FileText, line int) (lo, hi int) {
 // extension or in a new HttpRequestMessage; in C# a bare synchronous verb
 // counts only on an HTTP-like receiver (httpReceiver).
 func ExtractCalls(f FileText) []RawCall {
-	s := newSrcText(f)
+	s := codeText(f)
 	var out []RawCall
 	switch f.Language {
 	case classifier.LangGo:

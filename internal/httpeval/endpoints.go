@@ -139,7 +139,7 @@ func handlerAt(f FileText, line int) string {
 // Line is the line of the route's path literal (of the attribute when it has
 // none). Method is empty when the route accepts any method.
 func ExtractEndpoints(f FileText) []Endpoint {
-	s := newSrcText(f)
+	s := codeText(f)
 	var raw []Endpoint
 	switch f.Language {
 	case classifier.LangGo:

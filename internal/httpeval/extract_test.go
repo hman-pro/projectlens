@@ -410,3 +410,40 @@ func TestHTTPReceiver(t *testing.T) {
 		}
 	}
 }
+
+func TestExtract_IgnoresCommentedCode(t *testing.T) {
+	cases := []struct {
+		name, lang, src string
+		wantCall        int // line of the one real call
+		wantRoute       int // line of the one real route, 0 for none
+	}{
+		{"go", "go", "package a\nfunc f() {\n\t// http.Get(\"http://x/old\")\n\t/* http.Post(\"http://x/blk\", \"\", nil)\n\t*/\n\thttp.Get(\"http://x/a//b#c\")\n\t// mux.HandleFunc(\"/old\", h)\n\t/* mux.HandleFunc(\"/blk\", h) */\n\tmux.HandleFunc(\"/real//\", h)\n}\n", 6, 9},
+		{"csharp", "csharp", "class A {\n  void F() {\n    // client.GetAsync(\"/old\");\n    /* client.PostAsync(\"/blk\", null);\n    */\n    client.GetAsync(\"http://x/a//b#c\");\n  }\n  // [HttpGet(\"/old\")]\n  /* [HttpGet(\"/blk\")] */\n  [HttpGet(\"/real//\")]\n  void G() {}\n}\n", 6, 10},
+		{"python", "python", "def f():\n    # requests.get(\"http://x/old\")\n    requests.get(\"http://x/a#c//d\")  # requests.get(\"http://x/tail\")\n\n# @app.route(\"/old\")\n@app.route(\"/real#\")\ndef g(): pass\n", 3, 6},
+	}
+	for _, c := range cases {
+		f := ft(c.lang, "a."+c.lang, c.src)
+		calls := ExtractCalls(f)
+		if len(calls) != 1 || calls[0].Line != c.wantCall {
+			t.Errorf("%s: calls = %+v, want one at line %d", c.name, calls, c.wantCall)
+		}
+		eps := ExtractEndpoints(f)
+		if len(eps) != 1 || eps[0].Line != c.wantRoute {
+			t.Errorf("%s: endpoints = %+v, want one at line %d", c.name, eps, c.wantRoute)
+		}
+	}
+}
+
+func TestBlankComments_KeepsOffsetsAndRawStrings(t *testing.T) {
+	src := "a := `x // not a comment`\n// gone\nb := \"//\" /* c\nd */ e\n"
+	got := blankCComments(src)
+	if len(got) != len(src) || strings.Count(got, "\n") != strings.Count(src, "\n") {
+		t.Fatalf("offsets or lines changed: %q", got)
+	}
+	if !strings.Contains(got, "`x // not a comment`") || !strings.Contains(got, `"//"`) {
+		t.Errorf("string literal blanked: %q", got)
+	}
+	if strings.Contains(got, "gone") || strings.Contains(got, " c\n") && strings.Contains(got, "d */") {
+		t.Errorf("comment kept: %q", got)
+	}
+}

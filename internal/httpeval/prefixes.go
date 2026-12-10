@@ -152,7 +152,7 @@ func codeText(f FileText) srcText {
 	switch f.Language {
 	case classifier.LangPython:
 		s.text = blankPyComments(s.text)
-	case classifier.LangCSharp:
+	case classifier.LangCSharp, classifier.LangGo:
 		s.text = blankCComments(s.text)
 	}
 	return s
