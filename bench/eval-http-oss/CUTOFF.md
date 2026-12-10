@@ -25,10 +25,25 @@ Research R7 of [spec 009](../../specs/009-cross-service-http-links/research.md),
 3. The held-out set must reach precision 0.90 at that score as well; otherwise there is no cutoff.
 
 The development and held-out sets are the maintainer's private labelled cases (two halves, labelled
-blind). Their results are reported as aggregates only: the development cutoff was 0.713 (51 link
-choices, precision 0.90), and the held-out set reached 0.85 there (80 choices), so no cutoff.
+blind). Their results are reported in the pull request conversation as aggregates only. At the
+development cutoff the held-out set fell below 0.90, so there is no cutoff.
 
-## Public benchmark
+## Precision per label (SC-002)
+
+Labels as the link step gives them, on the public benchmark (all three workspaces, normal runs):
+`matched` is the rules decider's link; `possible` is a model link on a call the rules did not
+settle, which is every model link while there is no cutoff; `model_linked` is empty.
+
+| label | n | precision | 95% |
+|---|---|---|---|
+| matched | 19 | 0.84 | [0.62-0.94] |
+| model_linked | 0 | - | - |
+| possible | 57 | 0.77 | [0.65-0.86] |
+
+`matched` is reported, not gated. The public set has a single scored cross-member link case, so
+cross-service quality rests on the private set.
+
+## Model scores on the public benchmark
 
 All three workspaces, normal (not oracle) runs, 76 scored link choices:
 
@@ -52,5 +67,8 @@ for w in eshop airflow sentry; do
 done
 python3 cutoff.py --decider autotrust --dev cutoff-eshop.json cutoff-airflow.json cutoff-sentry.json
 ```
+
+The per-label table pairs these runs with `--deciders rules` runs of the same cases: a case takes the
+rules decider's link when it has one (`matched`), else the model's link (`possible`).
 
 Model output varies across hosts and Ollama versions, and a new digest needs its own measurement.
