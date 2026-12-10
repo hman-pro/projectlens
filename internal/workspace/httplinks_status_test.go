@@ -82,6 +82,9 @@ func TestHTTPLinkRunViewHostMapAndPathStates(t *testing.T) {
 		t.Errorf("detail lines:\n%q\nwant\n%q", got, want)
 	}
 	raw, _ := json.Marshal(v)
+	if !strings.Contains(string(raw), `"path_sources":false`) {
+		t.Errorf("view JSON lacks path_sources:false for the version-1 member: %s", raw)
+	}
 	if !strings.Contains(string(raw), `"host_map":{"declared":true,"entries":2}`) || !strings.Contains(string(raw), `"path_states":{"resolved":40,"partial":12,"unresolved":31}`) {
 		t.Errorf("view JSON: %s", raw)
 	}

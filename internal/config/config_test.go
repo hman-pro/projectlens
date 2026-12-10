@@ -180,9 +180,9 @@ func TestLoad_HTTPLinksMembers(t *testing.T) {
   members:
     - member: billing-api
       hosts: [Billing.Internal, "http://billing-api:8080/v1", "https://Pay.Example.com"]
-      config_keys: [BILLING_API_URL, services.billing.base_url]
+      config_keys: [services.billing.url, services.billing.base_url]
     - member: catalog-api
-      config_keys: [CATALOG_URL]
+      config_keys: [services.catalog.url]
 `)
 	got := cfg.HTTPLinks.Members
 	if len(got) != 2 {
@@ -190,10 +190,10 @@ func TestLoad_HTTPLinksMembers(t *testing.T) {
 	}
 	want := []string{"billing.internal", "billing-api", "pay.example.com"}
 	if got[0].Member != "billing-api" || !reflect.DeepEqual(got[0].Hosts, want) ||
-		!reflect.DeepEqual(got[0].ConfigKeys, []string{"BILLING_API_URL", "services.billing.base_url"}) {
+		!reflect.DeepEqual(got[0].ConfigKeys, []string{"services.billing.url", "services.billing.base_url"}) {
 		t.Errorf("entry 0 = %+v, want hosts %v reduced to lower-cased hosts", got[0], want)
 	}
-	if got[1].Member != "catalog-api" || len(got[1].Hosts) != 0 || !reflect.DeepEqual(got[1].ConfigKeys, []string{"CATALOG_URL"}) {
+	if got[1].Member != "catalog-api" || len(got[1].Hosts) != 0 || !reflect.DeepEqual(got[1].ConfigKeys, []string{"services.catalog.url"}) {
 		t.Errorf("entry 1 = %+v", got[1])
 	}
 	if n := len(NewWithDefaults().HTTPLinks.Members); n != 0 {
@@ -206,8 +206,9 @@ func TestLoad_RejectsInvalidHTTPMembers(t *testing.T) {
 		{"empty entry", "http_links:\n  members:\n    - member: a\n", "http_links.members[0]"},
 		{"empty strings", "http_links:\n  members:\n    - member: a\n      hosts: [\"\"]\n", "http_links.members[0]"},
 		{"no member", "http_links:\n  members:\n    - hosts: [a.internal]\n", "http_links.members[0].member"},
+		{"undotted key", "http_links:\n  members:\n    - member: a\n      config_keys: [BILLING_API_URL]\n", `http_links.members[0] (a): config key "BILLING_API_URL" must be a dotted path such as services.billing.base_url`},
 		{"host twice", "http_links:\n  members:\n    - member: a\n      hosts: [x.internal]\n    - member: b\n      hosts: [\"http://X.internal:80\"]\n", `host "x.internal"`},
-		{"key twice", "http_links:\n  members:\n    - member: a\n      config_keys: [K]\n    - member: b\n      config_keys: [K]\n", `config key "K"`},
+		{"key twice", "http_links:\n  members:\n    - member: a\n      config_keys: [a.k]\n    - member: b\n      config_keys: [a.k]\n", `config key "a.k"`},
 	}
 	for _, tt := range tests {
 		dir := t.TempDir()

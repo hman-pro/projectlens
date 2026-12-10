@@ -69,6 +69,24 @@ type HTTPLinkMember struct {
 	PathSources bool                `json:"path_sources,omitempty"`
 }
 
+// MarshalJSON writes path_sources whenever path_states is present, false
+// included (contracts/cli.md); a member without path states writes neither.
+func (m HTTPLinkMember) MarshalJSON() ([]byte, error) {
+	if m.NoFacts {
+		return []byte(`{"no_facts":true}`), nil
+	}
+	if m.PathStates == nil {
+		return json.Marshal(struct {
+			FactsCommit string `json:"facts_commit,omitempty"`
+		}{m.FactsCommit})
+	}
+	return json.Marshal(struct {
+		FactsCommit string             `json:"facts_commit,omitempty"`
+		PathStates  HTTPLinkPathStates `json:"path_states"`
+		PathSources bool               `json:"path_sources"`
+	}{m.FactsCommit, *m.PathStates, m.PathSources})
+}
+
 // NewHTTPLinkRunView combines the latest run row with the latest completed
 // one (done; hasDone false when there is none, so counts are absent). A
 // summary that does not parse leaves its parts out.

@@ -88,6 +88,9 @@ func (c *HTTPLinksConfig) validateMembers() error {
 			if strings.TrimSpace(k) == "" {
 				continue
 			}
+			if !strings.Contains(k, ".") {
+				return fmt.Errorf("http_links.members[%d] (%s): config key %q must be a dotted path such as services.billing.base_url", i, e.Member, k)
+			}
 			if j, seen := keyAt[k]; seen && j == i {
 				continue
 			} else if seen {
