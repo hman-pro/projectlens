@@ -139,7 +139,7 @@ func handlerAt(f FileText, line int) string {
 // Line is the line of the route's path literal (of the attribute when it has
 // none). Method is empty when the route accepts any method.
 func ExtractEndpoints(f FileText) []Endpoint {
-	s := newSrcText(f)
+	s := codeText(f)
 	var raw []Endpoint
 	switch f.Language {
 	case classifier.LangGo:
@@ -177,18 +177,162 @@ func goEndpoints(f FileText, s srcText) []Endpoint {
 				method = strings.ToUpper(vs[0][1])
 			}
 		}
-		line := s.line(m[2])
-		out = append(out, Endpoint{Ref: Ref{Line: line}, Method: method, Template: path, Handler: handlerAt(f, line)})
+		out = append(out, goEndpoint(f, s, m[0], s.line(m[2]), method, path))
 	}
 	for _, m := range goChiRe.FindAllStringSubmatchIndex(s.text, -1) {
 		if s.text[m[2]:m[3]] == "http" {
 			continue
 		}
-		line := s.line(m[6])
-		out = append(out, Endpoint{Ref: Ref{Line: line}, Method: strings.ToUpper(s.text[m[4]:m[5]]),
-			Template: s.text[m[6]:m[7]], Handler: handlerAt(f, line)})
+		out = append(out, goEndpoint(f, s, m[0], s.line(m[6]), strings.ToUpper(s.text[m[4]:m[5]]), s.text[m[6]:m[7]]))
 	}
 	return out
+}
+
+var (
+	goSelectorRe = regexp.MustCompile(`^[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*$`)
+	goNameRe     = regexp.MustCompile(`[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*`)
+	goFuncLitRe  = regexp.MustCompile(`^func\s*\(`)
+)
+
+// goEndpoint is a Go route with its handler (see goHandlerName).
+func goEndpoint(f FileText, s srcText, off, line int, method, path string) Endpoint {
+	e := Endpoint{Ref: Ref{Line: line}, Method: method, Template: path}
+	open := off + strings.IndexByte(s.text[off:], '(')
+	if args, _ := parseArgs(s.text, open, 2); len(args) == 2 {
+		if h, ok := goHandlerName(args[1].text); ok {
+			e.Handler, e.byArg = h, true
+			return e
+		}
+	}
+	// Anonymous: the enclosing function and the method (Ruling R-f), so two
+	// inline handlers on one route in one function stay apart.
+	m := method
+	if m == "" {
+		m = "*"
+	}
+	e.Handler, e.anon = handlerAt(f, line)+":"+m, true
+	return e
+}
+
+// goHandlerName names the function a Go handler argument passes, when it
+// clearly passes one:
+//   - a name or selector: itself (whitespace removed);
+//   - an http.* adapter call: the one name or selector among its arguments
+//     (http.HandlerFunc(h), http.TimeoutHandler(h, 5*time.Second, "msg"));
+//   - any other call with a single argument: that argument, read again
+//     (mw(h.list), auth(logging(h)));
+//   - a func literal whose body is one call forwarding the literal's own
+//     parameters, on no receiver among them: that call's target
+//     (func(w, r) { h(w, r) }).
+//
+// ok is false for anything else.
+func goHandlerName(a string) (string, bool) {
+	a = strings.TrimSpace(a)
+	if goSelectorRe.MatchString(a) {
+		return strings.Join(strings.Fields(a), ""), true
+	}
+	if target, args, ok := goCall(a); ok {
+		if strings.HasPrefix(target, "http.") {
+			var names []string
+			for _, x := range args {
+				if goSelectorRe.MatchString(x.text) {
+					names = append(names, strings.Join(strings.Fields(x.text), ""))
+				}
+			}
+			if len(names) == 1 {
+				return names[0], true
+			}
+			return "", false
+		}
+		if len(args) == 1 {
+			return goHandlerName(args[0].text)
+		}
+		return "", false
+	}
+	return goForwarder(a)
+}
+
+// goCall splits a, when it is exactly one call of a name or selector, into
+// the call target (whitespace removed) and its arguments.
+func goCall(a string) (string, []arg, bool) {
+	loc := goNameRe.FindStringIndex(a)
+	if loc == nil || loc[0] != 0 {
+		return "", nil, false
+	}
+	target := strings.Join(strings.Fields(a[:loc[1]]), "")
+	rest := strings.TrimLeft(a[loc[1]:], " \t\r\n")
+	if target == "func" || !strings.HasPrefix(rest, "(") {
+		return "", nil, false
+	}
+	open := len(a) - len(rest)
+	if closeOf(a, open) != len(a)-1 {
+		return "", nil, false
+	}
+	args, ok := parseArgs(a, open, 0)
+	return target, args, ok
+}
+
+// goForwarder reads a func literal whose body is a single call passing only
+// the literal's own parameters, on a target that is no parameter's method.
+func goForwarder(a string) (string, bool) {
+	if !goFuncLitRe.MatchString(a) {
+		return "", false
+	}
+	open := strings.IndexByte(a, '(')
+	pc := closeOf(a, open)
+	if pc < 0 {
+		return "", false
+	}
+	bi := strings.IndexByte(a[pc+1:], '{')
+	if bi < 0 || strings.TrimSpace(a[pc+1:pc+1+bi]) != "" {
+		return "", false // results declared, or no body
+	}
+	bo := pc + 1 + bi
+	if closeOf(a, bo) != len(a)-1 {
+		return "", false
+	}
+	params := map[string]bool{}
+	if ps, ok := parseArgs(a, open, 0); ok {
+		for _, p := range ps {
+			if fs := strings.Fields(p.text); len(fs) > 0 && fs[0] != "_" {
+				params[fs[0]] = true
+			}
+		}
+	}
+	body := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(a[bo+1:len(a)-1]), ";"))
+	target, args, ok := goCall(body)
+	if !ok || len(args) == 0 {
+		return "", false
+	}
+	if recv, _, found := strings.Cut(target, "."); found && params[recv] {
+		return "", false
+	}
+	for _, x := range args {
+		if !params[x.text] {
+			return "", false
+		}
+	}
+	return target, true
+}
+
+// closeOf returns the index of the bracket closing the one at text[open], or
+// -1. Strings are skipped.
+func closeOf(text string, open int) int {
+	depth := 0
+	for i := open; i < len(text); i++ {
+		switch text[i] {
+		case '"', '\'', '`':
+			i = skipString(text, i)
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 // chainTail returns the rest of the statement at off: the remainder of its
@@ -308,14 +452,15 @@ func pythonEndpoints(f FileText, s srcText) []Endpoint {
 		}
 		line := s.line(pathStart)
 		handler := pyHandlerArg(args)
-		if handler == "" {
+		byArg := handler != ""
+		if !byArg {
 			handler = handlerAt(f, line)
 		}
 		method := ""
 		if ms := pyMethods(args[1:]); len(ms) == 1 {
 			method = ms[0]
 		}
-		out = append(out, Endpoint{Ref: Ref{Line: line}, Method: method, Template: path, Handler: handler, router: lastSeg(s.text[m[2]:m[3]])})
+		out = append(out, Endpoint{Ref: Ref{Line: line}, Method: method, Template: path, Handler: handler, router: lastSeg(s.text[m[2]:m[3]]), byArg: byArg})
 	}
 	for _, m := range pyPathRe.FindAllStringIndex(s.text, -1) {
 		args, ok := parseArgs(s.text, m[1]-1, 2)

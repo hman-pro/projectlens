@@ -295,9 +295,9 @@ func BuildCallers(c *Corpus, raw []RawCall) []Caller {
 }
 
 func rawCaller(c *Corpus, rc RawCall) Caller {
-	name := TopLevel
+	name, scip := TopLevel, ""
 	if !rc.TopLevel {
-		name = rc.Symbol.Name
+		name, scip = rc.Symbol.Name, rc.Symbol.Scip
 	}
 	snip, start := "", 0
 	if f, ok := c.file(rc.Member, rc.File); ok {
@@ -305,7 +305,7 @@ func rawCaller(c *Corpus, rc RawCall) Caller {
 		start, _ = snippetBounds(f, rc.Line)
 	}
 	return Caller{Ref: rc.Ref, Language: rc.Language, Method: rc.Method,
-		URLExpr: c.Redactor.Excerpt(rc.URLExpr), Symbol: name, Snippet: snip, SnippetStart: start}
+		URLExpr: c.Redactor.Excerpt(rc.URLExpr), Symbol: name, SymbolScip: scip, Snippet: snip, SnippetStart: start}
 }
 
 // wrapperCallers returns the callers of a wrapper raw call; handled is false
@@ -319,7 +319,7 @@ func wrapperCallers(c *Corpus, rc RawCall) (out []Caller, handled bool) {
 	if !ok {
 		return nil, false
 	}
-	site := &WrapperSite{Ref: rc.Ref, Symbol: rc.Symbol.Name, Param: param,
+	site := &WrapperSite{Ref: rc.Ref, Symbol: rc.Symbol.Name, SymbolScip: rc.Symbol.Scip, Param: param,
 		URLExpr: c.Redactor.Excerpt(rc.URLExpr),
 		Snippet: c.Redactor.Excerpt(Snippet(wf, rc.Line))}
 	site.SnippetStart, _ = snippetBounds(wf, rc.Line)
@@ -343,7 +343,7 @@ func wrapperCallers(c *Corpus, rc RawCall) (out []Caller, handled bool) {
 		out = append(out, Caller{
 			Ref:      Ref{Member: cs.Member, File: cs.File, Line: line},
 			Language: cf.Language, Method: rc.Method,
-			URLExpr: c.Redactor.Excerpt(expr), Symbol: cs.Caller.Name,
+			URLExpr: c.Redactor.Excerpt(expr), Symbol: cs.Caller.Name, SymbolScip: cs.Caller.Scip,
 			Snippet: c.Redactor.Excerpt(Snippet(cf, line)), SnippetStart: start, Wrapper: &w,
 		})
 	}

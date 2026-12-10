@@ -1,0 +1,320 @@
+package httplink
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hman-pro/projectlens/internal/httpeval"
+	"github.com/hman-pro/projectlens/internal/storage"
+)
+
+// jsonKeys is the sorted key set of v marshalled as a JSON object.
+func jsonKeys(t *testing.T, v any) []string {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("%s: %v", raw, err)
+	}
+	var out []string
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func assertKeys(t *testing.T, name string, v any, want ...string) {
+	t.Helper()
+	sort.Strings(want)
+	if got := jsonKeys(t, v); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("%s JSON keys:\n  got:  %v\n  want: %v", name, got, want)
+	}
+}
+
+// TestSummaryJSONKeys pins the --json summary of contracts/cli.md.
+func TestSummaryJSONKeys(t *testing.T) {
+	s := Summary{
+		Workspace: "http-demo", RunID: 12, Trigger: "index-links",
+		Model:   ModelSummary{Name: "nimble:9b", Enabled: true},
+		Members: map[string]MemberSummary{"storefront": {FactsCommit: "abc1234"}, "legacy": {NoFacts: true}},
+	}
+	assertKeys(t, "summary", s, "workspace", "run_id", "trigger", "counts", "decisions", "model", "redaction", "members", "duration_ms")
+	assertKeys(t, "counts", s.Counts, "matched", "model_linked", "possible", "unresolved", "external")
+	assertKeys(t, "decisions", s.Decisions, "sent", "reused", "errors")
+	assertKeys(t, "model", s.Model, "name", "digest", "enabled", "available", "reason", "cutoff")
+	assertKeys(t, "redaction", s.Redaction, "config_dropped", "stripped", "masked")
+	assertKeys(t, "member with facts", s.Members["storefront"], "facts_commit")
+	assertKeys(t, "member without facts", s.Members["legacy"], "no_facts")
+
+	failed := s
+	failed.Error = "boom"
+	assertKeys(t, "failed summary", failed, "workspace", "run_id", "trigger", "counts", "decisions", "model", "redaction", "members", "duration_ms", "error")
+
+	raw, _ := json.Marshal(s)
+	if !strings.Contains(string(raw), `"cutoff":null`) || !strings.Contains(string(raw), `"no_facts":true`) {
+		t.Errorf("summary JSON: %s", raw)
+	}
+	// An empty commit still reads as a member with facts.
+	assertKeys(t, "member with empty commit", MemberSummary{}, "facts_commit")
+	// Round trip, as status and MCP read the stored summary back.
+	var back Summary
+	if err := json.Unmarshal(raw, &back); err != nil || !back.Members["legacy"].NoFacts || back.Members["storefront"].FactsCommit != "abc1234" {
+		t.Errorf("round trip: %+v %v", back, err)
+	}
+}
+
+func TestSummaryWriteText(t *testing.T) {
+	c := 0.9
+	s := Summary{
+		Counts:    Counts{Matched: 4, Possible: 1, Unresolved: 2, External: 1},
+		Decisions: Decisions{Sent: 3},
+		Model:     ModelSummary{Name: "nimble:9b", Enabled: true, Available: true, Cutoff: &c},
+		Members:   map[string]MemberSummary{"storefront": {FactsCommit: "abc"}, "legacy": {NoFacts: true}, "aaa": {NoFacts: true}},
+	}
+	var b bytes.Buffer
+	if err := s.WriteText(&b); err != nil {
+		t.Fatal(err)
+	}
+	want := "http links: 4 matched, 0 model_linked, 1 possible, 2 unresolved, 1 external\n" +
+		"decisions: 3 sent, 0 reused, 0 errors\n" +
+		"model nimble:9b: available, cutoff 0.9\n" +
+		"aaa: no HTTP facts, re-index\n" +
+		"legacy: no HTTP facts, re-index\n"
+	if b.String() != want {
+		t.Errorf("text:\n%s\nwant:\n%s", b.String(), want)
+	}
+	for _, tc := range []struct {
+		m    ModelSummary
+		want string
+	}{
+		{ModelSummary{Enabled: true, Available: true}, "available"},
+		{ModelSummary{Enabled: true, Reason: "cannot connect"}, "unavailable: cannot connect"},
+		{ModelSummary{}, "off"},
+	} {
+		if got := (Summary{Model: tc.m}).ModelText(); got != tc.want {
+			t.Errorf("ModelText(%+v) = %q, want %q", tc.m, got, tc.want)
+		}
+	}
+}
+
+// TestDedupeByIdentity: one folded endpoint expands to one Endpoint per
+// method; a shortlist keeps the first (best-ranked) per identity (Ruling R-b).
+func TestDedupeByIdentity(t *testing.T) {
+	eps := httpeval.ExpandEndpoints("b", []httpeval.FactEndpoint{
+		{Key: "/items/{}|get", Methods: []string{"GET", "POST"}, Language: "python", Template: "/items/<id>", Norm: "/items/{}", Handler: "get", File: "a.py", Line: 3},
+		{Key: "/x|h", Language: "python", Template: "/x", Norm: "/x", Handler: "h", File: "a.py", Line: 9},
+	})
+	if len(eps) != 3 {
+		t.Fatalf("expanded %d", len(eps))
+	}
+	short := []httpeval.Endpoint{eps[1], eps[2], eps[0]} // POST first, as for a POST caller
+	got, ids := dedupeByIdentity(short)
+	if len(got) != 2 || got[0].Method != "POST" || got[1].Template != "/x" {
+		t.Fatalf("deduped: %+v", got)
+	}
+	if strings.Join(ids, ",") != "b|/items/{}|get,b|/x|h" {
+		t.Errorf("ids %v", ids)
+	}
+}
+
+// unitMembers builds member facts in memory: a caller member "a" (a rule
+// match, an unsettled call, an external call) and an endpoint member "b".
+func unitMembers() []loaded {
+	ep := httpeval.FactEndpoint{Key: "/items/{}|getItem", Methods: []string{"GET"}, Language: "go",
+		Template: "/items/{id}", Norm: "/items/{}", Handler: "getItem", ShownTemplate: "/items/{id}", ShownHandler: "getItem", File: "main.go", Line: 10}
+	call := func(line int, full, host string, segs ...string) httpeval.Caller {
+		return httpeval.Caller{Ref: httpeval.Ref{Member: "a", File: "c.py", Line: line}, Language: "python", Method: "GET",
+			URLExpr: `"` + full + `"`, Symbol: "f", Res: &httpeval.Resolution{Full: full, Host: host, Segments: segs}}
+	}
+	return []loaded{
+		{slug: "a", commit: "ca", facts: httpeval.MemberFacts{Calls: []httpeval.Caller{
+			call(3, "http://cat:80/items/7", "cat", "items"),
+			call(5, "http://cat:80/nowhere", "cat", "nowhere"),
+			call(7, "https://api.example.com/items/7", "api.example.com", "items"),
+		}, Config: []httpeval.ConfigValue{{Member: "a", File: "c.yaml", Line: 1, Key: "cat.url", Value: "http://cat:80"}},
+			Metrics: httpeval.FactsMetrics{ConfigDropped: 2, Redaction: httpeval.RedactionCounts{URLsStripped: 1}}}},
+		{slug: "b", commit: "cb", facts: httpeval.MemberFacts{Endpoints: []httpeval.FactEndpoint{ep}}},
+	}
+}
+
+// countingDecider answers none and counts its questions.
+type countingDecider struct{ n int }
+
+func (*countingDecider) Name() string { return "fake" }
+func (d *countingDecider) Decide(context.Context, httpeval.Question) httpeval.Answer {
+	d.n++
+	return httpeval.Answer{Choice: "none", Probs: map[string]float64{"none": 1}}
+}
+
+// TestComputeModelOff (T027): with the decider off no model is asked and no
+// digest is read; unsettled calls are unresolved with model_off.
+func TestComputeModelOff(t *testing.T) {
+	dec := &countingDecider{}
+	digests := 0
+	in := Input{Workspace: "w", Trigger: "index-links",
+		Decider:    DeciderSettings{On: false, Model: "m"},
+		NewDecider: func(DeciderSettings) httpeval.Decider { return dec },
+		Digest:     func(context.Context, DeciderSettings) (string, error) { digests++; return "d", nil },
+	}
+	lookups := 0
+	lookup := func(context.Context, []string) (map[string]storage.HTTPDecisionRow, error) {
+		lookups++
+		return nil, nil
+	}
+	set, sum, err := compute(context.Background(), in, unitMembers(), []string{"z"}, lookup, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dec.n != 0 || digests != 0 || lookups != 0 {
+		t.Fatalf("decider %d, digest %d, lookups %d calls; want 0", dec.n, digests, lookups)
+	}
+	if sum.Counts != (Counts{Matched: 1, Unresolved: 1, External: 1}) {
+		t.Errorf("counts %+v", sum.Counts)
+	}
+	if sum.Model.Enabled || sum.Model.Available || sum.Model.Name != "m" || sum.ModelText() != "off" {
+		t.Errorf("model %+v", sum.Model)
+	}
+	if !sum.Members["z"].NoFacts || sum.Members["a"].FactsCommit != "ca" || sum.Redaction.ConfigDropped != 2 || sum.Redaction.Stripped != 1 {
+		t.Errorf("members/redaction %+v %+v", sum.Members, sum.Redaction)
+	}
+	byLine := map[int]storage.HTTPLinkCallRow{}
+	for _, c := range set.Calls {
+		byLine[c.Line] = c
+	}
+	if c := byLine[5]; c.Outcome != "unresolved" || c.ModelNote != NoteOff || c.Evidence != "" || c.FactsCommit != "ca" || len(c.Candidates) != 1 {
+		t.Errorf("unsettled call %+v", c)
+	}
+	if c := byLine[3]; c.Outcome != "matched" || c.EndpointIdentity != "b|/items/{}|getItem" || c.Provenance != ProvRule {
+		t.Errorf("matched call %+v", c)
+	}
+	if c := byLine[7]; c.Outcome != "external" || c.ExternalHost != "api.example.com" || len(c.Candidates) != 0 {
+		t.Errorf("external call %+v", c)
+	}
+	if len(set.Endpoints) != 1 || set.Endpoints[0].Identity != "b|/items/{}|getItem" || set.Endpoints[0].FactsCommit != "cb" || set.Endpoints[0].Repo != "b" {
+		t.Errorf("endpoints %+v", set.Endpoints)
+	}
+	if len(set.Decisions) != 0 || set.PruneDecisions {
+		t.Errorf("decisions %+v prune %v: a run with the model off keeps the cache", set.Decisions, set.PruneDecisions)
+	}
+}
+
+func onInput(dec httpeval.Decider) Input {
+	return Input{Workspace: "w", Trigger: "index-links",
+		Decider:    DeciderSettings{On: true, Model: "m"},
+		NewDecider: func(DeciderSettings) httpeval.Decider { return dec },
+		Digest:     func(context.Context, DeciderSettings) (string, error) { return "d", nil },
+		Cutoff:     func(string, string) (float64, bool) { return 0, false },
+	}
+}
+
+func noLookup(context.Context, []string) (map[string]storage.HTTPDecisionRow, error) { return nil, nil }
+
+// TestComputeNoCandidates: with no endpoint in the workspace a call is
+// plainly unresolved: no model question, no decision row, no model fields.
+func TestComputeNoCandidates(t *testing.T) {
+	dec := &countingDecider{}
+	members := unitMembers()[:1] // the caller member only
+	var keys []string
+	lookup := func(_ context.Context, k []string) (map[string]storage.HTTPDecisionRow, error) {
+		keys = append(keys, k...)
+		return nil, nil
+	}
+	set, sum, err := compute(context.Background(), onInput(dec), members, nil, lookup, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dec.n != 0 || len(keys) != 0 {
+		t.Fatalf("decider asked %d times, %d keys looked up; want 0", dec.n, len(keys))
+	}
+	if sum.Decisions != (Decisions{}) || len(set.Decisions) != 0 {
+		t.Errorf("decisions %+v %+v", sum.Decisions, set.Decisions)
+	}
+	if sum.Counts != (Counts{Unresolved: 2, External: 1}) {
+		t.Errorf("counts %+v", sum.Counts)
+	}
+	for _, c := range set.Calls {
+		if c.Outcome != "unresolved" {
+			continue
+		}
+		if c.ModelNote != "" || c.Model != "" || c.ModelDigest != "" || c.Evidence != "" || c.Confidence != nil || len(c.Candidates) != 0 {
+			t.Errorf("call without candidates %+v", c)
+		}
+	}
+	if !set.PruneDecisions {
+		t.Error("an available model run prunes the cache")
+	}
+}
+
+// TestComputeModelNotFound: a service without the model is unavailable with
+// the reason "model not found", not "cannot connect".
+func TestComputeModelNotFound(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":"model \"m\" not found, try pulling it first"}`))
+	}))
+	defer srv.Close()
+	in := onInput(nil)
+	in.Decider.Endpoint = srv.URL
+	in.NewDecider = nil // the real Autotrust decider
+	set, sum, err := compute(context.Background(), in, unitMembers(), nil, noLookup, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Model.Available || sum.Model.Reason != ReasonModelNotFound {
+		t.Errorf("model %+v", sum.Model)
+	}
+	for _, c := range set.Calls {
+		if c.Line == 5 && c.ModelNote != NoteUnavailable {
+			t.Errorf("unsettled call %+v", c)
+		}
+	}
+	if !set.PruneDecisions {
+		t.Error("the keys were looked up while the model was available, so the run prunes")
+	}
+}
+
+// TestComputeNoRoute: a stock Ollama without /v1/systemone (a plain-text
+// 404) is unavailable with its own reason, not "cannot connect".
+func TestComputeNoRoute(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte("404 page not found"))
+	}))
+	defer srv.Close()
+	in := onInput(nil)
+	in.Decider.Endpoint = srv.URL
+	in.NewDecider = nil // the real Autotrust decider
+	_, sum, err := compute(context.Background(), in, unitMembers(), nil, noLookup, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Model.Available || sum.Model.Reason != ReasonNoRoute {
+		t.Errorf("model %+v", sum.Model)
+	}
+}
+
+// TestComputeLookupError: a failed cache lookup is returned with the summary
+// as far as it got.
+func TestComputeLookupError(t *testing.T) {
+	boom := errors.New("lookup down")
+	lookup := func(context.Context, []string) (map[string]storage.HTTPDecisionRow, error) { return nil, boom }
+	_, sum, err := compute(context.Background(), onInput(&countingDecider{}), unitMembers(), []string{"z"}, lookup, time.Now())
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v", err)
+	}
+	if sum.Workspace != "w" || sum.Members["a"].FactsCommit != "ca" || !sum.Members["z"].NoFacts || sum.Redaction.ConfigDropped != 2 {
+		t.Errorf("partial summary %+v", sum)
+	}
+}

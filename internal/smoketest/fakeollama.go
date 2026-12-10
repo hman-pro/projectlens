@@ -23,6 +23,83 @@ import (
 
 const fakeModelName = "qwen3-embedding:0.6b"
 
+// FakeNimbleModel is the link step's decider model the fake lists in
+// /api/tags, with the fixed digest FakeNimbleDigest (64 hex chars).
+const (
+	FakeNimbleModel  = "nimble:9b"
+	FakeNimbleDigest = "5f0c1a7d9b3e48a2c6d1e0f4b7a95c3d2e8f6a1b0c4d7e9f3a5b8c1d2e6f0a47"
+)
+
+// scriptedNone is the probability of none for a request no SetChoice rule
+// matches, once any rule exists (see SetChoice).
+const scriptedNone = 0.9
+
+type choiceRule struct {
+	match, option string
+	prob          float64
+}
+
+// callerID reads the caller site of a systemone state as member:file:line, or
+// "" when the state has none.
+func callerID(state string) string {
+	member := ""
+	for _, l := range strings.Split(state, "\n") {
+		if m, ok := strings.CutPrefix(l, "  member: "); ok {
+			member = m
+			break
+		}
+	}
+	file, line := callerSite(state)
+	if member == "" || file == "" || line <= 0 {
+		return ""
+	}
+	return member + ":" + file + ":" + strconv.Itoa(line)
+}
+
+// scriptedAnswer answers a systemone request from rules: the first rule whose
+// match is the request's caller id (member:file:line read from the state) or
+// text in its body picks its option (none when the request does not list it) at
+// its probability, the rest spread evenly over the other options; no rule
+// matching answers none at scriptedNone. ok is false when the request has no
+// choice question to answer.
+func scriptedAnswer(rules []choiceRule, body []byte) (out []byte, ok bool) {
+	var req struct {
+		State     string `json:"state"`
+		Questions map[string]struct {
+			Criteria json.RawMessage `json:"criteria"`
+		} `json:"questions"`
+	}
+	if json.Unmarshal(body, &req) != nil {
+		return nil, false
+	}
+	id := callerID(req.State)
+	answers := map[string]any{}
+	for name, q := range req.Questions {
+		keys := objectKeys(q.Criteria)
+		if len(keys) == 0 {
+			return nil, false
+		}
+		choice, prob := "none", scriptedNone
+		for _, r := range rules {
+			if (id != "" && id == r.match) || strings.Contains(string(body), r.match) {
+				if slices.Contains(keys, r.option) {
+					choice, prob = r.option, r.prob
+				}
+				break
+			}
+		}
+		probs := map[string]float64{choice: prob}
+		for _, k := range keys {
+			if k != choice {
+				probs[k] = (1 - prob) / float64(len(keys)-1)
+			}
+		}
+		answers[name] = map[string]any{"choice": choice, "probabilities": probs}
+	}
+	out, err := json.Marshal(map[string]any{"answers": answers})
+	return out, err == nil
+}
+
 // systemoneRecording returns the path of the real /v1/systemone choice
 // exchange recorded for spec 006 (see its NOTES.md), located from this source
 // file so any working directory works.
@@ -249,10 +326,43 @@ type FakeOllama struct {
 	SystemoneMissing  atomic.Bool
 	SystemoneVerbatim atomic.Bool
 	embedCalls        atomic.Int64
+	down              atomic.Bool
 
 	mu       sync.Mutex
 	requests []Request
+	rules    []choiceRule
 }
+
+// SetChoice scripts /v1/systemone: a request whose caller id (member:file:line,
+// read from the state's Caller section) is match, or whose body contains match,
+// is answered with option at probability prob, the remaining probability spread
+// evenly over the other listed options (the decider rejects a reply missing
+// one). An option the request does not list is answered none. Rules are tried
+// in the order set. Once any rule exists, a request no rule matches is answered
+// none at 0.9 (the recording replay cannot be valid for arbitrary options);
+// with no rule, the recording is replayed as before.
+func (f *FakeOllama) SetChoice(match, option string, prob float64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rules = append(f.rules, choiceRule{match, option, prob})
+}
+
+// Bodies returns every request body received on path, in arrival order.
+func (f *FakeOllama) Bodies(path string) []string {
+	var out []string
+	for _, r := range f.Requests() {
+		if r.Path == path {
+			out = append(out, string(r.Body))
+		}
+	}
+	return out
+}
+
+// SetDown makes the fake look like an unreachable service: while down,
+// /api/tags answers 503 (httplink.ModelDigest reports "cannot connect") and
+// every other route drops the connection before answering. Requests are still
+// recorded. SetDown(false) restores service.
+func (f *FakeOllama) SetDown(down bool) { f.down.Store(down) }
 
 // Requests returns a copy of every request received so far, in arrival order.
 func (f *FakeOllama) Requests() []Request {
@@ -299,7 +409,7 @@ func NewFakeOllama(dim int) *FakeOllama {
 	})
 	mux.HandleFunc("GET /api/tags", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"models":[{"name":"` + fakeModelName + `"}]}`))
+		_, _ = w.Write([]byte(`{"models":[{"name":"` + fakeModelName + `"},{"name":"` + FakeNimbleModel + `","model":"` + FakeNimbleModel + `","digest":"` + FakeNimbleDigest + `"}]}`))
 	})
 	mux.HandleFunc("POST /api/chat", func(w http.ResponseWriter, r *http.Request) {
 		var req chatRequest
@@ -334,6 +444,16 @@ func NewFakeOllama(dim int) *FakeOllama {
 			_, _ = w.Write([]byte(`{"error":"question 0: AutoTrust decision choice requires 2–16 options"}`))
 			return
 		}
+		f.mu.Lock()
+		rules := append([]choiceRule(nil), f.rules...)
+		f.mu.Unlock()
+		if len(rules) > 0 {
+			if out, ok := scriptedAnswer(rules, body); ok {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(out)
+				return
+			}
+		}
 		if !f.SystemoneVerbatim.Load() {
 			out, ok, err := rekeySystemone(rec, body)
 			if err != nil {
@@ -362,6 +482,20 @@ func (f *FakeOllama) record(h http.Handler) http.Handler {
 		f.mu.Unlock()
 		if err != nil {
 			http.Error(w, "fake ollama: read request body: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if f.down.Load() {
+			if r.URL.Path == "/api/tags" {
+				http.Error(w, "fake ollama: down", http.StatusServiceUnavailable)
+				return
+			}
+			if hj, ok := w.(http.Hijacker); ok {
+				if conn, _, err := hj.Hijack(); err == nil {
+					_ = conn.Close()
+					return
+				}
+			}
+			http.Error(w, "fake ollama: down", http.StatusServiceUnavailable)
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))

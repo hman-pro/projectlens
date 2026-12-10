@@ -172,3 +172,15 @@ func TestIndexStatusUnmatchedOmittedWhenNotJudgeable(t *testing.T) {
 		t.Fatalf("payload has the key: %s", raw)
 	}
 }
+
+func TestRenderIndexStatusHTTPLinks(t *testing.T) {
+	p := IndexStatusPayload{Workspace: "w", HTTPLinks: &workspace.HTTPLinkRunView{RunID: 7, Status: "completed", CompletedAt: "T",
+		Counts: &workspace.HTTPLinkCounts{Matched: 1, External: 2}, Model: &workspace.HTTPLinkModel{Name: "m"}}}
+	want := "http links: run 7 completed at T: matched 1, model_linked 0, possible 0, unresolved 0, external 2; model m off"
+	if text := renderIndexStatus(p); !strings.Contains(text, want) {
+		t.Errorf("missing %q in:\n%s", want, text)
+	}
+	if text := renderIndexStatus(IndexStatusPayload{Workspace: "w"}); strings.Contains(text, "http links") {
+		t.Errorf("no run, no line:\n%s", text)
+	}
+}

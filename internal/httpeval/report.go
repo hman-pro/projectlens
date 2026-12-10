@@ -16,6 +16,15 @@ type jsonBucket struct {
 	Correct int     `json:"correct"`
 }
 
+type jsonCase struct {
+	Caller  string   `json:"caller"`
+	Expect  string   `json:"expect"`
+	Choice  string   `json:"choice"`
+	Score   *float64 `json:"score"`
+	Outcome Outcome  `json:"outcome"`
+	Tags    []string `json:"tags"`
+}
+
 type jsonDecider struct {
 	Name             string                     `json:"name"`
 	Available        bool                       `json:"available"`
@@ -39,6 +48,7 @@ type jsonDecider struct {
 	Refitted         int                        `json:"refitted"`
 	TooLarge         int                        `json:"too_large"`
 	Capped           int                        `json:"capped"`
+	Cases            []jsonCase                 `json:"cases"`
 }
 
 type jsonTotals struct {
@@ -85,6 +95,14 @@ func (r Report) toJSON() jsonReport {
 		for _, b := range d.Calibration {
 			cal = append(cal, jsonBucket(b))
 		}
+		cases := []jsonCase{}
+		for _, c := range d.Cases {
+			tags := c.Tags
+			if tags == nil {
+				tags = []string{}
+			}
+			cases = append(cases, jsonCase{Caller: c.Caller, Expect: c.Expect, Choice: c.Choice, Score: c.Score, Outcome: c.Outcome, Tags: tags})
+		}
 		out.Deciders = append(out.Deciders, jsonDecider{
 			Name: d.Name, Available: d.Available, Counts: counts,
 			Precision: d.Precision, Recall: d.Recall, ConfidenceKind: d.ConfidenceKind,
@@ -95,6 +113,7 @@ func (r Report) toJSON() jsonReport {
 			Model: d.Settings.Model, OptionLimit: d.Settings.OptionLimit,
 			InputLimitTokens: d.Settings.InputTokens, InputLimitBytes: d.Settings.InputBytes, NumCtx: d.Settings.NumCtx,
 			Fitted: d.Settings.Fitted, Refitted: d.Settings.Refitted, TooLarge: d.Settings.TooLarge, Capped: d.Settings.Capped,
+			Cases: cases,
 		})
 	}
 	return out

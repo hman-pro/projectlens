@@ -139,6 +139,8 @@ type cliStatus struct {
 	Workspace    string                      `json:"workspace"`
 	Members      []workspace.MemberStatus    `json:"members"`
 	WorkspaceRun *workspace.WorkspaceRunView `json:"workspace_run,omitempty"`
+	// HTTPLinks is the latest HTTP link run (spec 009), set once one has run.
+	HTTPLinks *workspace.HTTPLinkRunView `json:"http_links,omitempty"`
 }
 
 // cliSync mirrors `lens workspace sync --json` (contracts/cli.md).

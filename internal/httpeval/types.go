@@ -22,11 +22,14 @@ type FileText struct {
 	Symbols                []SymbolSpan
 }
 
-// SymbolSpan is one symbol's line range (1-based, inclusive).
+// SymbolSpan is one symbol's line range (1-based, inclusive). Scip is the
+// symbol's SCIP id ("" when the index has none): stable across re-indexes,
+// unlike ID.
 type SymbolSpan struct {
 	ID              int64
 	Name, Signature string
 	Start, End      int
+	Scip            string
 }
 
 // Enclosing returns the innermost symbol span containing line.
@@ -80,6 +83,11 @@ type Endpoint struct {
 	// router is the last name segment of the receiver the route was registered
 	// on; unexported so it never reaches output. Empty for Django and Go.
 	router string
+	// byArg: Handler names a function passed as an argument (Go, Python
+	// add_api_route), so its symbol must match uniquely. anon: Handler is
+	// "<enclosing function>:<METHOD>" for an inline Go handler, whose symbol
+	// is the enclosing function.
+	byArg, anon bool
 }
 
 // RawCall is one client call found in source.
@@ -91,24 +99,48 @@ type RawCall struct {
 }
 
 // WrapperSite is the raw call a wrapper caller came through. SnippetStart is
-// the line number of Snippet's first line.
+// the line number of Snippet's first line. SymbolScip is the wrapper symbol's
+// SCIP id.
 type WrapperSite struct {
 	Ref
 	Symbol, Param, URLExpr, Snippet string
 	SnippetStart                    int
+	SymbolScip                      string
 }
 
 // Caller is a raw call (Wrapper nil) or a wrapper call site. SnippetStart is
-// the line number of Snippet's first line.
+// the line number of Snippet's first line. SymbolScip is the SCIP id of the
+// enclosing symbol named by Symbol ("" for top-level code). A prepared Caller
+// is stored as JSON: its exported fields round-trip, its unexported state is
+// dropped and Res stands in for it. That JSON is the stored facts format, so
+// renaming or retyping an exported field (here or in Ref, WrapperSite or
+// Resolution) requires bumping ExtractorVersion.
 type Caller struct {
 	Ref
 	Language, Method, URLExpr, Symbol, Snippet string
 	SnippetStart                               int
+	SymbolScip                                 string
 	Wrapper                                    *WrapperSite
-	consts                                     *pathConsts         // the caller member's path constants; nil is empty
-	locals                                     map[string][]string // bare local names in the URL expression to the literal path texts of their one assignment; scoring only
-	scope                                      nameScope           // where names in URLExpr are read: the call's enclosing function and class
-	wscope                                     nameScope           // the same for names in Wrapper.URLExpr (the wrapper's raw call)
+	// Res is the caller's URL resolution against its own member's config
+	// values, set by PrepareCallers at extraction. When set, every reader
+	// after extraction (Shortlist, Rules, Assemble, the prompt) uses it
+	// instead of the unexported state below, so a stored Caller decides
+	// the same without the member's source.
+	Res    *Resolution         `json:"res,omitempty"`
+	consts *pathConsts         // the caller member's path constants; nil is empty
+	locals map[string][]string // bare local names in the URL expression to the literal path texts of their one assignment; scoring only
+	scope  nameScope           // where names in URLExpr are read: the call's enclosing function and class
+	wscope nameScope           // the same for names in Wrapper.URLExpr (the wrapper's raw call)
+}
+
+// Resolution is a caller's URL resolution against its own member's config
+// values, computed once at extraction (PrepareCallers) so a Caller can be
+// stored and decided on without the member's source.
+type Resolution struct {
+	Full     string   `json:"full,omitempty"`     // joined URL before normalisation; "" when it does not resolve (host check off)
+	Host     string   `json:"host,omitempty"`     // lower-cased absolute host in Full, "" when Full is not absolute
+	Segments []string `json:"segments,omitempty"` // sorted literal segments Shortlist scores with (callerSegments result)
+	Tail     string   `json:"tail,omitempty"`     // pathTail result; "" when none
 }
 
 // Question asks a Decider to pick the endpoint a caller reaches.

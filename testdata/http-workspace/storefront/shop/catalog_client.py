@@ -23,3 +23,6 @@ def show_stats():
 
 def show_featured():
     return fetch_catalog("/items/7")
+
+
+# Disabled: requests.get(f"{CATALOG}/items/{item_id}")

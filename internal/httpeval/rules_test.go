@@ -275,3 +275,39 @@ func TestRulesResolvesConstantPart(t *testing.T) {
 		t.Errorf("got %v", got.Choice)
 	}
 }
+
+func TestRouteMatches(t *testing.T) {
+	for _, c := range []struct {
+		path, norm string
+		fold, want bool
+	}{
+		{"/orders/42", "/orders/{}", false, true},
+		{"/orders/42", "/orders", false, false},
+		{"/Orders/42", "/orders/{}", false, false},
+		{"/Orders/42", "/orders/{}", true, true},
+		{"/orders/{}", "/orders/{}", false, true},
+	} {
+		if got := RouteMatches(c.path, c.norm, c.fold); got != c.want {
+			t.Errorf("RouteMatches(%q, %q, %v) = %v", c.path, c.norm, c.fold, got)
+		}
+	}
+}
+
+func TestFoldsCase(t *testing.T) {
+	if !FoldsCase("csharp") || FoldsCase("go") || FoldsCase("python") {
+		t.Error("only csharp folds case")
+	}
+}
+
+func TestRulesIgnoreTestDoubleEndpoints(t *testing.T) {
+	r := NewRules(nil)
+	c := Caller{Method: "GET", URLExpr: `"/items/7"`}
+	fake := ep("m", "Svc.FakeBackend/FakeBackendServer.cs", 3, "GET", "/items/{id}")
+	real := ep("other", "api/items.py", 5, "GET", "/items/{id}")
+	if a := r.Decide(context.Background(), Question{Caller: c, Candidates: []Endpoint{fake}}); a.Choice != "none" {
+		t.Errorf("only a fake matches: %v", a.Choice)
+	}
+	if a := r.Decide(context.Background(), Question{Caller: c, Candidates: []Endpoint{fake, real}}); a.Choice != real.ID() {
+		t.Errorf("fake and real: %v", a.Choice)
+	}
+}

@@ -36,3 +36,22 @@ Expected rules totals: 5 correct_link, 2 correct_none, 2 missed (wrapper-chain, 
 The smoke test copies the members into temporary git repositories and also creates one untracked
 config file whose URL is `http://hidden-host:9999/never`. Untracked files are never read, so
 `hidden-host` and `9999` must never appear in any request or output.
+
+## Links (spec 009)
+
+[`links-expect.yaml`](links-expect.yaml) lists the link outcome the workspace link step must record
+for every call the extractor finds here (ten, across all members), as the smoke test checks it. Its
+`model:` section scripts the stand-in model (`internal/smoketest/fakeollama.go`, `SetChoice`): the
+wrapper-chain call, which the rules cannot settle, gets `catalog-api:main.go:10` at 0.95; every other
+call the model sees is answered none. The stand-in's digest has no recorded cutoff, so a scripted
+choice is `possible` and a none answer is `unresolved`. `matched` and `external` come from the rules
+alone. `TestLinksExpectMatchesExtraction` in `internal/httpeval` keeps the file in step with the
+extractor.
+
+Two additions serve this, both appended so the line numbers above hold:
+
+- A call written in a comment (the last line of `storefront/shop/catalog_client.py`) must produce
+  no call, so it is absent from `links-expect.yaml`.
+- A self call, `catalog-api/selfcheck.go:7`, reaches the service's own `GET /items/{id}` through
+  the host name `catalog-api` (named in `billing-api/appsettings.json`); it is `matched` to
+  `catalog-api:main.go:10`.

@@ -71,6 +71,19 @@ type Bucket struct {
 	Correct int
 }
 
+// CaseAnswer is one decider's answer to one live case. Choice is "" when the
+// case was unanswered or errored; Score is the chosen option's probability, nil
+// when the decider reports no confidence, none was given, or it is outside [0,1].
+// Ids are member:file:line, never source text.
+type CaseAnswer struct {
+	Caller  string
+	Expect  string
+	Choice  string
+	Score   *float64
+	Outcome Outcome
+	Tags    []string
+}
+
 // DeciderScore is one decider's scores.
 type DeciderScore struct {
 	Name             string
@@ -87,6 +100,7 @@ type DeciderScore struct {
 	LatencyP95       time.Duration
 	ByTag            map[string]map[Outcome]int
 	Settings         DeciderSettings
+	Cases            []CaseAnswer // every live case in case order; empty when unavailable
 }
 
 // Totals are the run-wide figures.
@@ -206,6 +220,16 @@ func scoreDecider(in ScoreInput, live []Case, d DeciderInput) DeciderScore {
 		if c.Expect != NoneChoice {
 			links++
 		}
+		ca := CaseAnswer{Caller: c.Caller, Expect: c.Expect, Outcome: o, Tags: c.Tags}
+		if answered && a.Err == nil {
+			ca.Choice = a.Choice
+			if withConf {
+				if p, ok := a.Probs[a.Choice]; ok && p >= 0 && p <= 1 {
+					ca.Score = &p
+				}
+			}
+		}
+		s.Cases = append(s.Cases, ca)
 		if !answered {
 			continue
 		}

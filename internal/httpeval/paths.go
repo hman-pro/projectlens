@@ -68,14 +68,32 @@ var sprintfVerb = regexp.MustCompile(`%[-+# 0-9.*]*[a-zA-Z%]`)
 // cannot be resolved: a leading variable that matches no config value, an
 // absolute URL whose host is no host of cfg, a host or variable host part, a
 // wrapper whose parameter is not found, or no literal path segment at all. It
-// never matches on a literal suffix alone.
+// never matches on a literal suffix alone. A prepared caller (Res set)
+// resolves from Res.Full and ignores cfg.
 func ResolvePath(c Caller, cfg []ConfigValue) (string, bool) {
 	return resolvePath(c, cfg, configHosts(cfg))
 }
 
 // resolvePath is ResolvePath with an explicit host set; a nil set disables the
-// external-host check.
+// external-host check. A prepared caller (Res set) resolves from Res.Full and
+// cfg is not read.
 func resolvePath(c Caller, cfg []ConfigValue, hosts map[string]bool) (string, bool) {
+	if c.Res != nil {
+		return finishPath(c.Res.Full, hosts)
+	}
+	full, ok := joinCaller(c, cfg)
+	if !ok {
+		return "", false
+	}
+	return finishPath(full, hosts)
+}
+
+// joinCaller joins the caller's URL expression into one URL before
+// normalisation: the config base for a leading variable, constants
+// substituted, {} for every other opaque part. It reports false when the
+// expression is empty, a wrapper's parameter is not found, or a leading
+// variable names no config value.
+func joinCaller(c Caller, cfg []ConfigValue) (string, bool) {
 	parts, ok := callerParts(c)
 	if !ok || len(parts) == 0 {
 		return "", false
@@ -104,7 +122,15 @@ func resolvePath(c Caller, cfg []ConfigValue, hosts map[string]bool) (string, bo
 			sb.WriteString("{}")
 		}
 	}
-	full := sb.String()
+	return sb.String(), true
+}
+
+// finishPath checks a joined URL's host against hosts (nil turns the check
+// off), normalises it and requires a literal path segment.
+func finishPath(full string, hosts map[string]bool) (string, bool) {
+	if full == "" {
+		return "", false
+	}
 	if strings.Contains(full, "://") {
 		host := hostOf(full)
 		if host == "" || strings.ContainsAny(host, "{}") || hosts != nil && !hosts[host] {
@@ -180,6 +206,9 @@ func hostOf(u string) string {
 	}
 	return strings.ToLower(u)
 }
+
+// ConfigHosts is the set of hosts named by the workspace config values.
+func ConfigHosts(cfg []ConfigValue) map[string]bool { return configHosts(cfg) }
 
 // configHosts is the set of hosts named by the workspace config values.
 func configHosts(cfg []ConfigValue) map[string]bool {
@@ -425,8 +454,12 @@ func interpolate(body string) []part {
 // after it must be literal text or an interpolation standing in a path
 // segment (directly after a "/"). It reports false unless the tail starts
 // with "/" and holds a non-placeholder segment. It only informs model
-// deciders; the rules decider never uses it.
+// deciders; the rules decider never uses it. A prepared caller returns
+// Res.Tail.
 func pathTail(c Caller) (string, bool) {
+	if c.Res != nil {
+		return c.Res.Tail, c.Res.Tail != ""
+	}
 	parts, ok := callerParts(c)
 	if !ok {
 		return "", false

@@ -1,0 +1,38 @@
+# Expected link outcomes for spec 009's smoke test, with the stand-in model scripted as listed
+# under model:. Endpoint ids are member:file:line of the route literal; caller ids are
+# member:file:line of the call. Every call the extractor finds in the fixture is listed once.
+# With no cutoff recorded for the stand-in model's digest, a scripted choice is `possible`, and a
+# call the model answers none (the stand-in's default) is `unresolved`.
+model:
+  - match: storefront:shop/catalog_client.py:9      # wrapper-chain: rules cannot settle
+    choose: catalog-api:main.go:10
+    prob: 0.95
+calls:
+  - caller: storefront:shop/catalog_client.py:9     # wrapper-chain, settled by the model only
+    outcome: possible
+    endpoint: catalog-api:main.go:10
+  - caller: storefront:shop/catalog_client.py:13    # direct
+    outcome: matched
+    endpoint: catalog-api:main.go:10
+  - caller: storefront:shop/catalog_client.py:17    # lookalike
+    outcome: matched
+    endpoint: catalog-api:main.go:11
+  - caller: storefront:shop/catalog_client.py:21    # prefix: the route is /stats, not /admin/stats
+    outcome: unresolved
+  - caller: storefront:shop/billing_client.py:11    # wrapper
+    outcome: matched
+    endpoint: billing-api:Controllers/InvoicesController.cs:9
+  - caller: storefront:shop/billing_client.py:15    # config
+    outcome: matched
+    endpoint: billing-api:Controllers/InvoicesController.cs:9
+  - caller: storefront:shop/billing_client.py:19    # missing-config: no shipping service
+    outcome: unresolved
+  - caller: storefront:shop/billing_client.py:23    # top-level
+    outcome: matched
+    endpoint: billing-api:Program.cs:6
+  - caller: storefront:shop/billing_client.py:27    # external
+    outcome: external
+    host: api.example.com
+  - caller: catalog-api:selfcheck.go:7              # self call: catalog-api reaches its own route
+    outcome: matched
+    endpoint: catalog-api:main.go:10

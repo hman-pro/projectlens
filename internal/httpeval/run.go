@@ -107,15 +107,7 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 					placed++
 				}
 			}
-			resolved, mode := "", resolvedStrict
-			if p, ok := resolvePath(cl, cfg, hostSet); ok {
-				resolved = c.Redactor.Path(p)
-			} else if p, ok := resolvePath(cl, cfg, nil); ok {
-				resolved, mode = c.Redactor.Path(p), resolvedUnchecked
-			} else if p, ok := pathTail(cl); ok {
-				resolved, mode = c.Redactor.Path(p), resolvedTail
-			}
-			questions = append(questions, Question{Caller: cl, Config: cfg, Candidates: cands, resolved: resolved, resolvedMode: mode})
+			questions = append(questions, BuildQuestion(cl, cfg, cands, hostSet, c.Redactor))
 		}
 		infos[id] = info
 	}
@@ -199,6 +191,36 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 	return rep, nil
 }
 
+// BuildQuestion is the Question Assemble asks about caller cl: its member's
+// config values, the given candidates, and the redacted resolved path with its
+// mode (strict with hosts, else host-unchecked, else the tail). The workspace
+// link step builds its questions with it too (FR-027), so eval-http measures
+// the questions the link step asks.
+func BuildQuestion(cl Caller, cfg []ConfigValue, cands []Endpoint, hosts map[string]bool, red *Redactor) Question {
+	resolved, mode, ok := questionPath(cl, cfg, hosts)
+	if ok {
+		resolved = red.Path(resolved)
+	}
+	return Question{Caller: cl, Config: cfg, Candidates: cands, resolved: resolved, resolvedMode: mode}
+}
+
+// questionPath is the unredacted path a Question shows for the caller and how
+// it was obtained: the strict path (hosts checked), else the path with the
+// host check off, else the tail after an unresolved base. ok is false when
+// none resolves.
+func questionPath(cl Caller, cfg []ConfigValue, hosts map[string]bool) (string, resolvedMode, bool) {
+	if p, ok := resolvePath(cl, cfg, hosts); ok {
+		return p, resolvedStrict, true
+	}
+	if p, ok := resolvePath(cl, cfg, nil); ok {
+		return p, resolvedUnchecked, true
+	}
+	if p, ok := pathTail(cl); ok {
+		return p, resolvedTail, true
+	}
+	return "", resolvedStrict, false
+}
+
 // extractAll extracts the corpus's endpoints (with their redacted display
 // forms, redacted once per endpoint so the counts do not grow with every
 // prompt or file that shows it), each endpoint's span (the last extracted
@@ -241,6 +263,7 @@ func extractAll(c *Corpus) ([]Endpoint, map[string]Span, map[string]Endpoint, []
 			cl.locals = localPathTexts(f, *cl)
 		}
 	}
+	PrepareCallers(callers, c.Config)
 	return eps, epSpans, first, callers
 }
 

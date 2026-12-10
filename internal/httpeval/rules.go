@@ -24,7 +24,9 @@ func (*Rules) Name() string { return "rules" }
 // normalised template matches the resolved path. A literal caller segment
 // matches a {} template segment; a {} caller segment matches only {}. Literal
 // segments compare case-insensitively for a C# endpoint (ASP.NET routing
-// ignores case) and exactly otherwise (foldsCase). When
+// ignores case) and exactly otherwise (foldsCase). An endpoint in test-double
+// code (IsTestDouble: a fake, mock or stub server) never settles a call; it
+// stays on the shortlist for the model. When
 // several candidates match, those equal to the resolved path outright win; a
 // remaining tie, no match or an unresolvable path answers none.
 func (r *Rules) Decide(_ context.Context, q Question) Answer {
@@ -41,6 +43,9 @@ func (r *Rules) Decide(_ context.Context, q Question) Answer {
 	}
 	var matches, exact []Endpoint
 	for _, e := range q.Candidates {
+		if IsTestDouble(e.File) {
+			continue
+		}
 		if !methodsCompatible(q.Caller.Method, e.Method) {
 			continue
 		}
@@ -83,4 +88,14 @@ func segmentsMatch(path, tmpl string, fold bool) bool {
 // foldsCase reports whether an endpoint's route matches case-insensitively:
 // ASP.NET Core routing ignores case (and a [controller] token keeps the
 // class's PascalCase), while Flask, FastAPI, Django and Go routers do not.
-func foldsCase(e Endpoint) bool { return e.Language == classifier.LangCSharp }
+func foldsCase(e Endpoint) bool { return FoldsCase(e.Language) }
+
+// FoldsCase reports whether routes of an endpoint in the language match
+// case-insensitively (C#).
+func FoldsCase(language string) bool { return language == classifier.LangCSharp }
+
+// RouteMatches reports whether a resolved path (or a normalised route
+// template) matches an endpoint's normalised route by the segment rule
+// calls use: a {} segment of norm matches any segment; foldCase compares
+// literal segments case-insensitively.
+func RouteMatches(path, norm string, foldCase bool) bool { return segmentsMatch(path, norm, foldCase) }

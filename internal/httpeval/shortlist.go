@@ -64,12 +64,21 @@ func methodsCompatible(a, b string) bool {
 // Shortlist picks at most ShortlistSize endpoints for a caller: method-
 // compatible endpoints first, ranked by literal path segments shared with the
 // caller (then by id), then mismatched methods as filler. A C# endpoint's
-// segments compare case-insensitively (foldsCase). all is not modified.
+// segments compare case-insensitively (foldsCase). all is not modified. A
+// prepared caller (Res set) is ranked from Res and cfg is not read.
 func Shortlist(c Caller, cfg []ConfigValue, all []Endpoint) []Endpoint {
 	// The shortlist only ranks: the external-host rule is Rules' job, and the
 	// other members' hosts are not known here, so the host check is off.
 	resolved, resolvedOK := resolvePath(c, cfg, nil)
-	segs := callerSegments(c, cfg, resolved, resolvedOK)
+	var segs map[string]bool
+	if c.Res != nil {
+		segs = make(map[string]bool, len(c.Res.Segments))
+		for _, s := range c.Res.Segments {
+			segs[s] = true
+		}
+	} else {
+		segs = callerSegments(c, cfg, resolved, resolvedOK)
+	}
 	folded := make(map[string]bool, len(segs))
 	for s := range segs {
 		folded[strings.ToLower(s)] = true

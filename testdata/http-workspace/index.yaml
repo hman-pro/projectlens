@@ -1,3 +1,10 @@
 # Workspace index config for the HTTP evaluation fixture (spec 006).
 resolution:
   ambiguity_cap: 5
+
+http_links:
+  decider:
+    enabled: true                     # off switch: no model is contacted
+    endpoint: http://localhost:11434  # an Ollama with /v1/systemone; env PROJECTLENS_HTTP_DECIDER_ENDPOINT overrides
+    model: nimble:9b
+    timeout_seconds: 120              # per decision

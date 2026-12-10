@@ -19,6 +19,9 @@ type statusReport struct {
 	Workspace    string                      `json:"workspace"`
 	Members      []workspace.MemberStatus    `json:"members"`
 	WorkspaceRun *workspace.WorkspaceRunView `json:"workspace_run,omitempty"`
+	// HTTPLinks is the latest HTTP link run (spec 009); omitted before the
+	// first one.
+	HTTPLinks *workspace.HTTPLinkRunView `json:"http_links,omitempty"`
 	// DataDeclarationsUnmatched lists the declaration entries no member's
 	// latest code run matched, judged over every member whatever --repo
 	// says: [] when all match, nil (absent) when it cannot be judged.
@@ -94,6 +97,9 @@ func buildStatusReport(ctx context.Context, rt *workspace.Runtime, slugs []strin
 		return statusReport{}, err
 	}
 	report.WorkspaceRun = run
+	if report.HTTPLinks, err = workspace.LatestHTTPLinkRunView(ctx, rt.Catalog); err != nil {
+		return statusReport{}, err
+	}
 	if report.DataDeclarationsUnmatched, err = unmatchedDecls(ctx, rt); err != nil {
 		return statusReport{}, err
 	}
@@ -197,6 +203,9 @@ func renderStatusReport(out io.Writer, r statusReport) {
 	}
 	if len(r.DataDeclarationsUnmatched) > 0 {
 		fmt.Fprintf(out, "\ndeclarations matching nothing: %s\n", strings.Join(r.DataDeclarationsUnmatched, "; "))
+	}
+	if l := r.HTTPLinks; l != nil {
+		fmt.Fprintf(out, "\nhttp links: %s\n", l.Line())
 	}
 	if run := r.WorkspaceRun; run != nil {
 		fmt.Fprintf(out, "\nworkspace run %d: %s %s (started %s)\n", run.ID, run.Command, run.Status, run.StartedAt)

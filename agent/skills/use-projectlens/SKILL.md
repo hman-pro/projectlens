@@ -55,6 +55,7 @@ Got the answer?
 | "What does package / namespace / module P do? What does it export?" | `get_package_summary` |
 | "Which code reads/writes table or container T? What columns does T have?" | `get_data_context` |
 | "What data does the workspace have? Which containers does each repo touch?" | `list_data_containers` |
+| "Who calls this HTTP endpoint? Which services does repo R call, and who calls R?" | `get_http_links` |
 | "When was X last changed? Who changes it? What's the recent history?" | `get_change_history` |
 | "What files change together with X?" / "If I edit X, what else should I touch?" | `get_coupling` |
 | "Is the index fresh? When did it last run?" | `index_status` |
@@ -194,15 +195,54 @@ These are the recurring shapes. Follow them — don't reinvent.
    sites behind `ambiguous` hits before counting them.
 3. `get_package_summary` for each affected package (cap at 5).
 4. `get_coupling` on the file → other files that historically change with it.
-5. For an exported or shared name, `find_symbol` with `repo: "*"` → other
-   services that define or reference the same name. Cross-service calls
-   (HTTP, gRPC, queues) are not edges, so treat this as a lead, not proof.
+5. For an HTTP handler, `get_http_links` `mode=callers` (below) → the other
+   services that call it. For an exported or shared name, `find_symbol` with
+   `repo: "*"` → other services that define or reference the same name.
+   gRPC and queue calls are not linked, so treat that as a lead, not proof.
 6. Summarize:
    - Direct callers that would break
    - Implementors and derived types that need updating
    - Packages that depend on this package
    - Confidence (high/medium/low) based on graph completeness and on how
      many hits are `ambiguous` or source-text-only (`provenance: syntax`)
+
+### Map HTTP calls between services
+
+> "What breaks if I change `GET /invoices/{id}`?" / "Which services does `storefront` call?"
+
+1. **Before changing an endpoint's route, method, payload or behavior**, call
+   `get_http_links` with `mode=callers`: `symbol` = the handler (a name or
+   `scip_symbol`), or `repo` + `route` (+ `method`). A handler lookup without
+   `repo` searches only the home repository; pass `repo: "*"` for every one.
+   `ambiguous: true` lists `candidates[]`: call again with one's `scip_symbol`.
+2. For service dependencies use `mode=dependencies` (what `repo` calls),
+   `mode=dependents` (who calls `repo`) or `mode=map` (every pair). Note
+   `dependents` leaves out a member's calls to its own endpoints (they are in
+   `map.self`), while `dependencies` includes them.
+3. Read each caller's `label`:
+
+   | `label` | Meaning | What to do |
+   |---|---|---|
+   | `matched` | A rule matched the call to the endpoint. | Trust it (`inferred`). |
+   | `model_linked` | The model chose it with a score at or above the measured cutoff (`evidence` shows what it saw). | Trust it for discovery; check `evidence` when the change is risky. |
+   | `possible` | The model's best guess, below the cutoff or with none recorded (`ambiguous`). | **Verify** the call site before counting it. |
+   | `unresolved` | No link. Listed under `unresolved` with its `rank` among the call's candidates. | These are candidates, not callers and not exclusions: **check them** before saying a change is safe. |
+   | `external` | Host named by no member's config (`external_host`). | Not a workspace service. |
+
+4. `unresolved_capped: true` means only 50 of `unresolved_total` are shown;
+   pass `unresolved_repo` (a member, or `"*"`) for that member's full list.
+5. **`members_without_facts` means unknown, not "no callers".** Those members
+   have no stored HTTP facts (or are not ready to read); tell the user they
+   need a re-index (`lens reindex`, which re-runs the link step itself; `lens
+   migrate` first if `lens status` says the member is not ready). The same
+   holds for a `link_run` that is missing (no run yet) or `failed` (the
+   answer is the last completed run).
+6. A symbol you already looked up with `get_symbol_context` carries an `http`
+   block (`serves[]`, `calls[]`) when it is a handler or makes calls; it caps
+   callers at 10, `get_http_links` lists all. Both read the same link set.
+7. The link set is only as complete as the shortlist: a caller whose true
+   endpoint was not among a call's candidates cannot show up as its caller,
+   even as `unresolved`. For a risky change, also grep the route string.
 
 ### Map data flow
 
@@ -277,9 +317,9 @@ These are the failure modes to avoid:
 - Questions about **languages other than Go, C#, and Python**, configs,
   prose docs, `.pyi` stubs, or notebooks — use Read/Grep.
 - **Test code** (any language) — it is not indexed; Read/Grep it.
-- **Cross-service dependencies** (HTTP, gRPC, queues, generated clients) and
-  **imports** — not recorded as edges; use `repo: "*"` to find same-named
-  symbols, then Read/Grep the call sites.
+- **gRPC, queue and generated-client dependencies** and **imports** — not
+  recorded; use `repo: "*"` to find same-named symbols, then Read/Grep the
+  call sites. (HTTP calls between services: `get_http_links`.)
 - **SQL or ORM access from C#/Python** — `get_data_context` lists a SQL
   table's columns, but its SQL readers/writers come from the Go SQL
   scanner, not C#/Python ORM code. Declared document-database access from
@@ -390,6 +430,7 @@ payload — text is for humans, fields are for you.
 | `get_package_summary` | `PackageSummaryListPayload` | `packages[]` (each: `repo`, `generated_at`, `age_minutes`, `stale`, `exported_symbols[]`), home first; `scope` |
 | `get_data_context` | `DataContextPayload` | `name`, `kind`, `database`, `not_found`, `ambiguous` + `candidates[]` (`kind`, `database`, `repo` for SQL tables), `columns[]` (SQL tables), `repos[]` (`repo`, `readers`, `writers`, `references` (full counts), `lines[]`, `reference_lines[]`: `direction` ∈ `read\|write\|both\|reference`, `symbol`, `kind`, `scip_symbol`, `file_path`, `line`, `confidence_class`, `provenance` ∈ `data_access\|sql_scanner`, `via`, `via_scip`, `calls`, `via_repo`, `hops`, `candidate_databases`), `unresolved[]` + `unresolved_count`, `unresolved_calls[]` (`repo`, `symbol`, `file_path`, `line`, `name`, `candidates`) + `unresolved_call_count`, `truncated` (lines capped at 200), `trust.worst_class`, `scope` |
 | `list_data_containers` | `DataListPayload` | `databases[]` (`kind`, `database`, `containers[]`: `name`, `repo` (SQL tables only), `readers`, `writers`, `references`, `repos[]`), `unresolved_count`, `unresolved_call_count`, `scope` |
+| `get_http_links` | `HTTPCallersPayload` (callers), `HTTPDependenciesPayload`, `HTTPDependentsPayload`, `HTTPMapPayload` | `mode`, `endpoint{identity,repo,methods,route,handler,scip_symbol}`, `callers{matched,model_linked,possible}[]`, `unresolved[]`, `unresolved_total`, `unresolved_capped`, `ambiguous`, `candidates[]`, `not_found`; callers carry `label`, `provenance`, `confidence_class`, `confidence`, `endpoint`, `evidence`, `rank`, `external_host`; `members_without_facts[]`, `link_run` |
 | `get_change_history` | `ChangeHistoryPayload` | `repo`, `target_kind` ∈ `file\|symbol`, `evidence` (set when symbol), `records[]`; or `ambiguous`, `candidates[]`, `candidate_count` |
 | `get_coupling` | `CouplingPayload` | `repo`, `coupled[].strength`, `min_strength` |
 | `index_status` | `IndexStatusPayload` | `workspace`, `home?`, `members[]` (`repo`, `state` ∈ `ready\|missing\|not_indexed\|not_ready`, `indexed_commit`, `head`, `dirty`, `stale` (ready only), `last_run`, `stages`, `languages`, `data?` (when the workspace declares data: `accesses`, `extracted`, `inferred`, `ambiguous`, `references`, `unresolved`; stage `metrics.data` also has `outbound_calls`, `reexports`)), `data_declarations_unmatched?` (declared entries no member matched, judged over every member whatever the scope; `[]` when all match, absent when it cannot be judged), `workspace_run?`, `providers[].state` ∈ `reachable\|configured\|not_configured\|error`, `scope`; `repo: "*"` or no home lists every member |

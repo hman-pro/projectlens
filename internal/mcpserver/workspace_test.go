@@ -68,7 +68,7 @@ func TestResolveUnknownRepo(t *testing.T) {
 func allToolArgs(repo string) map[string]any {
 	return map[string]any{
 		"repo": repo, "name": "Greeter", "query": "Greeter", "package_name": "greet",
-		"table_name": "widgets", "category": "lesson", "title": "t", "body": "b",
+		"mode": "callers", "symbol": "Greeter", "table_name": "widgets", "category": "lesson", "title": "t", "body": "b",
 	}
 }
 

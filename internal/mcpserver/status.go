@@ -76,6 +76,9 @@ func renderIndexStatus(p IndexStatusPayload) string {
 		}
 		b.WriteString("\n")
 	}
+	if p.HTTPLinks != nil {
+		fmt.Fprintf(&b, "http links: %s\n", p.HTTPLinks.Line())
+	}
 	if len(p.Providers) > 0 {
 		renderProviders(&b, p.Providers)
 	}

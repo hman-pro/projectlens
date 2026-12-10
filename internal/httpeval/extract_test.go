@@ -97,20 +97,45 @@ app.MapMethods("/hm", new[] { HttpMethods.Options }, h);`), []epWant{
 			{"OPTIONS", "/hm", TopLevel, 4},
 		}},
 		{"go forms", ft("go", "m.go", "package main\n"+`func main() {
-	http.HandleFunc("/plain", h)
-	mux.HandleFunc("GET /y/{id}", h)
-	mux.Handle("POST /z", h)
-	r.Get("/chi/{id}", h)
-	r.Post("/chi", h)
-	gr.HandleFunc("/g/{id}", h).Methods("PUT")
+	http.HandleFunc("/plain", getItem)
+	mux.HandleFunc("GET /y/{id}", h.show)
+	mux.Handle("POST /z", http.HandlerFunc(create))
+	r.Get("/chi/{id}",
+		h.list)
+	r.Post("/chi", func(w http.ResponseWriter, r *http.Request) { createChi(w, r) })
+	gr.HandleFunc("/g/{id}", func(w http.ResponseWriter, r *http.Request) { a(w); b(w) }).Methods("PUT")
+	mux.Handle("/admin/", http.StripPrefix("/admin", adminMux()))
+	r.Delete("/chi/{id}", newHandler("x(", other()))
+	r.Put("/chi/{id}", newHandler(db, "y()"))
+	r.Get("/ok", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+	r.Get("/ping", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") })
+	r.Get("/items", mw(h.list))
+	r.Post("/items", middleware.Auth(listItems))
+	mux.Handle("/t", http.TimeoutHandler(h, 5*time.Second, "slow"))
+	r.Patch("/fwd", func(w http.ResponseWriter, r *http.Request) { w.Write(w, r) })
 	resp, _ := http.Get("http://other/x")
-}`, SymbolSpan{Name: "main", Start: 2, End: 10}), []epWant{
-			{"", "/plain", "main", 3},
-			{"GET", "/y/{id}", "main", 4},
-			{"POST", "/z", "main", 5},
-			{"GET", "/chi/{id}", "main", 6},
-			{"POST", "/chi", "main", 7},
-			{"PUT", "/g/{id}", "main", 8},
+}`, SymbolSpan{Name: "main", Start: 2, End: 20}), []epWant{
+			// the handler argument: a name or selector as written
+			{"", "/plain", "getItem", 3},
+			{"GET", "/y/{id}", "h.show", 4},
+			// a single name passed to an http.* adapter
+			{"POST", "/z", "create", 5},
+			{"GET", "/chi/{id}", "h.list", 6},
+			// a func literal forwarding its own parameters to one call
+			{"POST", "/chi", "createChi", 8},
+			// anything else: the enclosing function and the method
+			{"PUT", "/g/{id}", "main:PUT", 9},
+			{"", "/admin/", "main:*", 10},
+			{"DELETE", "/chi/{id}", "main:DELETE", 11},
+			{"PUT", "/chi/{id}", "main:PUT", 12},
+			{"GET", "/ok", "main:GET", 13},
+			{"GET", "/ping", "main:GET", 14},
+			// the only argument of any wrapper call
+			{"GET", "/items", "h.list", 15},
+			{"POST", "/items", "listItems", 16},
+			{"", "/t", "h", 17},
+			// a call on the literal's own parameter is no forwarding call
+			{"PATCH", "/fwd", "main:PATCH", 18},
 		}},
 	}
 	for _, tc := range tests {
@@ -139,7 +164,7 @@ func TestExtractEndpointsNegativeAndMulti(t *testing.T) {
 	}
 	g := ft("go", "m.go", "r.HandleFunc(\"/a\", h).Methods(\"GET\", \"POST\")\nr.HandleFunc(\"/b\", h).\n\tMethods(\"put\")")
 	got = gotEndpoints(ExtractEndpoints(g))
-	want = []epWant{{"", "/a", TopLevel, 1}, {"PUT", "/b", TopLevel, 2}}
+	want = []epWant{{"", "/a", "h", 1}, {"PUT", "/b", "h", 2}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("gorilla: got %+v want %+v", got, want)
 	}
@@ -408,5 +433,42 @@ func TestHTTPReceiver(t *testing.T) {
 		if got := httpReceiver(name); got != want {
 			t.Errorf("httpReceiver(%q) = %v, want %v", name, got, want)
 		}
+	}
+}
+
+func TestExtract_IgnoresCommentedCode(t *testing.T) {
+	cases := []struct {
+		name, lang, src string
+		wantCall        int // line of the one real call
+		wantRoute       int // line of the one real route, 0 for none
+	}{
+		{"go", "go", "package a\nfunc f() {\n\t// http.Get(\"http://x/old\")\n\t/* http.Post(\"http://x/blk\", \"\", nil)\n\t*/\n\thttp.Get(\"http://x/a//b#c\")\n\t// mux.HandleFunc(\"/old\", h)\n\t/* mux.HandleFunc(\"/blk\", h) */\n\tmux.HandleFunc(\"/real//\", h)\n}\n", 6, 9},
+		{"csharp", "csharp", "class A {\n  void F() {\n    // client.GetAsync(\"/old\");\n    /* client.PostAsync(\"/blk\", null);\n    */\n    client.GetAsync(\"http://x/a//b#c\");\n  }\n  // [HttpGet(\"/old\")]\n  /* [HttpGet(\"/blk\")] */\n  [HttpGet(\"/real//\")]\n  void G() {}\n}\n", 6, 10},
+		{"python", "python", "def f():\n    # requests.get(\"http://x/old\")\n    requests.get(\"http://x/a#c//d\")  # requests.get(\"http://x/tail\")\n\n# @app.route(\"/old\")\n@app.route(\"/real#\")\ndef g(): pass\n", 3, 6},
+	}
+	for _, c := range cases {
+		f := ft(c.lang, "a."+c.lang, c.src)
+		calls := ExtractCalls(f)
+		if len(calls) != 1 || calls[0].Line != c.wantCall {
+			t.Errorf("%s: calls = %+v, want one at line %d", c.name, calls, c.wantCall)
+		}
+		eps := ExtractEndpoints(f)
+		if len(eps) != 1 || eps[0].Line != c.wantRoute {
+			t.Errorf("%s: endpoints = %+v, want one at line %d", c.name, eps, c.wantRoute)
+		}
+	}
+}
+
+func TestBlankComments_KeepsOffsetsAndRawStrings(t *testing.T) {
+	src := "a := `x // not a comment`\n// gone\nb := \"//\" /* c\nd */ e\n"
+	got := blankCComments(src)
+	if len(got) != len(src) || strings.Count(got, "\n") != strings.Count(src, "\n") {
+		t.Fatalf("offsets or lines changed: %q", got)
+	}
+	if !strings.Contains(got, "`x // not a comment`") || !strings.Contains(got, `"//"`) {
+		t.Errorf("string literal blanked: %q", got)
+	}
+	if strings.Contains(got, "gone") || strings.Contains(got, " c\n") && strings.Contains(got, "d */") {
+		t.Errorf("comment kept: %q", got)
 	}
 }

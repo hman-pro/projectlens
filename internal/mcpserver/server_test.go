@@ -17,8 +17,8 @@ func registryTools() []toolRegistration {
 
 func TestRegistryCount(t *testing.T) {
 	regs := registryTools()
-	if got := len(regs); got != 11 {
-		t.Fatalf("expected 11 tool registrations, got %d", got)
+	if got := len(regs); got != 12 {
+		t.Fatalf("expected 12 tool registrations, got %d", got)
 	}
 }
 
@@ -28,6 +28,7 @@ func TestRegistryNames(t *testing.T) {
 		"get_change_history",
 		"get_coupling",
 		"get_data_context",
+		"get_http_links",
 		"get_package_summary",
 		"get_symbol_context",
 		"index_status",
@@ -173,8 +174,8 @@ func TestServerRegistersAllTools(t *testing.T) {
 	mcpSrv := newWorkspace("test", nil, nil).MCPServer("")
 
 	tools := mcpSrv.ListTools()
-	if len(tools) != 11 {
-		t.Fatalf("expected 11 registered tools, got %d", len(tools))
+	if len(tools) != 12 {
+		t.Fatalf("expected 12 registered tools, got %d", len(tools))
 	}
 
 	expected := map[string]bool{
@@ -187,6 +188,7 @@ func TestServerRegistersAllTools(t *testing.T) {
 		"index_status":         true,
 		"get_change_history":   true,
 		"get_coupling":         true,
+		"get_http_links":       true,
 		"save_knowledge":       true,
 		"search_knowledge":     true,
 	}

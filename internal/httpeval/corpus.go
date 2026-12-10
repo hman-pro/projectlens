@@ -122,7 +122,11 @@ func (c *Corpus) loadMember(ctx context.Context, m MemberSource) error {
 		}
 		f := FileText{Member: m.Slug, Path: r.Path, Language: r.Language, Lines: splitLines(string(text))}
 		for _, s := range syms {
-			f.Symbols = append(f.Symbols, SymbolSpan{ID: s.ID, Name: s.Name, Signature: s.Signature, Start: s.LineStart, End: s.LineEnd})
+			span := SymbolSpan{ID: s.ID, Name: s.Name, Signature: s.Signature, Start: s.LineStart, End: s.LineEnd}
+			if s.ScipSymbol != nil {
+				span.Scip = *s.ScipSymbol
+			}
+			f.Symbols = append(f.Symbols, span)
 		}
 		c.Files = append(c.Files, f)
 	}

@@ -389,3 +389,125 @@ func TestFakeOllamaSystemoneOptionLimit(t *testing.T) {
 		}
 	}
 }
+
+func systemoneRequest(file string, line int, opts ...string) string {
+	crit := make([]string, 0, len(opts)+1)
+	for _, o := range opts {
+		crit = append(crit, fmt.Sprintf("%q:\"x\"", o))
+	}
+	crit = append(crit, `"none":"n"`)
+	state := fmt.Sprintf("Caller\n  member: storefront\n  file: %s\n  line: %d\n  symbol: f\n\nCandidates\n  1. %s\n", file, line, opts[0])
+	b, _ := json.Marshal(state)
+	return `{"model":"nimble:9b","state":` + string(b) + `,"questions":{"endpoint":{"type":"choice","instructions":"i","criteria":{` + strings.Join(crit, ",") + `}}}}`
+}
+
+func answerOf(out map[string]any) (string, map[string]any) {
+	ans := out["answers"].(map[string]any)["endpoint"].(map[string]any)
+	return ans["choice"].(string), ans["probabilities"].(map[string]any)
+}
+
+// /api/tags lists nimble:9b with FakeNimbleDigest next to the embedding model.
+func TestFakeOllamaTagsListNimble(t *testing.T) {
+	srv := NewFakeOllama(8)
+	defer srv.Close()
+	if len(FakeNimbleDigest) != 64 {
+		t.Fatalf("FakeNimbleDigest has %d chars, want 64", len(FakeNimbleDigest))
+	}
+	resp, err := http.Get(srv.URL + "/api/tags")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Models []struct{ Name, Model, Digest string } `json:"models"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]string{}
+	for _, m := range out.Models {
+		names[m.Name] = m.Digest
+	}
+	if _, ok := names[fakeModelName]; !ok || names["nimble:9b"] != FakeNimbleDigest {
+		t.Errorf("tags %v, want %s and nimble:9b with digest %s", names, fakeModelName, FakeNimbleDigest)
+	}
+}
+
+// SetChoice answers the option for a request naming the caller (by body text or
+// by the caller site in the state), spreading the rest over every other option;
+// an unmatched request answers none at 0.9 once any rule exists.
+func TestFakeOllamaSetChoice(t *testing.T) {
+	srv := NewFakeOllama(8)
+	defer srv.Close()
+	srv.SetChoice("storefront:shop/a.py:9", "x:main.go:10", 0.95)
+	srv.SetChoice("nowhere:", "x:main.go:10", 0.5)
+
+	choice, probs := answerOf(postJSON(t, srv.URL+"/v1/systemone", systemoneRequest("shop/a.py", 9, "x:main.go:10", "x:main.go:11")))
+	if choice != "x:main.go:10" || probs["x:main.go:10"] != 0.95 || len(probs) != 3 {
+		t.Errorf("matched: %s %v", choice, probs)
+	}
+	var sum float64
+	for _, p := range probs {
+		sum += p.(float64)
+	}
+	if math.Abs(sum-1) > 1e-9 {
+		t.Errorf("probabilities sum to %v, want 1", sum)
+	}
+
+	// A rule naming an option the request does not list answers none.
+	choice, probs = answerOf(postJSON(t, srv.URL+"/v1/systemone", systemoneRequest("shop/a.py", 9, "y:other.go:1", "y:other.go:2")))
+	if choice != "none" || len(probs) != 3 {
+		t.Errorf("unlisted option: %s %v, want none with all options", choice, probs)
+	}
+
+	choice, probs = answerOf(postJSON(t, srv.URL+"/v1/systemone", systemoneRequest("shop/b.py", 1, "x:main.go:10")))
+	if choice != "none" || probs["none"] != 0.9 || math.Abs(probs["x:main.go:10"].(float64)-0.1) > 1e-9 {
+		t.Errorf("unmatched: %s %v, want none at 0.9", choice, probs)
+	}
+	if n := srv.Calls("/v1/systemone"); n != 3 {
+		t.Errorf("Calls = %d, want 3", n)
+	}
+}
+
+func TestFakeOllamaBodies(t *testing.T) {
+	srv := NewFakeOllama(8)
+	defer srv.Close()
+	postJSON(t, srv.URL+"/api/embed", `{"model":"m","input":["one"]}`)
+	postJSON(t, srv.URL+"/api/embed", `{"model":"m","input":["two"]}`)
+	got := srv.Bodies("/api/embed")
+	if len(got) != 2 || !strings.Contains(got[0], "one") || !strings.Contains(got[1], "two") {
+		t.Errorf("Bodies = %q", got)
+	}
+	if len(srv.Bodies("/none")) != 0 {
+		t.Error("Bodies of an unused path must be empty")
+	}
+}
+
+// Down: /api/tags answers 503 and the other routes drop the connection;
+// SetDown(false) restores service.
+func TestFakeOllamaSetDown(t *testing.T) {
+	srv := NewFakeOllama(8)
+	defer srv.Close()
+	srv.SetDown(true)
+	resp, err := http.Get(srv.URL + "/api/tags")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("down tags status %d, want 503", resp.StatusCode)
+	}
+	if r, err := http.Post(srv.URL+"/v1/systemone", "application/json", strings.NewReader(`{}`)); err == nil {
+		r.Body.Close()
+		t.Errorf("down systemone answered %d, want a dropped connection", r.StatusCode)
+	}
+	if n := srv.Calls("/v1/systemone"); n != 1 {
+		t.Errorf("Calls while down = %d, want 1", n)
+	}
+	srv.SetDown(false)
+	resp, err = http.Get(srv.URL + "/api/tags")
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("after SetDown(false): %v %v", resp, err)
+	}
+	resp.Body.Close()
+}

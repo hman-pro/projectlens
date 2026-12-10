@@ -512,13 +512,14 @@ func blankPyComments(t string) string {
 	return string(b)
 }
 
-// blankCComments replaces C# `//` and `/* */` comments outside string literals
-// with spaces, keeping every byte offset and line break.
+// blankCComments replaces Go and C# `//` and `/* */` comments outside string
+// literals (including Go raw strings) with spaces, keeping every byte offset
+// and line break.
 func blankCComments(t string) string {
 	b := []byte(t)
 	for i := 0; i < len(b); i++ {
 		switch {
-		case b[i] == '"' || b[i] == '\'':
+		case b[i] == '"' || b[i] == '\'' || b[i] == '`':
 			i = skipString(t, i)
 		case b[i] == '/' && i+1 < len(b) && b[i+1] == '/':
 			for ; i < len(b) && b[i] != '\n'; i++ {

@@ -216,7 +216,7 @@ answer a question about what the code does, where it lives, who calls it,
 what it touches in the database, how it has changed, or what depends on it
 — call ProjectLens first.
 
-**The four workflows:**
+**The workflows:**
 
 | Question type | Tools, in order |
 |---|---|
@@ -224,6 +224,7 @@ what it touches in the database, how it has changed, or what depends on it
 | "Why is this test failing?" | `search_code` → `get_symbol_context` → read test + production file |
 | "What breaks if I change X?" | `find_symbol` → `get_symbol_context` → `get_coupling` → `get_package_summary` (per affected pkg) |
 | "Which code reads/writes table or container T?" | `get_data_context` (pass `database` when ambiguous; `list_data_containers` for an overview) → `get_symbol_context` on top writer |
+| "Who calls this HTTP endpoint? What does service R call?" | `get_http_links` (`callers` before changing an endpoint; `dependencies`, `dependents`, `map` for service dependencies) → `get_symbol_context` on the handler |
 
 The skill also tells the agent when to widen a query with `repo`: the home
 repository by default, a member slug for a question about another service,
@@ -238,11 +239,21 @@ Full details in [`agent/skills/use-projectlens/SKILL.md`](../agent/skills/use-pr
 > skill now covers Go, C#, and Python: the `language` filter, how to read
 > `provenance: syntax` with `confidence_class` `inferred` / `ambiguous`, the
 > new `bases` / `derived` fields, and what stays out of scope (test code,
-> imports, cross-service calls). The PreToolUse hook no longer says to ignore
+> imports, cross-service calls; HTTP links came later, see below). The PreToolUse hook no longer says to ignore
 > non-Go edits; it applies to exported Go, C#, and Python symbols. After
 > upgrading ProjectLens, `lens agent status` reports these items as `stale`;
 > run `lens agent install <claude|codex>` to update them. The tool changes
 > themselves are listed in [`operations.md`](operations.md#mcp).
+
+> **Changed with cross-service HTTP links (spec 009).** The `use-projectlens`
+> skill now tells the agent to call `get_http_links` before changing an HTTP
+> endpoint, how to read the `matched`, `model_linked`, `possible`,
+> `unresolved` and `external` labels (unresolved callers are candidates to
+> check), and that a member in `members_without_facts` is unknown rather than
+> callerless. After upgrading, `lens agent status` reports the skill as
+> `stale`; run `lens agent install <claude|codex>`. The links need a link run
+> first (`lens index-links`, or any workspace index command): see
+> [`operations.md`](operations.md#cross-service-http-links).
 
 ### `capture-knowledge` at a glance
 

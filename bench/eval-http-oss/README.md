@@ -35,7 +35,8 @@ differ (p=0.5; the same outcome on 144 of 146 cases). qwen3c30 answers none on m
 between identical runs. 14 stale cases (Airflow 2, Sentry 12) are reported and not scored, and Sentry has 1 scored link case,
 so its rows say little.
 
-The full tables (per workspace, per tag, oracle pairing, latency, calibration) are in [RESULTS.md](RESULTS.md).
+The full tables (per workspace, per tag, oracle pairing, latency, calibration) are in [RESULTS.md](RESULTS.md). The
+`model_linked` score cutoff of the cross-service link step, and how it was measured, is in [CUTOFF.md](CUTOFF.md).
 
 ## Prerequisites
 
@@ -119,3 +120,6 @@ notes.
 | `test_analyze.py` | Unit tests for `analyze.py` |
 | `results/` | Raw `lens eval-http --json` reports, logs, ranks and the commit stamp |
 | `RESULTS.md` | Generated results |
+| `cutoff.py` | Measures the `model_linked` cutoff from per-case `--json` answers (research R7 of spec 009) |
+| `test_cutoff.py` | Unit tests for `cutoff.py` |
+| `CUTOFF.md` | The measured cutoff, its method and the public-set numbers |

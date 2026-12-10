@@ -22,6 +22,7 @@ import (
 	"github.com/hman-pro/projectlens/internal/embeddings"
 	"github.com/hman-pro/projectlens/internal/gitenv"
 	"github.com/hman-pro/projectlens/internal/graph"
+	"github.com/hman-pro/projectlens/internal/httpeval"
 	"github.com/hman-pro/projectlens/internal/logger"
 	"github.com/hman-pro/projectlens/internal/parser"
 	"github.com/hman-pro/projectlens/internal/storage"
@@ -44,6 +45,7 @@ type Indexer struct {
 	data              *dataaccess.Compiled // nil: no data declaration
 	embedIdentity     string               // captured from embedder.EmbedIdentity() at construction
 	summarizeIdentity string               // captured from summarizer.SummaryIdentity()
+	httpFactsLoad     httpCorpusLoader     // loads the member corpus for the HTTP facts step; tests replace it
 }
 
 // Stats records what the pipeline produced.
@@ -82,6 +84,8 @@ func New(db *storage.DB, embedder embeddings.Embedder, summarizer summaries.Pack
 		cfg:          cfg,
 		ambiguityCap: opts.AmbiguityCap,
 		data:         opts.Data,
+
+		httpFactsLoad: httpeval.LoadCorpus,
 	}
 	if idx.ambiguityCap < 1 {
 		idx.ambiguityCap = config.DefaultAmbiguityCap
@@ -256,10 +260,24 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 		if err != nil {
 			return nil, err
 		}
+		// HTTP facts are re-extracted when they are missing (a member
+		// indexed before spec 009), come from an older extractor, or sit at
+		// another commit: a commit that changes only tracked config is a
+		// no-op for the code stage but not for the facts, and a facts step
+		// that failed on an earlier run is retried here.
+		commitSHA, herr := gitOutput(idx.repo, "rev-parse", "HEAD")
+		if meta, ok, merr := idx.db.HTTPFactsMeta(ctx); merr != nil {
+			logger.Warn("HTTP facts: reading the facts meta failed; step skipped", "error", merr)
+		} else if !ok || meta.ExtractorVersion != httpeval.FactsVersion() || meta.CommitSHA != commitSHA {
+			if herr != nil {
+				logger.Warn("HTTP facts: git rev-parse HEAD failed; step skipped", "error", herr)
+			} else {
+				idx.httpFactsStep(ctx, commitSHA)
+			}
+		}
 		// Record a zero-work completed run so the Pipeline view
 		// reflects the just-confirmed up-to-date state instead of
 		// keeping a stale failed row as latest.
-		commitSHA, _ := gitOutput(idx.repo, "rev-parse", "HEAD")
 		now := time.Now()
 		bg, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -535,6 +553,9 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 		return nil, err
 	}
 
+	// ── Step 9c: HTTP facts ─────────────────────────────────────────────
+	idx.httpFactsStep(ctx, commitSHA)
+
 	// ── Step 10: Summarize packages ─────────────────────────────────────
 	logger.Step("Step 10: Summarize packages")
 	stepStart = time.Now()
@@ -704,6 +725,11 @@ func (idx *Indexer) completeWithoutSources(ctx context.Context, stats *Stats, de
 	logger.Warn(OutcomeNoSupportedFiles+": nothing to index (looked for .go, .cs and .py files)", "repo", idx.repo)
 	stats.Outcome = OutcomeNoSupportedFiles
 	commitSHA, _ := gitOutput(idx.repo, "rev-parse", "HEAD")
+	// Tracked config still counts: store (empty) HTTP facts so the member is
+	// not reported as never indexed.
+	if commitSHA != "" {
+		idx.httpFactsStep(ctx, commitSHA)
+	}
 	now := time.Now()
 	if err := idx.db.RecordStageRun(ctx, commitSHA, "code", "completed", now, now,
 		storage.RunProviders{Embed: idx.embedIdentity, Summarize: idx.summarizeIdentity},

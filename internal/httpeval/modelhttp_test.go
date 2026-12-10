@@ -57,6 +57,7 @@ func TestModelUnavailableClasses(t *testing.T) {
 		tr  func() *countingTransport
 	}{
 		"model not found": {tr: func() *countingTransport { return &countingTransport{base: http.DefaultTransport} }},
+		"no route":        {tr: func() *countingTransport { return &countingTransport{base: http.DefaultTransport} }},
 		"connection refused": {url: refusedURL,
 			tr: func() *countingTransport { return &countingTransport{base: &http.Transport{}} }},
 		"unknown host": {url: "http://no-such-host.invalid:11434", tr: func() *countingTransport {
@@ -68,14 +69,34 @@ func TestModelUnavailableClasses(t *testing.T) {
 			t.Run(name+"/"+decider, func(t *testing.T) {
 				url := tc.url
 				if url == "" {
-					s := newChatServer(t, replay([]byte(`{"error":"model \"x:1\" not found, try pulling it first"}`), http.StatusNotFound))
+					body := []byte(`{"error":"model \"x:1\" not found, try pulling it first"}`)
+					if name == "no route" {
+						// A stock Ollama without /v1/systemone.
+						body = []byte("404 page not found")
+					}
+					s := newChatServer(t, replay(body, http.StatusNotFound))
 					url = s.URL
 				}
 				tr := tc.tr()
 				decide := modelDeciders(url, &http.Client{Transport: tr})[decider]
+				// The first answer names why, for the link step's summary.
+				wantReason := ReasonCannotConnect
+				switch name {
+				case "model not found":
+					wantReason = ReasonModelNotFound
+				case "no route":
+					wantReason = ReasonNoRoute
+					if decider == "qwen" {
+						wantReason = reasonNoChatRoute
+					}
+				}
 				for i := 0; i < 3; i++ {
-					if a := decide(); !errors.Is(a.Err, ErrUnavailable) {
+					a := decide()
+					if !errors.Is(a.Err, ErrUnavailable) {
 						t.Errorf("call %d: %v, want ErrUnavailable", i, a.Err)
+					}
+					if i == 0 && ErrorReason(a.Err) != wantReason {
+						t.Errorf("reason %q, want %q", ErrorReason(a.Err), wantReason)
 					}
 				}
 				if n := tr.trips.Load(); n != 1 {

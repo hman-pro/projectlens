@@ -86,6 +86,9 @@ func TestLoadCorpus(t *testing.T) {
 			t.Errorf("client file = %+v", f)
 		}
 	}
+	if f, ok := c.file("storefront", "client.py"); !ok || len(f.Symbols) != 1 || f.Symbols[0].Scip != "scip fetch" {
+		t.Errorf("client symbols must carry their SCIP id: %+v", f.Symbols)
+	}
 	if len(paths) != 2 || paths[0] != "storefront:client.py" || paths[1] != "storefront:svc.py" {
 		t.Errorf("files = %v", paths)
 	}
@@ -103,6 +106,9 @@ func TestLoadCorpus(t *testing.T) {
 	got := BuildCallers(c, ExtractCalls(f))
 	if len(got) != 1 || got[0].URLExpr != `"/items"` || got[0].Wrapper == nil || got[0].Symbol != "list_items" {
 		t.Fatalf("callers = %+v", got)
+	}
+	if got[0].SymbolScip != "scip list_items" || got[0].Wrapper.SymbolScip != "scip fetch" {
+		t.Errorf("caller scip = %q, wrapper scip = %q", got[0].SymbolScip, got[0].Wrapper.SymbolScip)
 	}
 
 	// A member checkout that is a missing member root fails cleanly.

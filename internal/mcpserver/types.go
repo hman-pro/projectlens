@@ -172,7 +172,10 @@ type SymbolContextPayload struct {
 	// DataAccess lists the data containers and SQL tables the target reads,
 	// writes or references (spec 003).
 	DataAccess []DataAccessHit `json:"data_access,omitempty"`
-	Trust      *Trust          `json:"trust,omitempty"`
+	// HTTP lists the HTTP endpoints the symbol serves and the calls it
+	// makes (spec 009); omitted when it does neither.
+	HTTP  *SymbolHTTP `json:"http,omitempty"`
+	Trust *Trust      `json:"trust,omitempty"`
 	// Scope is set only on a not-found answer from several members (R9).
 	Scope *ScopeReport `json:"scope,omitempty"`
 }
@@ -537,4 +540,209 @@ type IndexStatusPayload struct {
 	// scope: [] when all match; omitted (nil) unless the workspace declares
 	// data and every member has a code run that recorded its matches.
 	DataDeclarationsUnmatched []string `json:"data_declarations_unmatched,omitzero"`
+	// HTTPLinks is the latest HTTP link run (spec 009); omitted before the
+	// first one.
+	HTTPLinks *workspace.HTTPLinkRunView `json:"http_links,omitempty"`
+}
+
+// HTTPCaller is one HTTP call of the workspace link set (spec 009,
+// contracts/mcp-tools.md). Fields that do not apply are omitted: Rank only
+// in an unresolved list, ExternalHost only for external, the model fields
+// only when the model decided.
+type HTTPCaller struct {
+	Repo            string   `json:"repo"`
+	File            string   `json:"file"`
+	Line            int      `json:"line"`
+	Symbol          string   `json:"symbol"`
+	ScipSymbol      string   `json:"scip_symbol,omitempty"`
+	Method          string   `json:"method"`
+	URLExpr         string   `json:"url_expr"`
+	Label           string   `json:"label"`
+	Provenance      string   `json:"provenance,omitempty"`
+	ConfidenceClass string   `json:"confidence_class,omitempty"`
+	Confidence      *float64 `json:"confidence,omitempty"`
+	Model           string   `json:"model,omitempty"`
+	ModelDigest     string   `json:"model_digest,omitempty"`
+	Evidence        string   `json:"evidence,omitempty"`
+	ModelNote       string   `json:"model_note,omitempty"`
+	Rank            int      `json:"rank,omitempty"`
+	ExternalHost    string   `json:"external_host,omitempty"`
+	FactsCommit     string   `json:"facts_commit"`
+	// Endpoint is the identity of the endpoint a linked call reaches
+	// (matched, model_linked, possible); empty for unresolved and external.
+	Endpoint string `json:"endpoint,omitempty"`
+}
+
+// HTTPEndpoint is one HTTP endpoint of a member; Route and Handler are the
+// redacted display forms.
+type HTTPEndpoint struct {
+	Identity    string   `json:"identity"`
+	Repo        string   `json:"repo"`
+	Methods     []string `json:"methods"`
+	Route       string   `json:"route"`
+	Handler     string   `json:"handler"`
+	ScipSymbol  string   `json:"scip_symbol,omitempty"`
+	File        string   `json:"file"`
+	Line        int      `json:"line"`
+	FactsCommit string   `json:"facts_commit"`
+}
+
+// HTTPCallersByLabel groups an endpoint's linked callers by label.
+type HTTPCallersByLabel struct {
+	Matched     []HTTPCaller `json:"matched"`
+	ModelLinked []HTTPCaller `json:"model_linked"`
+	Possible    []HTTPCaller `json:"possible"`
+}
+
+// HTTPCallersPayload is the structured response for get_http_links
+// mode=callers. Ambiguous: Endpoint is omitted, Candidates lists the
+// matches and Callers is empty. NotFound: no endpoint matched. Unresolved
+// lists the unresolved calls that name the endpoint as a candidate, capped
+// at 50 unless unresolved_repo was given; UnresolvedTotal is the full count.
+// The other modes get their own payload types, since "unresolved" differs.
+type HTTPCallersPayload struct {
+	Mode                string             `json:"mode"`
+	Endpoint            *HTTPEndpoint      `json:"endpoint,omitempty"`
+	NotFound            bool               `json:"not_found,omitempty"`
+	Ambiguous           bool               `json:"ambiguous"`
+	Candidates          []HTTPEndpoint     `json:"candidates,omitempty"`
+	Callers             HTTPCallersByLabel `json:"callers"`
+	Unresolved          []HTTPCaller       `json:"unresolved"`
+	UnresolvedTotal     int                `json:"unresolved_total"`
+	UnresolvedCapped    bool               `json:"unresolved_capped"`
+	MembersWithoutFacts []string           `json:"members_without_facts"`
+	LinkRun             *LinkRunView       `json:"link_run,omitempty"`
+}
+
+// LinkRunView is the HTTP link step's state, shared by get_http_links and
+// index_status.http_links. It is defined once, in the workspace package,
+// where lens status uses it too. Status and Error come from the latest run
+// row; Counts, Model and Members from the latest completed one.
+type (
+	LinkRunView = workspace.HTTPLinkRunView
+	LinkCounts  = workspace.HTTPLinkCounts
+	LinkModel   = workspace.HTTPLinkModel
+	LinkMember  = workspace.HTTPLinkMember
+)
+
+// HTTPLinkedCounts are linked calls per label.
+type HTTPLinkedCounts struct {
+	Matched     int `json:"matched"`
+	ModelLinked int `json:"model_linked"`
+	Possible    int `json:"possible"`
+}
+
+// HTTPDependenciesPayload is the structured response for get_http_links
+// mode=dependencies: the calls repo makes, by endpoint it reaches, external
+// host, and unresolved call with its candidates.
+type HTTPDependenciesPayload struct {
+	Mode                string                     `json:"mode"`
+	Repo                string                     `json:"repo"`
+	Endpoints           []HTTPDependencyEndpoint   `json:"endpoints"`
+	External            []HTTPDependencyExternal   `json:"external"`
+	Unresolved          []HTTPDependencyUnresolved `json:"unresolved"`
+	MembersWithoutFacts []string                   `json:"members_without_facts"`
+	LinkRun             *LinkRunView               `json:"link_run,omitempty"`
+}
+
+// HTTPDependencyEndpoint is one endpoint repo calls and the calls that reach it.
+type HTTPDependencyEndpoint struct {
+	Endpoint HTTPEndpoint `json:"endpoint"`
+	Calls    []HTTPCaller `json:"calls"`
+}
+
+// HTTPDependencyExternal is one external host repo calls.
+type HTTPDependencyExternal struct {
+	Host  string       `json:"host"`
+	Calls []HTTPCaller `json:"calls"`
+}
+
+// HTTPDependencyUnresolved is an unresolved call of repo and its candidate
+// endpoints, in rank order.
+type HTTPDependencyUnresolved struct {
+	Call       HTTPCaller     `json:"call"`
+	Candidates []HTTPEndpoint `json:"candidates"`
+}
+
+// HTTPDependentsPayload is the structured response for get_http_links
+// mode=dependents: the members that call repo, with linked counts per label,
+// and how many unresolved calls of other members name a repo endpoint as a
+// candidate.
+type HTTPDependentsPayload struct {
+	Mode                 string                `json:"mode"`
+	Repo                 string                `json:"repo"`
+	Members              []HTTPDependentMember `json:"members"`
+	UnresolvedCandidates int                   `json:"unresolved_candidates"`
+	MembersWithoutFacts  []string              `json:"members_without_facts"`
+	LinkRun              *LinkRunView          `json:"link_run,omitempty"`
+}
+
+// HTTPDependentMember is one calling member's linked counts.
+type HTTPDependentMember struct {
+	Repo   string           `json:"repo"`
+	Counts HTTPLinkedCounts `json:"counts"`
+}
+
+// HTTPMapPayload is the structured response for get_http_links mode=map:
+// the workspace's service map.
+type HTTPMapPayload struct {
+	Mode                string              `json:"mode"`
+	Edges               []HTTPMapEdge       `json:"edges"`
+	Self                []HTTPMapSelf       `json:"self"`
+	External            []HTTPMapExternal   `json:"external"`
+	Unresolved          []HTTPMapUnresolved `json:"unresolved"`
+	MembersWithoutFacts []string            `json:"members_without_facts"`
+	LinkRun             *LinkRunView        `json:"link_run,omitempty"`
+}
+
+// HTTPMapEdge is the linked calls from one member to another's endpoints.
+type HTTPMapEdge struct {
+	From   string           `json:"from"`
+	To     string           `json:"to"`
+	Counts HTTPLinkedCounts `json:"counts"`
+}
+
+// HTTPMapSelf is a member's linked calls to its own endpoints.
+type HTTPMapSelf struct {
+	Repo   string           `json:"repo"`
+	Counts HTTPLinkedCounts `json:"counts"`
+}
+
+// HTTPMapExternal is a member's calls to one external host.
+type HTTPMapExternal struct {
+	From  string `json:"from"`
+	Host  string `json:"host"`
+	Calls int    `json:"calls"`
+}
+
+// HTTPMapUnresolved is a member's unresolved calls.
+type HTTPMapUnresolved struct {
+	Repo  string `json:"repo"`
+	Calls int    `json:"calls"`
+}
+
+// SymbolHTTP is get_symbol_context's http block: the endpoints the symbol
+// serves and the calls it makes.
+type SymbolHTTP struct {
+	Serves []HTTPServed `json:"serves"`
+	Calls  []HTTPCaller `json:"calls"`
+	// MembersWithoutFacts are the members the latest completed link run had
+	// no HTTP facts for (FR-016a).
+	MembersWithoutFacts []string `json:"members_without_facts,omitempty"`
+}
+
+// HTTPServedCounts counts an endpoint's callers per label.
+type HTTPServedCounts struct {
+	Matched     int `json:"matched"`
+	ModelLinked int `json:"model_linked"`
+	Possible    int `json:"possible"`
+	Unresolved  int `json:"unresolved"`
+}
+
+// HTTPServed is one endpoint a symbol serves: counts per label and up to 10
+// linked callers, matched first.
+type HTTPServed struct {
+	Endpoint HTTPEndpoint     `json:"endpoint"`
+	Counts   HTTPServedCounts `json:"counts"`
+	Callers  []HTTPCaller     `json:"callers"`
 }
