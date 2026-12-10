@@ -125,8 +125,8 @@ n, measured_on}`. Method, run during implementation after the extraction changes
    interval, n) per label.
 5. Record the digest from `/api/tags` of the host the run used.
 
-Publicly recorded: the cutoff, n, the method and the public-set numbers. Private-set results are
-reported in the PR conversation only, as aggregate numbers with no repository names
+Publicly recorded: the cutoff, n, the method and the public-set numbers. Private-set results stay
+with the maintainer (the PR is public), as aggregate numbers with no repository names
 (projectlens-stays-generic).
 
 **Expected outcome**: today's data puts 0.9-score precision at ~0.78–0.83, so "no cutoff" (an
