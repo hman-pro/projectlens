@@ -257,6 +257,14 @@ class Spec010(unittest.TestCase):
         self.assertIn("| unresolved / parameter | 1 | 0 | 0 | 1 | 0 |", lines)
         self.assertIn("| partial | 1 | 0 | 0 | 0 | 1 |", lines)
 
+    def test_stale_note_when_runs_disagree(self):
+        cases, runs = self.sections()
+        other = json.loads(json.dumps(runs[("rules", False)]["eshop"]))
+        other["totals"]["stale"] = 1
+        runs[("nimble", False)] = {"eshop": other}
+        self.assertTrue(analyze.section_stale_note(runs)[1].startswith("Note: stale counts differ between runs of eshop"))
+        self.assertEqual(analyze.section_stale_note({("rules", False): runs[("rules", False)]}), [])
+
     def test_old_reports_without_keys_skip_sections(self):
         write(self.base, "rules-eshop.json", report({"e001": {"correct_link": 1}}))
         cases, runs = self.sections()

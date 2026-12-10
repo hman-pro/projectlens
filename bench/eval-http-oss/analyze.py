@@ -312,6 +312,20 @@ def section_header(base, runs, cases):
     return lines
 
 
+def section_stale_note(runs):
+    """One line when runs of one workspace disagree on the stale count (made with different extractor code)."""
+    diff = []
+    for ws in WORKSPACES:
+        stale = {r: rep[ws]["totals"]["stale"] for (r, _), rep in runs.items() if ws in rep}
+        if len(set(stale.values())) > 1:
+            diff.append(ws + " (" + ", ".join(f"{r} {n}" for r, n in sorted(stale.items())) + ")")
+    if not diff:
+        return []
+    return ["", "Note: stale counts differ between runs of " + "; ".join(diff) + ". The rules runs were regenerated "
+            "with current extraction, which no longer extracts a commented-out call (eshop e006, an `expect: none` "
+            "case), so it is stale there and still scored in the earlier model runs; no link changed."]
+
+
 def section_scores(runs, cases):
     complete = complete_runs(runs, cases)
     lines = ["", "## Scores", "",
@@ -614,6 +628,7 @@ def write_results(base):
     cases = load_cases(base)
     runs = load_runs(base)
     lines = section_header(base, runs, cases)
+    lines += section_stale_note(runs)
     lines += section_scores(runs, cases)
     lines += section_retrieval(runs, cases)
     lines += section_shortlist(runs, cases, read_ranks(base))

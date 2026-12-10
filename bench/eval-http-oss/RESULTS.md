@@ -1,12 +1,16 @@
 # eval-http OSS benchmark results
 
-ProjectLens commit: `b0212f32d07ffb4b44812751686a3885886a305c`
+**MIXED COMMITS: the runs were made with different ProjectLens code; do not publish.**
+
+ProjectLens commit: `b0212f32d07ffb4b44812751686a3885886a305c, c12374bc38c43d551b5538d17a90137b9d5043a3`
 
 | workspace | cases | stale | shortlist recall |
 |---|---|---|---|
 | eshop | 46 | 0 | 0.90 |
 | airflow | 83 | 2 | 0.73 |
 | sentry | 31 | 12 | 1.00 |
+
+Note: stale counts differ between runs of eshop (nimble 0, nimble-mac 0, qwen3c30 0, rules 1). The rules runs were regenerated with current extraction, which no longer extracts a commented-out call (eshop e006, an `expect: none` case), so it is stale there and still scored in the earlier model runs; no link changed.
 
 ## Scores
 
@@ -16,8 +20,8 @@ The all-workspaces rows and every comparison below include only runs with an ava
 
 | run | n | CL | WL | FL | MS | CN | ER | precision [95%] | recall [95%] |
 |---|---|---|---|---|---|---|---|---|---|
-| rules | 146 | 16 | 3 | 0 | 67 | 60 | 0 | 0.84 [0.62-0.94] | 0.19 [0.12-0.28] |
-| rules (oracle) | 146 | 16 | 3 | 0 | 67 | 60 | 0 | 0.84 [0.62-0.94] | 0.19 [0.12-0.28] |
+| rules | 145 | 16 | 3 | 0 | 67 | 59 | 0 | 0.84 [0.62-0.94] | 0.19 [0.12-0.28] |
+| rules (oracle) | 145 | 16 | 3 | 0 | 67 | 59 | 0 | 0.84 [0.62-0.94] | 0.19 [0.12-0.28] |
 | qwen3c30 | 146 | 30 | 3 | 1 | 53 | 59 | 0 | 0.88 [0.73-0.95] | 0.35 [0.26-0.45] |
 | qwen3c30 (oracle) | 146 | 36 | 3 | 1 | 47 | 59 | 0 | 0.90 [0.77-0.96] | 0.42 [0.32-0.52] |
 | nimble | 146 | 60 | 10 | 6 | 16 | 54 | 0 | 0.79 [0.69-0.87] | 0.70 [0.59-0.78] |
@@ -29,8 +33,8 @@ The all-workspaces rows and every comparison below include only runs with an ava
 
 | run | n | CL | WL | FL | MS | CN | ER | precision [95%] | recall [95%] |
 |---|---|---|---|---|---|---|---|---|---|
-| rules | 46 | 2 | 0 | 0 | 27 | 17 | 0 | 1.00 [0.34-1.00] | 0.07 [0.02-0.22] |
-| rules (oracle) | 46 | 2 | 0 | 0 | 27 | 17 | 0 | 1.00 [0.34-1.00] | 0.07 [0.02-0.22] |
+| rules | 45 | 2 | 0 | 0 | 27 | 16 | 0 | 1.00 [0.34-1.00] | 0.07 [0.02-0.22] |
+| rules (oracle) | 45 | 2 | 0 | 0 | 27 | 16 | 0 | 1.00 [0.34-1.00] | 0.07 [0.02-0.22] |
 | qwen3c30 | 46 | 9 | 0 | 0 | 20 | 17 | 0 | 1.00 [0.70-1.00] | 0.31 [0.17-0.49] |
 | qwen3c30 (oracle) | 46 | 8 | 0 | 0 | 21 | 17 | 0 | 1.00 [0.68-1.00] | 0.28 [0.15-0.46] |
 | nimble | 46 | 23 | 1 | 1 | 5 | 16 | 0 | 0.92 [0.75-0.98] | 0.79 [0.62-0.90] |
@@ -96,7 +100,7 @@ Correct (correct_link or correct_none) over cases, normal runs.
 | cross-member (1) | 0 | 0 | 1 | 1 |
 | external (24) | 24 | 24 | 24 | 24 |
 | cross-language (7) | 7 | 7 | 7 | 7 |
-| not-http (33) | 33 | 32 | 29 | 29 |
+| not-http (33) | 32 | 32 | 29 | 29 |
 | test-client (1) | 1 | 1 | 0 | 0 |
 | config (92) | 23 | 37 | 66 | 67 |
 | constants (29) | 2 | 11 | 23 | 24 |
@@ -113,8 +117,8 @@ All workspaces, cases tagged dev-tool removed.
 
 | run | n | CL | WL | FL | MS | CN | ER | precision [95%] | recall [95%] |
 |---|---|---|---|---|---|---|---|---|---|
-| rules | 140 | 16 | 3 | 0 | 66 | 55 | 0 | 0.84 [0.62-0.94] | 0.19 [0.12-0.28] |
-| rules (oracle) | 140 | 16 | 3 | 0 | 66 | 55 | 0 | 0.84 [0.62-0.94] | 0.19 [0.12-0.28] |
+| rules | 139 | 16 | 3 | 0 | 66 | 54 | 0 | 0.84 [0.62-0.94] | 0.19 [0.12-0.28] |
+| rules (oracle) | 139 | 16 | 3 | 0 | 66 | 54 | 0 | 0.84 [0.62-0.94] | 0.19 [0.12-0.28] |
 | qwen3c30 | 140 | 30 | 3 | 1 | 52 | 54 | 0 | 0.88 [0.73-0.95] | 0.35 [0.26-0.46] |
 | qwen3c30 (oracle) | 140 | 36 | 3 | 1 | 46 | 54 | 0 | 0.90 [0.77-0.96] | 0.42 [0.32-0.53] |
 | nimble | 140 | 59 | 10 | 5 | 16 | 50 | 0 | 0.80 [0.69-0.87] | 0.69 [0.59-0.78] |
@@ -130,9 +134,9 @@ Exact two-sided sign test on cases where exactly one of the two is correct.
 
 | pair | only first | only second | p (sign test) | same outcome |
 |---|---|---|---|---|
-| rules vs qwen3c30 | 9 | 22 | 0.0294 | 112/146 |
-| rules vs nimble | 6 | 44 | 0.0000 | 88/146 |
-| rules vs nimble-mac | 5 | 45 | 0.0000 | 88/146 |
+| rules vs qwen3c30 | 9 | 22 | 0.0294 | 111/145 |
+| rules vs nimble | 6 | 44 | 0.0000 | 87/145 |
+| rules vs nimble-mac | 5 | 45 | 0.0000 | 87/145 |
 | qwen3c30 vs nimble | 5 | 30 | 0.0000 | 104/146 |
 | qwen3c30 vs nimble-mac | 4 | 31 | 0.0000 | 104/146 |
 | nimble vs nimble-mac | 0 | 2 | 0.5000 | 144/146 |
@@ -141,7 +145,7 @@ Exact two-sided sign test on cases where exactly one of the two is correct.
 
 | pair | only first | only second | p (sign test) | same outcome |
 |---|---|---|---|---|
-| rules vs rules (oracle) | 0 | 0 | 1.0000 | 146/146 |
+| rules vs rules (oracle) | 0 | 0 | 1.0000 | 145/145 |
 | qwen3c30 vs qwen3c30 (oracle) | 1 | 7 | 0.0703 | 138/146 |
 | nimble vs nimble (oracle) | 0 | 17 | 0.0000 | 129/146 |
 | nimble-mac vs nimble-mac (oracle) | 0 | 17 | 0.0000 | 129/146 |
@@ -192,3 +196,56 @@ Buckets are disjoint: [0.5,0.7), [0.7,0.9), [0.9,1.0]. The `<0.5` column is only
 ### Run problems
 
 None: every run has an available report for every workspace.
+
+## Spec 010: honest callers
+
+### Coverage of the callers answer (spec 010 SC-001)
+
+A labelled link case is covered when its endpoint is the call's link target, is on the call's candidate list, or the call cannot be ruled out for it. Measured over scored link cases (the endpoint was extracted). Cases the rules decider matched to a wrong endpoint on a fully resolved path are excluded and counted apart (the answer shows that wrong link, FR-003); link cases not scored (the endpoint or caller was not extracted) are listed apart and are not counted as misses. The rules decider is the only decider; coverage does not depend on a model.
+
+| workspace | scored link cases | wrongly matched, resolved (excluded) | measured | covered | not covered | unscored link cases |
+|---|---|---|---|---|---|---|
+| eshop | 29 | 0 | 29 | 29 | 0 | 0 |
+| airflow | 56 | 4 | 52 | 52 | 0 | 2 (a010, a031) |
+| sentry | 1 | 0 | 1 | 1 | 0 | 12 (s001, s002, s003, s004, s005, s006, s007, s008, s009, s010, s012, s013) |
+| all | 86 | 4 | 82 | 82 | 0 | |
+
+Covered: 82 of 82 measured link cases (100%). Not covered: none. Excluded (wrongly matched on a resolved path): a018, a028, a036, a040.
+
+### Cannot be ruled out, size per labelled endpoint (spec 010 SC-002)
+
+For each labelled link case's endpoint, how many calls of the workspace cannot be ruled out as its callers (every call counted with the answer's own rule; rules is the only decider). Median and p90 over the scored link cases (nearest rank).
+
+| workspace | link cases | median | p90 |
+|---|---|---|---|
+| eshop | 29 | 0 | 0 |
+| airflow | 56 | 23 | 166 |
+| sentry | 1 | 50 | 50 |
+| all | 86 | 17 | 165 |
+
+### Recall by shortlist depth
+
+Link cases scored by the rules run whose endpoint ranks within the first k of every endpoint (the shortlist ranks callers by shared literal segments; the answer's shortlist is k = 20). "absent" counts cases whose endpoint is not among the candidates at all.
+
+| workspace | link cases | k=1 | k=5 | k=10 | k=20 | k=50 | k=100 | any rank | absent |
+|---|---|---|---|---|---|---|---|---|---|
+| eshop | 29 | 7 | 20 | 24 | 26 | 29 | 29 | 29 | 0 |
+| airflow | 56 | 24 | 36 | 37 | 41 | 47 | 48 | 56 | 0 |
+| sentry | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 0 |
+| all | 86 | 32 | 57 | 62 | 68 | 77 | 78 | 86 | 0 |
+
+### Miss causes by path state
+
+Scored link cases by the call's path state (and source, for a path not resolved), over all workspaces: how many rules linked correctly, how many have the endpoint within the shortlist (rank 0-19), how many are covered by the callers answer, and how many are not.
+
+| path state / source | link cases | linked by rules | in shortlist | covered | not covered |
+|---|---|---|---|---|---|
+| partial / call_result | 2 | 0 | 2 | 2 | 0 |
+| partial / local | 10 | 0 | 10 | 10 | 0 |
+| partial / parameter | 1 | 0 | 1 | 1 | 0 |
+| partial / unknown | 1 | 0 | 1 | 1 | 0 |
+| resolved | 34 | 16 | 34 | 30 | 4 |
+| unresolved / call_result | 3 | 0 | 0 | 3 | 0 |
+| unresolved / local | 14 | 0 | 11 | 14 | 0 |
+| unresolved / parameter | 2 | 0 | 2 | 2 | 0 |
+| unresolved / unknown | 19 | 0 | 7 | 19 | 0 |
