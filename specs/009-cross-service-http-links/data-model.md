@@ -20,8 +20,9 @@ No row = the member has no HTTP facts (FR-016a).
 
 | Column | Type | Notes |
 |---|---|---|
-| `identity` | `TEXT PK` | `<METHOD or *>\|<norm>\|<handler>` (member prefix added in the catalog) |
-| `language`, `method` | `TEXT` | method `''` = any |
+| `identity` | `TEXT PK` | `<norm>\|<handler>` (member prefix added in the catalog) |
+| `language` | `TEXT` | |
+| `methods` | `TEXT[] NOT NULL` | sorted; empty = any method |
 | `template`, `norm` | `TEXT NOT NULL` | raw source template (matching) and normalised route |
 | `shown_template`, `shown_handler` | `TEXT NOT NULL` | redacted display forms (prompts, answers) |
 | `handler` | `TEXT NOT NULL` | raw handler text |
@@ -65,9 +66,9 @@ pruned) and `http_link_runs` (appended, last 20 kept).
 
 | Column | Type | Notes |
 |---|---|---|
-| `identity` | `TEXT PK` | `<member>\|<METHOD or *>\|<norm>\|<handler>` |
+| `identity` | `TEXT PK` | `<member>\|<norm>\|<handler>` |
 | `repo` | `TEXT NOT NULL` | member slug |
-| `language`, `method`, `norm`, `shown_template`, `shown_handler`, `handler_scip`, `file_path`, `line` | | copied from member facts |
+| `language`, `methods`, `norm`, `shown_template`, `shown_handler`, `handler_scip`, `file_path`, `line` | | copied from member facts |
 | `facts_commit` | `TEXT NOT NULL` | |
 
 Index: `(repo, handler_scip)`, `(repo, norm)`.

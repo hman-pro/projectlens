@@ -27,8 +27,8 @@ model outcomes.
 `HTTPEndpoint`:
 
 ```json
-{ "identity": "billing-api|GET|/invoices/{}|GetInvoice", "repo": "billing-api",
-  "method": "GET", "route": "/invoices/{id}", "handler": "GetInvoice",
+{ "identity": "billing-api|/invoices/{}|GetInvoice", "repo": "billing-api",
+  "methods": ["GET"], "route": "/invoices/{id}", "handler": "GetInvoice",
   "scip_symbol": "…", "file": "Controllers/InvoicesController.cs", "line": 21,
   "facts_commit": "def5678" }
 ```

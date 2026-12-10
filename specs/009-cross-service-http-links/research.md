@@ -53,10 +53,13 @@ texts and re-extract in the link step (the drift the brainstorm rejected, and he
 
 **Decision**:
 
-- **Endpoint identity**: `<member>|<METHOD or *>|<normalised route>|<handler text>`, with the
-  route normalised by `httpeval.Normalize` (case-folded for C#). Two extracted endpoints with the
-  same identity are one endpoint (first by file/line wins; the count of folded duplicates is a
-  facts metric). Line and file are display fields, not identity.
+- **Endpoint identity**: `<member>|<normalised route>|<handler text>`, with the route normalised
+  by `httpeval.Normalize` (case-folded for C#). Methods are an attribute (a sorted list; empty =
+  any), so a route registered under two methods with one handler is one endpoint that matches each
+  (spec Edge Cases). Extracted endpoints with the same identity fold into one (methods unioned,
+  first file/line kept; the fold count is a facts metric). Internally the per-method `Endpoint`
+  records stay as extracted, so `Shortlist` and `Rules` are unchanged; a candidate list is
+  deduplicated by identity, keeping the best rank. Line and file are display fields.
 - **Handler symbol**: resolved in the facts step: the innermost symbol whose span holds the route
   line when the route is an attribute/decorator on the handler (C#, Python decorators, FastAPI),
   else the unique same-member symbol whose name is the handler text's last segment; else empty
