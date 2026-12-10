@@ -408,7 +408,7 @@ func renderHTTPCallers(p HTTPCallersPayload) string {
 		b.WriteString(notRuledOutText(p))
 	}
 	for _, m := range p.MembersWithoutPathState {
-		fmt.Fprintf(&b, "\n%s: facts predate path states, re-index\n", m)
+		fmt.Fprintf(&b, "\n%s: re-index for path sources\n", m)
 	}
 	b.WriteString(linkRunNote(p.LinkRun, p.MembersWithoutFacts))
 	return b.String()

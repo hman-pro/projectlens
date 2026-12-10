@@ -135,8 +135,8 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 	if err := yaml.Unmarshal(rawExpect, &expect); err != nil {
 		t.Fatalf("parse links-expect.yaml: %v", err)
 	}
-	if len(expect.Calls) != 14 || len(expect.Model) == 0 {
-		t.Fatalf("links-expect.yaml: %d calls and %d model rules, want 14 and at least 1", len(expect.Calls), len(expect.Model))
+	if len(expect.Calls) != 15 || len(expect.Model) == 0 {
+		t.Fatalf("links-expect.yaml: %d calls and %d model rules, want 15 and at least 1", len(expect.Calls), len(expect.Model))
 	}
 	for _, m := range expect.Model {
 		ollama.SetChoice(m.Match, m.Choose, m.Prob)
@@ -388,11 +388,11 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 	t.Run("not ruled out", func(t *testing.T) {
 		p := callers(map[string]any{"repo": "catalog-api", "method": "GET", "route": "/items/42"})
 		const dyn = "storefront:shop/dynamic_client.py:"
-		want := []string{dyn + "18", dyn + "22", dyn + "9"}
+		want := []string{dyn + "18", dyn + "22", dyn + "26", dyn + "9"}
 		if got := callIDs(p.NotRuledOut); !slices.Equal(got, want) {
-			t.Fatalf("not_ruled_out = %v, want the field, local and item-reviews calls %v", got, want)
+			t.Fatalf("not_ruled_out = %v, want the field, local, parameter and item-reviews calls %v", got, want)
 		}
-		if p.NotRuledOutTotal != 3 || p.NotRuledOutCapped || !reflect.DeepEqual(p.NotRuledOutByMember, map[string]int{"storefront": 3}) || p.HostMapDeclared {
+		if p.NotRuledOutTotal != 4 || p.NotRuledOutCapped || !reflect.DeepEqual(p.NotRuledOutByMember, map[string]int{"storefront": 4}) || p.HostMapDeclared {
 			t.Errorf("total %d capped %v by member %v host map %v", p.NotRuledOutTotal, p.NotRuledOutCapped, p.NotRuledOutByMember, p.HostMapDeclared)
 		}
 		for _, c := range p.NotRuledOut {
@@ -407,6 +407,26 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 				}
 			}
 		}
+		for _, c := range p.NotRuledOut {
+			if callID(c) == dyn+"26" && (c.Label != "unresolved" || c.Endpoint != "") {
+				t.Errorf("parameter caller = %+v, want unresolved and unlinked", c)
+			}
+		}
+		// The wrapper-chain call (a parameter its callers pass) is linked possible
+		// to this endpoint: it is in callers.possible only.
+		const wrapper = "storefront:shop/catalog_client.py:9"
+		inPart := map[string]int{}
+		for part, cs := range map[string][]mcpserver.HTTPCaller{"matched": p.Callers.Matched, "model_linked": p.Callers.ModelLinked,
+			"possible": p.Callers.Possible, "unresolved": p.Unresolved, "not_ruled_out": p.NotRuledOut} {
+			for _, c := range cs {
+				if callID(c) == wrapper {
+					inPart[part]++
+				}
+			}
+		}
+		if !reflect.DeepEqual(inPart, map[string]int{"possible": 1}) {
+			t.Errorf("wrapper-chain call parts = %v, want once in possible", inPart)
+		}
 		for _, c := range p.Unresolved {
 			if strings.Contains(callID(c), "dynamic_client.py:13") {
 				t.Errorf("the contradict call is in the unresolved part")
@@ -416,7 +436,7 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 			t.Errorf("members_without_path_state = %v, want none", p.MembersWithoutPathState)
 		}
 		out := callTool[mcpserver.HTTPCallersPayload](t, ws, "get_http_links", map[string]any{"mode": "callers", "repo": "catalog-api", "method": "GET", "route": "/items/42", "unresolved_repo": "storefront"})
-		if out.NotRuledOutTotal != 3 || len(out.NotRuledOut) != 3 {
+		if out.NotRuledOutTotal != 4 || len(out.NotRuledOut) != 4 {
 			t.Errorf("unresolved_repo storefront: total %d listed %d", out.NotRuledOutTotal, len(out.NotRuledOut))
 		}
 	})
@@ -449,8 +469,8 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 			t.Fatalf("getItem serves %d endpoints, want 1", len(h.HTTP.Serves))
 		}
 		sv := h.HTTP.Serves[0]
-		if sv.Endpoint.Identity != getItem.Identity || sv.Counts.Matched != 2 || sv.Counts.Possible != 1 || sv.Counts.ModelLinked != 0 || sv.Counts.NotRuledOut != 3 {
-			t.Errorf("getItem serves %s counts %+v, want %s with 2 matched, 1 possible, 3 not ruled out", sv.Endpoint.Identity, sv.Counts, getItem.Identity)
+		if sv.Endpoint.Identity != getItem.Identity || sv.Counts.Matched != 2 || sv.Counts.Possible != 1 || sv.Counts.ModelLinked != 0 || sv.Counts.NotRuledOut != 4 {
+			t.Errorf("getItem serves %s counts %+v, want %s with 2 matched, 1 possible, 4 not ruled out", sv.Endpoint.Identity, sv.Counts, getItem.Identity)
 		}
 		if len(sv.Callers) != 3 || sv.Callers[0].Label != "matched" || sv.Callers[2].Label != "possible" {
 			t.Errorf("getItem callers = %v, want 2 matched then 1 possible", callIDs(sv.Callers))

@@ -40,7 +40,7 @@ config file whose URL is `http://hidden-host:9999/never`. Untracked files are ne
 ## Links (spec 009)
 
 [`links-expect.yaml`](links-expect.yaml) lists the link outcome the workspace link step must record
-for every call the extractor finds here (fourteen, across all members), as the smoke test checks it. Its
+for every call the extractor finds here (fifteen, across all members), as the smoke test checks it. Its
 `model:` section scripts the stand-in model (`internal/smoketest/fakeollama.go`, `SetChoice`): the
 wrapper-chain call, which the rules cannot settle, gets `catalog-api:main.go:10` at 0.95; every other
 call the model sees is answered none. The stand-in's digest has no recorded cutoff, so a scripted
@@ -58,7 +58,7 @@ Two additions serve this, both appended so the line numbers above hold:
 
 ## Cannot-be-ruled-out callers (spec 010)
 
-`storefront/shop/dynamic_client.py` holds four calls whose path is not resolved, appended as a new
+`storefront/shop/dynamic_client.py` holds five calls whose path is not resolved, appended as a new
 file so the line numbers above hold. All four are listed in `links-expect.yaml`; none is a labelled
 eval case. They are asked about `GET /items/{id}` (`catalog-api:main.go:10`):
 
@@ -67,13 +67,14 @@ eval case. They are asked about `GET /items/{id}` (`catalog-api:main.go:10`):
 | `dynamic_client.py:9` (`field`) | `self.url + "/bulk"`, a field | unresolved | yes: `*/bulk` can reach `/items/{id}` (`bulk` may be the id) |
 | `dynamic_client.py:13` (`contradict`) | `gateway_url + "/orders/bulk/refunds"`, a parameter | unresolved | no: `orders/bulk/refunds` needs three segments after the base, the route has two |
 | `dynamic_client.py:18` (`local`) | `url + "/bulk"`, a local assigned from a call | unresolved | yes |
+| `dynamic_client.py:26` (`parameter`) | `base + "/bulk"`, a parameter its callers pass | unresolved | yes: `*/bulk` can reach `/items/{id}` and its candidates (the 20 bulk routes) do not hold it |
 | `dynamic_client.py:22` (`item-reviews`) | `gateway_url + "/items/" + key + "/reviews"`, a parameter | possible, to `catalog-api:main.go:11` (`GET /items/{id}/reviews`), scripted in `links-expect.yaml` | yes: linked elsewhere by the model while its path is unresolved, and its candidates include `/items/{id}` |
 
-The first three do not list `GET /items/{id}` among their candidates, because
+The field, contradict, local and parameter calls do not list `GET /items/{id}` among their candidates, because
 `catalog-api/z_bulk.go` mounts 20 routes under `/bulk/` and a path with the literal `bulk` ranks all
 twenty ahead of it in a shortlist of 20 (`ShortlistSize`). Without them every unresolved call in this
 small workspace would list every endpoint and the part would stay empty. The file sorts last by id,
 so the shortlists of the labelled cases above are unchanged (every answer stays in the first 15).
 
-With these additions the link outcomes are 6 matched, 2 possible, 5 unresolved and 1 external (14
+With these additions the link outcomes are 6 matched, 2 possible, 6 unresolved and 1 external (15
 calls); `storefront -> catalog-api` has 2 matched and 2 possible.

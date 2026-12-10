@@ -20,3 +20,7 @@ def lookup(kind):
 
 def item_reviews(gateway_url, key):
     return requests.get(gateway_url + "/items/" + key + "/reviews").json()
+
+
+def bulk_page(base):
+    return requests.get(base + "/bulk").json()

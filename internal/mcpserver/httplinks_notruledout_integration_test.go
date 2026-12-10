@@ -137,7 +137,7 @@ func TestIntegration_CallersNotRuledOut(t *testing.T) {
 		t.Errorf("host_map_declared %v members_without_path_state %v", p.HostMapDeclared, p.MembersWithoutPathState)
 	}
 	for _, s := range []string{"Cannot be ruled out (3: web 2, zed 1):", "This answer is not closed: 3 calls", "No host map is declared",
-		"zed/elsewhere.py:8", "-> possible api|/items/{}/reviews|Reviews", "zed: facts predate path states"} {
+		"zed/elsewhere.py:8", "-> possible api|/items/{}/reviews|Reviews", "zed: re-index for path sources"} {
 		if !strings.Contains(text, s) {
 			t.Errorf("text lacks %q:\n%s", s, text)
 		}

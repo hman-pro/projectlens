@@ -48,3 +48,5 @@ calls:
   - caller: storefront:shop/dynamic_client.py:22    # item-reviews: linked possible to the reviews route while its path is unresolved
     outcome: possible
     endpoint: catalog-api:main.go:11
+  - caller: storefront:shop/dynamic_client.py:26    # parameter: the path is the parameter base
+    outcome: unresolved
