@@ -400,7 +400,8 @@ the exit status, with the model service up and down.
   call appears with its expected trust label.
 - **SC-002**: Precision of each label is measured and reported separately (point estimate, 95%
   interval and n) on the held-out half of the maintainer's private multi-repository labelled set and
-  on the public `bench/eval-http-oss` set. Model-linked reaches at least 0.90 (point estimate) on the
+  on the public `bench/eval-http-oss` set; the private half's numbers go to the maintainer, not the
+public repository or PR. Model-linked reaches at least 0.90 (point estimate) on the
   held-out half, or the label is empty by FR-009. Matched is reported, not gated. The report states
   that cross-service quality rests on the private set, since the public set has one cross-member
   case.

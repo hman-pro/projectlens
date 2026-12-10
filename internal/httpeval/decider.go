@@ -42,8 +42,8 @@ func reasonf(reason, format string, a ...any) error {
 	return withReason(reason, fmt.Errorf(format, a...))
 }
 
-// Printable reasons shared with the link step, which treats the first two as
-// an outage of the model service.
+// Printable reasons shared with the link step, which treats ReasonTimeout and
+// ReasonCannotConnect as an outage of the model service.
 const (
 	// ReasonNoRoute is the reason of a service without the systemone route: a
 	// stock Ollama answers its plain-text "404 page not found". Like a missing
