@@ -107,21 +107,35 @@ app.MapMethods("/hm", new[] { HttpMethods.Options }, h);`), []epWant{
 	mux.Handle("/admin/", http.StripPrefix("/admin", adminMux()))
 	r.Delete("/chi/{id}", newHandler("x(", other()))
 	r.Put("/chi/{id}", newHandler(db, "y()"))
+	r.Get("/ok", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+	r.Get("/ping", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") })
+	r.Get("/items", mw(h.list))
+	r.Post("/items", middleware.Auth(listItems))
+	mux.Handle("/t", http.TimeoutHandler(h, 5*time.Second, "slow"))
+	r.Patch("/fwd", func(w http.ResponseWriter, r *http.Request) { w.Write(w, r) })
 	resp, _ := http.Get("http://other/x")
-}`, SymbolSpan{Name: "main", Start: 2, End: 14}), []epWant{
+}`, SymbolSpan{Name: "main", Start: 2, End: 20}), []epWant{
 			// the handler argument: a name or selector as written
 			{"", "/plain", "getItem", 3},
 			{"GET", "/y/{id}", "h.show", 4},
-			// one call target inside a conversion, a func literal or a wrapper call
+			// a single name passed to an http.* adapter
 			{"POST", "/z", "create", 5},
 			{"GET", "/chi/{id}", "h.list", 6},
+			// a func literal forwarding its own parameters to one call
 			{"POST", "/chi", "createChi", 8},
-			// several call targets: the enclosing function, as before
-			{"PUT", "/g/{id}", "main", 9},
-			{"", "/admin/", "adminMux", 10},
-			{"DELETE", "/chi/{id}", "main", 11},
-			// a constructor call is the one target; strings hold none
-			{"PUT", "/chi/{id}", "newHandler", 12},
+			// anything else: the enclosing function and the method
+			{"PUT", "/g/{id}", "main:PUT", 9},
+			{"", "/admin/", "main:*", 10},
+			{"DELETE", "/chi/{id}", "main:DELETE", 11},
+			{"PUT", "/chi/{id}", "main:PUT", 12},
+			{"GET", "/ok", "main:GET", 13},
+			{"GET", "/ping", "main:GET", 14},
+			// the only argument of any wrapper call
+			{"GET", "/items", "h.list", 15},
+			{"POST", "/items", "listItems", 16},
+			{"", "/t", "h", 17},
+			// a call on the literal's own parameter is no forwarding call
+			{"PATCH", "/fwd", "main:PATCH", 18},
 		}},
 	}
 	for _, tc := range tests {

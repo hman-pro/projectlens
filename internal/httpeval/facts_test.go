@@ -2,6 +2,7 @@ package httpeval
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"sort"
 	"strings"
@@ -103,7 +104,8 @@ func TestFactsFixtureHandlers(t *testing.T) {
 	}{
 		{"catalog-api", "main.go", 10, "/items/{}|getItem", scipOf("catalog-api", "getItem"), []string{"GET"}},
 		{"catalog-api", "main.go", 11, "/items/{}/reviews|listReviews", scipOf("catalog-api", "listReviews"), []string{"GET"}},
-		{"catalog-api", "main.go", 12, "/admin|adminMux", scipOf("catalog-api", "adminMux"), nil},
+		// http.StripPrefix around a call: anonymous, the enclosing function
+		{"catalog-api", "main.go", 12, "/admin|main:*", scipOf("catalog-api", "main"), nil},
 		{"catalog-api", "admin.go", 8, "/stats|itemStats", scipOf("catalog-api", "itemStats"), []string{"GET"}},
 		{"billing-api", "Controllers/InvoicesController.cs", 9, "/api/invoices/{}|Get", scipOf("billing-api", "Get"), []string{"GET"}},
 		{"billing-api", "Controllers/InvoicesController.cs", 15, "/api/invoices|Create", scipOf("billing-api", "Create"), []string{"POST"}},
@@ -154,40 +156,67 @@ func TestFactsFixtureHandlers(t *testing.T) {
 // nothing.
 func TestFactsHandlerSymbolRules(t *testing.T) {
 	src := strings.Join([]string{
-		"from fastapi import FastAPI",                       // 1
-		"app = FastAPI()",                                   // 2
-		"def local(): ...",                                  // 3: before the route
-		"app.add_api_route(\"/a\", views.dup)",              // 4: dup in two other files only
-		"app.add_api_route(\"/b\", handlers.one)",           // 5: one in another file only
-		"app.add_api_route(\"/c\", local)",                  // 6: local twice here, none holds the line: nearest after
-		"def local(): ...",                                  // 7
-		"def local(): ...",                                  // 8
-		"class V:",                                          // 9
-		"    def inner(self): ...",                          // 10
-		"    def inner(self):",                              // 11
-		"        app.add_api_route(\"/d\", endpoint=inner)", // 12: inner here three times, one holds the line
-		"    def inner(self): ...",                          // 13
+		"from fastapi import FastAPI",             // 1
+		"app = FastAPI()",                         // 2
+		"def local(): ...",                        // 3
+		"app.add_api_route(\"/a\", views.dup)",    // 4: argument name, two in other files: none
+		"app.add_api_route(\"/b\", handlers.one)", // 5: argument name, one in another file
+		"app.add_api_route(\"/c\", local)",        // 6: argument name, three here: none
+		"@app.get(\"/e\")",                        // 7: decorated, dec before and after: nearest after
+		"def dec(): ...",                          // 8
+		"def local(): ...",                        // 9
+		"def local(): ...",                        // 10
+		"class V:",                                // 11
+		"    def inner(self): ...",                // 12
+		"    def inner(self):",                    // 13
+		"        urls = [path(\"d/\", views.x)]",  // 14: enclosing method, three here: the one holding the line
+		"    def inner(self): ...",                // 15
+		"def dec(): ...",                          // 16
 	}, "\n")
 	sym := func(id int64, name string, start, end int) SymbolSpan {
-		return SymbolSpan{ID: id, Name: name, Start: start, End: end, Scip: "scip " + name + " " + string(rune('0'+id))}
+		return SymbolSpan{ID: id, Name: name, Start: start, End: end, Scip: fmt.Sprintf("scip %s %d", name, id)}
 	}
 	c := &Corpus{Redactor: NewRedactor(), Files: []FileText{
 		memFile("", "app.py", "python", src,
-			sym(1, "local", 3, 3), sym(2, "local", 7, 7), sym(3, "local", 8, 8), sym(4, "V", 9, 13),
-			sym(5, "inner", 10, 10), sym(6, "inner", 11, 12), sym(7, "inner", 13, 13)),
-		memFile("", "views.py", "python", "def dup(): ...", sym(8, "dup", 1, 1)),
-		memFile("", "views2.py", "python", "def dup(): ...", sym(9, "dup", 1, 1)),
-		memFile("", "handlers.py", "python", "def one(): ...", SymbolSpan{ID: 10, Name: "one", Start: 1, End: 1, Scip: "scip one"}),
+			sym(1, "local", 3, 3), sym(2, "dec", 8, 8), sym(3, "local", 9, 9), sym(4, "local", 10, 10), sym(5, "V", 11, 15),
+			sym(6, "inner", 12, 12), sym(7, "inner", 13, 14), sym(8, "inner", 15, 15), sym(9, "dec", 16, 16)),
+		memFile("", "views.py", "python", "def dup(): ...", sym(10, "dup", 1, 1)),
+		memFile("", "views2.py", "python", "def dup(): ...", sym(11, "dup", 1, 1)),
+		memFile("", "handlers.py", "python", "def one(): ...", SymbolSpan{ID: 12, Name: "one", Start: 1, End: 1, Scip: "scip one"}),
 	}}
 	fs := ExtractFacts(c)
 	for line, want := range map[int]string{
 		4:  "",
 		5:  "scip one",
-		6:  "scip local 2",
-		12: "scip inner 6",
+		6:  "",
+		7:  "scip dec 2",
+		14: "scip inner 7",
 	} {
 		if e := factEndpointByLine(t, fs, "app.py", line); e.HandlerScip != want {
 			t.Errorf("app.py:%d (%s) handler scip %q, want %q", line, e.Handler, e.HandlerScip, want)
+		}
+	}
+
+	// Go handler arguments need a unique match, own file first; an anonymous
+	// handler resolves to its enclosing function.
+	gsrc := strings.Join([]string{
+		"package main",          // 1
+		"func routes() {",       // 2
+		"\tr.Get(\"/u\", show)", // 3: show twice in other files: none
+		"\tr.Get(\"/v\", list)", // 4: list here and elsewhere: the own file's
+		"\tr.Get(\"/w\", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })", // 5: anonymous
+		"}",              // 6
+		"func list() {}", // 7
+	}, "\n")
+	g := &Corpus{Redactor: NewRedactor(), Files: []FileText{
+		memFile("", "routes.go", "go", gsrc, sym(1, "routes", 2, 6), sym(2, "list", 7, 7)),
+		memFile("", "a.go", "go", "package main\nfunc show() {}\nfunc list() {}", sym(3, "show", 2, 2), sym(4, "list", 3, 3)),
+		memFile("", "b.go", "go", "package main\nfunc show() {}", sym(5, "show", 2, 2)),
+	}}
+	gfs := ExtractFacts(g)
+	for line, want := range map[int]string{3: "", 4: "scip list 2", 5: "scip routes 1"} {
+		if e := factEndpointByLine(t, gfs, "routes.go", line); e.HandlerScip != want {
+			t.Errorf("routes.go:%d (%s) handler scip %q, want %q", line, e.Handler, e.HandlerScip, want)
 		}
 	}
 	if got := handlerName("pkg.views::ItemView.get()"); got != "get" {
@@ -229,6 +258,34 @@ func TestFactsFoldEndpoints(t *testing.T) {
 	m := fs.Metrics
 	if m.EndpointsExtracted != 5 || m.Endpoints != 2 || m.EndpointsFolded != 3 {
 		t.Errorf("metrics = %+v", m)
+	}
+}
+
+// TestFactsGoHandlersDoNotFold: anonymous GET and POST handlers on one route
+// in one function, and one route wrapped around two handlers, stay apart.
+func TestFactsGoHandlersDoNotFold(t *testing.T) {
+	src := strings.Join([]string{
+		"package main",
+		"func routes() {",
+		"\tr.Get(\"/a\", func(w http.ResponseWriter, r *http.Request) { w.Write(nil) })",  // 3
+		"\tr.Post(\"/a\", func(w http.ResponseWriter, r *http.Request) { w.Write(nil) })", // 4
+		"\tr.Get(\"/items\", auth(h.list))",                                               // 5
+		"\tr.Post(\"/items\", auth(h.create))",                                            // 6
+		"}",
+	}, "\n")
+	c := &Corpus{Redactor: NewRedactor(), Files: []FileText{memFile("", "routes.go", "go", src,
+		SymbolSpan{ID: 1, Name: "routes", Start: 2, End: 7, Scip: "scip routes"})}}
+	fs := ExtractFacts(c)
+	var keys []string
+	for _, e := range fs.Endpoints {
+		keys = append(keys, e.Key)
+	}
+	want := []string{"/a|routes:GET", "/a|routes:POST", "/items|h.list", "/items|h.create"}
+	if !reflect.DeepEqual(keys, want) || fs.Metrics.EndpointsFolded != 0 {
+		t.Errorf("keys = %v (folded %d), want %v", keys, fs.Metrics.EndpointsFolded, want)
+	}
+	if fs.Endpoints[0].HandlerScip != "scip routes" || fs.Endpoints[1].HandlerScip != "scip routes" {
+		t.Errorf("anonymous handlers resolve to the enclosing function: %+v", fs.Endpoints[:2])
 	}
 }
 

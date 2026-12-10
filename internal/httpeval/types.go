@@ -83,6 +83,11 @@ type Endpoint struct {
 	// router is the last name segment of the receiver the route was registered
 	// on; unexported so it never reaches output. Empty for Django and Go.
 	router string
+	// byArg: Handler names a function passed as an argument (Go, Python
+	// add_api_route), so its symbol must match uniquely. anon: Handler is
+	// "<enclosing function>:<METHOD>" for an inline Go handler, whose symbol
+	// is the enclosing function.
+	byArg, anon bool
 }
 
 // RawCall is one client call found in source.
@@ -107,7 +112,9 @@ type WrapperSite struct {
 // the line number of Snippet's first line. SymbolScip is the SCIP id of the
 // enclosing symbol named by Symbol ("" for top-level code). A prepared Caller
 // is stored as JSON: its exported fields round-trip, its unexported state is
-// dropped and Res stands in for it.
+// dropped and Res stands in for it. That JSON is the stored facts format, so
+// renaming or retyping an exported field (here or in Ref, WrapperSite or
+// Resolution) requires bumping ExtractorVersion.
 type Caller struct {
 	Ref
 	Language, Method, URLExpr, Symbol, Snippet string

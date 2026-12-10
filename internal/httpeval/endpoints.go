@@ -177,16 +177,13 @@ func goEndpoints(f FileText, s srcText) []Endpoint {
 				method = strings.ToUpper(vs[0][1])
 			}
 		}
-		line := s.line(m[2])
-		out = append(out, Endpoint{Ref: Ref{Line: line}, Method: method, Template: path, Handler: goHandler(f, s, m[0], line)})
+		out = append(out, goEndpoint(f, s, m[0], s.line(m[2]), method, path))
 	}
 	for _, m := range goChiRe.FindAllStringSubmatchIndex(s.text, -1) {
 		if s.text[m[2]:m[3]] == "http" {
 			continue
 		}
-		line := s.line(m[6])
-		out = append(out, Endpoint{Ref: Ref{Line: line}, Method: strings.ToUpper(s.text[m[4]:m[5]]),
-			Template: s.text[m[6]:m[7]], Handler: goHandler(f, s, m[0], line)})
+		out = append(out, goEndpoint(f, s, m[0], s.line(m[6]), strings.ToUpper(s.text[m[4]:m[5]]), s.text[m[6]:m[7]]))
 	}
 	return out
 }
@@ -194,65 +191,148 @@ func goEndpoints(f FileText, s srcText) []Endpoint {
 var (
 	goSelectorRe = regexp.MustCompile(`^[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*$`)
 	goNameRe     = regexp.MustCompile(`[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*`)
-	goStringRe   = regexp.MustCompile(`"(?:\\.|[^"\\])*"|` + "`[^`]*`" + `|'(?:\\.|[^'\\])*'`)
+	goFuncLitRe  = regexp.MustCompile(`^func\s*\(`)
 )
 
-// goHandler is the handler of the Go route registration whose call starts at
-// off: its second argument when that is a name or selector (whitespace
-// removed), else the one name inside it (see goInnerHandler), else the
-// enclosing function at line.
-func goHandler(f FileText, s srcText, off, line int) string {
+// goEndpoint is a Go route with its handler (see goHandlerName).
+func goEndpoint(f FileText, s srcText, off, line int, method, path string) Endpoint {
+	e := Endpoint{Ref: Ref{Line: line}, Method: method, Template: path}
 	open := off + strings.IndexByte(s.text[off:], '(')
 	if args, _ := parseArgs(s.text, open, 2); len(args) == 2 {
 		if h, ok := goHandlerName(args[1].text); ok {
-			return h
+			e.Handler, e.byArg = h, true
+			return e
 		}
 	}
-	return handlerAt(f, line)
+	// Anonymous: the enclosing function and the method (Ruling R-f), so two
+	// inline handlers on one route in one function stay apart.
+	m := method
+	if m == "" {
+		m = "*"
+	}
+	e.Handler, e.anon = handlerAt(f, line)+":"+m, true
+	return e
 }
 
-// goHandlerName reads a handler argument: a plain name or selector, else the
-// one identifier-like call target in it (string literals ignored), when there
-// is exactly one: func(w, r) { h(w, r) } or newHandler(db). An outer net/http
-// adapter (http.HandlerFunc(h), http.StripPrefix("/x", mux())) is not a
-// target itself; the names passed to it count as targets.
+// goHandlerName names the function a Go handler argument passes, when it
+// clearly passes one:
+//   - a name or selector: itself (whitespace removed);
+//   - an http.* adapter call: the one name or selector among its arguments
+//     (http.HandlerFunc(h), http.TimeoutHandler(h, 5*time.Second, "msg"));
+//   - any other call with a single argument: that argument, read again
+//     (mw(h.list), auth(logging(h)));
+//   - a func literal whose body is one call forwarding the literal's own
+//     parameters, on no receiver among them: that call's target
+//     (func(w, r) { h(w, r) }).
+//
+// ok is false for anything else.
 func goHandlerName(a string) (string, bool) {
 	a = strings.TrimSpace(a)
 	if goSelectorRe.MatchString(a) {
 		return strings.Join(strings.Fields(a), ""), true
 	}
-	code := goStringRe.ReplaceAllString(a, `""`)
-	names := map[string]bool{}
-	outer := false
-	if loc := goNameRe.FindStringIndex(code); loc != nil && loc[0] == 0 && strings.HasPrefix(strings.TrimSpace(code[loc[1]:]), "(") &&
-		strings.HasPrefix(strings.Join(strings.Fields(code[:loc[1]]), ""), "http.") {
-		outer = true
-		open := loc[1] + strings.IndexByte(code[loc[1]:], '(')
-		if args, ok := parseArgs(code, open, 0); ok {
+	if target, args, ok := goCall(a); ok {
+		if strings.HasPrefix(target, "http.") {
+			var names []string
 			for _, x := range args {
 				if goSelectorRe.MatchString(x.text) {
-					names[strings.Join(strings.Fields(x.text), "")] = true
+					names = append(names, strings.Join(strings.Fields(x.text), ""))
 				}
+			}
+			if len(names) == 1 {
+				return names[0], true
+			}
+			return "", false
+		}
+		if len(args) == 1 {
+			return goHandlerName(args[0].text)
+		}
+		return "", false
+	}
+	return goForwarder(a)
+}
+
+// goCall splits a, when it is exactly one call of a name or selector, into
+// the call target (whitespace removed) and its arguments.
+func goCall(a string) (string, []arg, bool) {
+	loc := goNameRe.FindStringIndex(a)
+	if loc == nil || loc[0] != 0 {
+		return "", nil, false
+	}
+	target := strings.Join(strings.Fields(a[:loc[1]]), "")
+	rest := strings.TrimLeft(a[loc[1]:], " \t\r\n")
+	if target == "func" || !strings.HasPrefix(rest, "(") {
+		return "", nil, false
+	}
+	open := len(a) - len(rest)
+	if closeOf(a, open) != len(a)-1 {
+		return "", nil, false
+	}
+	args, ok := parseArgs(a, open, 0)
+	return target, args, ok
+}
+
+// goForwarder reads a func literal whose body is a single call passing only
+// the literal's own parameters, on a target that is no parameter's method.
+func goForwarder(a string) (string, bool) {
+	if !goFuncLitRe.MatchString(a) {
+		return "", false
+	}
+	open := strings.IndexByte(a, '(')
+	pc := closeOf(a, open)
+	if pc < 0 {
+		return "", false
+	}
+	bi := strings.IndexByte(a[pc+1:], '{')
+	if bi < 0 || strings.TrimSpace(a[pc+1:pc+1+bi]) != "" {
+		return "", false // results declared, or no body
+	}
+	bo := pc + 1 + bi
+	if closeOf(a, bo) != len(a)-1 {
+		return "", false
+	}
+	params := map[string]bool{}
+	if ps, ok := parseArgs(a, open, 0); ok {
+		for _, p := range ps {
+			if fs := strings.Fields(p.text); len(fs) > 0 && fs[0] != "_" {
+				params[fs[0]] = true
 			}
 		}
 	}
-	for i, loc := range goNameRe.FindAllStringIndex(code, -1) {
-		if i == 0 && outer {
-			continue // the outer adapter itself (http.HandlerFunc, http.StripPrefix)
-		}
-		name := strings.Join(strings.Fields(code[loc[0]:loc[1]]), "")
-		if name == "func" || !strings.HasPrefix(strings.TrimSpace(code[loc[1]:]), "(") {
-			continue
-		}
-		names[name] = true
-	}
-	if len(names) != 1 {
+	body := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(a[bo+1:len(a)-1]), ";"))
+	target, args, ok := goCall(body)
+	if !ok || len(args) == 0 {
 		return "", false
 	}
-	for n := range names {
-		return n, true
+	if recv, _, found := strings.Cut(target, "."); found && params[recv] {
+		return "", false
 	}
-	return "", false
+	for _, x := range args {
+		if !params[x.text] {
+			return "", false
+		}
+	}
+	return target, true
+}
+
+// closeOf returns the index of the bracket closing the one at text[open], or
+// -1. Strings are skipped.
+func closeOf(text string, open int) int {
+	depth := 0
+	for i := open; i < len(text); i++ {
+		switch text[i] {
+		case '"', '\'', '`':
+			i = skipString(text, i)
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 // chainTail returns the rest of the statement at off: the remainder of its
@@ -372,14 +452,15 @@ func pythonEndpoints(f FileText, s srcText) []Endpoint {
 		}
 		line := s.line(pathStart)
 		handler := pyHandlerArg(args)
-		if handler == "" {
+		byArg := handler != ""
+		if !byArg {
 			handler = handlerAt(f, line)
 		}
 		method := ""
 		if ms := pyMethods(args[1:]); len(ms) == 1 {
 			method = ms[0]
 		}
-		out = append(out, Endpoint{Ref: Ref{Line: line}, Method: method, Template: path, Handler: handler, router: lastSeg(s.text[m[2]:m[3]])})
+		out = append(out, Endpoint{Ref: Ref{Line: line}, Method: method, Template: path, Handler: handler, router: lastSeg(s.text[m[2]:m[3]]), byArg: byArg})
 	}
 	for _, m := range pyPathRe.FindAllStringIndex(s.text, -1) {
 		args, ok := parseArgs(s.text, m[1]-1, 2)

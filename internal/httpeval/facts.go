@@ -53,9 +53,9 @@ type MemberFacts struct {
 
 // ExtractFacts extracts the HTTP facts of a corpus, which must hold a single
 // member (FactEndpoint carries no member, so endpoints of several members
-// could not be told apart). Endpoints fold by EndpointKey within their member; callers are prepared at
-// extraction and sorted by id. Nothing depends on the member slug, so a
-// corpus loaded with slug "" gives the same facts.
+// could not be told apart). Endpoints fold by EndpointKey; callers are
+// prepared at extraction and sorted by id. Nothing depends on the member
+// slug, so a corpus loaded with slug "" gives the same facts.
 func ExtractFacts(c *Corpus) MemberFacts {
 	eps, _, _, callers := extractAll(c)
 	fs := MemberFacts{Endpoints: foldEndpoints(c.Files, eps), Calls: callers}
@@ -105,6 +105,10 @@ func foldEndpoints(files []FileText, eps []Endpoint) []FactEndpoint {
 		}
 	}
 	syms := symbolsByName(files)
+	fileOf := map[[2]string]FileText{}
+	for _, f := range files {
+		fileOf[[2]string{f.Member, f.Path}] = f
+	}
 	out := make([]FactEndpoint, 0, len(order))
 	for _, k := range order {
 		g := groups[k]
@@ -113,7 +117,7 @@ func foldEndpoints(files []FileText, eps []Endpoint) []FactEndpoint {
 			Key: k[1], Language: e.Language,
 			Template: e.Template, Norm: e.Norm, Handler: e.Handler,
 			ShownTemplate: e.ShownTemplate, ShownHandler: e.ShownHandler,
-			HandlerScip: handlerScip(syms[e.Member], e),
+			HandlerScip: handlerScip(syms[e.Member], fileOf[[2]string{e.Member, e.File}], e),
 			File:        e.File, Line: e.Line,
 		}
 		if !g.any {
@@ -158,12 +162,27 @@ func symbolsByName(files []FileText) map[string]map[string][]fileSymbol {
 	return out
 }
 
-// handlerScip is the SCIP id of an endpoint's handler symbol (research R3):
-// the member symbols named like the handler text's last segment, those in
-// the endpoint's own file preferred. One candidate wins. Several in the own
-// file: the innermost whose span holds the route line, else the nearest one
-// starting at or after it. Otherwise (several elsewhere, none, top level) "".
-func handlerScip(byName map[string][]fileSymbol, e Endpoint) string {
+// handlerScip is the SCIP id of an endpoint's handler symbol (research R3,
+// Ruling R-g), "" when none is certain:
+//   - an anonymous Go handler: the innermost symbol of the endpoint's file
+//     holding the route line (the enclosing function);
+//   - otherwise the member symbols named like the handler text's last
+//     segment, those in the endpoint's own file preferred. A handler named by
+//     an argument (Go, Python add_api_route) needs a unique match: unique in
+//     the own file, else unique in the member. A decorated or enclosing
+//     handler (C#, Python decorators, Django) takes a unique own-file
+//     symbol, else among several in the own file the innermost holding the
+//     route line, else the nearest starting at or after it; with none in the
+//     own file, a unique member symbol.
+//
+// Top-level code has no handler symbol.
+func handlerScip(byName map[string][]fileSymbol, f FileText, e Endpoint) string {
+	if e.anon {
+		if s, ok := f.Enclosing(e.Line); ok {
+			return s.Scip
+		}
+		return ""
+	}
 	if e.Handler == TopLevel {
 		return ""
 	}
@@ -181,9 +200,9 @@ func handlerScip(byName map[string][]fileSymbol, e Endpoint) string {
 	switch {
 	case len(own) == 1:
 		return own[0].Scip
-	case len(own) > 1:
+	case len(own) > 1 && !e.byArg:
 		return pickOwn(own, e.Line).Scip
-	case len(all) == 1:
+	case len(own) == 0 && len(all) == 1:
 		return all[0].span.Scip
 	}
 	return ""
