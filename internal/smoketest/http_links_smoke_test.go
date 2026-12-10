@@ -574,7 +574,6 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 		if s.Decisions.Sent == 0 || s.Decisions.Sent != n || strconv.Itoa(s.Decisions.Sent) != naming {
 			t.Errorf("decisions.sent = %d with %d model requests; %s calls name the changed endpoint as a candidate: want all equal and > 0", s.Decisions.Sent, n, naming)
 		}
-		asked = ollama.Calls("/v1/systemone") // later runs reuse this state
 	})
 
 	t.Run("SC-005 model down", func(t *testing.T) {
@@ -613,16 +612,23 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 		var wg sync.WaitGroup
 		codes := make([]int, 2)
 		errs := make([]string, 2)
+		execErrs := make([]error, 2)
+		bin, dir, args := binPath(t, "lens"), repoRoot(t), lens("index-links")
 		for i := range codes {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				_, stderr, code := runLensCode(t, env, lens("index-links")...)
-				codes[i], errs[i] = code, stderr
+				// No t.Fatal off the test goroutine: the error is reported below.
+				_, stderr, code, err := execLens(bin, dir, env, args...)
+				codes[i], errs[i], execErrs[i] = code, stderr, err
 			}()
 		}
 		wg.Wait()
 		for i := range codes {
+			if execErrs[i] != nil {
+				t.Errorf("concurrent index-links %d: %v", i, execErrs[i])
+				continue
+			}
 			capture(fmt.Sprintf("concurrent index-links %d stderr", i), errs[i])
 			if codes[i] != 0 {
 				t.Errorf("concurrent index-links %d: exit %d\n%s", i, codes[i], errs[i])
@@ -689,7 +695,7 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 			"model":     {"available", "cutoff", "digest", "enabled", "name", "reason"},
 			"redaction": {"config_dropped", "masked", "stripped"},
 		}
-		if got := keys(stdout2raw(stdout)); !reflect.DeepEqual(got, want[""]) {
+		if got := keys(json.RawMessage(stdout)); !reflect.DeepEqual(got, want[""]) {
 			t.Errorf("summary keys = %v, want %v", got, want[""])
 		}
 		for k, w := range want {
@@ -730,7 +736,7 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 		git(t, dir, fixtureGitEnv(), "commit", "-q", "-am", "second action on the invoice route")
 		mustRun("reindex", "--repo", "billing-api")
 		p := callers(map[string]any{"repo": "billing-api", "method": "GET", "route": "/api/invoices/42"})
-		if !p.Ambiguous || p.Endpoint != nil || len(p.Candidates) != 2 || len(p.Callers.Matched)+len(p.Callers.Possible) != 0 {
+		if !p.Ambiguous || p.Endpoint != nil || len(p.Candidates) != 2 || len(p.Callers.Matched)+len(p.Callers.ModelLinked)+len(p.Callers.Possible) != 0 {
 			t.Errorf("callers on a doubly served route = %+v, want ambiguous with 2 candidates and no callers", p)
 		}
 	})
@@ -803,6 +809,3 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 		}
 	})
 }
-
-// stdout2raw returns the command output as a raw JSON message.
-func stdout2raw(s string) json.RawMessage { return json.RawMessage(s) }

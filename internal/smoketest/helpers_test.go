@@ -318,22 +318,33 @@ func runLens(t *testing.T, env []string, args ...string) string {
 // stderr and exit code. Logs go to stderr, so stdout is parseable --json.
 func runLensCode(t *testing.T, env []string, args ...string) (stdout, stderr string, code int) {
 	t.Helper()
-	cmd := exec.Command(binPath(t, "lens"), args...)
-	cmd.Dir = repoRoot(t)
+	stdout, stderr, code, err := execLens(binPath(t, "lens"), repoRoot(t), env, args...)
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	return stdout, stderr, code
+}
+
+// execLens runs the lens binary at bin in dir and returns its stdout, stderr
+// and exit code; err is set only when it could not be run. It never calls
+// t.Fatal, so it is safe from goroutines other than the test's.
+func execLens(bin, dir string, env []string, args ...string) (stdout, stderr string, code int, err error) {
+	cmd := exec.Command(bin, args...)
+	cmd.Dir = dir
 	cmd.Env = env
 	var out, errOut bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errOut
-	err := cmd.Run()
+	runErr := cmd.Run()
 	var exitErr *exec.ExitError
 	switch {
-	case err == nil:
-	case errors.As(err, &exitErr):
+	case runErr == nil:
+	case errors.As(runErr, &exitErr):
 		code = exitErr.ExitCode()
 	default:
-		t.Fatalf("lens %s: %v", strings.Join(args, " "), err)
+		return "", "", 0, fmt.Errorf("lens %s: %w", strings.Join(args, " "), runErr)
 	}
-	return out.String(), errOut.String(), code
+	return out.String(), errOut.String(), code, nil
 }
 
 // lensJSON runs bin/lens, requires exit 0, and strictly decodes stdout into T.
