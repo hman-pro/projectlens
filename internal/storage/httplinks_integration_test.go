@@ -1,0 +1,243 @@
+//go:build integration
+
+package storage_test
+
+import (
+	"context"
+	"encoding/json"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/hman-pro/projectlens/internal/storage"
+)
+
+func linkEndpoints(n int) []storage.HTTPLinkEndpointRow {
+	var out []storage.HTTPLinkEndpointRow
+	for i := 0; i < n; i++ {
+		id := string(rune('a' + i))
+		out = append(out, storage.HTTPLinkEndpointRow{
+			Identity: "m|/x/" + id + "|h" + id, Repo: "m", Language: "go", Methods: []string{"GET"},
+			Norm: "/x/" + id, ShownTemplate: "/x/" + id, ShownHandler: "h" + id,
+			FilePath: "a.go", Line: i + 1, FactsCommit: "c",
+		})
+	}
+	return out
+}
+
+func linkCalls(n int) []storage.HTTPLinkCallRow {
+	var out []storage.HTTPLinkCallRow
+	f := 0.8
+	for i := 0; i < n; i++ {
+		out = append(out, storage.HTTPLinkCallRow{
+			Repo: "w", FilePath: "c.go", Line: i + 1, SymbolName: "Fn", SymbolScip: "s", Language: "go",
+			Method: "GET", URLExpr: "/x/a", Outcome: "possible", EndpointIdentity: "m|/x/a|ha",
+			Provenance: "http_model", ConfidenceClass: "ambiguous", Confidence: &f,
+			Model: "mm", ModelDigest: "dd", Evidence: "ev", FactsCommit: "c",
+			DecidedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			Candidates: []string{"m|/x/a|ha", "m|/x/b|hb"},
+		})
+	}
+	out = append(out, storage.HTTPLinkCallRow{
+		Repo: "w", FilePath: "d.go", Line: 1, SymbolName: "<top-level>", Language: "go", Method: "GET",
+		URLExpr: "/q", Outcome: "unresolved", ModelNote: "none", FactsCommit: "c", DecidedAt: time.Now(),
+	})
+	return out
+}
+
+func decision(key string) storage.HTTPDecisionRow {
+	return storage.HTTPDecisionRow{Key: key, Choice: "m|/x/a|ha", Score: 0.9, Model: "mm", ModelDigest: "dd",
+		Material: "mat", DecidedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+}
+
+func run(trigger string) storage.HTTPLinkRun {
+	return storage.HTTPLinkRun{StartedAt: time.Now(), CompletedAt: time.Now(), Trigger: trigger, Status: "completed",
+		Summary: json.RawMessage(`{"ok":true}`)}
+}
+
+func countRows(t *testing.T, db *storage.DB, table string) int {
+	t.Helper()
+	var n int
+	if err := db.Pool.QueryRow(context.Background(), `SELECT count(*) FROM `+table).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestReplaceHTTPLinksReplacesAndPrunes(t *testing.T) {
+	_, db := migrateScratchCatalog(t)
+	ctx := context.Background()
+	if _, ok, err := db.LatestHTTPLinkRun(ctx); err != nil || ok {
+		t.Fatalf("latest on empty: ok=%v err=%v", ok, err)
+	}
+	set := storage.HTTPLinkSet{Endpoints: linkEndpoints(3), Calls: linkCalls(2),
+		Decisions: []storage.HTTPDecisionRow{decision("k1"), decision("k2")}}
+	id1, err := db.ReplaceHTTPLinks(ctx, set, run("bootstrap"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if countRows(t, db, "http_link_endpoints") != 3 || countRows(t, db, "http_link_calls") != 3 ||
+		countRows(t, db, "http_link_candidates") != 4 || countRows(t, db, "http_link_decisions") != 2 {
+		t.Fatal("unexpected counts after first replace")
+	}
+	// Endpoint round trip, nullable handler_scip.
+	var methods []string
+	var scip *string
+	if err := db.Pool.QueryRow(ctx, `SELECT methods, handler_scip FROM http_link_endpoints WHERE identity='m|/x/a|ha'`).Scan(&methods, &scip); err != nil ||
+		!reflect.DeepEqual(methods, []string{"GET"}) || scip != nil {
+		t.Fatalf("endpoint: %v %v %v", methods, scip, err)
+	}
+	// Candidates in rank order.
+	rows, err := db.Pool.Query(ctx, `SELECT c.endpoint_identity FROM http_link_candidates c JOIN http_link_calls k ON k.id=c.call_id WHERE k.line=1 ORDER BY rank`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cands []string
+	for rows.Next() {
+		var s string
+		_ = rows.Scan(&s)
+		cands = append(cands, s)
+	}
+	rows.Close()
+	if !reflect.DeepEqual(cands, []string{"m|/x/a|ha", "m|/x/b|hb"}) {
+		t.Fatalf("candidates %v", cands)
+	}
+	// Unresolved row stores NULLs.
+	var prov *string
+	if err := db.Pool.QueryRow(ctx, `SELECT provenance FROM http_link_calls WHERE outcome='unresolved'`).Scan(&prov); err != nil || prov != nil {
+		t.Fatalf("unresolved provenance %v %v", prov, err)
+	}
+	got, err := db.LookupHTTPDecisions(ctx, []string{"k1", "k2", "nope"})
+	if err != nil || len(got) != 2 || got["k1"].Choice != "m|/x/a|ha" || got["k1"].Score < 0.89 {
+		t.Fatalf("lookup: %+v %v", got, err)
+	}
+	if got, err := db.LookupHTTPDecisions(ctx, nil); err != nil || len(got) != 0 {
+		t.Fatalf("lookup nil: %v %v", got, err)
+	}
+
+	// Second replace: smaller set, only k2 used; k1 pruned, k3 added.
+	set2 := storage.HTTPLinkSet{Endpoints: linkEndpoints(1), Calls: linkCalls(0),
+		Decisions: []storage.HTTPDecisionRow{decision("k2"), decision("k3")}}
+	id2, err := db.ReplaceHTTPLinks(ctx, set2, run("reindex"))
+	if err != nil || id2 <= id1 {
+		t.Fatalf("second: id=%d err=%v", id2, err)
+	}
+	if countRows(t, db, "http_link_endpoints") != 1 || countRows(t, db, "http_link_calls") != 1 || countRows(t, db, "http_link_candidates") != 0 {
+		t.Fatal("leftovers after second replace")
+	}
+	got, _ = db.LookupHTTPDecisions(ctx, []string{"k1", "k2", "k3"})
+	if _, has := got["k1"]; has || len(got) != 2 {
+		t.Fatalf("decisions after prune: %v", got)
+	}
+	if time.Since(got["k2"].UsedAt) > time.Minute || got["k2"].DecidedAt.Year() != 2026 {
+		t.Fatalf("used/decided: %+v", got["k2"])
+	}
+	latest, ok, err := db.LatestHTTPLinkRun(ctx)
+	if err != nil || !ok || latest.ID != id2 || latest.Trigger != "reindex" || latest.Status != "completed" {
+		t.Fatalf("latest: %+v ok=%v err=%v", latest, ok, err)
+	}
+
+	// Runs: only the latest 20 kept.
+	for i := 0; i < 24; i++ {
+		if _, err := db.ReplaceHTTPLinks(ctx, storage.HTTPLinkSet{}, run("index-links")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := countRows(t, db, "http_link_runs"); n != 20 {
+		t.Fatalf("runs kept: %d", n)
+	}
+	// A failing set rolls everything back.
+	bad := storage.HTTPLinkSet{Endpoints: linkEndpoints(2), Calls: []storage.HTTPLinkCallRow{{Repo: "w", Outcome: "bogus"}}}
+	before := countRows(t, db, "http_link_runs")
+	if _, err := db.ReplaceHTTPLinks(ctx, bad, run("x")); err == nil {
+		t.Fatal("bad set accepted")
+	}
+	if countRows(t, db, "http_link_endpoints") != 0 || countRows(t, db, "http_link_runs") != before {
+		t.Fatal("failed replace was not rolled back")
+	}
+}
+
+func TestReplaceHTTPLinksLargeSet(t *testing.T) {
+	_, db := migrateScratchCatalog(t)
+	ctx := context.Background()
+	set := storage.HTTPLinkSet{Endpoints: linkEndpoints(5), Calls: linkCalls(9000)}
+	if _, err := db.ReplaceHTTPLinks(ctx, set, run("bootstrap")); err != nil {
+		t.Fatal(err)
+	}
+	if countRows(t, db, "http_link_calls") != 9001 || countRows(t, db, "http_link_candidates") != 18000 {
+		t.Fatal("large set counts")
+	}
+}
+
+func TestReplaceHTTPLinksReaderNeverSeesMix(t *testing.T) {
+	_, db := migrateScratchCatalog(t)
+	ctx := context.Background()
+	if _, err := db.ReplaceHTTPLinks(ctx, storage.HTTPLinkSet{Endpoints: linkEndpoints(2), Calls: linkCalls(1)}, run("a")); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				done <- nil
+				return
+			default:
+			}
+			var n int
+			if err := db.Pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM http_link_endpoints) + (SELECT count(*) FROM http_link_calls)`).Scan(&n); err != nil {
+				done <- err
+				return
+			}
+			if n != 4 && n != 12 {
+				done <- &mixError{n}
+				return
+			}
+		}
+	}()
+	for i := 0; i < 20; i++ {
+		set := storage.HTTPLinkSet{Endpoints: linkEndpoints(2), Calls: linkCalls(1)}
+		if i%2 == 0 {
+			set = storage.HTTPLinkSet{Endpoints: linkEndpoints(5), Calls: linkCalls(6)}
+		}
+		if _, err := db.ReplaceHTTPLinks(ctx, set, run("b")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(stop)
+	if err := <-done; err != nil {
+		t.Fatalf("reader: %v", err)
+	}
+}
+
+func TestLockHTTPLinksSerialises(t *testing.T) {
+	_, db := migrateScratchCatalog(t)
+	ctx := context.Background()
+	rel1, err := db.LockHTTPLinks(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acquired := make(chan func(), 1)
+	go func() {
+		rel2, err := db.LockHTTPLinks(ctx)
+		if err != nil {
+			t.Error(err)
+			acquired <- func() {}
+			return
+		}
+		acquired <- rel2
+	}()
+	select {
+	case <-acquired:
+		t.Fatal("second lock acquired while first held")
+	case <-time.After(300 * time.Millisecond):
+	}
+	rel1()
+	select {
+	case rel2 := <-acquired:
+		rel2()
+	case <-time.After(5 * time.Second):
+		t.Fatal("second lock not acquired after release")
+	}
+}

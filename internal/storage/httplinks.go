@@ -1,0 +1,256 @@
+package storage
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// httpRunsKept is how many http_link_runs rows a replace keeps.
+const httpRunsKept = 20
+
+// HTTPLinkEndpointRow is one http_link_endpoints row. Identity is
+// "<member>|<norm>|<handler>"; HandlerScip "" is stored NULL.
+type HTTPLinkEndpointRow struct {
+	Identity, Repo, Language          string
+	Methods                           []string
+	Norm, ShownTemplate, ShownHandler string
+	HandlerScip, FilePath             string
+	Line                              int
+	FactsCommit                       string
+}
+
+// HTTPLinkCallRow is one http_link_calls row. Empty strings in the nullable
+// text columns are stored NULL; Confidence nil is NULL. Candidates are
+// endpoint identities in rank order.
+type HTTPLinkCallRow struct {
+	Repo, FilePath                          string
+	Line                                    int
+	SymbolName, SymbolScip                  string
+	Language, Method, URLExpr               string
+	Outcome                                 string
+	EndpointIdentity, ExternalHost          string
+	Provenance, ConfidenceClass             string
+	Confidence                              *float64
+	Model, ModelDigest, ModelNote, Evidence string
+	FactsCommit                             string
+	DecidedAt                               time.Time
+	Candidates                              []string
+}
+
+// HTTPDecisionRow is one http_link_decisions cache row. UsedAt is set by the
+// replace and read back by LookupHTTPDecisions.
+type HTTPDecisionRow struct {
+	Key, Choice        string
+	Score              float64
+	Model, ModelDigest string
+	Material           string
+	DecidedAt, UsedAt  time.Time
+}
+
+// HTTPLinkRun is one http_link_runs row.
+type HTTPLinkRun struct {
+	ID                     int64
+	StartedAt, CompletedAt time.Time
+	Trigger, Status        string
+	Summary                json.RawMessage
+}
+
+// HTTPLinkSet is one link step's output: replaced whole, except Decisions,
+// which are the cache rows used this run (upserted; others pruned).
+type HTTPLinkSet struct {
+	Endpoints []HTTPLinkEndpointRow
+	Calls     []HTTPLinkCallRow
+	Decisions []HTTPDecisionRow
+}
+
+// ReplaceHTTPLinks replaces the workspace's link set in one transaction and
+// records the run, returning its id. The decision cache is upserted with the
+// used rows and pruned of the rest; only the latest 20 runs are kept.
+func (db *DB) ReplaceHTTPLinks(ctx context.Context, set HTTPLinkSet, run HTTPLinkRun) (int64, error) {
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("storage: replace http links: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Candidates go with their calls (ON DELETE CASCADE).
+	for _, tbl := range []string{"http_link_endpoints", "http_link_calls"} {
+		if _, err := tx.Exec(ctx, `DELETE FROM `+tbl); err != nil {
+			return 0, fmt.Errorf("storage: replace http links: delete %s: %w", tbl, err)
+		}
+	}
+
+	erows := make([][]any, 0, len(set.Endpoints))
+	for _, e := range set.Endpoints {
+		erows = append(erows, []any{e.Identity, e.Repo, e.Language, nonNilStrings(e.Methods), e.Norm,
+			e.ShownTemplate, e.ShownHandler, nullIfEmpty(e.HandlerScip), e.FilePath, e.Line, e.FactsCommit})
+	}
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"http_link_endpoints"},
+		[]string{"identity", "repo", "language", "methods", "norm", "shown_template", "shown_handler", "handler_scip", "file_path", "line", "facts_commit"},
+		pgx.CopyFromRows(erows)); err != nil {
+		return 0, fmt.Errorf("storage: replace http links: copy endpoints: %w", err)
+	}
+
+	// Reserve one id per call so candidates can reference them without
+	// depending on RETURNING order.
+	ids := make([]int64, 0, len(set.Calls))
+	if len(set.Calls) > 0 {
+		rows, err := tx.Query(ctx,
+			`SELECT nextval(pg_get_serial_sequence('http_link_calls', 'id')) FROM generate_series(1, $1::int)`, len(set.Calls))
+		if err != nil {
+			return 0, fmt.Errorf("storage: replace http links: reserve call ids: %w", err)
+		}
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return 0, fmt.Errorf("storage: replace http links: scan call id: %w", err)
+			}
+			ids = append(ids, id)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return 0, fmt.Errorf("storage: replace http links: reserve call ids: %w", err)
+		}
+	}
+	crows := make([][]any, 0, len(set.Calls))
+	var candRows [][]any
+	for i, c := range set.Calls {
+		crows = append(crows, []any{ids[i], c.Repo, c.FilePath, c.Line, c.SymbolName, nullIfEmpty(c.SymbolScip),
+			c.Language, c.Method, c.URLExpr, c.Outcome, nullIfEmpty(c.EndpointIdentity), nullIfEmpty(c.ExternalHost),
+			nullIfEmpty(c.Provenance), nullIfEmpty(c.ConfidenceClass), c.Confidence, nullIfEmpty(c.Model),
+			nullIfEmpty(c.ModelDigest), nullIfEmpty(c.ModelNote), nullIfEmpty(c.Evidence), c.FactsCommit, c.DecidedAt})
+		for r, ep := range c.Candidates {
+			candRows = append(candRows, []any{ids[i], int16(r + 1), ep})
+		}
+	}
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"http_link_calls"},
+		[]string{"id", "repo", "file_path", "line", "symbol_name", "symbol_scip", "language", "method", "url_expr", "outcome",
+			"endpoint_identity", "external_host", "provenance", "confidence_class", "confidence", "model", "model_digest",
+			"model_note", "evidence", "facts_commit", "decided_at"},
+		pgx.CopyFromRows(crows)); err != nil {
+		return 0, fmt.Errorf("storage: replace http links: copy calls: %w", err)
+	}
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"http_link_candidates"},
+		[]string{"call_id", "rank", "endpoint_identity"}, pgx.CopyFromRows(candRows)); err != nil {
+		return 0, fmt.Errorf("storage: replace http links: copy candidates: %w", err)
+	}
+
+	used := make([]string, 0, len(set.Decisions))
+	for _, d := range set.Decisions {
+		used = append(used, d.Key)
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO http_link_decisions (key, choice, score, model, model_digest, material, decided_at, used_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, now())
+			ON CONFLICT (key) DO UPDATE SET choice = EXCLUDED.choice, score = EXCLUDED.score, model = EXCLUDED.model,
+				model_digest = EXCLUDED.model_digest, material = EXCLUDED.material,
+				decided_at = EXCLUDED.decided_at, used_at = now()`,
+			d.Key, d.Choice, d.Score, d.Model, d.ModelDigest, d.Material, d.DecidedAt); err != nil {
+			return 0, fmt.Errorf("storage: replace http links: upsert decision: %w", err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM http_link_decisions WHERE NOT (key = ANY($1))`, used); err != nil {
+		return 0, fmt.Errorf("storage: replace http links: prune decisions: %w", err)
+	}
+
+	summary := []byte(run.Summary)
+	if len(summary) == 0 {
+		summary = []byte("{}")
+	}
+	var runID int64
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO http_link_runs (started_at, completed_at, trigger, status, summary)
+		VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+		run.StartedAt, run.CompletedAt, run.Trigger, run.Status, summary).Scan(&runID); err != nil {
+		return 0, fmt.Errorf("storage: replace http links: insert run: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM http_link_runs WHERE id NOT IN (SELECT id FROM http_link_runs ORDER BY id DESC LIMIT $1)`, httpRunsKept); err != nil {
+		return 0, fmt.Errorf("storage: replace http links: prune runs: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("storage: replace http links: commit: %w", err)
+	}
+	return runID, nil
+}
+
+// LookupHTTPDecisions returns the cached decisions among keys, by key.
+func (db *DB) LookupHTTPDecisions(ctx context.Context, keys []string) (map[string]HTTPDecisionRow, error) {
+	out := map[string]HTTPDecisionRow{}
+	if len(keys) == 0 {
+		return out, nil
+	}
+	rows, err := db.Pool.Query(ctx, `
+		SELECT key, choice, score, model, model_digest, material, decided_at, used_at
+		FROM http_link_decisions WHERE key = ANY($1)`, keys)
+	if err != nil {
+		return nil, fmt.Errorf("storage: lookup http decisions: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var d HTTPDecisionRow
+		if err := rows.Scan(&d.Key, &d.Choice, &d.Score, &d.Model, &d.ModelDigest, &d.Material, &d.DecidedAt, &d.UsedAt); err != nil {
+			return nil, fmt.Errorf("storage: scan http decision: %w", err)
+		}
+		out[d.Key] = d
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: lookup http decisions: %w", err)
+	}
+	return out, nil
+}
+
+// LatestHTTPLinkRun returns the most recent link run; ok is false when none.
+func (db *DB) LatestHTTPLinkRun(ctx context.Context) (HTTPLinkRun, bool, error) {
+	var r HTTPLinkRun
+	var summary []byte
+	err := db.Pool.QueryRow(ctx, `
+		SELECT id, started_at, completed_at, trigger, status, summary
+		FROM http_link_runs ORDER BY id DESC LIMIT 1`).
+		Scan(&r.ID, &r.StartedAt, &r.CompletedAt, &r.Trigger, &r.Status, &summary)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return HTTPLinkRun{}, false, nil
+	}
+	if err != nil {
+		return HTTPLinkRun{}, false, fmt.Errorf("storage: latest http link run: %w", err)
+	}
+	r.Summary = summary
+	return r, true, nil
+}
+
+// LockHTTPLinks takes the catalog's HTTP link advisory lock on a dedicated
+// pooled connection, blocking until it is free. The returned release unlocks
+// and returns the connection; it is safe to call more than once. The pool
+// needs a second connection for the work done under the lock.
+func (db *DB) LockHTTPLinks(ctx context.Context) (func(), error) {
+	conn, err := db.Pool.Acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("storage: lock http links: acquire: %w", err)
+	}
+	const key = `hashtext(current_schema() || ':http_links')`
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(`+key+`)`); err != nil {
+		conn.Release()
+		return nil, fmt.Errorf("storage: lock http links: %w", err)
+	}
+	released := false
+	return func() {
+		if released {
+			return
+		}
+		released = true
+		// A canceled caller context must not leave the lock held on a pooled
+		// connection, so unlock on a fresh context; on failure drop the
+		// connection, which ends the session and releases the lock.
+		uctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := conn.Exec(uctx, `SELECT pg_advisory_unlock(`+key+`)`); err != nil {
+			_ = conn.Conn().Close(uctx)
+		}
+		conn.Release()
+	}, nil
+}
