@@ -14,7 +14,9 @@ The link run summary gains:
 }
 ```
 
-Exit codes unchanged. The text summary adds one line per member with the path-state counts and one
+`path_states` and `path_sources` are written together (`path_sources: false` included) or both left
+out; a member with no facts has only `no_facts`. In `lens status --json`, `host_map` is absent
+without a completed run or for a run from before this spec. Exit codes unchanged. The text summary adds one line per member with the path-state counts and one
 line for the host map.
 
 ## `lens eval-http` (hidden, experimental)

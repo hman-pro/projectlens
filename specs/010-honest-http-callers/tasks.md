@@ -104,10 +104,10 @@ Story 1, so its extraction half is in Phase 2 and its answer half in Phase 4.
 
 ## Phase 8: Polish & Cross-Cutting
 
-- [ ] T037 [P] docs/operations.md: callers answer parts, path state and source, measured precision, `http_links.members`, status fields, `--shortlist-size`
-- [ ] T038 [P] docs/internals.md: path facts in `Resolution`, catalog columns, the not-ruled-out rule and `MayReach`
-- [ ] T039 [P] agent/skills/use-projectlens/SKILL.md: the answer is not closed while `not_ruled_out` is non-empty; follow path sources; how to narrow with `unresolved_repo`; what `measured` means
-- [ ] T040 Key-set tests pinning `HTTPCaller`, `HTTPCallersPayload` and the run view in internal/mcpserver and internal/workspace
+- [x] T037 [P] docs/operations.md: callers answer parts, path state and source, measured precision, `http_links.members`, status fields, `--shortlist-size`
+- [x] T038 [P] docs/internals.md: path facts in `Resolution`, catalog columns, the not-ruled-out rule and `MayReach`
+- [x] T039 [P] agent/skills/use-projectlens/SKILL.md: the answer is not closed while `not_ruled_out` is non-empty; follow path sources; how to narrow with `unresolved_repo`; what `measured` means
+- [x] T040 Key-set tests pinning `HTTPCaller`, `HTTPCallersPayload` and the run view in internal/mcpserver and internal/workspace
 - [ ] T041 Performance: index and link step on the private workspace, main vs branch (≤ +10%), and the callers answer for the largest `not_ruled_out_total` (< 200 ms); record in the PR
 - [ ] T042 `make build test vet`, `go vet -tags 'integration smoke' ./...`, `make smoke`; update docs/tasks.md (Active row → Recently Done) at the end
 

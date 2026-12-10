@@ -107,3 +107,55 @@ func TestHTTPLinkRunViewHostMapAndPathStates(t *testing.T) {
 		t.Errorf("no map lines = %q", got)
 	}
 }
+
+// jsonKeysOf returns the top-level keys of v's JSON object, in order.
+func jsonKeysOf(t *testing.T, v any) string {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		t.Fatalf("expected a JSON object, got %s", raw)
+	}
+	var keys []string
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, tok.(string))
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return strings.Join(keys, ",")
+}
+
+// TestHTTPLinkRunViewJSONKeys (T040) pins the exact key sets of the run view
+// that lens status --json and index_status.http_links print.
+func TestHTTPLinkRunViewJSONKeys(t *testing.T) {
+	ps := &HTTPLinkPathStates{}
+	for _, c := range []struct {
+		name string
+		v    any
+		want string
+	}{
+		{"bare view", HTTPLinkRunView{}, "run_id,trigger,status,started_at,completed_at"},
+		{"full view", HTTPLinkRunView{Error: "x", Counts: &HTTPLinkCounts{}, Model: &HTTPLinkModel{},
+			Members: map[string]HTTPLinkMember{"a": {}}, HostMap: &HTTPLinkHostMap{}},
+			"run_id,trigger,status,error,started_at,completed_at,counts,model,members,host_map"},
+		{"host map", HTTPLinkHostMap{}, "declared,entries"},
+		{"path states", HTTPLinkPathStates{}, "resolved,partial,unresolved"},
+		{"member facts commit only", HTTPLinkMember{FactsCommit: "c"}, "facts_commit"},
+		{"member with path states", HTTPLinkMember{FactsCommit: "c", PathStates: ps}, "facts_commit,path_states,path_sources"},
+		{"member with path sources", HTTPLinkMember{FactsCommit: "c", PathStates: ps, PathSources: true}, "facts_commit,path_states,path_sources"},
+		{"member no facts", HTTPLinkMember{NoFacts: true, PathStates: ps}, "no_facts"},
+	} {
+		if got := jsonKeysOf(t, c.v); got != c.want {
+			t.Errorf("%s JSON keys:\n  got:  %s\n  want: %s", c.name, got, c.want)
+		}
+	}
+}

@@ -402,9 +402,17 @@ func TestHTTPPayloadJSONKeys(t *testing.T) {
 	assertKeys(t, "HTTPServedCounts", HTTPServedCounts{}, "matched", "model_linked", "possible", "unresolved", "not_ruled_out")
 	assertKeys(t, "full LinkRunView", LinkRunView{Error: "x", Counts: &LinkCounts{}, Model: &LinkModel{}, Members: map[string]LinkMember{"a": {}}},
 		"run_id", "trigger", "status", "error", "started_at", "completed_at", "counts", "model", "members")
+	assertKeys(t, "LinkRunView with host map", LinkRunView{HostMap: &workspace.HTTPLinkHostMap{Declared: true, Entries: 2}},
+		"run_id", "trigger", "status", "started_at", "completed_at", "host_map")
+	assertKeys(t, "host map", workspace.HTTPLinkHostMap{}, "declared", "entries")
 	assertKeys(t, "bare LinkRunView", LinkRunView{}, "run_id", "trigger", "status", "started_at", "completed_at")
 	assertKeys(t, "LinkCounts", LinkCounts{}, "matched", "model_linked", "possible", "unresolved", "external")
 	assertKeys(t, "LinkModel", LinkModel{}, "name", "digest", "available", "enabled", "cutoff")
 	assertKeys(t, "LinkMember", LinkMember{FactsCommit: "c"}, "facts_commit")
+	assertKeys(t, "LinkMember with path states", LinkMember{FactsCommit: "c", PathStates: &workspace.HTTPLinkPathStates{}},
+		"facts_commit", "path_states", "path_sources")
+	assertKeys(t, "LinkMember with path states and sources", LinkMember{FactsCommit: "c", PathStates: &workspace.HTTPLinkPathStates{}, PathSources: true},
+		"facts_commit", "path_states", "path_sources")
+	assertKeys(t, "path states", workspace.HTTPLinkPathStates{}, "resolved", "partial", "unresolved")
 	assertKeys(t, "LinkMember no facts", LinkMember{NoFacts: true}, "no_facts")
 }

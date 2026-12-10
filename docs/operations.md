@@ -553,7 +553,7 @@ Which service calls which HTTP endpoint across the members of a workspace (spec 
 | Exit 0 | A summary was produced, including when the model is unavailable or off. |
 | Exit 1 | The workspace cannot be opened, the catalog is unmigrated (`lens migrate`), the database is unreachable, the `http_links` config is invalid, or writing the link set fails. |
 
-Text output is the counts, `decisions: <n> sent, <n> reused, <n> errors`, the model line (`model <name>: available, cutoff <c>` or `no cutoff`, `unavailable: <reason>` or `off`), and one `<repo>: no HTTP facts, re-index` line per member without facts. `--json` (the same object is stored in `http_link_runs.summary`):
+Text output is the counts, `decisions: <n> sent, <n> reused, <n> errors`, the model line (`model <name>: available, cutoff <c>` or `no cutoff`, `unavailable: <reason>` or `off`), one `<repo>: paths <n> resolved, <n> partial, <n> unresolved` line per member (with `; no path sources, re-index` when its facts predate path sources), a `host map: declared, <n> entries` or `host map: none declared` line, and one `<repo>: no HTTP facts, re-index` line per member without facts. `--json` (the same object is stored in `http_link_runs.summary`):
 
 ```json
 {"workspace": "w", "run_id": 12, "trigger": "index-links",
@@ -561,16 +561,20 @@ Text output is the counts, `decisions: <n> sent, <n> reused, <n> errors`, the mo
  "decisions": {"sent": 3, "reused": 0, "errors": 0},
  "model": {"name": "nimble:9b", "digest": "sha256:…", "enabled": true, "available": true, "reason": "", "cutoff": null},
  "redaction": {"config_dropped": 1, "stripped": 2, "masked": 1},
- "members": {"storefront": {"facts_commit": "abc1234"}, "legacy": {"no_facts": true}},
+ "host_map": {"declared": true, "entries": 2},
+ "members": {"storefront": {"facts_commit": "abc1234",
+                            "path_states": {"resolved": 40, "partial": 12, "unresolved": 31}, "path_sources": true},
+             "legacy": {"no_facts": true}},
  "duration_ms": 2412}
 ```
 
 - `trigger` is the command that ran the step (`index-links`, `bootstrap`, `reindex`, `index-all`). `model.reason` is set when the model is enabled but unavailable: `cannot connect`, `model not found`, `no /v1/systemone route` (an Ollama without the systemone route), or `3 consecutive timeouts or connection failures` (the breaker, see [internals](internals.md#http-link-step)). `model.cutoff` is `null` when no cutoff is recorded for the model's name and digest.
+- `host_map` says whether the workspace declares `http_links.members` and how many entries. A member's `path_states` counts its calls by path state (see Labels below); `path_sources` is `false` when its facts predate path sources (re-index it). A member with no facts has only `no_facts`.
 - `duration_ms` runs from the start of the step to just before the final write transaction, so it excludes that write.
 - A **failed** run is stored too (`http_link_runs.status = 'failed'`); its stored summary adds an `error` key and holds whatever counts were reached. The previous link set stays in place. `lens index-links` itself prints no summary for it: it exits 1 with the error.
 - `redaction` sums what the facts and this run dropped or masked (config values dropped by the secret-key rule, URL userinfo/query stripped, excerpt spans masked).
 
-**After the index commands.** `bootstrap`, `reindex` and `index-all` validate the `http_links` config before indexing (a bad block fails the command at once), run the link step after the index body, and print one line to stderr: `http links: matched 4, model_linked 0, possible 1, unresolved 2, external 1 (model available)`, or `(model unavailable: <reason>)`, or `(model off)`, or `http links: failed: <error>`. The command's exit status is the index body's: a failing link step never changes it. The step still runs when some members failed (exit 1) and is skipped for `reindex --dry-run`, a cancelled run, or any other error. No other command runs it. After upgrading to a build with this feature, run `lens migrate` (catalog tables, migration `c002`) and re-index each member once so it stores HTTP facts (`reindex` stores them for a member with none, even when no file changed).
+**After the index commands.** `bootstrap`, `reindex` and `index-all` validate the `http_links` config before indexing (a bad block fails the command at once), run the link step after the index body, and print one line to stderr: `http links: matched 4, model_linked 0, possible 1, unresolved 2, external 1 (model available)`, or `(model unavailable: <reason>)`, or `(model off)`, or `http links: failed: <error>`. The command's exit status is the index body's: a failing link step never changes it. The step still runs when some members failed (exit 1) and is skipped for `reindex --dry-run`, a cancelled run, or any other error. No other command runs it. After upgrading to a build with this feature, run `lens migrate` (catalog tables, migrations `c002`, and `c003` for path states) and re-index each member once so it stores HTTP facts (`reindex` stores them for a member with none, even when no file changed).
 
 **Config.** The workspace config (`configs/index.yaml` shape) takes one block; every key is optional:
 
@@ -581,9 +585,21 @@ http_links:
     endpoint: http://localhost:11434  # an Ollama with /v1/systemone
     model: nimble:9b
     timeout_seconds: 120              # per decision
+  members:                            # optional host map, see below
+    - member: billing-api             # a member slug of this workspace
+      hosts: [billing.internal, "http://billing-api:8080"]
+      config_keys: [services.billing.base_url]
 ```
 
-`PROJECTLENS_HTTP_DECIDER_ENDPOINT` overrides `endpoint`; it is separate from `PROJECTLENS_OLLAMA_ENDPOINT` so the decider and the embeddings can live on different hosts. A negative `timeout_seconds` fails config validation (exit 1); 0 or unset means the default 120, and an empty or unset `model` means the default `nimble:9b`. With `enabled: false` no model is contacted and every call the rules leave open is `unresolved` with note `model_off`. What is sent to the model: [privacy design](2026-05-21-privacy-egress-and-redaction-lessons.md).
+`PROJECTLENS_HTTP_DECIDER_ENDPOINT` overrides `endpoint`; it is separate from `PROJECTLENS_OLLAMA_ENDPOINT` so the decider and the embeddings can live on different hosts. A negative `timeout_seconds` fails config validation (exit 1); 0 or unset means the default 120, and an empty or unset `model` means the default `nimble:9b`. With `enabled: false` no model is contacted and every call the rules leave open is `unresolved` with note `model_off`. **Host map (`http_links.members`, optional, spec 010).** It tells the link step which member a host or config key belongs to. A call whose base host or config key is listed is placed in that member: its shortlist and the rules see only that member's endpoints, and the callers answer rules it out for every other member's endpoints. Declared hosts are workspace hosts, so calls to them are never `external`. Without it, every answer says `host_map_declared: false` and nothing is placed.
+
+- It is read only from the workspace's `config_path` (the file that may also hold `datastore.data`). A member's own config carrying it fails registry load.
+- `member` must be a member of the workspace. Each entry needs at least one `hosts` or `config_keys` value. A URL in `hosts` is reduced to its lower-cased host, without the port; hosts compare case-insensitively.
+- `config_keys` are dotted paths of two or more segments from a member's YAML or JSON config, compared exactly with the keys the extractor tracks; a key without a dot is rejected at load.
+- A host or key listed in two entries is an error naming both.
+- Do not list a gateway host that fronts several members: every call through it would be confined to one member's endpoints.
+
+Each key's rules and error texts: [`specs/010-honest-http-callers/contracts/config.md`](../specs/010-honest-http-callers/contracts/config.md). What is sent to the model: [privacy design](2026-05-21-privacy-egress-and-redaction-lessons.md).
 
 **Labels.** Each call gets one label, stored with provenance and confidence class (table: [Edge Trust](internals.md#edge-trust)):
 
@@ -595,24 +611,38 @@ http_links:
 | `unresolved` | No link. The call keeps its shortlist (at most 20 candidates, rank order) so you can check it; `model_note` says why (`none` when the model chose no endpoint, an error reason, `model_unavailable`, `model_off`). |
 | `external` | The call's resolved host is named by no member's config. |
 
+**Path state and what cannot be ruled out.** Each call also carries how much of its URL path the extractor knows (`path_state`) and, when it is not all of it, where the unknown part comes from. The callers answer uses this so that a call with an unknown path is never silently dropped.
+
+| `path_state` | Meaning |
+|---|---|
+| `resolved` | The whole path is known. |
+| `partial` | Some literal segments are known, the rest is not. |
+| `unresolved` | No literal segment is known. |
+
+`path_source` says where the first unknown part came from: `parameter` (a function parameter), `local` (a local variable), `field` (an attribute or property), `call_result` (the result of another call) or `unknown`; `path_source_name` is the variable or field name when one is visible in `url_expr`. Both are left out for a `resolved` call. A call from a member whose facts predate path sources has `path_source: unknown` and no name, and the member is listed in `members_without_path_state` until it is re-indexed.
+
+A call **cannot be ruled out** as a caller of an endpoint when its path is not fully resolved, it is not `external`, the host map does not place it in another member, its method is compatible, and its known path segments still allow the route (`MayReach`, [internals](internals.md#http-link-step)). A call linked elsewhere by the model (`possible` or `model_linked`) that lists this endpoint among its candidates also cannot be ruled out. A call is in exactly one part of the answer: linked to this endpoint (`callers`), `unresolved` with this endpoint among its candidates (`unresolved`), or cannot be ruled out (`not_ruled_out`).
+
 The cutoff is measured per model and digest (`internal/httplink/cutoff.go`, method and data in [`bench/eval-http-oss/`](../bench/eval-http-oss/README.md)); a model build without a recorded cutoff produces `possible` links and no `model_linked` ones. Links are `inferred` or `ambiguous`, never certain.
 
 **MCP: `get_http_links`.** Reads the catalog only. Args: `mode` (required), `repo`, `symbol`, `method`, `route`, `unresolved_repo`.
 
 | `mode` | Args | Answer |
 |---|---|---|
-| `callers` | `symbol` (a handler SCIP id or name) with optional `repo`; or `repo` + `route` (template `/invoices/{id}` or a concrete path `/invoices/42`) with optional `method` | `endpoint`, `callers.{matched,model_linked,possible}`, `unresolved` (calls whose shortlist names the endpoint, ordered by `rank`, capped at 50 unless `unresolved_repo` names one member or `*`) with `unresolved_total` and `unresolved_capped`. Several matching endpoints: `ambiguous: true` and `candidates`; none: `not_found: true`. |
+| `callers` | `symbol` (a handler SCIP id or name) with optional `repo`; or `repo` + `route` (template `/invoices/{id}` or a concrete path `/invoices/42`) with optional `method` | `endpoint`, `callers.{matched,model_linked,possible}`, `unresolved` (calls whose shortlist names the endpoint, ordered by `rank`, capped at 50 unless `unresolved_repo` names one member or `*`) with `unresolved_total` and `unresolved_capped`; `not_ruled_out` (the calls that cannot be ruled out, see above), `not_ruled_out_total`, `not_ruled_out_by_member`, `not_ruled_out_capped`, `host_map_declared` and `members_without_path_state`. Several matching endpoints: `ambiguous: true` and `candidates`; none: `not_found: true`. |
 | `dependencies` | `repo` (the home member by default) | The calls `repo` makes: `endpoints[]` (`endpoint`, `calls[]`), `external[]` (`host`, `calls[]`), `unresolved[]` (`call`, `candidates[]`). Includes calls to the member's own endpoints. |
 | `dependents` | `repo` | Which members call `repo`: `members[]` (`repo`, `counts` of matched, model_linked, possible) and `unresolved_candidates`. Leaves out the member's calls to its own endpoints; they are in `map.self`. |
 | `map` | none | `edges[]` (`from`, `to`, `counts`), `self[]`, `external[]` (`from`, `host`, `calls`), `unresolved[]` (`repo`, `calls`). |
 
+**The callers answer is not closed while `not_ruled_out` is non-empty.** The `not_ruled_out` part lists at most 50 calls, ordered by literal segments shared with the route (most first), then member, file, line; each carries its current `label` and, when linked elsewhere, its `endpoint`. `unresolved_repo` (a member, or `*`) narrows both `unresolved` and `not_ruled_out` to that member and lifts the cap of 50; the totals then count that member only. The text form adds a `Cannot be ruled out (...)` block after the unresolved block, and, when the part is non-empty, the line `This answer is not closed`. Declaring `http_links.members` shortens the part.
+
 Every answer carries `link_run` (the latest run: `run_id`, `trigger`, `status`, `error` when failed, `started_at`, `completed_at`, `counts`, `model`, `members`) and `members_without_facts`. A member without stored HTTP facts is **unknown**, not callerless: the text says `<repo>: no HTTP facts, re-index`. After a failed latest run the answer is the last completed run's links, and the text says so; before the first run it says to run `lens index-links`. An unmigrated catalog is a tool error naming `lens migrate --workspace <ws>`. A handler lookup (`symbol`) without `repo` searches only the home member, as `get_symbol_context` does; pass `repo: "*"` to search every member. A route lookup needs `repo`. `dependencies` and `dependents` take one member, not `*`.
 
-A caller (`HTTPCaller`) has `repo`, `file`, `line`, `symbol`, `scip_symbol`, `method`, `url_expr`, `label`, `provenance`, `confidence_class`, `confidence`, `facts_commit`, and, when they apply: `endpoint` (the identity `<member>|<route>|<handler>` of the endpoint a matched, model_linked or possible call reaches), `external_host`, `rank` (unresolved lists), and for model outcomes `model`, `model_digest`, `evidence` (the redacted material the model saw) and `model_note`. An endpoint (`HTTPEndpoint`) has `identity`, `repo`, `methods`, `route`, `handler`, `scip_symbol`, `file`, `line`, `facts_commit`. Keys are pinned by `internal/mcpserver/types_test.go`.
+A caller (`HTTPCaller`) has `repo`, `file`, `line`, `symbol`, `scip_symbol`, `method`, `url_expr`, `label`, `provenance`, `confidence_class`, `confidence`, `facts_commit`, and, when they apply: `endpoint` (the identity `<member>|<route>|<handler>` of the endpoint a matched, model_linked or possible call reaches), `external_host`, `rank` (unresolved lists), for model outcomes `model`, `model_digest`, `evidence` (the redacted material the model saw) and `model_note`, and `path_source` and `path_source_name` (not for a `resolved` path). Always present: `path_state`. On a linked caller (`matched`, `model_linked`, `possible`) `measured` is the measured precision of that label for the decider that made the link: `{"precision", "n", "low", "high", "source"}`, with a 95% interval, from the public benchmark ([`bench/eval-http-oss/RESULTS.md`](../bench/eval-http-oss/RESULTS.md)); `{"status": "not_measured"}` when fewer than 10 links were measured (`model_linked` has no entry yet). `confidence` is unchanged and is a different thing: the score the decider gave, not a measured rate. An endpoint (`HTTPEndpoint`) has `identity`, `repo`, `methods`, `route`, `handler`, `scip_symbol`, `file`, `line`, `facts_commit`. Keys are pinned by `internal/mcpserver/types_test.go`.
 
-**`get_symbol_context.http`** (omitted when the symbol neither serves an endpoint nor makes a call): `serves[]` (`endpoint`, `counts` of matched, model_linked, possible, unresolved candidates, and up to 10 linked `callers`, matched first), `calls[]` (the symbol's own calls), and `members_without_facts` (omitted when empty). `mode=callers` lists them all. Like every `get_symbol_context` lookup, one without `repo` searches only the home member, so on a member endpoint a symbol that lives in another member needs `repo` or `repo: "*"`.
+**`get_symbol_context.http`** (omitted when the symbol neither serves an endpoint nor makes a call): `serves[]` (`endpoint`, `counts` of matched, model_linked, possible, unresolved candidates, `not_ruled_out`, and up to 10 linked `callers`, matched first), `calls[]` (the symbol's own calls, with `path_state` and its source), and `members_without_facts` (omitted when empty). `mode=callers` lists them all. Like every `get_symbol_context` lookup, one without `repo` searches only the home member, so on a member endpoint a symbol that lives in another member needs `repo` or `repo: "*"`.
 
-**Status.** `index_status` and `lens status` (`--json`) carry `http_links`, the latest link run (`run_id`, `trigger`, `status`, `started_at`, `completed_at`, `counts`, `model`, `members`), omitted before the first run; for a failed run it adds `error` and the counts of the last completed run. `lens status` text adds `http links: run <id> <status> at <time>: <counts>; model <name> <available|unavailable|off>`, and for a failed run appends ` (<error>)` after the time.
+**Status.** `index_status` and `lens status` (`--json`) carry `http_links`, the latest link run (`run_id`, `trigger`, `status`, `started_at`, `completed_at`, `counts`, `model`, `members`), omitted before the first run; for a failed run it adds `error` and the counts of the last completed run. Both also carry `host_map` (`declared`, `entries`) and, per member, `path_states` (`resolved`, `partial`, `unresolved`) and `path_sources`; the run summary above has the same keys. `lens status` text adds `http links: run <id> <status> at <time>: <counts>; model <name> <available|unavailable|off>`, and for a failed run appends ` (<error>)` after the time.
 
 **Known limits.** One hop of wrapper functions, within one member; HTTP/REST only (no gRPC or queues); the model sees at most the 20 best-ranked candidates of a call, so a call whose true endpoint is not on that shortlist cannot be linked to it (it can only be `unresolved` or linked wrongly). Open items are rows in [`tasks.md`](tasks.md).
 

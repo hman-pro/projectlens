@@ -255,6 +255,16 @@ Full details in [`agent/skills/use-projectlens/SKILL.md`](../agent/skills/use-pr
 > first (`lens index-links`, or any workspace index command): see
 > [`operations.md`](operations.md#cross-service-http-links).
 
+> **Changed with honest HTTP callers (spec 010).** The `use-projectlens`
+> skill now tells the agent that a `get_http_links` callers answer is not
+> closed while `not_ruled_out` is non-empty, how to follow `path_source` in
+> the code and narrow with `unresolved_repo`, and what `measured` means.
+> After upgrading, `lens agent status` reports the skill as `stale`; run
+> `lens agent install <claude|codex>`. Run `lens migrate` (catalog migration
+> `c003`) and re-index each member once so the answer has path facts; an
+> optional host map narrows it further: see
+> [`operations.md`](operations.md#cross-service-http-links).
+
 ### `capture-knowledge` at a glance
 
 The skill defines **9 trigger signals** that mean "this is worth

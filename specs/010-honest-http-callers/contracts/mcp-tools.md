@@ -20,8 +20,9 @@ New keys:
 - `path_state`: `resolved`, `partial` or `unresolved`; always present.
 - `path_source`, `path_source_name`: present when `path_state` is not `resolved` (`unknown` and no
   name for older facts).
-- `measured`: present on linked callers (`matched`, `model_linked`, `possible`). Not measured:
-  `{"status": "not_measured"}`.
+- `measured`: present on linked callers (`matched`, `model_linked`, `possible`). Not measured
+  (fewer than 10 measured links, or no entry for that label and decider; `model_linked` has none
+  yet): `{"status": "not_measured"}`.
 - Existing `confidence`, `provenance`, `confidence_class` and `rank` are unchanged.
 
 ## `get_http_links mode=callers`
@@ -40,12 +41,16 @@ New keys on the payload:
 }
 ```
 
+- `members_without_path_state` lists members whose facts carry no path sources (extractor version 1,
+  or a run from before this spec): their calls cannot be narrowed. A member with no facts is not
+  listed (it is in `members_without_facts`).
 - Listed at most 50, ordered by literal segments shared with the route (most first), then member,
   file, line. `unresolved_repo` narrows this part to one member and lifts the cap, as it does for
   `unresolved`.
 - A call appears in exactly one part: linked to this endpoint → `callers`; `unresolved` with this
   endpoint among its candidates → `unresolved`; otherwise, when it cannot be ruled out →
-  `not_ruled_out`.
+  `not_ruled_out`. A `possible` or `model_linked` call linked to another endpoint that lists this
+  one among its candidates is in `not_ruled_out` whatever its path state.
 
 Text form, after the unresolved block:
 
@@ -64,5 +69,7 @@ No host map is declared; declaring http_links.members narrows this list (docs/op
 
 ## `index_status.http_links` and `lens status --json`
 
-`HTTPLinkRunView` gains `host_map: {"declared": bool, "entries": int}` and, per member,
-`path_states: {"resolved": n, "partial": n, "unresolved": n}` and `path_sources: bool`.
+`HTTPLinkRunView` gains `host_map: {"declared": bool, "entries": int}` (absent without a completed
+run, or for a run from before this spec) and, per member, `path_states: {"resolved": n, "partial":
+n, "unresolved": n}` and `path_sources: bool`. The two member keys are written together (`false`
+included) or both left out; a member with no facts has only `no_facts`.
