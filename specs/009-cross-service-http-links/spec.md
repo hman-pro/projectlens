@@ -297,7 +297,8 @@ the exit status, with the model service up and down.
   every member (including the caller's own), ranked as the existing evaluation ranks them, and
   assign exactly one outcome: matched, model-linked, possible, unresolved, or external.
 - **FR-006**: A call MUST be matched only when the rules settle it to exactly one candidate (method
-  and resolved path agree).
+  and resolved path agree). An endpoint in test-double code (a path segment with a token such as
+  fake, mock, stub, test or fixture) MUST NOT settle a call by rules; it stays a candidate.
 - **FR-007**: A call MUST be external only when its URL resolves to an absolute host that no
   member's configuration names; a base that cannot be resolved MUST NOT make a call external.
 - **FR-008**: Calls that are neither matched nor external MUST be sent to the configured model

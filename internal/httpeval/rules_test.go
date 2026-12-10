@@ -298,3 +298,16 @@ func TestFoldsCase(t *testing.T) {
 		t.Error("only csharp folds case")
 	}
 }
+
+func TestRulesIgnoreTestDoubleEndpoints(t *testing.T) {
+	r := NewRules(nil)
+	c := Caller{Method: "GET", URLExpr: `"/items/7"`}
+	fake := ep("m", "Svc.FakeBackend/FakeBackendServer.cs", 3, "GET", "/items/{id}")
+	real := ep("other", "api/items.py", 5, "GET", "/items/{id}")
+	if a := r.Decide(context.Background(), Question{Caller: c, Candidates: []Endpoint{fake}}); a.Choice != "none" {
+		t.Errorf("only a fake matches: %v", a.Choice)
+	}
+	if a := r.Decide(context.Background(), Question{Caller: c, Candidates: []Endpoint{fake, real}}); a.Choice != real.ID() {
+		t.Errorf("fake and real: %v", a.Choice)
+	}
+}

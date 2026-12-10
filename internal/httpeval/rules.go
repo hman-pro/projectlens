@@ -24,7 +24,9 @@ func (*Rules) Name() string { return "rules" }
 // normalised template matches the resolved path. A literal caller segment
 // matches a {} template segment; a {} caller segment matches only {}. Literal
 // segments compare case-insensitively for a C# endpoint (ASP.NET routing
-// ignores case) and exactly otherwise (foldsCase). When
+// ignores case) and exactly otherwise (foldsCase). An endpoint in test-double
+// code (IsTestDouble: a fake, mock or stub server) never settles a call; it
+// stays on the shortlist for the model. When
 // several candidates match, those equal to the resolved path outright win; a
 // remaining tie, no match or an unresolvable path answers none.
 func (r *Rules) Decide(_ context.Context, q Question) Answer {
@@ -41,6 +43,9 @@ func (r *Rules) Decide(_ context.Context, q Question) Answer {
 	}
 	var matches, exact []Endpoint
 	for _, e := range q.Candidates {
+		if IsTestDouble(e.File) {
+			continue
+		}
 		if !methodsCompatible(q.Caller.Method, e.Method) {
 			continue
 		}

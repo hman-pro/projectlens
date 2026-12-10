@@ -240,6 +240,7 @@ counts reported; off switch works.
   ./...`, `go vet -tags smoke ./...`, `make test-int`, `make smoke`; `CGO_ENABLED=0 go build
   ./cmd/lens-mcp ./cmd/lens-tui` (FR-028)
 - [X] T042 Run quickstart.md section 2 by hand on the fixture
+- [X] T043 Rules never settle a call on a test-double endpoint: `httpeval.IsTestDouble` (path tokens fake, mock, stub, test, fixture...) skips such candidates in `Rules.Decide`; they stay on the shortlist for the model (FR-006)
 
 ---
 
