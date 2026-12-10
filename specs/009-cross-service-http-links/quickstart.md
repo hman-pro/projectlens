@@ -19,8 +19,14 @@ credentials and query token never in a request body, a stored row or any output)
 
 ## 2. By hand on the fixture
 
+Members must be git repositories, so work on a copy (the smoke test does the same):
+
 ```bash
-export PROJECTLENS_REGISTRY=testdata/http-workspace/workspaces.yaml
+W=$(mktemp -d) && cp -R testdata/http-workspace/. "$W"/
+for m in catalog-api billing-api storefront; do
+  (cd "$W/$m" && git init -q && git add -A && git -c user.name=x -c user.email=x@x commit -qm init)
+done
+export PROJECTLENS_REGISTRY=$W/workspaces.yaml
 ./bin/lens bootstrap                       # indexes members, then runs the link step
 ./bin/lens index-links --json | jq .counts # summary (contracts/cli.md)
 ./bin/lens status --json | jq .http_links
@@ -28,8 +34,8 @@ export PROJECTLENS_REGISTRY=testdata/http-workspace/workspaces.yaml
 
 Then over MCP (`./bin/lens-mcp`), `get_http_links`:
 
-- `{"mode":"callers","repo":"billing-api","method":"GET","route":"/invoices/42"}` → the
-  storefront caller as `matched`.
+- `{"mode":"callers","repo":"billing-api","method":"GET","route":"/api/invoices/42"}` → the
+  two storefront callers as `matched`, each naming the endpoint.
 - `{"mode":"map"}` → storefront → billing-api and storefront → catalog-api edges, external host
   entry, self-calls apart.
 
