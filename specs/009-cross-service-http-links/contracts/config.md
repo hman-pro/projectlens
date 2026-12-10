@@ -15,5 +15,6 @@ Environment: `PROJECTLENS_HTTP_DECIDER_ENDPOINT` overrides `http_links.decider.e
 separate from `PROJECTLENS_OLLAMA_ENDPOINT` (embeddings and summarization), so the decider can
 point at a GPU host while embeddings stay local, or the reverse.
 
-Invalid values (`timeout_seconds` ≤ 0, empty `model` with `enabled: true`) fail config validation
-for the index commands and `index-links` with exit 1.
+A negative `timeout_seconds` fails config validation for the index commands and `index-links`
+with exit 1. A `timeout_seconds` of 0 or unset means the default 120; an empty or unset `model`
+means the default `nimble:9b`.

@@ -36,8 +36,10 @@ type HTTPDeciderConfig struct {
 // On reports whether the decider is enabled; an unset key means on.
 func (d HTTPDeciderConfig) On() bool { return d.Enabled == nil || *d.Enabled }
 
-// Validate rejects a negative timeout (0 is replaced by the default before
-// this runs) and an empty model while the decider is on.
+// Validate rejects a negative timeout and an empty model while the decider
+// is on. Load applies defaults first, so in a loaded config a 0 timeout and
+// an empty model mean unset and already hold the defaults (120 s and
+// nimble:9b); only a negative timeout fails there.
 func (c HTTPLinksConfig) Validate() error {
 	d := c.Decider
 	if d.TimeoutSeconds <= 0 {

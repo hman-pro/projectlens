@@ -583,7 +583,7 @@ http_links:
     timeout_seconds: 120              # per decision
 ```
 
-`PROJECTLENS_HTTP_DECIDER_ENDPOINT` overrides `endpoint`; it is separate from `PROJECTLENS_OLLAMA_ENDPOINT` so the decider and the embeddings can live on different hosts. A `timeout_seconds` of 0 or less, or an empty `model` while `enabled: true`, fails config validation (exit 1). With `enabled: false` no model is contacted and every call the rules leave open is `unresolved` with note `model_off`. What is sent to the model: [privacy design](2026-05-21-privacy-egress-and-redaction-lessons.md).
+`PROJECTLENS_HTTP_DECIDER_ENDPOINT` overrides `endpoint`; it is separate from `PROJECTLENS_OLLAMA_ENDPOINT` so the decider and the embeddings can live on different hosts. A negative `timeout_seconds` fails config validation (exit 1); 0 or unset means the default 120, and an empty or unset `model` means the default `nimble:9b`. With `enabled: false` no model is contacted and every call the rules leave open is `unresolved` with note `model_off`. What is sent to the model: [privacy design](2026-05-21-privacy-egress-and-redaction-lessons.md).
 
 **Labels.** Each call gets one label, stored with provenance and confidence class (table: [Edge Trust](internals.md#edge-trust)):
 

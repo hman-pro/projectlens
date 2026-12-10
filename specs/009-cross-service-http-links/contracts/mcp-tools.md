@@ -125,3 +125,7 @@ New key `http_links` (`LinkRunView`, omitted before the first link run):
   "members": { "storefront": { "facts_commit": "abc1234" }, "legacy-api": { "no_facts": true } }
 }
 ```
+
+`run_id`, `trigger`, `status`, `started_at` and `completed_at` describe the latest run. `error`
+(string) is present only when that run `failed`. `counts`, `model` and `members` come from the
+latest completed run and are absent when there is none (only failed runs so far).
