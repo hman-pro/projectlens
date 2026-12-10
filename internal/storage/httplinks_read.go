@@ -82,7 +82,7 @@ func (r *HTTPLinkReader) run(ctx context.Context, where string) (HTTPLinkRun, bo
 	return run, true, nil
 }
 
-const httpLinkEndpointCols = `identity, repo, language, methods, norm, shown_template, shown_handler, handler_scip, file_path, line, facts_commit`
+const httpLinkEndpointCols = `identity, repo, language, methods, norm, shown_template, shown_handler, handler_scip, file_path, line, facts_commit, template`
 
 func (r *HTTPLinkReader) endpoints(ctx context.Context, where string, args ...any) ([]HTTPLinkEndpointRow, error) {
 	rows, err := r.tx.Query(ctx, `SELECT `+httpLinkEndpointCols+` FROM http_link_endpoints WHERE `+where+` ORDER BY repo, norm, identity`, args...)
@@ -93,12 +93,12 @@ func (r *HTTPLinkReader) endpoints(ctx context.Context, where string, args ...an
 	var out []HTTPLinkEndpointRow
 	for rows.Next() {
 		var e HTTPLinkEndpointRow
-		var scip *string
+		var scip, template *string
 		if err := rows.Scan(&e.Identity, &e.Repo, &e.Language, &e.Methods, &e.Norm, &e.ShownTemplate,
-			&e.ShownHandler, &scip, &e.FilePath, &e.Line, &e.FactsCommit); err != nil {
+			&e.ShownHandler, &scip, &e.FilePath, &e.Line, &e.FactsCommit, &template); err != nil {
 			return nil, fmt.Errorf("storage: scan http link endpoint: %w", err)
 		}
-		e.HandlerScip = derefString(scip)
+		e.HandlerScip, e.Template = derefString(scip), derefString(template)
 		out = append(out, e)
 	}
 	if err := rows.Err(); err != nil {
@@ -129,7 +129,8 @@ const anonMethodSuffix = `:(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|TRACE|CONNECT
 
 const httpLinkCallCols = `c.repo, c.file_path, c.line, c.symbol_name, c.symbol_scip, c.language, c.method, c.url_expr, c.outcome,
 	c.endpoint_identity, c.external_host, c.provenance, c.confidence_class, c.confidence, c.model, c.model_digest,
-	c.model_note, c.evidence, c.facts_commit, c.decided_at`
+	c.model_note, c.evidence, c.facts_commit, c.decided_at,
+	c.path_state, c.path_source, c.path_source_name, c.path_pattern, c.placed_repo`
 
 func (r *HTTPLinkReader) calls(ctx context.Context, query string, extra callExtra, args ...any) ([]HTTPLinkCallRow, error) {
 	rows, err := r.tx.Query(ctx, query, args...)
@@ -141,8 +142,10 @@ func (r *HTTPLinkReader) calls(ctx context.Context, query string, extra callExtr
 	for rows.Next() {
 		var c HTTPLinkCallRow
 		var scip, ident, host, prov, class, model, digest, note, evidence *string
+		var pstate, psource, pname, ppattern, placed *string
 		dest := []any{&c.Repo, &c.FilePath, &c.Line, &c.SymbolName, &scip, &c.Language, &c.Method, &c.URLExpr, &c.Outcome,
-			&ident, &host, &prov, &class, &c.Confidence, &model, &digest, &note, &evidence, &c.FactsCommit, &c.DecidedAt}
+			&ident, &host, &prov, &class, &c.Confidence, &model, &digest, &note, &evidence, &c.FactsCommit, &c.DecidedAt,
+			&pstate, &psource, &pname, &ppattern, &placed}
 		switch extra {
 		case callWithRank:
 			dest = append(dest, &c.Rank)
@@ -155,6 +158,14 @@ func (r *HTTPLinkReader) calls(ctx context.Context, query string, extra callExtr
 		c.SymbolScip, c.EndpointIdentity, c.ExternalHost = derefString(scip), derefString(ident), derefString(host)
 		c.Provenance, c.ConfidenceClass = derefString(prov), derefString(class)
 		c.Model, c.ModelDigest, c.ModelNote, c.Evidence = derefString(model), derefString(digest), derefString(note), derefString(evidence)
+		c.PathState, c.PathSource = derefString(pstate), derefString(psource)
+		if pstate == nil {
+			c.PathState = "unresolved"
+		}
+		if psource == nil {
+			c.PathSource = "unknown"
+		}
+		c.PathSourceName, c.PathPattern, c.PlacedRepo = derefString(pname), derefString(ppattern), derefString(placed)
 		out = append(out, c)
 	}
 	if err := rows.Err(); err != nil {

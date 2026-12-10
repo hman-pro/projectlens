@@ -367,3 +367,65 @@ func TestHTTPLinkRunNullSummary(t *testing.T) {
 		t.Error("a non-object summary was accepted")
 	}
 }
+
+// TestHTTPLinkPathFactsRoundTrip: the path state, source, source name,
+// pattern and placed repo of a call, and the raw template of an endpoint,
+// survive a replace and a read; a row with none reads back as unresolved
+// with source unknown (rows written before c003), and the CHECKs reject
+// values outside the sets.
+func TestHTTPLinkPathFactsRoundTrip(t *testing.T) {
+	_, db := migrateScratchCatalog(t)
+	ctx := context.Background()
+	ep := linkEndpoints(1)[0]
+	ep.Template = "/x/{a:path}"
+	call := func(line int) storage.HTTPLinkCallRow {
+		return storage.HTTPLinkCallRow{Repo: "w", FilePath: "c.go", Line: line, SymbolName: "Fn", Language: "go",
+			Method: "GET", URLExpr: "/q", Outcome: "unresolved", FactsCommit: "c", DecidedAt: time.Now()}
+	}
+	full := call(1)
+	full.PathState, full.PathSource, full.PathSourceName, full.PathPattern, full.PlacedRepo = "partial", "parameter", "base", "/x/*", "api"
+	bare := call(2) // as written by a producer that sets none
+	set := storage.HTTPLinkSet{Endpoints: []storage.HTTPLinkEndpointRow{ep, linkEndpoints(2)[1]}, Calls: []storage.HTTPLinkCallRow{full, bare}}
+	if _, err := db.ReplaceHTTPLinks(ctx, set, run("t")); err != nil {
+		t.Fatal(err)
+	}
+	var calls []storage.HTTPLinkCallRow
+	var eps []storage.HTTPLinkEndpointRow
+	if err := db.HTTPLinkSnapshot(ctx, func(r *storage.HTTPLinkReader) error {
+		var err error
+		if calls, err = r.HTTPLinkCallsByRepo(ctx, "w"); err != nil {
+			return err
+		}
+		eps, err = r.HTTPLinkEndpointsByRepo(ctx, "m")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 2 || calls[0].PathState != "partial" || calls[0].PathSource != "parameter" || calls[0].PathSourceName != "base" ||
+		calls[0].PathPattern != "/x/*" || calls[0].PlacedRepo != "api" {
+		t.Errorf("full call %+v", calls)
+	}
+	if calls[1].PathState != "unresolved" || calls[1].PathSource != "unknown" || calls[1].PathPattern != "" || calls[1].PlacedRepo != "" {
+		t.Errorf("bare call reads %+v", calls[1])
+	}
+	if len(eps) != 2 || eps[0].Template != "/x/{a:path}" || eps[1].Template != "" {
+		t.Errorf("endpoint templates %+v", eps)
+	}
+	// A row written before the migration has NULLs.
+	if _, err := db.Pool.Exec(ctx, `UPDATE http_link_calls SET path_state = NULL, path_source = NULL`); err != nil {
+		t.Fatal(err)
+	}
+	var old []storage.HTTPLinkCallRow
+	if err := db.HTTPLinkSnapshot(ctx, func(r *storage.HTTPLinkReader) error {
+		var err error
+		old, err = r.HTTPLinkCallsByRepo(ctx, "w")
+		return err
+	}); err != nil || old[0].PathState != "unresolved" || old[0].PathSource != "unknown" {
+		t.Errorf("NULL reads %+v err %v", old, err)
+	}
+	for _, bad := range []string{`path_state = 'bogus'`, `path_source = 'bogus'`} {
+		if _, err := db.Pool.Exec(ctx, `UPDATE http_link_calls SET `+bad); err == nil {
+			t.Errorf("%s accepted", bad)
+		}
+	}
+}

@@ -6,6 +6,8 @@ import (
 	"io"
 	"sort"
 	"strconv"
+
+	"github.com/hman-pro/projectlens/internal/httpeval"
 )
 
 // Summary is one link step's result: the `lens index-links --json` object of
@@ -79,22 +81,55 @@ type Redaction struct {
 	Masked        int `json:"masked"`
 }
 
+// PathStates counts a member's calls by path state.
+type PathStates struct {
+	Resolved   int `json:"resolved"`
+	Partial    int `json:"partial"`
+	Unresolved int `json:"unresolved"`
+}
+
+// add counts one call with the state; anything but resolved or partial is
+// unresolved.
+func (p *PathStates) add(state string) {
+	switch state {
+	case httpeval.StateResolved:
+		p.Resolved++
+	case httpeval.StatePartial:
+		p.Partial++
+	default:
+		p.Unresolved++
+	}
+}
+
 // MemberSummary is a member's facts commit, or NoFacts for a member without
-// stored HTTP facts. It marshals to exactly one of the two keys.
+// stored HTTP facts. It marshals to a facts commit or to no_facts, never both.
+// PathStates counts the member's calls by path state (nil when not counted:
+// then it and PathSources are not written); PathSources is false when the
+// member's facts are of extractor version 1, which stored no path source.
 type MemberSummary struct {
-	FactsCommit string `json:"facts_commit,omitempty"`
-	NoFacts     bool   `json:"no_facts,omitempty"`
+	FactsCommit string      `json:"facts_commit,omitempty"`
+	NoFacts     bool        `json:"no_facts,omitempty"`
+	PathStates  *PathStates `json:"path_states,omitempty"`
+	PathSources bool        `json:"path_sources,omitempty"`
 }
 
 // MarshalJSON writes {"no_facts": true} or {"facts_commit": "..."} (an empty
-// commit included), never both.
+// commit included), never both, and for a member with facts the path_states
+// and path_sources keys when PathStates is set.
 func (m MemberSummary) MarshalJSON() ([]byte, error) {
 	if m.NoFacts {
 		return []byte(`{"no_facts":true}`), nil
 	}
+	if m.PathStates == nil {
+		return json.Marshal(struct {
+			FactsCommit string `json:"facts_commit"`
+		}{m.FactsCommit})
+	}
 	return json.Marshal(struct {
-		FactsCommit string `json:"facts_commit"`
-	}{m.FactsCommit})
+		FactsCommit string     `json:"facts_commit"`
+		PathStates  PathStates `json:"path_states"`
+		PathSources bool       `json:"path_sources"`
+	}{m.FactsCommit, *m.PathStates, m.PathSources})
 }
 
 // CountsText is the counts as one phrase, e.g. "4 matched, 0 model_linked,

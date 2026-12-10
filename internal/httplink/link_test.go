@@ -318,3 +318,52 @@ func TestComputeLookupError(t *testing.T) {
 		t.Errorf("partial summary %+v", sum)
 	}
 }
+
+// TestComputePathFacts (T010): each stored call row carries its path state,
+// pattern, source and source name, each endpoint row its raw template, and the
+// summary counts path states per member; path_sources is false for facts of
+// extractor version 1.
+func TestComputePathFacts(t *testing.T) {
+	ms := unitMembers()
+	ms[0].version = "2.1"
+	ms[0].facts.Calls[0].Res.State = httpeval.StateResolved
+	ms[0].facts.Calls[1].Res.State = httpeval.StatePartial
+	ms[0].facts.Calls[1].Res.Pattern = "/nowhere/*"
+	ms[0].facts.Calls[2].Res.State = httpeval.StateUnresolved
+	ms[0].facts.Calls[2].Res.Source = httpeval.SourceParameter
+	ms[0].facts.Calls[2].Res.SourceName = "base"
+	ms[1].version = "1.1"
+	ms[1].facts.Endpoints[0].Template = "/items/{id:path}"
+	in := Input{Workspace: "w", Trigger: "index-links"}
+	set, sum, err := compute(context.Background(), in, ms, nil, nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	by := map[int]storage.HTTPLinkCallRow{}
+	for _, c := range set.Calls {
+		by[c.Line] = c
+	}
+	if c := by[3]; c.PathState != "resolved" || c.PathSource != "" || c.PathPattern != "" {
+		t.Errorf("resolved call %+v", c)
+	}
+	if c := by[5]; c.PathState != "partial" || c.PathPattern != "/nowhere/*" {
+		t.Errorf("partial call %+v", c)
+	}
+	if c := by[7]; c.PathState != "unresolved" || c.PathSource != "parameter" || c.PathSourceName != "base" {
+		t.Errorf("unresolved call %+v", c)
+	}
+	if set.Endpoints[0].Template != "/items/{id:path}" {
+		t.Errorf("endpoint %+v", set.Endpoints[0])
+	}
+	a, b := sum.Members["a"], sum.Members["b"]
+	if a.PathStates == nil || *a.PathStates != (PathStates{Resolved: 1, Partial: 1, Unresolved: 1}) || !a.PathSources {
+		t.Errorf("member a %+v", a)
+	}
+	if b.PathStates == nil || *b.PathStates != (PathStates{}) || b.PathSources {
+		t.Errorf("member b (version 1) %+v", b)
+	}
+	raw, _ := json.Marshal(a)
+	if !strings.Contains(string(raw), `"path_states":{"resolved":1,"partial":1,"unresolved":1}`) || !strings.Contains(string(raw), `"path_sources":true`) {
+		t.Errorf("member JSON %s", raw)
+	}
+}

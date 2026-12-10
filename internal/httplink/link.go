@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/hman-pro/projectlens/internal/httpeval"
@@ -144,6 +146,7 @@ func recordFailure(catalog *storage.DB, sum Summary, start time.Time, cause erro
 // loaded is one member's stored facts.
 type loaded struct {
 	slug, commit string
+	version      string // extractor version of the stored facts, e.g. "2.1"
 	facts        httpeval.MemberFacts
 }
 
@@ -173,7 +176,7 @@ func loadMembers(ctx context.Context, ms []Member) ([]loaded, []string, error) {
 			return nil, nil, fmt.Errorf("httplink: %s facts: %w", m.Slug, err)
 		}
 		sort.SliceStable(f.Calls, func(i, j int) bool { return f.Calls[i].ID() < f.Calls[j].ID() })
-		out = append(out, loaded{slug: m.Slug, commit: rows.Meta.CommitSHA, facts: f})
+		out = append(out, loaded{slug: m.Slug, commit: rows.Meta.CommitSHA, version: rows.Meta.ExtractorVersion, facts: f})
 	}
 	return out, noFacts, nil
 }
@@ -281,7 +284,7 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 	methods := map[string][]string{}
 	for i := range members {
 		m := &members[i]
-		sum.Members[m.slug] = MemberSummary{FactsCommit: m.commit}
+		sum.Members[m.slug] = MemberSummary{FactsCommit: m.commit, PathStates: &PathStates{}, PathSources: hasPathSources(m.version)}
 		allCfg = append(allCfg, m.facts.Config...)
 		allEps = append(allEps, httpeval.ExpandEndpoints(m.slug, m.facts.Endpoints)...)
 		addMethods(methods, m.slug, m.facts.Endpoints)
@@ -414,12 +417,20 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 			o = Outcome{Label: Unresolved}
 		}
 		sum.Counts.add(o.Label)
+		var res httpeval.Resolution
+		if p.call.Res != nil {
+			res = *p.call.Res
+		}
+		if mem := sum.Members[p.m.slug]; mem.PathStates != nil {
+			mem.PathStates.add(res.State)
+		}
 		row := storage.HTTPLinkCallRow{
 			Repo: p.m.slug, FilePath: p.call.File, Line: p.call.Line, SymbolName: p.call.Symbol, SymbolScip: p.call.SymbolScip,
 			Language: p.call.Language, Method: p.call.Method, URLExpr: p.call.URLExpr,
 			Outcome: string(o.Label), EndpointIdentity: o.EndpointIdentity, ExternalHost: o.ExternalHost,
 			Provenance: o.Provenance, ConfidenceClass: o.Class, Confidence: o.Confidence, ModelNote: o.Note,
 			FactsCommit: p.m.commit, DecidedAt: decidedAt, Candidates: p.ids,
+			PathState: res.State, PathSource: res.Source, PathSourceName: res.SourceName, PathPattern: res.Pattern,
 		}
 		if dec != nil {
 			row.Model, row.ModelDigest, row.Evidence = dec.Model, dec.ModelDigest, dec.Material
@@ -447,7 +458,7 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 			set.Endpoints = append(set.Endpoints, storage.HTTPLinkEndpointRow{
 				Identity: httpeval.EndpointIdentity(m.slug, fe.Key), Repo: m.slug, Language: fe.Language, Methods: fe.Methods,
 				Norm: norm, ShownTemplate: fe.ShownTemplate, ShownHandler: fe.ShownHandler, HandlerScip: fe.HandlerScip,
-				FilePath: fe.File, Line: fe.Line, FactsCommit: m.commit,
+				FilePath: fe.File, Line: fe.Line, FactsCommit: m.commit, Template: fe.Template,
 			})
 		}
 	}
@@ -461,6 +472,14 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 		sum.Model.Cutoff = &c
 	}
 	return set, sum, nil
+}
+
+// hasPathSources reports whether facts of the extractor version (the stored
+// "<extractor>.<redactor>" string) record a path source: version 1 did not.
+func hasPathSources(version string) bool {
+	major, _, _ := strings.Cut(version, ".")
+	n, err := strconv.Atoi(major)
+	return err != nil || n >= 2 // an unreadable version is not assumed old
 }
 
 // decide asks the decider one question within the per-decision timeout.
