@@ -233,3 +233,75 @@ func TestScoreByTagAndUnavailable(t *testing.T) {
 		t.Errorf("unavailable %+v", u)
 	}
 }
+
+func TestScoreCases(t *testing.T) {
+	in := scoreFixture()
+	in.Callers["storefront:c3:1"] = CallerInfo{}
+	in.Callers["storefront:c4:1"] = CallerInfo{}
+	in.Cases = []Case{
+		{Caller: cl1, Expect: epA, Tags: []string{"t1"}},
+		{Caller: cl2, Expect: epA},
+		{Caller: "storefront:c3:1", Expect: epA},
+		{Caller: "storefront:gone:1", Expect: epA},  // stale
+		{Caller: "storefront:c4:1", Expect: "none"}, // unanswered
+	}
+	ans := map[string]Answer{
+		cl1:               {Choice: epA, Probs: map[string]float64{epA: 0.95}},
+		cl2:               {Choice: epB, Probs: map[string]float64{epB: 0.8}},
+		"storefront:c3:1": {Choice: "none", Probs: map[string]float64{"none": 0.6}},
+	}
+	s := score1(t, in, DeciderInput{Name: "autotrust", Available: true, Kind: "probability", Answers: ans})
+	if len(s.Cases) != 4 {
+		t.Fatalf("cases = %d, want 4 (stale excluded)", len(s.Cases))
+	}
+	f := func(v float64) *float64 { return &v }
+	want := []CaseAnswer{
+		{Caller: cl1, Expect: epA, Choice: epA, Score: f(0.95), Outcome: CorrectLink, Tags: []string{"t1"}},
+		{Caller: cl2, Expect: epA, Choice: epB, Score: f(0.8), Outcome: WrongLink},
+		{Caller: "storefront:c3:1", Expect: epA, Choice: "none", Score: f(0.6), Outcome: Missed},
+		{Caller: "storefront:c4:1", Expect: "none", Outcome: ErrorOutcome},
+	}
+	for i, w := range want {
+		g := s.Cases[i]
+		if g.Caller != w.Caller || g.Expect != w.Expect || g.Choice != w.Choice || g.Outcome != w.Outcome ||
+			(g.Score == nil) != (w.Score == nil) || (g.Score != nil && *g.Score != *w.Score) ||
+			len(g.Tags) != len(w.Tags) {
+			t.Errorf("case %d = %+v, want %+v", i, g, w)
+		}
+	}
+}
+
+func TestScoreCasesNoConfidenceKind(t *testing.T) {
+	in := scoreFixture()
+	in.Cases = []Case{{Caller: cl1, Expect: epA}}
+	ans := map[string]Answer{cl1: {Choice: epA, Probs: map[string]float64{epA: 0.9}}}
+	s := score1(t, in, DeciderInput{Name: "rules", Available: true, Kind: "none", Answers: ans})
+	if len(s.Cases) != 1 || s.Cases[0].Score != nil || s.Cases[0].Choice != epA {
+		t.Errorf("cases = %+v", s.Cases)
+	}
+}
+
+func TestScoreCasesErroredAndInvalid(t *testing.T) {
+	in := scoreFixture()
+	in.Cases = []Case{{Caller: cl1, Expect: epA}, {Caller: cl2, Expect: epB}}
+	ans := map[string]Answer{
+		cl1: {Err: errors.New("boom"), Choice: epA, Probs: map[string]float64{epA: 0.9}},
+		cl2: {Choice: epB, Probs: map[string]float64{epB: 1.5}},
+	}
+	s := score1(t, in, DeciderInput{Name: "autotrust", Available: true, Kind: "probability", Answers: ans})
+	if s.Cases[0].Choice != "" || s.Cases[0].Score != nil || s.Cases[0].Outcome != ErrorOutcome {
+		t.Errorf("errored = %+v", s.Cases[0])
+	}
+	if s.Cases[1].Score != nil {
+		t.Errorf("out of range score = %v", *s.Cases[1].Score)
+	}
+}
+
+func TestScoreCasesUnavailable(t *testing.T) {
+	in := scoreFixture()
+	in.Cases = []Case{{Caller: cl1, Expect: epA}}
+	s := score1(t, in, DeciderInput{Name: "qwen", Available: false, Kind: "probability"})
+	if len(s.Cases) != 0 {
+		t.Errorf("cases = %+v", s.Cases)
+	}
+}

@@ -72,7 +72,7 @@ func TestReportJSONKeys(t *testing.T) {
 		want(dm, "name", "available", "counts", "precision", "recall", "confidence_kind", "calibration",
 			"calibration_below", "evidence_valid", "evidence_total", "latency_p50_ms", "latency_p95_ms", "by_tag",
 			"model", "option_limit", "input_limit_tokens", "input_limit_bytes", "num_ctx",
-			"fitted", "refitted", "too_large", "capped")
+			"fitted", "refitted", "too_large", "capped", "cases")
 		want(dm["counts"].(map[string]any), "correct_link", "wrong_link", "missed", "false_link", "correct_none", "error")
 		wantCal := 0
 		if dm["confidence_kind"] != "none" {
@@ -232,5 +232,64 @@ func TestReportOracleTotals(t *testing.T) {
 	}
 	if m.Totals["oracle"] != true || m.Totals["oracle_placed"] != float64(4) {
 		t.Errorf("totals %v, want oracle true and oracle_placed 4", m.Totals)
+	}
+}
+
+func TestReportJSONCases(t *testing.T) {
+	sc := 0.95
+	r := Report{Workspace: "w", Deciders: []DeciderScore{
+		{Name: "autotrust", Available: true, ConfidenceKind: "probability", Cases: []CaseAnswer{
+			{Caller: "m:a.go:1", Expect: "n:b.go:2", Choice: "n:b.go:2", Score: &sc, Outcome: CorrectLink, Tags: []string{"x"}},
+			{Caller: "m:a.go:3", Expect: "none", Outcome: ErrorOutcome},
+		}},
+		{Name: "qwen", Available: false, ConfidenceKind: "none"},
+	}}
+	var buf bytes.Buffer
+	if err := r.WriteJSON(&buf); err != nil {
+		t.Fatal(err)
+	}
+	var m struct {
+		Deciders []struct {
+			Cases []map[string]any `json:"cases"`
+		} `json:"deciders"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &m); err != nil {
+		t.Fatal(err)
+	}
+	cs := m.Deciders[0].Cases
+	if len(cs) != 2 {
+		t.Fatalf("cases = %v", cs)
+	}
+	for _, c := range cs {
+		if len(c) != 6 {
+			t.Errorf("keys %v", keys(c))
+		}
+		for _, k := range []string{"caller", "expect", "choice", "score", "outcome", "tags"} {
+			if _, ok := c[k]; !ok {
+				t.Errorf("missing %q", k)
+			}
+		}
+	}
+	if cs[0]["score"] != 0.95 || cs[0]["outcome"] != "correct_link" {
+		t.Errorf("case 0 = %v", cs[0])
+	}
+	if v, ok := cs[1]["score"]; !ok || v != nil {
+		t.Errorf("score = %v, want null", v)
+	}
+	if tg, ok := cs[1]["tags"].([]any); !ok || len(tg) != 0 {
+		t.Errorf("tags = %v, want []", cs[1]["tags"])
+	}
+	if !strings.Contains(buf.String(), `"score": null`) {
+		t.Errorf("no literal null score")
+	}
+	if c := m.Deciders[1].Cases; c == nil || len(c) != 0 {
+		t.Errorf("unavailable cases = %v, want []", c)
+	}
+	var txt bytes.Buffer
+	if err := r.WriteText(&txt); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(txt.String(), "m:a.go:1") {
+		t.Errorf("text prints cases")
 	}
 }
