@@ -179,3 +179,25 @@ func TestIntegration_GetHTTPLinksGraphModes(t *testing.T) {
 		}
 	})
 }
+
+// TestIntegration_HTTPLinksUnmigratedCatalog: a catalog without the c002
+// tables still answers index_status (no http_links) and tells get_http_links
+// to migrate.
+func TestIntegration_HTTPLinksUnmigratedCatalog(t *testing.T) {
+	ctx := context.Background()
+	sw := newScratchWorkspace(t, "mcp_httpu", 4)
+	if _, err := sw.catalog.Pool.Exec(ctx, `DROP TABLE http_link_candidates, http_link_calls, http_link_endpoints, http_link_runs, http_link_decisions`); err != nil {
+		t.Fatal(err)
+	}
+	w := NewWorkspaceFromParts("acme", sw.catalog, nil, nil)
+	p, _ := wsCall[IndexStatusPayload](t, w, "", "index_status", map[string]any{})
+	if p.HTTPLinks != nil {
+		t.Errorf("http_links = %+v", p.HTTPLinks)
+	}
+	for _, args := range []map[string]any{{"mode": "map"}, {"mode": "callers", "symbol": "X"}} {
+		res := wsRaw(t, w, "", "get_http_links", args)
+		if txt := resultText(res); !res.IsError || !strings.Contains(txt, "lens migrate --workspace acme") {
+			t.Errorf("%v: error=%v %s", args, res.IsError, txt)
+		}
+	}
+}

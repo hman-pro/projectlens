@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -109,6 +110,11 @@ func LatestHTTPLinkRunView(ctx context.Context, catalog *storage.DB) (*HTTPLinkR
 		v, err = ReadHTTPLinkRunView(ctx, r)
 		return err
 	})
+	if errors.Is(err, storage.ErrHTTPLinkTablesMissing) {
+		// An unmigrated catalog has no run; status must still print so the
+		// user learns to migrate.
+		return nil, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("latest http link run: %w", err)
 	}

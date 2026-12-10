@@ -8,6 +8,27 @@ import (
 	"sort"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+// ErrHTTPLinkTablesMissing marks a catalog that has not been migrated to the
+// HTTP link tables (migration c002): a read of them failed with SQLSTATE
+// 42P01 undefined_table. HTTPLinkSnapshot wraps every such failure with it.
+var ErrHTTPLinkTablesMissing = errors.New("storage: the catalog has no HTTP link tables; run lens migrate")
+
+func isUndefinedTable(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "42P01"
+}
+
+// callExtra is the optional extra column a calls query selects after
+// httpLinkCallCols.
+type callExtra int
+
+const (
+	callNoExtra  callExtra = iota
+	callWithRank           // k.rank, into Rank
+	callWithID             // c.id, into ID
 )
 
 // HTTPLinkReader reads the workspace catalog's link tables inside one
@@ -24,7 +45,13 @@ func (db *DB) HTTPLinkSnapshot(ctx context.Context, fn func(*HTTPLinkReader) err
 		return fmt.Errorf("storage: http link snapshot: begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	return fn(&HTTPLinkReader{tx: tx})
+	if err := fn(&HTTPLinkReader{tx: tx}); err != nil {
+		if isUndefinedTable(err) {
+			return fmt.Errorf("%w: %w", ErrHTTPLinkTablesMissing, err)
+		}
+		return err
+	}
+	return nil
 }
 
 // LatestRun returns the most recent link run, failed or not.
@@ -97,7 +124,7 @@ const httpLinkCallCols = `c.repo, c.file_path, c.line, c.symbol_name, c.symbol_s
 	c.endpoint_identity, c.external_host, c.provenance, c.confidence_class, c.confidence, c.model, c.model_digest,
 	c.model_note, c.evidence, c.facts_commit, c.decided_at`
 
-func (r *HTTPLinkReader) calls(ctx context.Context, query string, extra int, args ...any) ([]HTTPLinkCallRow, error) {
+func (r *HTTPLinkReader) calls(ctx context.Context, query string, extra callExtra, args ...any) ([]HTTPLinkCallRow, error) {
 	rows, err := r.tx.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("storage: http link calls: %w", err)
@@ -110,9 +137,9 @@ func (r *HTTPLinkReader) calls(ctx context.Context, query string, extra int, arg
 		dest := []any{&c.Repo, &c.FilePath, &c.Line, &c.SymbolName, &scip, &c.Language, &c.Method, &c.URLExpr, &c.Outcome,
 			&ident, &host, &prov, &class, &c.Confidence, &model, &digest, &note, &evidence, &c.FactsCommit, &c.DecidedAt}
 		switch extra {
-		case 1:
+		case callWithRank:
 			dest = append(dest, &c.Rank)
-		case 2:
+		case callWithID:
 			dest = append(dest, &c.ID)
 		}
 		if err := rows.Scan(dest...); err != nil {
@@ -135,7 +162,7 @@ func (r *HTTPLinkReader) calls(ctx context.Context, query string, extra int, arg
 func (r *HTTPLinkReader) HTTPLinkCallsToEndpoint(ctx context.Context, identity string) ([]HTTPLinkCallRow, error) {
 	return r.calls(ctx, `SELECT `+httpLinkCallCols+` FROM http_link_calls c
 		WHERE c.endpoint_identity = $1 AND c.outcome IN ('matched', 'model_linked', 'possible')
-		ORDER BY c.repo, c.file_path, c.line, c.id`, 0, identity)
+		ORDER BY c.repo, c.file_path, c.line, c.id`, callNoExtra, identity)
 }
 
 // HTTPUnresolvedForEndpoint lists the unresolved calls whose candidates
@@ -154,7 +181,7 @@ func (r *HTTPLinkReader) HTTPUnresolvedForEndpoint(ctx context.Context, identity
 		JOIN http_link_calls c ON c.id = k.call_id
 		WHERE k.endpoint_identity = $1 AND c.outcome = 'unresolved' AND ($2 = '' OR c.repo = $2)
 		ORDER BY k.rank, c.repo, c.file_path, c.line, c.id
-		LIMIT CASE WHEN $3 > 0 THEN $3 END`, 1, identity, repo, limit)
+		LIMIT CASE WHEN $3 > 0 THEN $3 END`, callWithRank, identity, repo, limit)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -165,7 +192,7 @@ func (r *HTTPLinkReader) HTTPUnresolvedForEndpoint(ctx context.Context, identity
 // ordered by file and line.
 func (r *HTTPLinkReader) HTTPLinkCallsBySymbol(ctx context.Context, repo, scip string) ([]HTTPLinkCallRow, error) {
 	return r.calls(ctx, `SELECT `+httpLinkCallCols+` FROM http_link_calls c
-		WHERE c.repo = $1 AND c.symbol_scip = $2 ORDER BY c.file_path, c.line, c.id`, 0, repo, scip)
+		WHERE c.repo = $1 AND c.symbol_scip = $2 ORDER BY c.file_path, c.line, c.id`, callNoExtra, repo, scip)
 }
 
 // HTTPLinkRunMembersWithoutFacts returns, sorted, the members that had no
@@ -198,7 +225,7 @@ func (r *HTTPLinkReader) HTTPLinkRunMembersWithoutFacts(ctx context.Context) ([]
 // rank order.
 func (r *HTTPLinkReader) HTTPLinkCallsByRepo(ctx context.Context, repo string) ([]HTTPLinkCallRow, error) {
 	calls, err := r.calls(ctx, `SELECT `+httpLinkCallCols+`, c.id FROM http_link_calls c
-		WHERE c.repo = $1 ORDER BY c.file_path, c.line, c.id`, 2, repo)
+		WHERE c.repo = $1 ORDER BY c.file_path, c.line, c.id`, callWithID, repo)
 	if err != nil {
 		return nil, err
 	}

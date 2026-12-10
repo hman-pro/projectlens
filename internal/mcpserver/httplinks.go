@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -142,7 +143,7 @@ func (w *Workspace) httpCallers(ctx context.Context, req mcp.CallToolRequest, ho
 		return nil
 	})
 	if err != nil {
-		return mcp.NewToolResultError("get_http_links: " + err.Error()), nil
+		return w.httpLinksError(err), nil
 	}
 	text := renderHTTPCallers(payload)
 	if payload.NotFound && symbol != "" && res.requested == "home" {
@@ -463,6 +464,8 @@ func (w *Workspace) httpDependencies(ctx context.Context, req mcp.CallToolReques
 			case "matched", "model_linked", "possible":
 				ep, ok := eps[c.EndpointIdentity]
 				if !ok {
+					slog.Warn("get_http_links: linked call names an endpoint missing from the link set",
+						"repo", c.Repo, "file", c.FilePath, "line", c.Line, "endpoint", c.EndpointIdentity)
 					continue
 				}
 				i, seen := groupOf[c.EndpointIdentity]
@@ -499,7 +502,7 @@ func (w *Workspace) httpDependencies(ctx context.Context, req mcp.CallToolReques
 		return nil
 	})
 	if err != nil {
-		return mcp.NewToolResultError("get_http_links: " + err.Error()), nil
+		return w.httpLinksError(err), nil
 	}
 	return mcp.NewToolResultStructured(payload, renderHTTPDependencies(payload)), nil
 }
@@ -541,7 +544,7 @@ func (w *Workspace) httpDependents(ctx context.Context, req mcp.CallToolRequest,
 		return nil
 	})
 	if err != nil {
-		return mcp.NewToolResultError("get_http_links: " + err.Error()), nil
+		return w.httpLinksError(err), nil
 	}
 	return mcp.NewToolResultStructured(payload, renderHTTPDependents(payload)), nil
 }
@@ -575,7 +578,7 @@ func (w *Workspace) httpMap(ctx context.Context) (*mcp.CallToolResult, error) {
 		return nil
 	})
 	if err != nil {
-		return mcp.NewToolResultError("get_http_links: " + err.Error()), nil
+		return w.httpLinksError(err), nil
 	}
 	return mcp.NewToolResultStructured(payload, renderHTTPMap(payload)), nil
 }
@@ -621,7 +624,7 @@ func renderHTTPDependencies(p HTTPDependenciesPayload) string {
 // renderHTTPDependents is the text form of a dependents answer.
 func renderHTTPDependents(p HTTPDependentsPayload) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "HTTP dependents of %s: %d members call it\n", p.Repo, len(p.Members))
+	fmt.Fprintf(&b, "HTTP dependents of %s: %d members with linked or possible calls\n", p.Repo, len(p.Members))
 	for _, m := range p.Members {
 		fmt.Fprintf(&b, "  - %s: %s\n", m.Repo, countsText(m.Counts))
 	}
@@ -635,7 +638,7 @@ func renderHTTPDependents(p HTTPDependentsPayload) string {
 // renderHTTPMap is the text form of a service map answer.
 func renderHTTPMap(p HTTPMapPayload) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "HTTP service map: %d links between members\n", len(p.Edges))
+	fmt.Fprintf(&b, "HTTP service map: %d member pairs with linked or possible calls\n", len(p.Edges))
 	for _, e := range p.Edges {
 		fmt.Fprintf(&b, "  %s -> %s: %s\n", e.From, e.To, countsText(e.Counts))
 	}
@@ -650,4 +653,13 @@ func renderHTTPMap(p HTTPMapPayload) string {
 	}
 	b.WriteString(linkRunNote(p.LinkRun, p.MembersWithoutFacts))
 	return b.String()
+}
+
+// httpLinksError is the tool error for a failed catalog read; an unmigrated
+// catalog gets the command that fixes it.
+func (w *Workspace) httpLinksError(err error) *mcp.CallToolResult {
+	if errors.Is(err, storage.ErrHTTPLinkTablesMissing) {
+		return mcp.NewToolResultError(fmt.Sprintf("get_http_links: the workspace catalog has no HTTP link tables yet; run `lens migrate --workspace %s`", w.slug))
+	}
+	return mcp.NewToolResultError("get_http_links: " + err.Error())
 }

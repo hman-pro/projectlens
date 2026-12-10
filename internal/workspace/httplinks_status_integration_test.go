@@ -48,3 +48,22 @@ func TestLatestHTTPLinkRunView(t *testing.T) {
 		t.Fatalf("failed after completed: %+v %v", v, err)
 	}
 }
+
+func TestLatestHTTPLinkRunViewUnmigratedCatalog(t *testing.T) {
+	f := newWSFixture(t, "alpha")
+	ctx := context.Background()
+	if _, err := Migrate(ctx, f.root, f.reg, f.ws, f.migDir, ""); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := Open(ctx, f.reg, f.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	if _, err := rt.Catalog.Pool.Exec(ctx, `DROP TABLE http_link_candidates, http_link_calls, http_link_endpoints, http_link_runs, http_link_decisions`); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := LatestHTTPLinkRunView(ctx, rt.Catalog); err != nil || v != nil {
+		t.Fatalf("unmigrated catalog: %+v %v", v, err)
+	}
+}
