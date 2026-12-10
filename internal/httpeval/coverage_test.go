@@ -113,3 +113,83 @@ func TestShortlistSizeZeroListsEveryEndpoint(t *testing.T) {
 		t.Errorf("default lists %d, want 20", got)
 	}
 }
+
+// identityCorpus registers one handler under GET (line 4) and PUT (line 5)
+// and 20 any-method routes at lines 10-29 that outrank it on the shortlist.
+// The opaque PUT caller at web:shop/c.py:5 therefore has the endpoint off its
+// candidate list.
+func identityCorpus() *Corpus {
+	var b strings.Builder
+	b.WriteString("package main\n\nfunc main() {\n")
+	b.WriteString("\tmux.HandleFunc(\"GET /r/{id}\", h)\n\tmux.HandleFunc(\"PUT /r/{id}\", h)\n")
+	for i := 6; i < 10; i++ {
+		b.WriteString("\t// spacer\n")
+	}
+	for i := 0; i < 20; i++ {
+		fmt.Fprintf(&b, "\tmux.HandleFunc(\"/f%d/{id}\", hf%d)\n", i, i)
+	}
+	b.WriteString("}\n")
+	opaque := "import requests\n\n\ndef show(p):\n    return requests.put(p).json()\n"
+	return &Corpus{
+		Redactor: NewRedactor(),
+		Files: []FileText{
+			memFile("api", "main.go", "go", b.String(), SymbolSpan{ID: 1, Name: "main", Start: 3, End: 30}),
+			memFile("web", "shop/c.py", "python", opaque, SymbolSpan{ID: 2, Name: "show", Signature: "def show(p)", Start: 4, End: 5}),
+		},
+	}
+}
+
+// TestAssembleCoverageKeysByIdentity: registrations of one handler under
+// several methods are one endpoint with the union of the methods, as in the
+// stored facts, so a PUT call cannot be ruled out for the endpoint whichever
+// registration the case names.
+func TestAssembleCoverageKeysByIdentity(t *testing.T) {
+	for _, expect := range []string{"api:main.go:4", "api:main.go:5"} {
+		cf := CaseFile{Cases: []Case{{Caller: "web:shop/c.py:5", Expect: expect, Tags: []string{"x"}}}}
+		rep := mustAssemble(t, context.Background(), identityCorpus(), RunInput{Workspace: "w", Cases: cf, UseRules: true})
+		if rep.Totals.Stale != 0 {
+			t.Fatalf("%s stale: %+v", expect, rep.Totals)
+		}
+		c := rep.Deciders[0].Cases[0]
+		if !c.Covered || c.NotRuledOut != 1 {
+			t.Errorf("expect %s: %+v, want covered and the PUT call cannot be ruled out (size 1)", expect, c)
+		}
+	}
+}
+
+// TestAssembleCoverageNoneCaseKeepsPath: an `expect: none` case records its
+// call's path state and source but is not measured for coverage.
+func TestAssembleCoverageNoneCaseKeepsPath(t *testing.T) {
+	cf := CaseFile{Cases: []Case{{Caller: "web:shop/c.py:5", Expect: NoneChoice, Tags: []string{"x"}}}}
+	rep := mustAssemble(t, context.Background(), coverageCorpus(), RunInput{Workspace: "w", Cases: cf, UseRules: true})
+	c := rep.Deciders[0].Cases[0]
+	if c.PathState != StateUnresolved || c.PathSource != SourceParameter || c.Covered || c.NotRuledOut != 0 {
+		t.Errorf("none case %+v, want unresolved/parameter, not measured", c)
+	}
+	if rep.Totals.LinkCases != 0 {
+		t.Errorf("link cases %d, want 0", rep.Totals.LinkCases)
+	}
+	// A resolved none case keeps its state and an empty source.
+	cf = CaseFile{Cases: []Case{{Caller: "web:shop/d.py:5", Expect: NoneChoice, Tags: []string{"x"}}}}
+	rep = mustAssemble(t, context.Background(), coverageCorpus(), RunInput{Workspace: "w", Cases: cf, UseRules: true})
+	if c := rep.Deciders[0].Cases[0]; c.PathState != StateResolved || c.PathSource != "" {
+		t.Errorf("resolved none case %+v", c)
+	}
+}
+
+// TestAssembleCoverageWrongRuleMatch: rules linking another endpoint on a
+// resolved path is flagged per case and counted in the totals.
+func TestAssembleCoverageWrongRuleMatch(t *testing.T) {
+	cf := CaseFile{Cases: []Case{
+		{Caller: "web:shop/d.py:5", Expect: "api:main.go:13", Tags: []string{"w"}}, // the call reaches /r7 (line 10)
+		{Caller: "web:shop/c.py:5", Expect: "api:main.go:9", Tags: []string{"o"}},
+	}}
+	rep := mustAssemble(t, context.Background(), coverageCorpus(), RunInput{Workspace: "w", Cases: cf, UseRules: true})
+	cs := rep.Deciders[0].Cases
+	if !cs[0].WrongRuleMatch || cs[1].WrongRuleMatch {
+		t.Errorf("flags %v %v, want true false", cs[0].WrongRuleMatch, cs[1].WrongRuleMatch)
+	}
+	if rep.Totals.WrongRuleMatches != 1 {
+		t.Errorf("wrong rule matches %d, want 1", rep.Totals.WrongRuleMatches)
+	}
+}

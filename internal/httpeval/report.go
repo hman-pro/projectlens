@@ -28,6 +28,8 @@ type jsonCase struct {
 	PathSource  string `json:"path_source"`
 	Covered     bool   `json:"covered"`
 	NotRuledOut int    `json:"not_ruled_out"`
+	// WrongRuleMatch: rules linked the call to another endpoint on a resolved path.
+	WrongRuleMatch bool `json:"wrong_rule_match_resolved"`
 }
 
 type jsonDecider struct {
@@ -71,6 +73,7 @@ type jsonTotals struct {
 	Covered             int     `json:"covered"`
 	NotRuledOutMedian   int     `json:"not_ruled_out_median"`
 	NotRuledOutP90      int     `json:"not_ruled_out_p90"`
+	WrongRuleMatches    int     `json:"wrong_rule_match_resolved"`
 }
 
 type jsonReport struct {
@@ -88,7 +91,7 @@ func (r Report) toJSON() jsonReport {
 			FilesSkippedChanged: t.FilesSkippedChanged, FilesSkippedMissing: t.FilesSkippedMissing,
 			ConfigDropped: t.ConfigDropped, URLsStripped: t.URLsStripped, ExcerptRedactions: t.ExcerptRedactions,
 			Oracle: t.Oracle, OraclePlaced: t.OraclePlaced,
-			LinkCases: t.LinkCases, Covered: t.Covered, NotRuledOutMedian: t.NotRuledOutMedian, NotRuledOutP90: t.NotRuledOutP90,
+			LinkCases: t.LinkCases, Covered: t.Covered, NotRuledOutMedian: t.NotRuledOutMedian, NotRuledOutP90: t.NotRuledOutP90, WrongRuleMatches: t.WrongRuleMatches,
 		},
 		Deciders: []jsonDecider{},
 	}
@@ -112,7 +115,7 @@ func (r Report) toJSON() jsonReport {
 				tags = []string{}
 			}
 			cases = append(cases, jsonCase{Caller: c.Caller, Expect: c.Expect, Choice: c.Choice, Score: c.Score, Outcome: c.Outcome, Tags: tags,
-				PathState: c.PathState, PathSource: c.PathSource, Covered: c.Covered, NotRuledOut: c.NotRuledOut})
+				PathState: c.PathState, PathSource: c.PathSource, Covered: c.Covered, NotRuledOut: c.NotRuledOut, WrongRuleMatch: c.WrongRuleMatch})
 		}
 		out.Deciders = append(out.Deciders, jsonDecider{
 			Name: d.Name, Available: d.Available, Counts: counts,

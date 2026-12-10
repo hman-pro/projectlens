@@ -187,35 +187,6 @@ func loadMembers(ctx context.Context, ms []Member) ([]loaded, []string, error) {
 // lookupFunc reads cached decisions by key.
 type lookupFunc func(ctx context.Context, keys []string) (map[string]storage.HTTPDecisionRow, error)
 
-// dedupeByIdentity keeps the first (best-ranked) endpoint of each identity
-// in a shortlist (Ruling R-b) and returns the identities in rank order.
-func dedupeByIdentity(short []httpeval.Endpoint) ([]httpeval.Endpoint, []string) {
-	seen := make(map[string]bool, len(short))
-	var eps []httpeval.Endpoint
-	var ids []string
-	for _, e := range short {
-		id := httpeval.EndpointIdentity(e.Member, httpeval.EndpointKey(e))
-		if seen[id] {
-			continue
-		}
-		seen[id] = true
-		eps = append(eps, e)
-		ids = append(ids, id)
-	}
-	return eps, ids
-}
-
-// identityOf maps a decider's choice (a candidate id member:file:line) to the
-// identity of the first candidate with that id; "" when none has it.
-func identityOf(choice string, cands []httpeval.Endpoint, ids []string) string {
-	for i, e := range cands {
-		if e.ID() == choice {
-			return ids[i]
-		}
-	}
-	return ""
-}
-
 // modelState is the model step's availability during a run.
 type modelState struct {
 	on, available bool
@@ -330,10 +301,10 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 			}
 			if p.ext == "" {
 				cfg := m.facts.Config
-				p.cands, p.ids = dedupeByIdentity(httpeval.Shortlist(cl, cfg, eps))
+				p.cands, p.ids = httpeval.DedupeByIdentity(httpeval.Shortlist(cl, cfg, eps))
 				p.q = httpeval.BuildQuestion(cl, cfg, p.cands, hosts, red)
 				if a := rules.Decide(ctx, p.q); a.Choice != httpeval.NoneChoice {
-					p.rule = identityOf(a.Choice, p.cands, p.ids)
+					p.rule = httpeval.IdentityOf(a.Choice, p.cands, p.ids)
 				}
 				if p.rule == "" && ms.available && len(p.cands) > 0 {
 					p.key = CacheKey(KeyInput{
@@ -406,7 +377,7 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 					breaker.Record(nil)
 					choice := httpeval.NoneChoice
 					if ans.Choice != httpeval.NoneChoice {
-						choice = identityOf(ans.Choice, p.cands, p.ids)
+						choice = httpeval.IdentityOf(ans.Choice, p.cands, p.ids)
 					}
 					if choice == "" {
 						// Autotrust refuses a choice outside the options, so

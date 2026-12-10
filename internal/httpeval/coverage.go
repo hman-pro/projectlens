@@ -1,6 +1,9 @@
 package httpeval
 
-import "context"
+import (
+	"context"
+	"sort"
+)
 
 // Placement is what eval-http needs of the workspace link step to measure
 // what the callers answer does (spec 010 R7): the declared host map and the
@@ -21,24 +24,48 @@ type Placement struct {
 // link step would store it, with the rules decider as the only decider.
 type callFacts struct {
 	call   NotRuledOutCall
-	target string // the endpoint the rules decider linked, "" when none
+	target string // identity of the endpoint the rules decider linked, "" when none
 	source string // the path source, "" when resolved
 }
 
-// measureCoverage measures, for every live link case, whether its labelled
-// endpoint is in the callers answer and how large the cannot-be-ruled-out
-// part of that endpoint is. It runs the answer's own functions: the host
-// map's Place, Shortlist, the rules decider and CannotRuleOut, over every
-// call of the corpus.
+// measureCoverage measures, for every live case, the call's path state and
+// source and, for a link case, whether its labelled endpoint is in the
+// callers answer and how large the cannot-be-ruled-out part of that endpoint
+// is. Endpoints are what the link step reads: folded by identity per member
+// (foldEndpoints, as ExtractFacts stores them) and expanded per method, so a
+// handler registered under several methods is one endpoint with the union of
+// the methods; candidates and the rules target are compared by identity. It
+// runs the answer's own functions: the host map's Place, Shortlist, the
+// rules decider and CannotRuleOut, over every call of the corpus.
 func measureCoverage(ctx context.Context, c *Corpus, callers []Caller, eps []Endpoint, first map[string]Endpoint,
 	cases []Case, pl Placement) map[string]CaseCoverage {
 	cfgOf := map[string][]ConfigValue{}
 	for _, v := range c.Config {
 		cfgOf[v.Member] = append(cfgOf[v.Member], v)
 	}
-	epsByMember := map[string][]Endpoint{}
+	filesOf := map[string][]FileText{}
+	for _, f := range c.Files {
+		filesOf[f.Member] = append(filesOf[f.Member], f)
+	}
+	rawOf := map[string][]Endpoint{}
+	var members []string
 	for _, e := range eps {
-		epsByMember[e.Member] = append(epsByMember[e.Member], e)
+		if _, ok := rawOf[e.Member]; !ok {
+			members = append(members, e.Member)
+		}
+		rawOf[e.Member] = append(rawOf[e.Member], e)
+	}
+	sort.Strings(members)
+	var all []Endpoint
+	epsByMember := map[string][]Endpoint{}
+	factOf := map[string]FactEndpoint{} // identity to its folded endpoint
+	for _, m := range members {
+		folded := foldEndpoints(filesOf[m], rawOf[m])
+		for _, fe := range folded {
+			factOf[EndpointIdentity(m, fe.Key)] = fe
+		}
+		epsByMember[m] = ExpandEndpoints(m, folded)
+		all = append(all, epsByMember[m]...)
 	}
 	hosts := configHosts(c.Config)
 	for h := range pl.Hosts {
@@ -54,24 +81,22 @@ func measureCoverage(ctx context.Context, c *Corpus, callers []Caller, eps []End
 		if cl.Res != nil {
 			f.call.Pattern = cl.Res.Pattern
 		}
-		use := eps
+		use := all
 		if pl.Place != nil && cl.Res != nil {
 			if mem, ok := pl.Place(*cl.Res); ok {
 				f.call.Placed, use = mem, epsByMember[mem]
 			}
 		}
-		cands := Shortlist(cl, cfgOf[cl.Member], use)
-		for _, e := range cands {
-			f.call.Candidates = append(f.call.Candidates, e.ID())
-		}
+		cands, ids := DedupeByIdentity(Shortlist(cl, cfgOf[cl.Member], use))
+		f.call.Candidates = ids
 		switch {
 		case pl.External != nil && pl.External(cl, hosts) != "":
 			f.call.Outcome = "external"
 		default:
 			q := BuildQuestion(cl, cfgOf[cl.Member], cands, hosts, red)
 			if a := rules.Decide(ctx, q); a.Choice != NoneChoice {
-				f.target = a.Choice
-				f.call.Outcome, f.call.Endpoint = "matched", a.Choice
+				f.target = IdentityOf(a.Choice, cands, ids)
+				f.call.Outcome, f.call.Endpoint = "matched", f.target
 			} else {
 				f.call.Outcome = "unresolved"
 			}
@@ -79,39 +104,41 @@ func measureCoverage(ctx context.Context, c *Corpus, callers []Caller, eps []End
 		facts[cl.ID()] = f
 	}
 
-	sizes := map[string]int{} // endpoint id to its cannot-be-ruled-out size
+	sizes := map[string]int{} // endpoint identity to its cannot-be-ruled-out size
 	out := map[string]CaseCoverage{}
 	for _, cs := range cases {
-		if cs.Expect == NoneChoice {
-			continue
-		}
-		e, ok := first[cs.Expect]
 		f, known := facts[cs.Caller]
-		if !ok || !known {
+		if !known {
 			continue
 		}
-		ep := NotRuledOutEndpoint{Identity: e.ID(), Member: e.Member, Template: e.Template, Norm: e.Norm, Language: e.Language}
-		if e.Method != "" {
-			ep.Methods = []string{e.Method}
+		cv := CaseCoverage{PathState: f.call.State, PathSource: f.source}
+		e, ok := first[cs.Expect]
+		if cs.Expect == NoneChoice || !ok {
+			out[cs.Caller] = cv
+			continue
 		}
-		size, done := sizes[ep.Identity]
+		id := EndpointIdentity(e.Member, EndpointKey(e))
+		fe := factOf[id]
+		ep := NotRuledOutEndpoint{Identity: id, Member: e.Member, Methods: fe.Methods, Template: fe.Template,
+			Norm: fe.Norm, Language: fe.Language}
+		size, done := sizes[id]
 		if !done {
 			for _, g := range facts {
 				if CannotRuleOut(g.call, ep) {
 					size++
 				}
 			}
-			sizes[ep.Identity] = size
+			sizes[id] = size
 		}
 		listed := false
-		for _, id := range f.call.Candidates {
-			listed = listed || id == ep.Identity
+		for _, cand := range f.call.Candidates {
+			listed = listed || cand == id
 		}
-		cv := CaseCoverage{NotRuledOut: size}
-		cv.PathState, cv.PathSource = f.call.State, f.source
-		cv.Covered = f.target == ep.Identity ||
+		cv.NotRuledOut = size
+		cv.Covered = f.target == id ||
 			(f.call.Outcome == "unresolved" && listed) ||
 			CannotRuleOut(f.call, ep)
+		cv.WrongRuleMatch = f.target != "" && f.target != id && f.call.State == StateResolved
 		out[cs.Caller] = cv
 	}
 	return out

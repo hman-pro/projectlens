@@ -74,6 +74,7 @@ type CaseCoverage struct {
 	PathState, PathSource string
 	Covered               bool
 	NotRuledOut           int
+	WrongRuleMatch        bool
 }
 
 // Bucket is one calibration band on the chosen option's probability.
@@ -99,6 +100,9 @@ type CaseAnswer struct {
 	PathState, PathSource string
 	Covered               bool
 	NotRuledOut           int
+	// WrongRuleMatch: the rules decider linked the call to another endpoint
+	// and its path is resolved (spec 010 SC-001 sets these cases apart).
+	WrongRuleMatch bool
 }
 
 // DeciderScore is one decider's scores.
@@ -130,9 +134,9 @@ type Totals struct {
 	// labelled endpoint is the call's link target, on its candidate list, or the
 	// call cannot be ruled out for it) and the median and p90 size of the
 	// labelled endpoints' cannot-be-ruled-out parts.
-	LinkCases, Covered, NotRuledOutMedian, NotRuledOutP90 int
-	Oracle                                                bool // the run placed each answer on the candidate list
-	OraclePlaced                                          int  // answers moved into or added to the first OracleSlots candidates, one per caller
+	LinkCases, Covered, NotRuledOutMedian, NotRuledOutP90, WrongRuleMatches int
+	Oracle                                                                  bool // the run placed each answer on the candidate list
+	OraclePlaced                                                            int  // answers moved into or added to the first OracleSlots candidates, one per caller
 }
 
 // Report is the full result of a run.
@@ -192,6 +196,9 @@ func Score(in ScoreInput) Report {
 		t.LinkCases++
 		if cv.Covered {
 			t.Covered++
+		}
+		if cv.WrongRuleMatch {
+			t.WrongRuleMatches++
 		}
 		sizes = append(sizes, cv.NotRuledOut)
 	}
@@ -260,7 +267,7 @@ func scoreDecider(in ScoreInput, live []Case, d DeciderInput) DeciderScore {
 			cv.PathState = StateUnresolved
 		}
 		ca := CaseAnswer{Caller: c.Caller, Expect: c.Expect, Outcome: o, Tags: c.Tags,
-			PathState: cv.PathState, PathSource: cv.PathSource, Covered: cv.Covered, NotRuledOut: cv.NotRuledOut}
+			PathState: cv.PathState, PathSource: cv.PathSource, Covered: cv.Covered, NotRuledOut: cv.NotRuledOut, WrongRuleMatch: cv.WrongRuleMatch}
 		if answered && a.Err == nil {
 			ca.Choice = a.Choice
 			if withConf {

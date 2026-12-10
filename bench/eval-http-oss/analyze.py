@@ -509,7 +509,6 @@ def section_coverage(runs, cases):
     per = spec010_runs(runs, cases)
     if not any(per.values()):
         return lines + ["No rules report carries coverage keys; regenerate with `./run.sh rules`."]
-    outcomes = merged_outcomes(runs.get(("rules", False), {}))
     lines += ["| workspace | scored link cases | wrongly matched, resolved (excluded) | measured | covered | not covered "
               "| unscored link cases |", "|---|---|---|---|---|---|---|"]
     tot = collections.Counter()
@@ -518,7 +517,7 @@ def section_coverage(runs, cases):
         scored = {cases[t]["caller"] for t in d}
         unscored = sorted(t for t, c in cases.items() if c["workspace"] == ws and c["kind"] == "link"
                           and c["caller"] not in scored)
-        ex = sorted(t for t, e in d.items() if outcomes.get(t) == "wrong_link" and e["path_state"] == "resolved")
+        ex = sorted(t for t, e in d.items() if e.get("wrong_rule_match_resolved"))
         measured = {t: e for t, e in d.items() if t not in ex}
         cov = sum(1 for e in measured.values() if e["covered"])
         tot.update(scored=len(d), excluded=len(ex), measured=len(measured), covered=cov)

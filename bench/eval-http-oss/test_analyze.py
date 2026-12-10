@@ -209,8 +209,8 @@ class Spec010(unittest.TestCase):
     def test_wrong_match_on_resolved_path_is_excluded_not_a_miss(self):
         cases, runs = self.sections()
         rep = runs[("rules", False)]["eshop"]
-        rep["deciders"][0]["by_tag"]["e001"] = {"wrong_link": 1}
         rep["deciders"][0]["cases"][0]["covered"] = False
+        rep["deciders"][0]["cases"][0]["wrong_rule_match_resolved"] = True
         lines = analyze.section_coverage(runs, cases)
         self.assertIn("| eshop | 3 | 1 | 2 | 1 | 1 | 0 |", lines)
         self.assertTrue(lines[-1].endswith("Excluded (wrongly matched on a resolved path): e001."))

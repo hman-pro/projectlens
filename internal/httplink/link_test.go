@@ -137,7 +137,7 @@ func TestDedupeByIdentity(t *testing.T) {
 		t.Fatalf("expanded %d", len(eps))
 	}
 	short := []httpeval.Endpoint{eps[1], eps[2], eps[0]} // POST first, as for a POST caller
-	got, ids := dedupeByIdentity(short)
+	got, ids := httpeval.DedupeByIdentity(short)
 	if len(got) != 2 || got[0].Method != "POST" || got[1].Template != "/x" {
 		t.Fatalf("deduped: %+v", got)
 	}
