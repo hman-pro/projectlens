@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"time"
 
@@ -55,7 +56,8 @@ const (
 // settles each call by the outcome rules (external, then Rules, then the
 // model through the decision cache), and replaces the workspace's link set
 // in one transaction with the run row. Model calls all happen before the
-// write. A load or write error is returned and nothing is replaced.
+// write. On an error once the lock is held, the link set is left as it was,
+// a failed run is recorded best-effort (Ruling R-i) and the error returned.
 func Run(ctx context.Context, in Input) (Summary, error) {
 	start := time.Now().UTC()
 	if in.Catalog == nil {
@@ -67,27 +69,58 @@ func Run(ctx context.Context, in Input) (Summary, error) {
 	}
 	defer release()
 
+	sum, err := runLocked(ctx, in, start)
+	if err != nil {
+		recordFailure(in.Catalog, sum, start, err)
+		return Summary{}, err
+	}
+	return sum, nil
+}
+
+// runLocked is Run's work under the lock. On error it returns the summary as
+// far as it got.
+func runLocked(ctx context.Context, in Input, start time.Time) (Summary, error) {
+	sum := Summary{Workspace: in.Workspace, Trigger: in.Trigger, Members: map[string]MemberSummary{}}
 	members, noFacts, err := loadMembers(ctx, in.Members)
 	if err != nil {
-		return Summary{}, err
+		return sum, err
 	}
 	set, sum, err := compute(ctx, in, members, noFacts, in.Catalog.LookupHTTPDecisions, start)
 	if err != nil {
-		return Summary{}, err
+		return sum, err
 	}
 	sum.DurationMS = time.Since(start).Milliseconds()
 	raw, err := json.Marshal(sum)
 	if err != nil {
-		return Summary{}, fmt.Errorf("httplink: marshal summary: %w", err)
+		return sum, fmt.Errorf("httplink: marshal summary: %w", err)
 	}
 	id, err := in.Catalog.ReplaceHTTPLinks(ctx, set, storage.HTTPLinkRun{
 		StartedAt: start, CompletedAt: time.Now().UTC(), Trigger: in.Trigger, Status: StatusCompleted, Summary: raw,
 	})
 	if err != nil {
-		return Summary{}, fmt.Errorf("httplink: %w", err)
+		return sum, fmt.Errorf("httplink: %w", err)
 	}
 	sum.RunID = id
 	return sum, nil
+}
+
+// recordFailure stores a failed run with the summary so far and the error,
+// on a fresh context so a cancelled step is still recorded; a recording
+// failure is only logged, the step's own error is what the caller gets.
+func recordFailure(catalog *storage.DB, sum Summary, start time.Time, cause error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	sum.Error = cause.Error()
+	sum.DurationMS = time.Since(start).Milliseconds()
+	raw, err := json.Marshal(sum)
+	if err == nil {
+		_, err = catalog.RecordFailedHTTPLinkRun(ctx, storage.HTTPLinkRun{
+			StartedAt: start, CompletedAt: time.Now().UTC(), Trigger: sum.Trigger, Summary: raw,
+		})
+	}
+	if err != nil {
+		slog.Warn("httplink: recording the failed link run failed", "workspace", sum.Workspace, "error", err)
+	}
 }
 
 // loaded is one member's stored facts.
@@ -216,7 +249,7 @@ type pending struct {
 }
 
 // compute settles every call and builds the link set and summary; it writes
-// nothing. lookup is called at most once, with the keys of every call that
+// nothing. On error the summary holds what was reached. lookup is called at most once, with the keys of every call that
 // reaches an available model.
 func compute(ctx context.Context, in Input, members []loaded, noFacts []string, lookup lookupFunc, now time.Time) (storage.HTTPLinkSet, Summary, error) {
 	sum := Summary{Workspace: in.Workspace, Trigger: in.Trigger, Members: map[string]MemberSummary{}}
@@ -267,7 +300,7 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 	if len(keys) > 0 {
 		var err error
 		if cached, err = lookup(ctx, keys); err != nil {
-			return storage.HTTPLinkSet{}, Summary{}, fmt.Errorf("httplink: %w", err)
+			return storage.HTTPLinkSet{}, sum, fmt.Errorf("httplink: %w", err)
 		}
 	}
 
@@ -359,7 +392,7 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 		set.Calls = append(set.Calls, row)
 	}
 	if err := ctx.Err(); err != nil {
-		return storage.HTTPLinkSet{}, Summary{}, fmt.Errorf("httplink: %w", err)
+		return storage.HTTPLinkSet{}, sum, fmt.Errorf("httplink: %w", err)
 	}
 	for _, k := range usedOrder {
 		set.Decisions = append(set.Decisions, used[k])

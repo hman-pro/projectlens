@@ -9,9 +9,9 @@ import (
 )
 
 // Summary is one link step's result: the `lens index-links --json` object of
-// contracts/cli.md, also stored in http_link_runs.summary. The stored copy is
-// written before the run row exists, so its run_id is 0; the run row's own id
-// is the run id (LinkRunView reads that).
+// contracts/cli.md, also stored in http_link_runs.summary with its run_id
+// (storage sets it to the run row's id). A failed run's stored summary adds
+// "error" and holds whatever counts were reached.
 type Summary struct {
 	Workspace  string                   `json:"workspace"`
 	RunID      int64                    `json:"run_id"`
@@ -22,6 +22,8 @@ type Summary struct {
 	Redaction  Redaction                `json:"redaction"`
 	Members    map[string]MemberSummary `json:"members"`
 	DurationMS int64                    `json:"duration_ms"`
+	// Error is set only on a failed run's stored summary (Ruling R-i).
+	Error string `json:"error,omitempty"`
 }
 
 // Counts are the calls per outcome; every label is present, zero included.

@@ -380,7 +380,7 @@ func TestLinkOutcomes(t *testing.T) {
 		t.Fatalf("run row %+v ok=%v err=%v", latest, ok, err)
 	}
 	var stored httplink.Summary
-	if err := json.Unmarshal(latest.Summary, &stored); err != nil || stored.Counts != s.Counts || stored.Model.Name != "fake:1" {
+	if err := json.Unmarshal(latest.Summary, &stored); err != nil || stored.Counts != s.Counts || stored.Model.Name != "fake:1" || stored.RunID != latest.ID {
 		t.Errorf("stored summary %s: %v", latest.Summary, err)
 	}
 
@@ -595,5 +595,41 @@ func TestLinkModelOff(t *testing.T) {
 		if c := storedCalls(t, catalog)[id]; c.Note != "model_off" {
 			t.Errorf("%s: %+v", id, c)
 		}
+	}
+}
+
+// TestLinkFailureRecorded (Ruling R-i): a failing step leaves the previous
+// link set intact and adds one failed run row carrying the error and its id.
+func TestLinkFailureRecorded(t *testing.T) {
+	members, catalog := fixtureWorkspace(t)
+	dec := &fakeDecider{}
+	run(t, input(members, catalog, dec, 0, false))
+	calls := count(t, catalog, `SELECT count(*) FROM http_link_calls`)
+	endpoints := count(t, catalog, `SELECT count(*) FROM http_link_endpoints`)
+	decisions := count(t, catalog, `SELECT count(*) FROM http_link_decisions`)
+
+	broken := testdb.Scratch(t, "hl_brk")
+	broken.Close() // loading its facts fails
+	failing := append(append([]httplink.Member(nil), members...), httplink.Member{Slug: "broken", DB: broken})
+	_, err := httplink.Run(context.Background(), input(failing, catalog, dec, 0, false))
+	if err == nil || !strings.Contains(err.Error(), "broken") {
+		t.Fatalf("Run error = %v, want the load failure", err)
+	}
+	if count(t, catalog, `SELECT count(*) FROM http_link_calls`) != calls ||
+		count(t, catalog, `SELECT count(*) FROM http_link_endpoints`) != endpoints ||
+		count(t, catalog, `SELECT count(*) FROM http_link_decisions`) != decisions {
+		t.Error("a failed step changed the link set")
+	}
+	if n := count(t, catalog, `SELECT count(*) FROM http_link_runs`); n != 2 {
+		t.Errorf("%d runs, want 2", n)
+	}
+	latest, ok, err2 := catalog.LatestHTTPLinkRun(context.Background())
+	if err2 != nil || !ok || latest.Status != "failed" || latest.Trigger != "index-links" {
+		t.Fatalf("latest %+v ok=%v err=%v", latest, ok, err2)
+	}
+	var stored httplink.Summary
+	if err := json.Unmarshal(latest.Summary, &stored); err != nil || stored.RunID != latest.ID ||
+		stored.Workspace != "http-demo" || !strings.Contains(stored.Error, "broken") {
+		t.Errorf("failed summary %s: %v", latest.Summary, err)
 	}
 }

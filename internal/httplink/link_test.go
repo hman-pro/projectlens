@@ -55,6 +55,10 @@ func TestSummaryJSONKeys(t *testing.T) {
 	assertKeys(t, "member with facts", s.Members["storefront"], "facts_commit")
 	assertKeys(t, "member without facts", s.Members["legacy"], "no_facts")
 
+	failed := s
+	failed.Error = "boom"
+	assertKeys(t, "failed summary", failed, "workspace", "run_id", "trigger", "counts", "decisions", "model", "redaction", "members", "duration_ms", "error")
+
 	raw, _ := json.Marshal(s)
 	if !strings.Contains(string(raw), `"cutoff":null`) || !strings.Contains(string(raw), `"no_facts":true`) {
 		t.Errorf("summary JSON: %s", raw)
