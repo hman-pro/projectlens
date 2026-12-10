@@ -256,8 +256,9 @@ These are the recurring shapes. Follow them — don't reinvent.
      (`docs/operations.md`). `members_without_path_state` lists members whose
      facts predate path sources; their calls cannot be narrowed until they
      are re-indexed.
-   - Every caller has `path_state`; a `resolved` call has its whole path, so
-     a link on it is not hiding a missing part.
+   - Every caller has `path_state`; `resolved` means the path text is known
+     from the code, starting at `/` or a host. A link on a resolved call can
+     still be wrong (a lookalike route), so weigh `measured`.
    - `measured` on a linked caller is the label's **measured precision** on
      the public benchmark, with its 95% interval (`low`, `high`) and sample
      size `n`. `{"status": "not_measured"}` means fewer than 10 links were

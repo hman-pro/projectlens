@@ -58,7 +58,7 @@ Text form, after the unresolved block:
 Cannot be ruled out (143: storefront 120, billing-api 23; showing 50):
   storefront/src/api.py:42 fetch GET url [unresolved; parameter url] -> possible billing-api:...
   ...
-This answer is not closed: 143 calls with unresolved paths may reach this endpoint.
+This answer is not closed: 143 calls may reach this endpoint and are not linked to it.
 Follow each path source in the code, or pass unresolved_repo=<member> to list one member in full.
 No host map is declared; declaring http_links.members narrows this list (docs/operations.md).
 ```

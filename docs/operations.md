@@ -574,7 +574,7 @@ Text output is the counts, `decisions: <n> sent, <n> reused, <n> errors`, the mo
 - A **failed** run is stored too (`http_link_runs.status = 'failed'`); its stored summary adds an `error` key and holds whatever counts were reached. The previous link set stays in place. `lens index-links` itself prints no summary for it: it exits 1 with the error.
 - `redaction` sums what the facts and this run dropped or masked (config values dropped by the secret-key rule, URL userinfo/query stripped, excerpt spans masked).
 
-**After the index commands.** `bootstrap`, `reindex` and `index-all` validate the `http_links` config before indexing (a bad block fails the command at once), run the link step after the index body, and print one line to stderr: `http links: matched 4, model_linked 0, possible 1, unresolved 2, external 1 (model available)`, or `(model unavailable: <reason>)`, or `(model off)`, or `http links: failed: <error>`. The command's exit status is the index body's: a failing link step never changes it. The step still runs when some members failed (exit 1) and is skipped for `reindex --dry-run`, a cancelled run, or any other error. No other command runs it. After upgrading to a build with this feature, run `lens migrate` (catalog tables, migrations `c002`, and `c003` for path states) and re-index each member once so it stores HTTP facts (`reindex` stores them for a member with none, even when no file changed).
+**After the index commands.** `bootstrap`, `reindex` and `index-all` validate the `http_links` config before indexing (a bad block fails the command at once), run the link step after the index body, and print one line to stderr: `http links: matched 4, model_linked 0, possible 1, unresolved 2, external 1 (model available)`, or `(model unavailable: <reason>)`, or `(model off)`, or `http links: failed: <error>`. The command's exit status is the index body's: a failing link step never changes it. The step still runs when some members failed (exit 1) and is skipped for `reindex --dry-run`, a cancelled run, or any other error. No other command runs it. After upgrading to a build with this feature, run `lens migrate` (catalog tables, migrations `c002`, and `c003` for path states) and re-index each member once so it stores HTTP facts (`reindex` stores them for a member with none, even when no file changed). The extractor version bump (path states) changes the facts version in the model decision cache key, so the first link run after upgrading re-asks the model about every call, and the labels of `possible` links can change.
 
 **Config.** The workspace config (`configs/index.yaml` shape) takes one block; every key is optional:
 
@@ -615,8 +615,8 @@ Each key's rules and error texts: [`specs/010-honest-http-callers/contracts/conf
 
 | `path_state` | Meaning |
 |---|---|
-| `resolved` | The whole path is known. |
-| `partial` | Some literal segments are known, the rest is not. |
+| `resolved` | The path text is known from the code, starting at `/` or a host. A link on it can still be wrong (a lookalike route): weigh `measured`. |
+| `partial` | Some literal segments are known, the rest is not; also a path with no leading `/` and no host (relative to a base the client adds at run time). |
 | `unresolved` | No literal segment is known. |
 
 `path_source` says where the first unknown part came from: `parameter` (a function parameter), `local` (a local variable), `field` (an attribute or property), `call_result` (the result of another call) or `unknown`; `path_source_name` is the variable or field name when one is visible in `url_expr`. Both are left out for a `resolved` call. A call from a member whose facts predate path sources has `path_source: unknown` and no name, and the member is listed in `members_without_path_state` until it is re-indexed.
