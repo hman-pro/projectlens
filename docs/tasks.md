@@ -40,26 +40,25 @@ Set 2026-12-10; every new feature follows it.
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
+| `P1` | Complete callers for an endpoint: say which calls cannot be ruled out, and resolve more caller paths | Active | One spec (two stories). Measured on `main` `e2c5418`: public bench recall at 20 is 0.76 (22 of 90 link cases missed); a deeper shortlist does not fix it (0.87 at 100, 0.96 only when every endpoint is listed). 18 of the 22 misses, and almost all misses on a private set, are calls whose URL path is never resolved (a local built in the function, a parameter its callers pass, a client-object method that builds the path, a field), so their candidates are in id order; 4 are unextracted endpoints. Such calls are 72-99% of all calls in the public workspaces. A name-token ranking key (function name and literal arguments) raised the public bench to 0.92 but did not hold on a held-out private set: rejected. Write the Spec Kit spec. Storing a coding agent's verdict on a call is a follow-on. | The callers answer names, narrowed and counted, the calls that cannot be ruled out, with how each call's path was (not) resolved and measured precision per label; resolved caller paths raise shortlist recall on the public bench and on a held-out private set. |
 
 ## Next Tasks
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
-| — | None. Spec 010 (interface dispatch) and SQL/ORM data access follow the Active row. | — | — | — |
+| — | None. Interface dispatch and SQL/ORM data access follow the Active row. | — | — | — |
 
 ## Planned Tasks
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
-| `P1` | `get_http_links mode=callers` can silently miss callers whose true endpoint is not on the call's 20-candidate shortlist | Planned | Public bench: 18 of 86 link cases; SC-003 counts only shortlisted routes. User has an approach; not in spec 009. Decide the approach, then spec it (it touches the stored candidates and an agent-facing answer). | A caller whose true endpoint missed the shortlist is still reachable from that endpoint's `callers` answer (or the answer says it may be missing), measured on the public bench. |
 | `P2` | HTTP route prefixes the extractor cannot resolve leave real API routes too short to match | Planned | A computed mount prefix (`include_router(router, prefix=f"/{Enum.v2.value}")`) is not joined, so the real endpoint is stored as `/images/{}` and only a same-path fake could match (spec 009 private run; test doubles no longer settle by rules). Resolve enum/constant prefixes in `internal/httpeval/prefixes.go`. | A computed-prefix case links to the real endpoint with a test. |
 | `P2` | Pre-registered stricter `model_linked` cutoff rule on a fresh held-out set | Planned | Spec 009 found no cutoff for `nimble:9b` (the development cutoff did not hold on the held-out half). Fix the rule before looking (e.g. a higher precision floor on development), label a fresh private held-out half, then measure; record the result in `internal/httplink/cutoff.go` and CUTOFF.md. | A cutoff is recorded, or CUTOFF.md records again that none holds. |
 | `P2` | TUI action for `lens index-links` | Planned | Add the action to `internal/tui/jobs/registry.go` and the Pipeline view, following the other index actions (the TUI shells out to `lens`). | The TUI runs the link step and shows the latest link run. |
 | `P2` | `lens eval-http` reading stored facts | Planned | Today `eval-http` re-extracts from the checkouts; read the stored member facts (`http_endpoints`, `http_calls`, `http_config_values`) so an evaluation matches what the link step saw, and a cutoff can be re-measured without re-reading checkouts. | `eval-http` on a workspace uses stored facts, with the same report keys. |
 | `P2` | A coding-agent decider for HTTP links | Planned | The privacy rule allows a coding agent the operator already uses on that code. Add a second decider behind `http_links.decider`, with its own cutoff entry and the same redacted prompt. | A workspace can pick a coding agent as the decider, with measured precision recorded per decider. |
-| `P2` | HTTP wrappers beyond one hop and across members | Planned | The facts step follows one wrapper hop inside one member. Follow a wrapper that calls another wrapper, and a wrapper defined in a shared library member. | A call through two wrappers, or through a library member's wrapper, is a call of the member that calls the outer wrapper. |
 | `P3` | Python docstring and `'''` handling in comment blanking | Planned | `blankPyComments` (`internal/httpeval/consts.go`) blanks `#` comments and skips string literals by single-quote rules; it has no explicit handling of Python docstrings and `'''` strings, so a `#` or quote inside one may be misread. Handle them in the blanking step, with tests. | A `#` or quote inside a docstring or `'''` string neither blanks real code nor hides a following call or route. |
-| `P1` | Interface and abstract-base dispatch, and inherited library helpers — spec 010 | Planned | Write the Spec Kit spec. A call on an interface or abstract method reaches its single implementation in the workspace (several: unresolved); `self`/`this` in a subclass of a library class reaches the inherited helper. C# consumers that inject interfaces mostly link only after this. | A C# service calling an injected `IStore` method is listed as a consumer of the container its single implementation reaches. |
+| `P1` | Interface and abstract-base dispatch, and inherited library helpers | Planned | Write the Spec Kit spec. A call on an interface or abstract method reaches its single implementation in the workspace (several: unresolved); `self`/`this` in a subclass of a library class reaches the inherited helper. C# consumers that inject interfaces mostly link only after this. | A C# service calling an injected `IStore` method is listed as a consumer of the container its single implementation reaches. |
 | `P2` | Receiver types from function return types (`db = get_db()`, `var s = Factory.Create()`) | Planned | Follow-on of spec 005, which types a receiver only from declarations and constructor values. Use a project function's declared return type (C# return type, Python return annotation), through the same lookup as declared types; an unannotated return stays untyped. | A call on a name assigned from a project function with a declared return type resolves to that type's method. |
 | `P2` | Element types of collections and generics (`for u in users` with `users: list[User]`, `List<User>`) | Planned | Follow-on of spec 005, which treats a collection receiver as its outside collection type. Type a loop variable or an indexer result from the declared element type. | A call on a loop variable over a declared `list[User]` / `List<User>` resolves to `User`'s method. |
 | `P2` | Receiver typing through attribute chains (`self.repo.session.query()`, `this._h.Bar.Baz()`) | Planned | Spec 005 types one level (`self.x`, `this.x`, a bare field). Longer chains stay untyped; in C# their empty qualifier still takes the enclosing-class step, a guess (`this._h.Bar.Baz()` can reach the enclosing class's own `Baz`). Type each link from field declarations, and stop guessing on an untyped chain. | A two-level chain over declared fields resolves to the last field type's method; an untyped C# chain gets no enclosing-class edge. |
@@ -150,8 +149,8 @@ Additional future-spec inputs:
 
 ## Suggested Sequence
 
-1. Now: the cross-service dependency edges spec (REST first, decider `nimble:9b`).
-   Interface dispatch (010) and SQL/ORM data access from C#/Python follow.
+1. Now: complete callers for an endpoint (Active row). Interface dispatch and SQL/ORM data
+   access from C#/Python follow.
 2. Revisit Confluence only if external document/context ingestion becomes
    a product priority again.
 
