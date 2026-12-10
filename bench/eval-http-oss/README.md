@@ -19,20 +19,21 @@ Apple-silicon laptop. The workspaces are eShop (C#), Apache Airflow (Python) and
 
 ## Results
 
-Run on ProjectLens commit `76b37a6`. All workspaces, 141 scored cases; recall counts correct links over scored link
+Run on ProjectLens commit `b0212f3`. All workspaces, 146 scored cases; recall counts correct links over scored link
 cases. "Oracle" means the expected endpoint was placed within the first 15 candidates.
 
 | Decider | Precision [95%] | Recall [95%] | Recall, oracle [95%] |
 |---|---|---|---|
-| rules | 0.33 [0.14-0.61] | 0.05 [0.02-0.12] | 0.05 [0.02-0.12] |
-| qwen3c30 | 0.85 [0.69-0.93] | 0.35 [0.25-0.45] | 0.46 [0.35-0.56] |
-| nimble (GPU) | 0.73 [0.62-0.83] | 0.58 [0.47-0.68] | 0.85 [0.76-0.91] |
-| nimble-mac | 0.75 [0.64-0.84] | 0.60 [0.50-0.70] | 0.88 [0.79-0.93] |
+| rules | 0.84 [0.62-0.94] | 0.19 [0.12-0.28] | 0.19 [0.12-0.28] |
+| qwen3c30 | 0.88 [0.73-0.95] | 0.35 [0.26-0.45] | 0.42 [0.32-0.52] |
+| nimble (GPU) | 0.79 [0.69-0.87] | 0.70 [0.59-0.78] | 0.90 [0.81-0.94] |
+| nimble-mac | 0.80 [0.70-0.88] | 0.71 [0.61-0.79] | 0.91 [0.83-0.95] |
 
-Retrieval caps recall: with the answer placed within the first 15 candidates, nimble's recall goes from 0.58 to 0.85. nimble
-beats qwen3c30 in a paired sign test (p=0.0066), while the GPU and laptop runs of nimble do not differ (p=0.6875;
-the same outcome on 134 of 141 cases). The rules decider links almost nothing (recall 0.05). 19 stale cases (eShop 1, Airflow 6, Sentry 12) are
-reported and not scored, and Sentry has 1 scored link case, so its rows say little.
+Retrieval still caps recall: with the answer placed within the first 15 candidates, nimble's recall goes from 0.70 to 0.90.
+nimble beats qwen3c30 in a paired sign test (30 cases against 5, p<0.0001), while the GPU and laptop runs of nimble do not
+differ (p=0.5; the same outcome on 144 of 146 cases). qwen3c30 answers none on many cases it could link, and its answers vary
+between identical runs. 14 stale cases (Airflow 2, Sentry 12) are reported and not scored, and Sentry has 1 scored link case,
+so its rows say little.
 
 The full tables (per workspace, per tag, oracle pairing, latency, calibration) are in [RESULTS.md](RESULTS.md).
 

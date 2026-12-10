@@ -3,7 +3,7 @@
   "totals": {
     "cases": 31,
     "stale": 12,
-    "shortlist_recall": 0,
+    "shortlist_recall": 1,
     "files_skipped_changed": 0,
     "files_skipped_missing": 0,
     "config_dropped": 1803,
@@ -17,15 +17,15 @@
       "name": "autotrust",
       "available": true,
       "counts": {
-        "correct_link": 0,
+        "correct_link": 1,
         "correct_none": 17,
         "error": 0,
         "false_link": 1,
-        "missed": 1,
+        "missed": 0,
         "wrong_link": 0
       },
-      "precision": 0,
-      "recall": 0,
+      "precision": 0.5,
+      "recall": 1,
       "confidence_kind": "probability",
       "calibration": [
         {
@@ -37,45 +37,45 @@
         {
           "lo": 0.7,
           "hi": 0.9,
-          "n": 2,
-          "correct": 2
+          "n": 3,
+          "correct": 3
         },
         {
           "lo": 0.9,
           "hi": 1,
-          "n": 17,
+          "n": 16,
           "correct": 15
         }
       ],
       "calibration_below": 0,
       "evidence_valid": 0,
       "evidence_total": 0,
-      "latency_p50_ms": 3494,
-      "latency_p95_ms": 3998,
+      "latency_p50_ms": 3431,
+      "latency_p95_ms": 3981,
       "by_tag": {
         "config": {
-          "correct_none": 3,
-          "missed": 1
+          "correct_link": 1,
+          "correct_none": 3
         },
         "constants": {
-          "correct_none": 1,
-          "missed": 1
+          "correct_link": 1,
+          "correct_none": 1
         },
         "cross-language": {
           "correct_none": 7
         },
         "cross-member": {
-          "missed": 1
+          "correct_link": 1
         },
         "dev-tool": {
-          "correct_none": 1,
-          "missed": 1
+          "correct_link": 1,
+          "correct_none": 1
         },
         "external": {
           "correct_none": 10
         },
         "lookalike": {
-          "missed": 1
+          "correct_link": 1
         },
         "not-http": {
           "correct_none": 7,
@@ -88,7 +88,7 @@
           "correct_none": 1
         },
         "s014": {
-          "missed": 1
+          "correct_link": 1
         },
         "s015": {
           "correct_none": 1

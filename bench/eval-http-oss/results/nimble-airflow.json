@@ -2,8 +2,8 @@
   "workspace": "airflow",
   "totals": {
     "cases": 83,
-    "stale": 6,
-    "shortlist_recall": 0.6153846153846154,
+    "stale": 2,
+    "shortlist_recall": 0.7321428571428571,
     "files_skipped_changed": 0,
     "files_skipped_missing": 0,
     "config_dropped": 2391,
@@ -17,59 +17,59 @@
       "name": "autotrust",
       "available": true,
       "counts": {
-        "correct_link": 26,
-        "correct_none": 22,
+        "correct_link": 36,
+        "correct_none": 21,
         "error": 0,
-        "false_link": 3,
-        "missed": 16,
-        "wrong_link": 10
+        "false_link": 4,
+        "missed": 11,
+        "wrong_link": 9
       },
-      "precision": 0.6666666666666666,
-      "recall": 0.5,
+      "precision": 0.7346938775510204,
+      "recall": 0.6428571428571429,
       "confidence_kind": "probability",
       "calibration": [
         {
           "lo": 0.5,
           "hi": 0.7,
-          "n": 5,
+          "n": 4,
           "correct": 2
         },
         {
           "lo": 0.7,
           "hi": 0.9,
-          "n": 4,
-          "correct": 2
+          "n": 11,
+          "correct": 5
         },
         {
           "lo": 0.9,
           "hi": 1,
-          "n": 65,
-          "correct": 43
+          "n": 66,
+          "correct": 50
         }
       ],
-      "calibration_below": 3,
+      "calibration_below": 0,
       "evidence_valid": 0,
       "evidence_total": 0,
-      "latency_p50_ms": 1456,
-      "latency_p95_ms": 1991,
+      "latency_p50_ms": 1448,
+      "latency_p95_ms": 1495,
       "by_tag": {
         "a001": {
           "correct_link": 1
         },
         "a002": {
-          "missed": 1
+          "correct_link": 1
         },
         "a003": {
-          "missed": 1
+          "correct_link": 1
         },
         "a004": {
-          "correct_link": 1
+          "missed": 1
         },
         "a005": {
           "false_link": 1
         },
         "a006": {
-          "correct_link": 1
+          "missed": 1
         },
         "a007": {
           "correct_link": 1
@@ -78,7 +78,7 @@
           "wrong_link": 1
         },
         "a009": {
-          "missed": 1
+          "correct_link": 1
         },
         "a011": {
           "correct_link": 1
@@ -93,7 +93,10 @@
           "correct_link": 1
         },
         "a015": {
-          "wrong_link": 1
+          "correct_link": 1
+        },
+        "a016": {
+          "correct_link": 1
         },
         "a017": {
           "correct_link": 1
@@ -102,25 +105,34 @@
           "wrong_link": 1
         },
         "a019": {
-          "missed": 1
+          "correct_link": 1
         },
         "a020": {
-          "missed": 1
+          "correct_link": 1
         },
         "a021": {
-          "wrong_link": 1
+          "correct_link": 1
         },
         "a022": {
+          "correct_link": 1
+        },
+        "a023": {
           "correct_link": 1
         },
         "a024": {
           "correct_link": 1
         },
+        "a025": {
+          "correct_link": 1
+        },
         "a026": {
           "correct_link": 1
         },
+        "a027": {
+          "correct_link": 1
+        },
         "a028": {
-          "missed": 1
+          "correct_link": 1
         },
         "a029": {
           "correct_link": 1
@@ -129,7 +141,7 @@
           "correct_link": 1
         },
         "a032": {
-          "wrong_link": 1
+          "correct_link": 1
         },
         "a033": {
           "missed": 1
@@ -141,7 +153,7 @@
           "correct_link": 1
         },
         "a036": {
-          "correct_link": 1
+          "wrong_link": 1
         },
         "a037": {
           "correct_link": 1
@@ -153,13 +165,13 @@
           "wrong_link": 1
         },
         "a040": {
-          "wrong_link": 1
-        },
-        "a041": {
           "correct_link": 1
         },
+        "a041": {
+          "wrong_link": 1
+        },
         "a042": {
-          "correct_none": 1
+          "false_link": 1
         },
         "a043": {
           "missed": 1
@@ -177,7 +189,7 @@
           "correct_link": 1
         },
         "a048": {
-          "missed": 1
+          "wrong_link": 1
         },
         "a049": {
           "missed": 1
@@ -285,24 +297,25 @@
           "correct_none": 1
         },
         "config": {
-          "correct_link": 26,
+          "correct_link": 36,
           "correct_none": 4,
-          "missed": 16,
-          "wrong_link": 10
+          "missed": 11,
+          "wrong_link": 9
         },
         "constants": {
           "correct_none": 1
         },
         "dev-tool": {
-          "correct_none": 4
+          "correct_none": 3,
+          "false_link": 1
         },
         "external": {
           "correct_none": 14
         },
         "lookalike": {
-          "correct_link": 18,
-          "missed": 8,
-          "wrong_link": 9
+          "correct_link": 21,
+          "missed": 6,
+          "wrong_link": 8
         },
         "multi-target": {
           "correct_link": 1
@@ -312,22 +325,25 @@
           "false_link": 3
         },
         "prefix": {
-          "correct_link": 26,
-          "missed": 16,
-          "wrong_link": 10
+          "correct_link": 36,
+          "missed": 11,
+          "wrong_link": 9
         },
         "same-member": {
-          "correct_link": 26,
-          "missed": 16,
-          "wrong_link": 10
+          "correct_link": 36,
+          "missed": 11,
+          "wrong_link": 9
         },
         "test-client": {
-          "correct_none": 1
+          "false_link": 1
+        },
+        "unextracted": {
+          "correct_link": 4
         },
         "wrapper": {
-          "correct_link": 11,
+          "correct_link": 14,
           "correct_none": 5,
-          "missed": 9,
+          "missed": 7,
           "wrong_link": 7
         }
       },
@@ -336,7 +352,7 @@
       "input_limit_tokens": 8192,
       "input_limit_bytes": 65536,
       "num_ctx": 0,
-      "fitted": 77,
+      "fitted": 81,
       "refitted": 0,
       "too_large": 0,
       "capped": 0

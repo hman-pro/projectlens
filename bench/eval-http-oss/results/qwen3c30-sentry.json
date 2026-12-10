@@ -3,7 +3,7 @@
   "totals": {
     "cases": 31,
     "stale": 12,
-    "shortlist_recall": 0,
+    "shortlist_recall": 1,
     "files_skipped_changed": 0,
     "files_skipped_missing": 0,
     "config_dropped": 1803,
@@ -50,8 +50,8 @@
       "calibration_below": 0,
       "evidence_valid": 21,
       "evidence_total": 21,
-      "latency_p50_ms": 1265,
-      "latency_p95_ms": 1979,
+      "latency_p50_ms": 1298,
+      "latency_p95_ms": 2744,
       "by_tag": {
         "config": {
           "correct_none": 3,
