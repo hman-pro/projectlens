@@ -29,7 +29,12 @@ pattern and the endpoint's normalised template:
 - A `*` matches any text, slashes included (an opaque part can hold several segments).
 - A template parameter matches one non-empty segment; a catch-all parameter (`{x:path}`, `{*x}`,
   `<path:x>`) matches any run of segments.
-- A pattern segment that mixes literal text and `*` (for example `dag-*`) matches any one segment.
+- A pattern segment that mixes literal text and `*` (for example `dag-*`, `/api*`) matches one
+  segment by glob, or, because `*` may hold slashes, a run of segments whose first starts with the
+  literal prefix and whose last ends with the literal suffix. ASP.NET `{*x}`/`{**x}` and Go `{x...}`
+  catch-alls may also be empty.
+- `MayReach` takes the endpoint's raw template (`FactEndpoint.Template`, stored in the catalog as
+  `http_link_endpoints.template`), never `norm`: `Normalize` collapses catch-alls to `{}`.
 - A pattern that starts with a literal `/` is anchored at the start; otherwise its first `*`
   absorbs any prefix (a base path). A pattern that ends in a literal is anchored at the end.
 - C# templates compare case-insensitively (`FoldsCase`).
@@ -171,7 +176,8 @@ is no longer presented as closed), which the skill and `docs/operations.md` expl
 ## R9. Facts version and old data
 
 **Decision**: Bump `ExtractorVersion` to `"2"` (new `Resolution` fields). Facts of version 1 still
-load: state is derived (R1), pattern is empty (`*`), source is `unknown`, base key and host are
+load: state is derived (R1; a caller with no stored resolution is `unresolved`), pattern is empty
+(`*`), source is `unknown` when the state is not `resolved`, base key and host are
 empty (no placement). The link run summary marks such members `path_sources: false` and the
 callers answer lists them in `members_without_path_state`. Re-indexing a member re-extracts.
 
