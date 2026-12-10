@@ -107,11 +107,7 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 					placed++
 				}
 			}
-			resolved, mode, ok := questionPath(cl, cfg, hostSet)
-			if ok {
-				resolved = c.Redactor.Path(resolved)
-			}
-			questions = append(questions, Question{Caller: cl, Config: cfg, Candidates: cands, resolved: resolved, resolvedMode: mode})
+			questions = append(questions, BuildQuestion(cl, cfg, cands, hostSet, c.Redactor))
 		}
 		infos[id] = info
 	}
@@ -193,6 +189,19 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 	rep.Totals.Oracle = in.Oracle
 	rep.Totals.OraclePlaced = placed
 	return rep, nil
+}
+
+// BuildQuestion is the Question Assemble asks about caller cl: its member's
+// config values, the given candidates, and the redacted resolved path with its
+// mode (strict with hosts, else host-unchecked, else the tail). The workspace
+// link step builds its questions with it too (FR-027), so eval-http measures
+// the questions the link step asks.
+func BuildQuestion(cl Caller, cfg []ConfigValue, cands []Endpoint, hosts map[string]bool, red *Redactor) Question {
+	resolved, mode, ok := questionPath(cl, cfg, hosts)
+	if ok {
+		resolved = red.Path(resolved)
+	}
+	return Question{Caller: cl, Config: cfg, Candidates: cands, resolved: resolved, resolvedMode: mode}
 }
 
 // questionPath is the unredacted path a Question shows for the caller and how
