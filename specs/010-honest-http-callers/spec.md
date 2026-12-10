@@ -168,7 +168,7 @@ Without a declaration nothing changes and nothing is inferred.
 **Why this priority**: The cannot-be-ruled-out part is large in a multi-member workspace; the
 declaration is the only narrowing that does not guess. It is optional, so Story 1 works without it.
 
-**Independent Test**: In the fixture, declare that the `ORDERS_BASE_URL` config key names member
+**Independent Test**: In the fixture, declare that the `services.orders.base_url` config key names member
 `orders`; a call built from that key with an unresolved tail is in `orders` endpoints'
 cannot-be-ruled-out part and in no other member's.
 

@@ -8,9 +8,9 @@ http_links:
   members:
     - member: billing-api                         # a member slug of this workspace
       hosts: [billing.internal, "http://billing-api:8080"]
-      config_keys: [BILLING_API_URL, services.billing.base_url]
+      config_keys: [services.billing.base_url]
     - member: catalog-api
-      config_keys: [CATALOG_URL]
+      config_keys: [catalog.url]
 ```
 
 Rules:
@@ -19,6 +19,10 @@ Rules:
 - Each entry needs at least one `hosts` or `config_keys` value.
 - A URL in `hosts` is reduced to its lower-cased host (no port); hosts compare case-insensitively.
 - `config_keys` compare exactly with the keys the extractor tracks (`http_config_values.key`).
+  Those are dotted paths of two or more segments from a member's YAML or JSON config (for example
+  `services.billing.base_url`); a key without a dot is rejected at load, because no call can carry it.
+- Do not list a gateway host that fronts several members: every call through it would be confined to
+  one member's endpoints.
 - A host or key listed in two entries is an error naming both.
 - Absent or empty: no placement; every answer says `host_map_declared: false`.
 

@@ -105,7 +105,7 @@ http_links:
   members:
     - member: orders
       hosts: [orders.internal, "http://orders-svc:8080"]   # a URL is reduced to its host
-      config_keys: [ORDERS_BASE_URL]
+      config_keys: [services.orders.base_url]
 ```
 
 Loading fails when an entry names a member outside the workspace, has neither hosts nor keys, or a
