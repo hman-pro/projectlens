@@ -34,7 +34,7 @@ func linkCalls(n int) []storage.HTTPLinkCallRow {
 			Method: "GET", URLExpr: "/x/a", Outcome: "possible", EndpointIdentity: "m|/x/a|ha",
 			Provenance: "http_model", ConfidenceClass: "ambiguous", Confidence: &f,
 			Model: "mm", ModelDigest: "dd", Evidence: "ev", FactsCommit: "c",
-			DecidedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			DecidedAt:  time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 			Candidates: []string{"m|/x/a|ha", "m|/x/b|hb"},
 		})
 	}
