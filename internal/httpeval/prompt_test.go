@@ -189,3 +189,28 @@ func TestQwenSystemNamesResolvedPath(t *testing.T) {
 		t.Errorf("qwen system text does not explain the resolved path line")
 	}
 }
+
+// TestCallerMaterialIsPromptPrefix: the caller part of the prompt (caller,
+// resolved path, excerpts, wrapper, config) comes first and names no
+// candidate.
+func TestCallerMaterialIsPromptPrefix(t *testing.T) {
+	for _, q := range []Question{promptQuestion(), func() Question {
+		q := promptQuestion()
+		q.Caller.Wrapper, q.Config = nil, nil
+		q.resolved, q.resolvedMode = "/api/invoices/{}/pay", resolvedTail
+		return q
+	}()} {
+		cm, pm := CallerMaterial(q), PromptMaterial(q)
+		if cm == "" || !strings.HasPrefix(pm, cm) {
+			t.Errorf("PromptMaterial does not start with CallerMaterial:\n%s\n---\n%s", cm, pm)
+		}
+		for _, e := range q.Candidates {
+			if strings.Contains(cm, e.ID()) {
+				t.Errorf("CallerMaterial names candidate %s:\n%s", e.ID(), cm)
+			}
+		}
+		if strings.Contains(cm, "Candidates") || !strings.Contains(cm, "Config values") {
+			t.Errorf("CallerMaterial sections wrong:\n%s", cm)
+		}
+	}
+}

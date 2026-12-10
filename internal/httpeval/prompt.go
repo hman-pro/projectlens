@@ -21,6 +21,25 @@ const noneOption = "no listed endpoint matches"
 // (member:file:line) are the option names a decider answers with.
 func PromptMaterial(q Question) string {
 	var b strings.Builder
+	b.WriteString(CallerMaterial(q))
+
+	b.WriteString("\nCandidates (answer with one id, or none)\n")
+	for i, e := range q.Candidates {
+		fmt.Fprintf(&b, "  %d. %s\n", i+1, e.ID())
+		fmt.Fprintf(&b, "     %s %s\n", methodText(e.Method, "any method"), e.ShownTemplate)
+		fmt.Fprintf(&b, "     member %s, file %s:%d, handler %s\n", e.Member, e.File, e.Line, shownHandler(e))
+	}
+	fmt.Fprintf(&b, "  %d. %s\n     %s\n", len(q.Candidates)+1, NoneChoice, noneOption)
+	return b.String()
+}
+
+// CallerMaterial is the part of PromptMaterial before the candidate list:
+// the caller, its resolved path, the call-site excerpt, the wrapper when
+// there is one and the caller member's config values. It names no
+// candidate, so it depends on the caller alone (with its config and
+// resolved path), not on the shortlist.
+func CallerMaterial(q Question) string {
+	var b strings.Builder
 	c := q.Caller
 
 	b.WriteString("Caller\n")
@@ -58,14 +77,6 @@ func PromptMaterial(q Question) string {
 	for _, v := range q.Config {
 		fmt.Fprintf(&b, "  %s:%d %s = %s\n", v.File, v.Line, v.Key, v.Value)
 	}
-
-	b.WriteString("\nCandidates (answer with one id, or none)\n")
-	for i, e := range q.Candidates {
-		fmt.Fprintf(&b, "  %d. %s\n", i+1, e.ID())
-		fmt.Fprintf(&b, "     %s %s\n", methodText(e.Method, "any method"), e.ShownTemplate)
-		fmt.Fprintf(&b, "     member %s, file %s:%d, handler %s\n", e.Member, e.File, e.Line, shownHandler(e))
-	}
-	fmt.Fprintf(&b, "  %d. %s\n     %s\n", len(q.Candidates)+1, NoneChoice, noneOption)
 	return b.String()
 }
 

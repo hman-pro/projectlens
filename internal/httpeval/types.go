@@ -22,11 +22,14 @@ type FileText struct {
 	Symbols                []SymbolSpan
 }
 
-// SymbolSpan is one symbol's line range (1-based, inclusive).
+// SymbolSpan is one symbol's line range (1-based, inclusive). Scip is the
+// symbol's SCIP id ("" when the index has none): stable across re-indexes,
+// unlike ID.
 type SymbolSpan struct {
 	ID              int64
 	Name, Signature string
 	Start, End      int
+	Scip            string
 }
 
 // Enclosing returns the innermost symbol span containing line.
@@ -91,19 +94,25 @@ type RawCall struct {
 }
 
 // WrapperSite is the raw call a wrapper caller came through. SnippetStart is
-// the line number of Snippet's first line.
+// the line number of Snippet's first line. SymbolScip is the wrapper symbol's
+// SCIP id.
 type WrapperSite struct {
 	Ref
 	Symbol, Param, URLExpr, Snippet string
 	SnippetStart                    int
+	SymbolScip                      string
 }
 
 // Caller is a raw call (Wrapper nil) or a wrapper call site. SnippetStart is
-// the line number of Snippet's first line.
+// the line number of Snippet's first line. SymbolScip is the SCIP id of the
+// enclosing symbol named by Symbol ("" for top-level code). A prepared Caller
+// is stored as JSON: its exported fields round-trip, its unexported state is
+// dropped and Res stands in for it.
 type Caller struct {
 	Ref
 	Language, Method, URLExpr, Symbol, Snippet string
 	SnippetStart                               int
+	SymbolScip                                 string
 	Wrapper                                    *WrapperSite
 	// Res is the caller's URL resolution against its own member's config
 	// values, set by PrepareCallers at extraction. When set, every reader
