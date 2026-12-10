@@ -6,9 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/hman-pro/projectlens/internal/httpeval"
 	"github.com/hman-pro/projectlens/internal/storage"
 )
 
@@ -491,13 +493,54 @@ func TestNotRuledOutCandidates(t *testing.T) {
 			t.Errorf("candidates = %v, want %v", got, want)
 		}
 		for _, c := range rows {
-			if c.Line == 10 && (len(c.Candidates) != 2 || c.EndpointIdentity != other.Identity) {
-				t.Errorf("call 10 = %+v, want its candidates and its link target", c)
+			if c.Line == 10 && (!c.ListsEndpoint || c.EndpointIdentity != other.Identity) {
+				t.Errorf("call 10 = %+v, want ListsEndpoint and its link target", c)
+			}
+			if c.Line == 1 && c.ListsEndpoint {
+				t.Errorf("call 1 = %+v, does not list the target", c)
 			}
 		}
 		rows, err = r.NotRuledOutCandidates(ctx, target, "zed")
 		if err != nil || !reflect.DeepEqual(lines(rows), []int{10, 11, 13}) {
 			t.Errorf("repo zed: %v %v", lines(rows), err)
+		}
+
+		// The SQL pre-filter must not drift from the deciding function: for
+		// every endpoint, CannotRuleOut over every stored call (candidates
+		// read in full) selects exactly what CannotRuleOut over the query's
+		// rows selects.
+		for _, e := range []storage.HTTPLinkEndpointRow{target, other} {
+			ne := httpeval.NotRuledOutEndpoint{Identity: e.Identity, Member: e.Repo, Methods: e.Methods, Template: e.Template, Norm: e.Norm, Language: e.Language}
+			var want, got []int
+			for _, repo := range []string{"web", "zed"} {
+				all, err := r.HTTPLinkCallsByRepo(ctx, repo)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, c := range all {
+					call := httpeval.NotRuledOutCall{State: c.PathState, Pattern: c.PathPattern, Method: c.Method, Outcome: c.Outcome,
+						Endpoint: c.EndpointIdentity, Listed: slices.Contains(c.Candidates, e.Identity), Placed: c.PlacedRepo}
+					if httpeval.CannotRuleOut(call, ne) {
+						want = append(want, c.Line)
+					}
+				}
+			}
+			cands, err := r.NotRuledOutCandidates(ctx, e, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, c := range cands {
+				call := httpeval.NotRuledOutCall{State: c.PathState, Pattern: c.PathPattern, Method: c.Method, Outcome: c.Outcome,
+					Endpoint: c.EndpointIdentity, Listed: c.ListsEndpoint, Placed: c.PlacedRepo}
+				if httpeval.CannotRuleOut(call, ne) {
+					got = append(got, c.Line)
+				}
+			}
+			slices.Sort(want)
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Errorf("endpoint %s: pre-filtered selection %v, full scan %v", e.Identity, got, want)
+			}
 		}
 		return nil
 	})

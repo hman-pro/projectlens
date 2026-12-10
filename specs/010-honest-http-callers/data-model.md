@@ -32,7 +32,7 @@ with the derived state and empty new fields (R9).
 facts' `FactEndpoint.Template`), which `MayReach` needs because `norm` collapses catch-all parameters
 (`{k:path}`) to `{}`. NULL for rows written before this migration (MayReach then uses `norm`).
 
-Index: `http_link_calls_open_idx ON http_link_calls (path_state) WHERE path_state <> 'resolved'`.
+Index: `http_link_calls_open_idx ON http_link_calls (path_state) WHERE path_state IS DISTINCT FROM 'resolved'`.
 Rows are replaced on every link run, so the next run fills the columns; until then NULL state reads
 as `unresolved` with source `unknown`.
 

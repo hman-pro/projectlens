@@ -70,6 +70,9 @@ func FactsFromRows(member string, f storage.HTTPFacts) (MemberFacts, error) {
 			c.Res.State = c.Res.pathState()
 			if c.Res.State != StateResolved {
 				c.Res.Source = SourceUnknown
+				if c.Res.Full != "" && c.Res.Pattern == "" {
+					c.Res.Pattern = relativePattern(c.Res.Full)
+				}
 			}
 		}
 		c.Member = member

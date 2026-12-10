@@ -46,6 +46,9 @@ func prepare(c Caller, cfg []ConfigValue) *Resolution {
 	r.BaseKey, r.BaseHost = key, host
 	if r.State != StateResolved {
 		r.Pattern = pattern
+		if r.Full != "" { // a relative joined path (R1)
+			r.Pattern = relativePattern(r.Full)
+		}
 		r.Source, r.SourceName = classifySource(c, cfg)
 	}
 	return r

@@ -65,6 +65,11 @@ func (w *Workspace) httpCallers(ctx context.Context, req mcp.CallToolRequest, ho
 		return mcp.NewToolResultError("get_http_links: this server has no workspace catalog"), nil
 	}
 	method, unresolvedRepo := req.GetString("method", ""), req.GetString("unresolved_repo", "")
+	// Any unresolved_repo, "*" included, lifts the cap; "*" then means every member.
+	limit := unresolvedCap
+	if unresolvedRepo != "" {
+		limit = 0
+	}
 	if unresolvedRepo != "" {
 		if _, err := w.resolve(ctx, "", unresolvedRepo); err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
@@ -136,10 +141,6 @@ func (w *Workspace) httpCallers(ctx context.Context, req mcp.CallToolRequest, ho
 				payload.Callers.Possible = append(payload.Callers.Possible, hc)
 			}
 		}
-		limit := unresolvedCap
-		if unresolvedRepo != "" {
-			limit = 0
-		}
 		rows, total, err := r.HTTPUnresolvedForEndpoint(ctx, ep.Identity, unresolvedRepo, limit)
 		if err != nil {
 			return err
@@ -195,7 +196,7 @@ func notRuledOut(ctx context.Context, r *storage.HTTPLinkReader, e storage.HTTPL
 	var kept []scored
 	for _, c := range rows {
 		call := httpeval.NotRuledOutCall{State: c.PathState, Pattern: c.PathPattern, Method: c.Method, Outcome: c.Outcome,
-			Endpoint: c.EndpointIdentity, Candidates: c.Candidates, Placed: c.PlacedRepo}
+			Endpoint: c.EndpointIdentity, Listed: c.ListsEndpoint, Placed: c.PlacedRepo}
 		if httpeval.CannotRuleOut(call, ep) {
 			kept = append(kept, scored{c, ep.SharedLiterals(call)})
 		}
@@ -489,7 +490,7 @@ func notRuledOutText(p HTTPCallersPayload) string {
 		}
 		fmt.Fprintf(&b, "  - %s\n", line)
 	}
-	fmt.Fprintf(&b, "This answer is not closed: %d calls with unresolved paths may reach this endpoint.\n", p.NotRuledOutTotal)
+	fmt.Fprintf(&b, "This answer is not closed: %d calls may reach this endpoint and are not linked to it.\n", p.NotRuledOutTotal)
 	b.WriteString("Follow each path source in the code, or pass unresolved_repo=<member> to list one member in full.\n")
 	if !p.HostMapDeclared {
 		b.WriteString("No host map is declared; declaring http_links.members narrows this list (docs/operations.md).\n")
@@ -530,6 +531,9 @@ func renderSymbolHTTP(h *SymbolHTTP) string {
 		fmt.Fprintf(&b, "\nHTTP endpoint served: %s\n", endpointText(s.Endpoint))
 		fmt.Fprintf(&b, "  callers: %d matched, %d model_linked, %d possible, %d unresolved candidates\n",
 			s.Counts.Matched, s.Counts.ModelLinked, s.Counts.Possible, s.Counts.Unresolved)
+		if s.Counts.NotRuledOut > 0 {
+			fmt.Fprintf(&b, "  %d cannot be ruled out (get_http_links mode=callers lists them)\n", s.Counts.NotRuledOut)
+		}
 		for _, c := range s.Callers {
 			fmt.Fprintf(&b, "  - %s %s\n", c.Label, callerText(c))
 		}

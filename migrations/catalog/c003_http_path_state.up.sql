@@ -10,6 +10,6 @@ ALTER TABLE http_link_calls
     ADD COLUMN path_pattern     TEXT NULL,
     ADD COLUMN placed_repo      TEXT NULL;
 
-CREATE INDEX http_link_calls_open_idx ON http_link_calls (path_state) WHERE path_state <> 'resolved';
+CREATE INDEX http_link_calls_open_idx ON http_link_calls (path_state) WHERE path_state IS DISTINCT FROM 'resolved';
 
 ALTER TABLE http_link_endpoints ADD COLUMN template TEXT NULL;

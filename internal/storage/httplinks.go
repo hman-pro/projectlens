@@ -53,6 +53,9 @@ type HTTPLinkCallRow struct {
 	Rank int
 	// ID is the row id, set only by HTTPLinkCallsByRepo (read-side only).
 	ID int64
+	// ListsEndpoint is whether the call's candidates include the endpoint
+	// asked about; set only by NotRuledOutCandidates (read-side only).
+	ListsEndpoint bool
 }
 
 // HTTPDecisionRow is one http_link_decisions cache row. UsedAt is set by the

@@ -2,6 +2,7 @@ package httpeval
 
 import (
 	"context"
+	"slices"
 	"sort"
 )
 
@@ -24,8 +25,9 @@ type Placement struct {
 // link step would store it, with the rules decider as the only decider.
 type callFacts struct {
 	call   NotRuledOutCall
-	target string // identity of the endpoint the rules decider linked, "" when none
-	source string // the path source, "" when resolved
+	target string   // identity of the endpoint the rules decider linked, "" when none
+	source string   // the path source, "" when resolved
+	cands  []string // identities of the endpoints the shortlist names
 }
 
 // measureCoverage measures, for every live case, the call's path state and
@@ -88,7 +90,7 @@ func measureCoverage(ctx context.Context, c *Corpus, callers []Caller, eps []End
 			}
 		}
 		cands, ids := DedupeByIdentity(Shortlist(cl, cfgOf[cl.Member], use))
-		f.call.Candidates = ids
+		f.cands = ids
 		switch {
 		case pl.External != nil && pl.External(cl, hosts) != "":
 			f.call.Outcome = "external"
@@ -124,16 +126,15 @@ func measureCoverage(ctx context.Context, c *Corpus, callers []Caller, eps []End
 		size, done := sizes[id]
 		if !done {
 			for _, g := range facts {
+				g.call.Listed = slices.Contains(g.cands, id)
 				if CannotRuleOut(g.call, ep) {
 					size++
 				}
 			}
 			sizes[id] = size
 		}
-		listed := false
-		for _, cand := range f.call.Candidates {
-			listed = listed || cand == id
-		}
+		listed := slices.Contains(f.cands, id)
+		f.call.Listed = listed
 		cv.NotRuledOut = size
 		cv.Covered = f.target == id ||
 			(f.call.Outcome == "unresolved" && listed) ||

@@ -463,3 +463,14 @@ func TestComputeHostMap(t *testing.T) {
 		t.Errorf("no map: host_map = %+v", sum.HostMap)
 	}
 }
+
+// TestHasPathSources: only a readable extractor version of 2 or later records
+// path sources; an empty or unparsable one counts as old, so the member is
+// named "re-index for path sources".
+func TestHasPathSources(t *testing.T) {
+	for version, want := range map[string]bool{"1.1": false, "2.1": true, "10.3": true, "": false, "x.1": false, "garbage": false} {
+		if got := hasPathSources(version); got != want {
+			t.Errorf("hasPathSources(%q) = %v, want %v", version, got, want)
+		}
+	}
+}

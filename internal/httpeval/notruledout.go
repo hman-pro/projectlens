@@ -5,13 +5,13 @@ import "slices"
 // NotRuledOutCall is what the cannot-be-ruled-out rule reads of a stored
 // call: its path facts and its current link outcome.
 type NotRuledOutCall struct {
-	State      string   // path state: resolved, partial or unresolved ("" reads as unresolved)
-	Pattern    string   // path pattern ("*" for opaque parts); "" is "*"
-	Method     string   // "?" or "" when unknown
-	Outcome    string   // matched, model_linked, possible, unresolved or external
-	Endpoint   string   // identity of the endpoint it is linked to, "" when not linked
-	Candidates []string // identities of the endpoints the link step shortlisted for it
-	Placed     string   // member the host map places it in, "" when not placed
+	State    string // path state: resolved, partial or unresolved ("" reads as unresolved)
+	Pattern  string // path pattern ("*" for opaque parts); "" is "*"
+	Method   string // "?" or "" when unknown
+	Outcome  string // matched, model_linked, possible, unresolved or external
+	Endpoint string // identity of the endpoint it is linked to, "" when not linked
+	Listed   bool   // the endpoint asked about is among the endpoints the link step shortlisted for it
+	Placed   string // member the host map places it in, "" when not placed
 }
 
 // NotRuledOutEndpoint is the endpoint side of the rule.
@@ -46,7 +46,7 @@ func CannotRuleOut(c NotRuledOutCall, e NotRuledOutEndpoint) bool {
 	if c.Endpoint == e.Identity && c.Endpoint != "" {
 		return false
 	}
-	listed := slices.Contains(c.Candidates, e.Identity)
+	listed := c.Listed
 	switch c.Outcome {
 	case "possible", "model_linked":
 		if c.Endpoint != "" && listed {

@@ -6,6 +6,7 @@ package httpeval
 
 import (
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -182,6 +183,8 @@ const (
 // extractor version 1) from Full and Segments.
 func (r *Resolution) pathState() string {
 	switch {
+	case r.Full != "" && relativeFull(r.Full):
+		return StatePartial // the base the client adds at run time is unknown
 	case r.Full != "":
 		return StateResolved
 	case len(r.Segments) > 0:
@@ -228,3 +231,18 @@ const (
 	resolvedUnchecked                     // host check off; base URL not confirmed
 	resolvedTail                          // only the part after an unresolved base
 )
+
+// relativeFull reports whether a joined path has neither a leading "/" nor a
+// scheme: relative to a base the code does not show (research R1).
+func relativeFull(full string) bool {
+	return !strings.HasPrefix(full, "/") && !strings.Contains(full, "://")
+}
+
+// relativePattern is the pattern of a relative Full: "*/" and the path with
+// each "{}" as "*", query and fragment dropped.
+func relativePattern(full string) string {
+	if i := strings.IndexAny(full, "?#"); i >= 0 {
+		full = full[:i]
+	}
+	return "*/" + strings.ReplaceAll(full, "{}", "*")
+}

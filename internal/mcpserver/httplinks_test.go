@@ -33,7 +33,7 @@ Callers, possible (0):
 Cannot be ruled out (143: storefront 120, billing 23; showing 2):
   - storefront/a.py:42 fetch GET url [unresolved; parameter base]
   - billing/b.py:3 fetch GET url [unresolved; parameter base] -> possible billing|/x|X
-This answer is not closed: 143 calls with unresolved paths may reach this endpoint.
+This answer is not closed: 143 calls may reach this endpoint and are not linked to it.
 Follow each path source in the code, or pass unresolved_repo=<member> to list one member in full.
 No host map is declared; declaring http_links.members narrows this list (docs/operations.md).
 
@@ -47,7 +47,7 @@ No host map is declared; declaring http_links.members narrows this list (docs/op
 		p.NotRuledOut = []HTTPCaller{caller("web", "a.py", 1, "unresolved", "")}
 		p.NotRuledOutTotal, p.NotRuledOutByMember, p.HostMapDeclared = 1, map[string]int{"web": 1}, true
 		got := renderHTTPCallers(p)
-		for _, want := range []string{"Cannot be ruled out (1: web 1):\n", "This answer is not closed: 1 calls"} {
+		for _, want := range []string{"Cannot be ruled out (1: web 1):\n", "This answer is not closed: 1 calls may reach"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("text lacks %q:\n%s", want, got)
 			}
@@ -162,4 +162,18 @@ func TestToHTTPCallerMeasured(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestRenderSymbolHTTPNotRuledOut: the symbol context text says how many calls
+// cannot be ruled out, so a reader does not take the linked counts as the whole.
+func TestRenderSymbolHTTPNotRuledOut(t *testing.T) {
+	ep := HTTPEndpoint{Identity: "api|/items/{}|Get", Repo: "api", Methods: []string{"GET"}, Route: "/items/{id}", Handler: "Get", File: "h.go", Line: 7}
+	h := &SymbolHTTP{Serves: []HTTPServed{{Endpoint: ep, Counts: HTTPServedCounts{Matched: 1, NotRuledOut: 4}}}}
+	if got := renderSymbolHTTP(h); !strings.Contains(got, "4 cannot be ruled out (get_http_links mode=callers lists them)") {
+		t.Errorf("text lacks the not-ruled-out count:\n%s", got)
+	}
+	h.Serves[0].Counts.NotRuledOut = 0
+	if got := renderSymbolHTTP(h); strings.Contains(got, "cannot be ruled out") {
+		t.Errorf("text mentions not-ruled-out with none:\n%s", got)
+	}
 }

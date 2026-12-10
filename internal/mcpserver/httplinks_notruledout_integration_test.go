@@ -187,6 +187,10 @@ func TestIntegration_CallersNotRuledOutCap(t *testing.T) {
 	if n.NotRuledOutTotal != 11 || len(n.NotRuledOut) != 11 || n.NotRuledOutCapped || !reflect.DeepEqual(n.NotRuledOutByMember, map[string]int{"zed": 11}) {
 		t.Errorf("zed: total %d listed %d capped %v by member %v", n.NotRuledOutTotal, len(n.NotRuledOut), n.NotRuledOutCapped, n.NotRuledOutByMember)
 	}
+	all, _ := wsCall[HTTPCallersPayload](t, w, "", "get_http_links", args(map[string]any{"unresolved_repo": "*"}))
+	if all.NotRuledOutTotal != 68 || len(all.NotRuledOut) != 68 || all.NotRuledOutCapped {
+		t.Errorf("*: total %d listed %d capped %v, want the cap lifted for every member", all.NotRuledOutTotal, len(all.NotRuledOut), all.NotRuledOutCapped)
+	}
 	m, _ := wsCall[HTTPCallersPayload](t, w, "", "get_http_links", args(map[string]any{"unresolved_repo": "web"}))
 	if m.NotRuledOutTotal != 57 || len(m.NotRuledOut) != 57 || m.NotRuledOutCapped {
 		t.Errorf("web: total %d listed %d capped %v, want the cap lifted", m.NotRuledOutTotal, len(m.NotRuledOut), m.NotRuledOutCapped)

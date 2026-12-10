@@ -469,7 +469,7 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 func hasPathSources(version string) bool {
 	major, _, _ := strings.Cut(version, ".")
 	n, err := strconv.Atoi(major)
-	return err != nil || n >= 2 // an unreadable version is not assumed old
+	return err == nil && n >= 2 // an unreadable version counts as old: the member is named for a re-index
 }
 
 // decide asks the decider one question within the per-decision timeout.

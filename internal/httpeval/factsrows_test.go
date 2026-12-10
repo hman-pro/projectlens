@@ -105,6 +105,7 @@ func TestFactsFromRowsVersion1Fallback(t *testing.T) {
 		{Caller: []byte(`{"File":"a.py","Line":1}`)},
 		{Caller: []byte(`{"File":"a.py","Line":2,"res":{"segments":["x"]}}`)},
 		{Caller: []byte(`{"File":"a.py","Line":3,"res":{"full":"/x/1","segments":["x"]}}`)},
+		{Caller: []byte(`{"File":"a.py","Line":4,"res":{"full":"pools/{}","segments":["pools"]}}`)},
 	}}
 	f, err := FactsFromRows("m", rows)
 	if err != nil {
@@ -114,6 +115,7 @@ func TestFactsFromRowsVersion1Fallback(t *testing.T) {
 		{State: StateUnresolved, Source: SourceUnknown},
 		{Segments: []string{"x"}, State: StatePartial, Source: SourceUnknown},
 		{Full: "/x/1", Segments: []string{"x"}, State: StateResolved},
+		{Full: "pools/{}", Segments: []string{"pools"}, State: StatePartial, Pattern: "*/pools/*", Source: SourceUnknown},
 	}
 	for i, c := range f.Calls {
 		if c.Res == nil || !reflect.DeepEqual(*c.Res, want[i]) {

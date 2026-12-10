@@ -16,6 +16,10 @@ func TestCannotRuleOut(t *testing.T) {
 		{"resolved path is ruled out", with(func(c *NotRuledOutCall) { c.State = StateResolved }), ep, false},
 		{"partial path may reach", with(func(c *NotRuledOutCall) { c.State = StatePartial; c.Pattern = "*/items/*" }), ep, true},
 		{"contradicting literals", with(func(c *NotRuledOutCall) { c.State = StatePartial; c.Pattern = "*/orders/refunds" }), ep, false},
+		{"relative path matched by rules to endpoint A may reach B",
+			with(func(c *NotRuledOutCall) {
+				c.State, c.Pattern, c.Outcome, c.Endpoint = StatePartial, "*/items/*", "matched", "eA"
+			}), ep, true},
 		{"external call", with(func(c *NotRuledOutCall) { c.Outcome = "external" }), ep, false},
 		{"placed in another member", with(func(c *NotRuledOutCall) { c.Placed = "other" }), ep, false},
 		{"placed in the endpoint's member", with(func(c *NotRuledOutCall) { c.Placed = "api" }), ep, true},
@@ -25,19 +29,19 @@ func TestCannotRuleOut(t *testing.T) {
 		{"endpoint with no methods", with(func(c *NotRuledOutCall) { c.Method = "POST" }),
 			NotRuledOutEndpoint{Identity: "e1", Member: "api", Template: "/items/{id}"}, true},
 		{"linked to this endpoint", with(func(c *NotRuledOutCall) { c.Outcome = "possible"; c.Endpoint = "e1" }), ep, false},
-		{"unresolved listing this endpoint", with(func(c *NotRuledOutCall) { c.Candidates = []string{"e0", "e1"} }), ep, false},
-		{"unresolved listing others only", with(func(c *NotRuledOutCall) { c.Candidates = []string{"e0"} }), ep, true},
+		{"unresolved listing this endpoint", with(func(c *NotRuledOutCall) { c.Listed = true }), ep, false},
+		{"unresolved listing others only", with(func(c *NotRuledOutCall) {}), ep, true},
 		{"possible elsewhere listing this endpoint, resolved path",
 			with(func(c *NotRuledOutCall) {
-				c.State, c.Outcome, c.Endpoint, c.Candidates = StateResolved, "possible", "e9", []string{"e9", "e1"}
+				c.State, c.Outcome, c.Endpoint, c.Listed = StateResolved, "possible", "e9", true
 			}), ep, true},
 		{"model_linked elsewhere listing this endpoint, contradicting path",
 			with(func(c *NotRuledOutCall) {
-				c.State, c.Pattern, c.Outcome, c.Endpoint, c.Candidates = StatePartial, "/orders/x", "model_linked", "e9", []string{"e1"}
+				c.State, c.Pattern, c.Outcome, c.Endpoint, c.Listed = StatePartial, "/orders/x", "model_linked", "e9", true
 			}), ep, true},
 		{"possible elsewhere not listing this endpoint",
 			with(func(c *NotRuledOutCall) {
-				c.State, c.Outcome, c.Endpoint, c.Candidates = StateResolved, "possible", "e9", []string{"e9"}
+				c.State, c.Outcome, c.Endpoint, c.Listed = StateResolved, "possible", "e9", false
 			}), ep, false},
 		{"matched elsewhere with resolved path", with(func(c *NotRuledOutCall) {
 			c.State, c.Outcome, c.Endpoint = StateResolved, "matched", "e9"

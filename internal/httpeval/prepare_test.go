@@ -14,6 +14,8 @@ func TestPreparePatternAndBase(t *testing.T) {
 		{"relative resolved", Caller{URLExpr: `"/orders"`}, StateResolved, "", "", "", "/orders"},
 		{"fstring drops host and query", Caller{Language: "python", URLExpr: `f"http://a/{kind}?x={y}#z"`}, StateUnresolved, "/*", "", "a", ""},
 		{"opaque base and literal", Caller{URLExpr: `self.base + "/xcoms/" + x`}, StatePartial, "*/xcoms/*", "", "", ""},
+		{"relative joined path is partial", Caller{URLExpr: `"pools/" + id`}, StatePartial, "*/pools/*", "", "", "pools/{}"},
+		{"absolute with host stays resolved", Caller{URLExpr: `"http://h/x"`}, StateResolved, "", "", "h", "http://h/x"},
 		{"fully opaque", Caller{URLExpr: `url`}, StateUnresolved, "*", "", "", ""},
 		{"adjacent opaque parts collapse", Caller{URLExpr: `a + b + "/z"`}, StatePartial, "*/z", "", "", ""},
 		{"config base resolved", Caller{URLExpr: `ORDERS_BASE_URL + "/items/" + id`}, StateResolved, "", "services.orders.base_url", "orders-svc", "http://Orders-Svc:8080/api/items/{}"},

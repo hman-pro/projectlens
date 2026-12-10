@@ -26,9 +26,10 @@ func isUndefinedTable(err error) bool {
 type callExtra int
 
 const (
-	callNoExtra  callExtra = iota
-	callWithRank           // k.rank, into Rank
-	callWithID             // c.id, into ID
+	callNoExtra    callExtra = iota
+	callWithRank             // k.rank, into Rank
+	callWithID               // c.id, into ID
+	callWithListed           // the call lists endpoint $1 among its candidates, into ListsEndpoint
 )
 
 // HTTPLinkReader reads the workspace catalog's link tables inside one
@@ -151,6 +152,8 @@ func (r *HTTPLinkReader) calls(ctx context.Context, query string, extra callExtr
 			dest = append(dest, &c.Rank)
 		case callWithID:
 			dest = append(dest, &c.ID)
+		case callWithListed:
+			dest = append(dest, &c.ListsEndpoint)
 		}
 		if err := rows.Scan(dest...); err != nil {
 			return nil, fmt.Errorf("storage: scan http link call: %w", err)
@@ -436,14 +439,17 @@ func (r *HTTPLinkReader) HTTPServiceMap(ctx context.Context) (HTTPServiceMapRows
 // to the endpoint and not an unresolved call listing it; plus every call
 // linked possible or model_linked elsewhere that lists it among its
 // candidates, whatever its path state or method. The caller applies
-// httpeval.CannotRuleOut to the rows, which carry their candidate identities.
+// httpeval.CannotRuleOut to the rows, which carry ListsEndpoint (the candidates
+// themselves are not loaded).
 // repo "" is every member. Ordered by repo, file and line.
 func (r *HTTPLinkReader) NotRuledOutCandidates(ctx context.Context, endpoint HTTPLinkEndpointRow, repo string) ([]HTTPLinkCallRow, error) {
 	methods := endpoint.Methods
 	if methods == nil {
 		methods = []string{}
 	}
-	calls, err := r.calls(ctx, `SELECT `+httpLinkCallCols+`, c.id FROM http_link_calls c
+	return r.calls(ctx, `SELECT `+httpLinkCallCols+`,
+		EXISTS (SELECT 1 FROM http_link_candidates k WHERE k.call_id = c.id AND k.endpoint_identity = $1)
+		FROM http_link_calls c
 		WHERE ($4 = '' OR c.repo = $4)
 		  AND c.endpoint_identity IS DISTINCT FROM $1
 		  AND (
@@ -456,36 +462,7 @@ func (r *HTTPLinkReader) NotRuledOutCandidates(ctx context.Context, endpoint HTT
 		      AND (c.method IN ('?', '') OR cardinality($3::text[]) = 0 OR c.method = ANY($3::text[]))
 		      AND NOT (c.outcome = 'unresolved' AND EXISTS (
 		        SELECT 1 FROM http_link_candidates k WHERE k.call_id = c.id AND k.endpoint_identity = $1))))
-		ORDER BY c.repo, c.file_path, c.line, c.id`, callWithID, endpoint.Identity, endpoint.Repo, methods, repo)
-	if err != nil || len(calls) == 0 {
-		return calls, err
-	}
-	ids := make([]int64, len(calls))
-	for i, c := range calls {
-		ids[i] = c.ID
-	}
-	rows, err := r.tx.Query(ctx, `SELECT call_id, endpoint_identity FROM http_link_candidates
-		WHERE call_id = ANY($1) ORDER BY call_id, rank`, ids)
-	if err != nil {
-		return nil, fmt.Errorf("storage: http link candidates: %w", err)
-	}
-	defer rows.Close()
-	byID := map[int64][]string{}
-	for rows.Next() {
-		var id int64
-		var ident string
-		if err := rows.Scan(&id, &ident); err != nil {
-			return nil, fmt.Errorf("storage: scan http link candidate: %w", err)
-		}
-		byID[id] = append(byID[id], ident)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("storage: http link candidates: %w", err)
-	}
-	for i := range calls {
-		calls[i].Candidates = byID[calls[i].ID]
-	}
-	return calls, nil
+		ORDER BY c.repo, c.file_path, c.line, c.id`, callWithListed, endpoint.Identity, endpoint.Repo, methods, repo)
 }
 
 // HTTPLinkRunMembersWithoutPathState returns, sorted, the members of the
