@@ -254,10 +254,18 @@ func toHTTPEndpoint(e storage.HTTPLinkEndpointRow) HTTPEndpoint {
 }
 
 func toHTTPCaller(c storage.HTTPLinkCallRow) HTTPCaller {
-	return HTTPCaller{Repo: c.Repo, File: c.FilePath, Line: c.Line, Symbol: c.SymbolName, ScipSymbol: c.SymbolScip,
+	state := c.PathState
+	if state == "" {
+		state = "unresolved"
+	}
+	out := HTTPCaller{PathState: state, Repo: c.Repo, File: c.FilePath, Line: c.Line, Symbol: c.SymbolName, ScipSymbol: c.SymbolScip,
 		Method: c.Method, URLExpr: c.URLExpr, Label: c.Outcome, Provenance: c.Provenance, ConfidenceClass: c.ConfidenceClass,
 		Confidence: c.Confidence, Model: c.Model, ModelDigest: c.ModelDigest, Evidence: c.Evidence, ModelNote: c.ModelNote,
 		Rank: c.Rank, ExternalHost: c.ExternalHost, FactsCommit: c.FactsCommit, Endpoint: c.EndpointIdentity}
+	if state != "resolved" {
+		out.PathSource, out.PathSourceName = c.PathSource, c.PathSourceName
+	}
+	return out
 }
 
 // symbolHTTP reads the http block of get_symbol_context for the symbol with
@@ -354,6 +362,16 @@ func endpointText(e HTTPEndpoint) string {
 
 func callerText(c HTTPCaller) string {
 	s := fmt.Sprintf("%s/%s:%d %s %s %s", c.Repo, c.File, c.Line, c.Symbol, c.Method, c.URLExpr)
+	if c.PathState != "" {
+		s += " [" + c.PathState
+		if c.PathSource != "" {
+			s += "; " + c.PathSource
+			if c.PathSourceName != "" {
+				s += " " + c.PathSourceName
+			}
+		}
+		s += "]"
+	}
 	if c.ConfidenceClass != "" {
 		s += " [" + c.ConfidenceClass
 		if c.Confidence != nil {

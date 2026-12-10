@@ -59,7 +59,7 @@ Two additions serve this, both appended so the line numbers above hold:
 ## Cannot-be-ruled-out callers (spec 010)
 
 `storefront/shop/dynamic_client.py` holds five calls whose path is not resolved, appended as a new
-file so the line numbers above hold. All four are listed in `links-expect.yaml`; none is a labelled
+file so the line numbers above hold. All five are listed in `links-expect.yaml`; none is a labelled
 eval case. They are asked about `GET /items/{id}` (`catalog-api:main.go:10`):
 
 | Caller | Path | Outcome | Cannot be ruled out for `GET /items/{id}`? |

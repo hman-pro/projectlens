@@ -571,6 +571,13 @@ type HTTPCaller struct {
 	// Endpoint is the identity of the endpoint a linked call reaches
 	// (matched, model_linked, possible); empty for unresolved and external.
 	Endpoint string `json:"endpoint,omitempty"`
+	// PathState is resolved, partial or unresolved; always present. PathSource
+	// (parameter, local, field, call_result, unknown) and PathSourceName
+	// (the variable or field the path came from) are left out for a resolved
+	// call, and the name when it is empty.
+	PathState      string `json:"path_state"`
+	PathSource     string `json:"path_source,omitempty"`
+	PathSourceName string `json:"path_source_name,omitempty"`
 }
 
 // HTTPEndpoint is one HTTP endpoint of a member; Route and Handler are the

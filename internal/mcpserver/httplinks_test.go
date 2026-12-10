@@ -1,8 +1,11 @@
 package mcpserver
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/hman-pro/projectlens/internal/storage"
 )
 
 // TestRenderHTTPCallersNotRuledOut pins the text form of the "Cannot be ruled
@@ -11,7 +14,7 @@ func TestRenderHTTPCallersNotRuledOut(t *testing.T) {
 	ep := HTTPEndpoint{Identity: "api|/items/{}|Get", Repo: "api", Methods: []string{"GET"}, Route: "/items/{id}", Handler: "Get", File: "h.go", Line: 7}
 	base := HTTPCallersPayload{Mode: "callers", Endpoint: &ep, NotRuledOutByMember: map[string]int{}}
 	caller := func(repo, file string, line int, label, endpoint string) HTTPCaller {
-		return HTTPCaller{Repo: repo, File: file, Line: line, Symbol: "fetch", Method: "GET", URLExpr: "url", Label: label, Endpoint: endpoint}
+		return HTTPCaller{Repo: repo, File: file, Line: line, Symbol: "fetch", Method: "GET", URLExpr: "url", Label: label, Endpoint: endpoint, PathState: "unresolved", PathSource: "parameter", PathSourceName: "base"}
 	}
 	t.Run("capped", func(t *testing.T) {
 		p := base
@@ -28,8 +31,8 @@ Callers, model_linked (0):
 Callers, possible (0):
 
 Cannot be ruled out (143: storefront 120, billing 23; showing 2):
-  - storefront/a.py:42 fetch GET url
-  - billing/b.py:3 fetch GET url -> possible billing|/x|X
+  - storefront/a.py:42 fetch GET url [unresolved; parameter base]
+  - billing/b.py:3 fetch GET url [unresolved; parameter base] -> possible billing|/x|X
 This answer is not closed: 143 calls with unresolved paths may reach this endpoint.
 Follow each path source in the code, or pass unresolved_repo=<member> to list one member in full.
 No host map is declared; declaring http_links.members narrows this list (docs/operations.md).
@@ -59,4 +62,50 @@ No host map is declared; declaring http_links.members narrows this list (docs/op
 			t.Errorf("empty part rendered:\n%s", got)
 		}
 	})
+}
+
+// TestToHTTPCallerPathState pins the path fields every caller list shares
+// (callers, dependencies, dependents, the symbol context): path_state always,
+// path_source and path_source_name only when the state is not resolved.
+func TestToHTTPCallerPathState(t *testing.T) {
+	row := func(state, source, name string) storage.HTTPLinkCallRow {
+		return storage.HTTPLinkCallRow{Repo: "web", FilePath: "a.py", Line: 3, SymbolName: "f", Method: "GET", URLExpr: "u",
+			Outcome: "unresolved", PathState: state, PathSource: source, PathSourceName: name}
+	}
+	cases := []struct {
+		name                  string
+		row                   storage.HTTPLinkCallRow
+		state, source, srcNam string
+		text                  string
+	}{
+		{"parameter", row("unresolved", "parameter", "base"), "unresolved", "parameter", "base", "web/a.py:3 f GET u [unresolved; parameter base]"},
+		{"no name", row("partial", "call_result", ""), "partial", "call_result", "", "web/a.py:3 f GET u [partial; call_result]"},
+		{"resolved reads back unknown", row("resolved", "unknown", ""), "resolved", "", "", "web/a.py:3 f GET u [resolved]"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := toHTTPCaller(c.row)
+			if got.PathState != c.state || got.PathSource != c.source || got.PathSourceName != c.srcNam {
+				t.Errorf("caller path fields = %q %q %q, want %q %q %q", got.PathState, got.PathSource, got.PathSourceName, c.state, c.source, c.srcNam)
+			}
+			if text := callerText(got); text != c.text {
+				t.Errorf("text %q, want %q", text, c.text)
+			}
+			raw, err := json.Marshal(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var m map[string]any
+			_ = json.Unmarshal(raw, &m)
+			if m["path_state"] != c.state {
+				t.Errorf("json path_state = %v, want %q", m["path_state"], c.state)
+			}
+			if _, ok := m["path_source"]; ok != (c.source != "") {
+				t.Errorf("json path_source present = %v, want %v", ok, c.source != "")
+			}
+			if _, ok := m["path_source_name"]; ok != (c.srcNam != "") {
+				t.Errorf("json path_source_name present = %v, want %v", ok, c.srcNam != "")
+			}
+		})
+	}
 }

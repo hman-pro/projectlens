@@ -412,6 +412,31 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 				t.Errorf("parameter caller = %+v, want unresolved and unlinked", c)
 			}
 		}
+		// Spec 010 US2: each caller says why its path is open.
+		wantPath := map[string][3]string{
+			dyn + "9":  {"partial", "field", "url"},
+			dyn + "18": {"partial", "local", "url"},
+			dyn + "26": {"partial", "parameter", "base"},
+		}
+		for _, c := range p.NotRuledOut {
+			if w, ok := wantPath[callID(c)]; ok {
+				if got := [3]string{c.PathState, c.PathSource, c.PathSourceName}; got != w {
+					t.Errorf("%s path = %v, want %v", callID(c), got, w)
+				}
+				delete(wantPath, callID(c))
+			}
+		}
+		if len(wantPath) != 0 {
+			t.Errorf("callers without a path-source check: %v", wantPath)
+		}
+		if len(p.Callers.Matched) == 0 {
+			t.Error("no matched caller to check for a resolved path")
+		}
+		for _, c := range p.Callers.Matched {
+			if c.PathState != "resolved" || c.PathSource != "" || c.PathSourceName != "" {
+				t.Errorf("matched caller %s path = %q %q %q, want resolved with no source", callID(c), c.PathState, c.PathSource, c.PathSourceName)
+			}
+		}
 		// The wrapper-chain call (a parameter its callers pass) is linked possible
 		// to this endpoint: it is in callers.possible only.
 		const wrapper = "storefront:shop/catalog_client.py:9"
