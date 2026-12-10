@@ -30,15 +30,20 @@ tokens, not through deliberate choices.
 
 ### III. Typed Graph, Not Flat RAG
 
-- Code, history, knowledge, and documents MUST be typed nodes and edges in the one polymorphic
-  edge graph.
-- Every edge MUST carry `provenance` and `confidence_class`; a new producer MUST extend their CHECK
-  constraints in the same migration.
+- Code, history, knowledge, and documents MUST be typed nodes and edges. An edge whose ends are
+  both in one member MUST live in that member's polymorphic `edges` table.
+- An edge whose ends are in two different members of a workspace (a cross-member edge) MUST live
+  in a typed table in that workspace's catalog. It MUST name each end by a stable identity (member
+  plus symbol or route), never by a row id, and MUST be derived from facts stored in the members,
+  never from a fresh read of a member's checkout.
+- Every edge, in a member or in the catalog, MUST carry `provenance` and `confidence_class`; a new
+  producer MUST extend their CHECK constraints in the same migration.
 - New sources MUST enrich the graph through typed links and MUST NOT replace it with a flat
   text-chunk store.
 
 Rationale: typed structure is what lets agents answer impact and data-flow questions that
-similarity search cannot.
+similarity search cannot. Members are indexed, re-indexed, and removed one at a time, so no member
+can own an edge whose other end belongs to another member; the catalog can.
 
 ### IV. Test-First
 
@@ -121,4 +126,4 @@ record the justification in Complexity Tracking, or change the design.
 removing or redefining a principle, MINOR for adding a principle or materially expanding one,
 PATCH for wording.
 
-**Version**: 1.2.0 | **Ratified**: 2026-11-28 | **Last Amended**: 2026-12-01
+**Version**: 1.3.0 | **Ratified**: 2026-11-28 | **Last Amended**: 2026-12-10
