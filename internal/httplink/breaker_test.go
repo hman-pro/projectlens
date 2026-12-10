@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/hman-pro/projectlens/internal/httpeval"
 )
@@ -41,7 +44,46 @@ func TestIsOutage(t *testing.T) {
 	if !IsOutage(context.DeadlineExceeded) || !IsOutage(httpeval.ErrUnavailable) || IsOutage(errMalformed) || IsOutage(nil) {
 		t.Error("IsOutage wrong")
 	}
-	if TrippedReason != "3 consecutive timeouts" {
+	if TrippedReason != "3 consecutive timeouts or connection failures" {
 		t.Error("reason")
+	}
+}
+
+func TestBreakerZeroLimitUsesDefault(t *testing.T) {
+	for _, limit := range []int{0, -1} {
+		b := Breaker{Limit: limit}
+		to := context.DeadlineExceeded
+		if b.Record(to) || b.Record(to) || !b.Record(to) {
+			t.Errorf("limit %d must behave as BreakerLimit", limit)
+		}
+	}
+}
+
+// A real decider against a service that answered once and then died: its
+// connection failures trip the breaker.
+func TestBreakerWithRealDeciderAfterServiceDies(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"answers":{"endpoint":{"type":"choice","choice":"none","probabilities":{"m:f.go:1":0.1,"none":0.9}}}}`))
+	}))
+	d := &httpeval.Autotrust{Endpoint: srv.URL, Model: "m:1", HTTP: &http.Client{}, Timeout: 2 * time.Second}
+	q := httpeval.Question{
+		Caller:     httpeval.Caller{Ref: httpeval.Ref{Member: "a", File: "c.go", Line: 1}, URLExpr: `"/x"`},
+		Candidates: []httpeval.Endpoint{{Ref: httpeval.Ref{Member: "m", File: "f.go", Line: 1}, Template: "/x", ShownTemplate: "/x"}},
+	}
+	if a := d.Decide(context.Background(), q); a.Err != nil {
+		t.Fatalf("first answer: %v", a.Err)
+	}
+	srv.Close()
+	b := Breaker{Limit: BreakerLimit}
+	tripped := false
+	for i := 0; i < BreakerLimit; i++ {
+		a := d.Decide(context.Background(), q)
+		if a.Err == nil {
+			t.Fatal("expected a connection error")
+		}
+		tripped = b.Record(a.Err)
+	}
+	if !tripped {
+		t.Error("breaker did not trip on connection failures after an answer")
 	}
 }

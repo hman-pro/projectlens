@@ -86,7 +86,9 @@ func Classify(in Inputs) Outcome {
 		switch {
 		case a.ErrReason != "":
 			return Outcome{Label: Unresolved, Note: a.ErrReason}
-		case a.Choice == "none":
+		case a.Choice == "":
+			return Outcome{Label: Unresolved, Note: "reply has no choice"}
+		case a.Choice == httpeval.NoneChoice:
 			return Outcome{Label: Unresolved, Confidence: ptr(a.Score), Note: NoteNone}
 		case in.HasCutoff && a.Score >= in.Cutoff:
 			return Outcome{Label: ModelLinked, Provenance: ProvModel, Class: ClassInferred, Confidence: ptr(a.Score), EndpointIdentity: a.Choice}

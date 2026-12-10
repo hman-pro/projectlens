@@ -31,6 +31,8 @@ func TestClassify(t *testing.T) {
 			Outcome{Label: Unresolved, Confidence: fp(0.7), Note: NoteNone}},
 		{"error", Inputs{Model: ModelAnswered, Answer: ModelAnswer{Choice: ep, Score: 1, ErrReason: "other error"}},
 			Outcome{Label: Unresolved, Note: "other error"}},
+		{"empty choice, no error", Inputs{Model: ModelAnswered, Answer: ModelAnswer{Score: 0.9}, Cutoff: 0.5, HasCutoff: true},
+			Outcome{Label: Unresolved, Note: "reply has no choice"}},
 		{"model off", Inputs{Model: ModelOff}, Outcome{Label: Unresolved, Note: NoteOff}},
 		{"model unavailable", Inputs{Model: ModelUnavailable}, Outcome{Label: Unresolved, Note: NoteUnavailable}},
 	}

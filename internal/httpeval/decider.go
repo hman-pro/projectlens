@@ -42,8 +42,18 @@ func reasonf(reason, format string, a ...any) error {
 	return withReason(reason, fmt.Errorf(format, a...))
 }
 
-// reasonTimeout is the reason of a decision that ran out of time.
-const reasonTimeout = "no answer within the time limit"
+// Printable reasons shared with the link step, which treats the first two as
+// an outage of the model service.
+const (
+	// ReasonTimeout is the reason of a decision that ran out of time.
+	ReasonTimeout = "no answer within the time limit"
+	// ReasonCannotConnect is the reason of a failed connection to the model
+	// service after it had answered.
+	ReasonCannotConnect = "cannot connect"
+	// ReasonModelNotFound is the reason of a missing model after the service
+	// had answered.
+	ReasonModelNotFound = "model not found"
+)
 
 // ErrorReason is the printable reason of a decision error: the reason this
 // package attached to it, else "no answer within the time limit" for a
@@ -55,7 +65,7 @@ func ErrorReason(err error) string {
 	case errors.As(err, &r):
 		return r.reason
 	case errors.Is(err, context.DeadlineExceeded):
-		return reasonTimeout
+		return ReasonTimeout
 	default:
 		return "other error"
 	}

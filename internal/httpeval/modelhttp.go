@@ -22,6 +22,9 @@ import (
 // maxReplyBytes bounds a model reply read into memory.
 const maxReplyBytes = 8 << 20
 
+// MaxReplyBytes is maxReplyBytes for readers of other model-service replies.
+const MaxReplyBytes = maxReplyBytes
+
 // routeMissing is the plain-text body Ollama answers for a route it does not
 // have (as opposed to a JSON error from a route it has).
 const routeMissing = "404 page not found"
@@ -74,14 +77,14 @@ func (m modelCall) post(ctx context.Context, body any) ([]byte, error) {
 	if err != nil {
 		switch {
 		case errors.Is(ctx.Err(), context.DeadlineExceeded):
-			return nil, reasonf(reasonTimeout, "POST %s: no answer within %v: %w", m.url, m.timeout, ctx.Err())
+			return nil, reasonf(ReasonTimeout, "POST %s: no answer within %v: %w", m.url, m.timeout, ctx.Err())
 		case ctx.Err() == nil && cannotConnect(err):
 			var ue *url.Error
 			if errors.As(err, &ue) {
 				err = ue.Err
 			}
 			if m.answered.Load() {
-				return nil, reasonf("cannot connect", "POST %s: cannot connect: %w", m.url, err)
+				return nil, reasonf(ReasonCannotConnect, "POST %s: cannot connect: %w", m.url, err)
 			}
 			m.gone.Store(true)
 			return nil, fmt.Errorf("%w: POST %s: cannot connect: %w", ErrUnavailable, m.url, err)
@@ -99,7 +102,7 @@ func (m modelCall) post(ctx context.Context, body any) ([]byte, error) {
 			m.gone.Store(true)
 			return nil, fmt.Errorf("%w: POST %s answered %s", ErrUnavailable, m.url, routeMissing)
 		case modelMissing(reply) && m.answered.Load():
-			return nil, reasonf("model not found", "POST %s answered 404: model %s not found", m.url, m.model)
+			return nil, reasonf(ReasonModelNotFound, "POST %s answered 404: model %s not found", m.url, m.model)
 		case modelMissing(reply):
 			m.gone.Store(true)
 			return nil, fmt.Errorf("%w: POST %s answered 404: model %s not found", ErrUnavailable, m.url, m.model)

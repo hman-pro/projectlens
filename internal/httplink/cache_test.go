@@ -22,12 +22,3 @@ func TestCacheKey(t *testing.T) {
 		}
 	}
 }
-
-// An endpoint's line move does not matter: the key takes identities
-// (member|route|handler), which carry no line numbers.
-func TestCacheKeyEndpointLineMoveDoesNotMatter(t *testing.T) {
-	id := "orders|/orders/{}|Get"
-	if CacheKey("v", "m", "d", "c", []string{id}) != CacheKey("v", "m", "d", "c", []string{id}) {
-		t.Fatal("identity key must be stable")
-	}
-}

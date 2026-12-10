@@ -11,7 +11,7 @@ import (
 const BreakerLimit = 3
 
 // TrippedReason is the printable reason when the breaker trips.
-const TrippedReason = "3 consecutive timeouts"
+const TrippedReason = "3 consecutive timeouts or connection failures"
 
 // Breaker trips after Limit consecutive outage errors (timeout or no connection).
 type Breaker struct {
@@ -26,14 +26,19 @@ func (b *Breaker) Record(err error) (tripped bool) {
 		return false
 	}
 	b.n++
-	return b.n >= b.Limit
+	limit := b.Limit
+	if limit <= 0 {
+		limit = BreakerLimit
+	}
+	return b.n >= limit
 }
 
-// IsOutage reports a timeout or a missing connection to the model service.
+// IsOutage reports a timeout or a missing connection to the model service,
+// including a connection lost after the service had answered (reason "cannot connect").
 func IsOutage(err error) bool {
 	if err == nil {
 		return false
 	}
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, httpeval.ErrUnavailable) ||
-		httpeval.ErrorReason(err) == "no answer within the time limit"
+		httpeval.ErrorReason(err) == httpeval.ReasonTimeout || httpeval.ErrorReason(err) == httpeval.ReasonCannotConnect
 }

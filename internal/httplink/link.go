@@ -47,8 +47,8 @@ const StatusCompleted = "completed"
 
 // Reasons the model is unavailable, as printed in the summary.
 const (
-	ReasonCannotConnect = "cannot connect"
-	ReasonModelNotFound = "model not found"
+	ReasonCannotConnect = httpeval.ReasonCannotConnect
+	ReasonModelNotFound = httpeval.ReasonModelNotFound
 )
 
 // Run is the workspace link step (research R5, R6, R8): under the catalog's
