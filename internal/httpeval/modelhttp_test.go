@@ -73,9 +73,18 @@ func TestModelUnavailableClasses(t *testing.T) {
 				}
 				tr := tc.tr()
 				decide := modelDeciders(url, &http.Client{Transport: tr})[decider]
+				// The first answer names why, for the link step's summary.
+				wantReason := ReasonCannotConnect
+				if name == "model not found" {
+					wantReason = ReasonModelNotFound
+				}
 				for i := 0; i < 3; i++ {
-					if a := decide(); !errors.Is(a.Err, ErrUnavailable) {
+					a := decide()
+					if !errors.Is(a.Err, ErrUnavailable) {
 						t.Errorf("call %d: %v, want ErrUnavailable", i, a.Err)
+					}
+					if i == 0 && ErrorReason(a.Err) != wantReason {
+						t.Errorf("reason %q, want %q", ErrorReason(a.Err), wantReason)
 					}
 				}
 				if n := tr.trips.Load(); n != 1 {

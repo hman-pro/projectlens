@@ -46,14 +46,15 @@ type modelCall struct {
 // answer is ErrUnavailable, once and for the rest of the run: a route it
 // lacks (plain-text 404), a model it lacks (Ollama's JSON 404 "model … not
 // found"), or a connection that cannot be established (refused, unreachable,
-// unknown host). Once the service has answered, a missing model or a failed
+// unknown host); its printable reason is "model not found" for a missing
+// model, else "cannot connect". Once the service has answered, a missing model or a failed
 // connection is only an error for that case (reasons "model not found",
 // "cannot connect"): the decider keeps its earlier answers and is asked on. A
 // timeout, any other status or any other transport error is an ordinary error
 // with a printable reason (ErrorReason).
 func (m modelCall) post(ctx context.Context, body any) ([]byte, error) {
 	if m.gone.Load() {
-		return nil, fmt.Errorf("%w: POST %s: not asked again after it did not answer", ErrUnavailable, m.url)
+		return nil, withReason(ReasonCannotConnect, fmt.Errorf("%w: POST %s: not asked again after it did not answer", ErrUnavailable, m.url))
 	}
 	if m.timeout > 0 {
 		var cancel context.CancelFunc
@@ -87,7 +88,7 @@ func (m modelCall) post(ctx context.Context, body any) ([]byte, error) {
 				return nil, reasonf(ReasonCannotConnect, "POST %s: cannot connect: %w", m.url, err)
 			}
 			m.gone.Store(true)
-			return nil, fmt.Errorf("%w: POST %s: cannot connect: %w", ErrUnavailable, m.url, err)
+			return nil, withReason(ReasonCannotConnect, fmt.Errorf("%w: POST %s: cannot connect: %w", ErrUnavailable, m.url, err))
 		}
 		return nil, reasonf("request failed", "POST %s: %w", m.url, err)
 	}
@@ -100,12 +101,12 @@ func (m modelCall) post(ctx context.Context, body any) ([]byte, error) {
 		switch {
 		case strings.TrimSpace(string(reply)) == routeMissing:
 			m.gone.Store(true)
-			return nil, fmt.Errorf("%w: POST %s answered %s", ErrUnavailable, m.url, routeMissing)
+			return nil, withReason(ReasonCannotConnect, fmt.Errorf("%w: POST %s answered %s", ErrUnavailable, m.url, routeMissing))
 		case modelMissing(reply) && m.answered.Load():
 			return nil, reasonf(ReasonModelNotFound, "POST %s answered 404: model %s not found", m.url, m.model)
 		case modelMissing(reply):
 			m.gone.Store(true)
-			return nil, fmt.Errorf("%w: POST %s answered 404: model %s not found", ErrUnavailable, m.url, m.model)
+			return nil, withReason(ReasonModelNotFound, fmt.Errorf("%w: POST %s answered 404: model %s not found", ErrUnavailable, m.url, m.model))
 		}
 	}
 	if resp.StatusCode != http.StatusOK {
