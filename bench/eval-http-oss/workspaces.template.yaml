@@ -9,7 +9,7 @@ workspaces:
     repos:
       - {slug: eshop, path: ${BENCH_SRC}/eShop}
   - slug: sentry
-    config_path: index.yaml
+    config_path: index-sentry.yaml
     repos:
       - {slug: sentry, path: ${BENCH_SRC}/sentry}
       - {slug: snuba, path: ${BENCH_SRC}/snuba}

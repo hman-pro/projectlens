@@ -70,8 +70,12 @@ run_candidates() {
   for ws in $WORKSPACES; do
     rm -f "$LOGS/candidates-$ws.yaml"
     "$LENS" eval-http candidates --workspace "$ws" --out "$LOGS/candidates-$ws.yaml" || code=$?
+    # The depth file lists every endpoint per caller (spec 010 R7); analyze.py ranks turns it
+    # into results/depth.tsv, the recall-by-depth curve.
+    rm -f "$LOGS/depth-$ws.yaml"
+    "$LENS" eval-http candidates --workspace "$ws" --shortlist-size 0 --out "$LOGS/depth-$ws.yaml" || code=$?
     if [ "$code" -ne 0 ]; then
-      echo "FAILED: candidates-$ws (exit $code)" >&2
+      echo "FAILED: candidates or depth file of $ws (exit $code)" >&2
       FAILED=1
       code=0
     fi

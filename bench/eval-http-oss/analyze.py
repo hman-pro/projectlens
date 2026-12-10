@@ -24,6 +24,15 @@ RESULTS.md sections, in order:
   6. Without dev-tool   the all-workspaces row again with dev-tool cases removed.
   7. Paired          exact two-sided sign test on cases where exactly one of two runs is correct.
   8. Latency, calibration, errors   p50/p95 per workspace, calibration buckets, decision errors.
+  9. Spec 010: honest callers   (rules run only, needs the path/coverage keys of the reports)
+       Coverage      labelled link cases whose endpoint is in the callers answer: the call's link, its
+                     candidate list, or cannot be ruled out (SC-001); unscored link cases listed apart.
+       Cannot be ruled out   median and p90 size of that part per labelled endpoint (SC-002),
+                     with a host map when results/hostmap/rules-<workspace>.json exists.
+       Depth recall  link cases whose endpoint ranks within the first k of every endpoint (needs
+                     results/depth.tsv, written by `python3 analyze.py ranks` from the depth candidates).
+       Miss causes by path state   link cases per path state and source: linked by rules, shortlisted,
+                     covered, and not covered.
 """
 import collections
 import glob
@@ -188,11 +197,13 @@ def parse_candidates(path):
     return out
 
 
-def compute_ranks(base, cases):
-    """{case id: rank} where rank is a 0-based position, '-' when absent, 'n/a' for none cases."""
+def compute_ranks(base, cases, prefix="candidates"):
+    """{case id: rank} where rank is a 0-based position, '-' when absent, 'n/a' for none cases.
+
+    prefix names the candidates files: "candidates" (the shortlist) or "depth" (every endpoint)."""
     shortlists = {}
     for ws in WORKSPACES:
-        path = os.path.join(base, "results", "logs", f"candidates-{ws}.yaml")
+        path = os.path.join(base, "results", "logs", f"{prefix}-{ws}.yaml")
         if os.path.exists(path):
             shortlists[ws] = parse_candidates(path)
     ranks = {}
@@ -208,20 +219,26 @@ def compute_ranks(base, cases):
 
 
 def write_ranks(base):
+    """Write results/ranks.tsv (shortlist ranks) and, when depth candidates exist, results/depth.tsv."""
     cases = load_cases(base)
-    ranks = compute_ranks(base, cases)
-    for ws in sorted({c["workspace"] for c in cases.values()}):
-        if not any(cases[t]["workspace"] == ws for t in ranks):
-            print(f"warning: no candidates file for {ws}; its cases are left out of ranks.tsv", file=sys.stderr)
-    path = os.path.join(base, "results", "ranks.tsv")
-    with open(path, "w") as f:
-        for cid in sorted(ranks):
-            f.write(f"{cid}\t{cases[cid]['workspace']}\t{ranks[cid]}\n")
+    path = None
+    for prefix, name in (("candidates", "ranks.tsv"), ("depth", "depth.tsv")):
+        ranks = compute_ranks(base, cases, prefix)
+        if prefix == "depth" and not ranks:
+            continue
+        for ws in sorted({c["workspace"] for c in cases.values()}):
+            if not any(cases[t]["workspace"] == ws for t in ranks):
+                print(f"warning: no {prefix} file for {ws}; its cases are left out of {name}", file=sys.stderr)
+        out = os.path.join(base, "results", name)
+        with open(out, "w") as f:
+            for cid in sorted(ranks):
+                f.write(f"{cid}\t{cases[cid]['workspace']}\t{ranks[cid]}\n")
+        path = path or out
     return path
 
 
-def read_ranks(base):
-    path = os.path.join(base, "results", "ranks.tsv")
+def read_ranks(base, name="ranks.tsv"):
+    path = os.path.join(base, "results", name)
     if not os.path.exists(path):
         return None
     with open(path) as f:
@@ -439,6 +456,150 @@ def section_latency(runs, cases):
     return lines + cal_lines + err_lines + prob
 
 
+# ---- spec 010: honest callers -------------------------------------------------------------------
+
+DEPTHS = [1, 5, 10, 20, 50, 100]
+
+
+def percentile(xs, p):
+    """Nearest-rank percentile (the one eval-http reports); 0 for no samples."""
+    if not xs:
+        return 0
+    s = sorted(xs)
+    return s[max(math.ceil(p * len(s)) - 1, 0)]
+
+
+def live_link_cases(rep, cases):
+    """{case id: per-case entry} of a report's scored link cases that carry the spec 010 keys."""
+    by_caller = {c["caller"]: tid for tid, c in cases.items() if c["workspace"] == rep["workspace"]}
+    out = {}
+    for e in rep["deciders"][0].get("cases") or []:
+        tid = by_caller.get(e["caller"])
+        if tid and cases[tid]["kind"] == "link" and "covered" in e:
+            out[tid] = e
+    return out
+
+
+def spec010_runs(runs, cases, name="rules"):
+    """{workspace: live link cases} for the usable reports of one run that carry coverage keys."""
+    by_ws = runs.get((name, False), {})
+    return {ws: live_link_cases(rep, cases) for ws, rep in sorted(by_ws.items(), key=lambda kv: WORKSPACES.index(kv[0]))
+            if usable(rep)}
+
+
+def load_mapped(base):
+    """{workspace: report} of rules runs made with a declared host map: results/hostmap/rules-<ws>.json."""
+    out = {}
+    for ws in WORKSPACES:
+        path = os.path.join(base, "results", "hostmap", f"rules-{ws}.json")
+        if os.path.exists(path):
+            with open(path) as f:
+                out[ws] = json.load(f)
+    return out
+
+
+def section_coverage(runs, cases):
+    lines = ["", "### Coverage of the callers answer (spec 010 SC-001)", "",
+             "A labelled link case is covered when its endpoint is the call's link target, is on the call's "
+             "candidate list, or the call cannot be ruled out for it. Counted over link cases whose endpoint was "
+             "extracted; link cases not scored (the endpoint or caller was not extracted) are listed apart and "
+             "are not counted as misses. The rules decider is the only decider; coverage does not depend on a model.", ""]
+    per = spec010_runs(runs, cases)
+    if not any(per.values()):
+        return lines + ["No rules report carries coverage keys; regenerate with `./run.sh rules`."]
+    lines += ["| workspace | link cases | covered | not covered | unscored link cases |", "|---|---|---|---|---|"]
+    tot = [0, 0]
+    for ws, d in per.items():
+        scored = {cases[t]["caller"] for t in d}
+        unscored = sorted(t for t, c in cases.items() if c["workspace"] == ws and c["kind"] == "link"
+                          and c["caller"] not in scored)
+        cov = sum(1 for e in d.values() if e["covered"])
+        tot[0] += cov
+        tot[1] += len(d)
+        lines.append(f"| {ws} | {len(d)} | {cov} | {len(d) - cov} | {len(unscored)}"
+                     + (f" ({', '.join(unscored)})" if unscored else "") + " |")
+    lines.append(f"| all | {tot[1]} | {tot[0]} | {tot[1] - tot[0]} | |")
+    miss = sorted(t for d in per.values() for t, e in d.items() if not e["covered"])
+    lines += ["", "Not covered: " + (", ".join(miss) if miss else "none") + "."]
+    return lines
+
+
+def section_not_ruled_out(runs, cases, mapped_reports=None):
+    lines = ["", "### Cannot be ruled out, size per labelled endpoint (spec 010 SC-002)", "",
+             "For each labelled link case's endpoint, how many calls of the workspace cannot be ruled out as its "
+             "callers (every call counted with the answer's own rule; rules is the only decider). Median and p90 "
+             "over the scored link cases (nearest rank).", ""]
+    per = spec010_runs(runs, cases)
+    if not any(per.values()):
+        return lines + ["No rules report carries coverage keys; regenerate with `./run.sh rules`."]
+    mapped = spec010_runs({("rules", False): mapped_reports or {}}, cases)
+    head = "| workspace | link cases | median | p90 |"
+    lines += [head + (" median with host map | p90 with host map |" if mapped else ""),
+              "|---|---|---|---|" + ("---|---|" if mapped else "")]
+    allv = []
+    for ws, d in per.items():
+        v = [e["not_ruled_out"] for e in d.values()]
+        allv += v
+        row = f"| {ws} | {len(v)} | {percentile(v, 0.5)} | {percentile(v, 0.9)} |"
+        if mapped:
+            m = [e["not_ruled_out"] for e in mapped.get(ws, {}).values()]
+            row += f" {percentile(m, 0.5)} | {percentile(m, 0.9)} |" if m else " - | - |"
+        lines.append(row)
+    lines.append(f"| all | {len(allv)} | {percentile(allv, 0.5)} | {percentile(allv, 0.9)} |"
+                 + (" | |" if mapped else ""))
+    return lines
+
+
+def section_depth(runs, cases, depth):
+    lines = ["", "### Recall by shortlist depth", ""]
+    if depth is None:
+        return lines + ["results/depth.tsv is missing (run `./run.sh candidates`); section skipped."]
+    per = spec010_runs(runs, cases)
+    lines += ["Link cases scored by the rules run whose endpoint ranks within the first k of every endpoint "
+              "(the shortlist ranks callers by shared literal segments; the answer's shortlist is k = 20). "
+              "\"absent\" counts cases whose endpoint is not among the candidates at all.", "",
+              "| workspace | link cases | " + " | ".join(f"k={k}" for k in DEPTHS) + " | any rank | absent |",
+              "|---|---|" + "---|" * (len(DEPTHS) + 2)]
+    rows = [(ws, d) for ws, d in per.items()] + [("all", {t: e for _, d in per.items() for t, e in d.items()})]
+    for ws, d in rows:
+        ids = [t for t in d if t in depth]
+        ranks = [int(depth[t]) for t in ids if depth[t] not in ("-", "n/a")]
+        cells = [f"{sum(r < k for r in ranks)}" for k in DEPTHS]
+        lines.append(f"| {ws} | {len(ids)} | " + " | ".join(cells) + f" | {len(ranks)} | {len(ids) - len(ranks)} |")
+    return lines
+
+
+def state_key(e):
+    return e["path_state"] + (f" / {e['path_source']}" if e.get("path_source") else "")
+
+
+def section_path_states(runs, cases, ranks):
+    lines = ["", "### Miss causes by path state", "",
+             "Scored link cases by the call's path state (and source, for a path not resolved), over all "
+             "workspaces: how many rules linked correctly, how many have the endpoint within the shortlist "
+             "(rank 0-19), how many are covered by the callers answer, and how many are not.", ""]
+    per = spec010_runs(runs, cases)
+    if not any(per.values()):
+        return lines + ["No rules report carries coverage keys; regenerate with `./run.sh rules`."]
+    outcomes = merged_outcomes(runs.get(("rules", False), {}))
+    groups = collections.defaultdict(list)
+    for d in per.values():
+        for t, e in d.items():
+            groups[state_key(e)].append(t)
+    for k in groups:
+        groups[k].sort()
+    lines += ["| path state / source | link cases | linked by rules | in shortlist | covered | not covered |",
+              "|---|---|---|---|---|---|"]
+    for key in sorted(groups):
+        ids = groups[key]
+        by = {t: e for d in per.values() for t, e in d.items()}
+        linked = sum(outcomes.get(t) == "correct_link" for t in ids)
+        short = sum(1 for t in ids if ranks and ranks.get(t, "-") not in ("-", "n/a") and int(ranks[t]) < 20)
+        cov = sum(by[t]["covered"] for t in ids)
+        lines.append(f"| {key} | {len(ids)} | {linked} | {short if ranks else '-'} | {cov} | {len(ids) - cov} |")
+    return lines
+
+
 def write_results(base):
     cases = load_cases(base)
     runs = load_runs(base)
@@ -450,6 +611,11 @@ def write_results(base):
     lines += section_devtool(runs, cases)
     lines += section_paired(runs, cases)
     lines += section_latency(runs, cases)
+    lines += ["", "## Spec 010: honest callers"]
+    lines += section_coverage(runs, cases)
+    lines += section_not_ruled_out(runs, cases, load_mapped(base))
+    lines += section_depth(runs, cases, read_ranks(base, "depth.tsv"))
+    lines += section_path_states(runs, cases, read_ranks(base))
     path = os.path.join(base, "RESULTS.md")
     with open(path, "w") as f:
         f.write("\n".join(lines) + "\n")
