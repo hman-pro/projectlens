@@ -120,11 +120,27 @@ This should be a documented policy, not incidental behavior.
 
 ## Proposed Data Handling Rules
 
-### Local-Only By Default
+### Operator-Chosen Models (supersedes "local-only by default", 2026-12-10)
 
-Default behavior should keep source content, chunks, embeddings, and retrieval local.
+Storage, retrieval and the index stay local. Model stages may run by default, under this egress rule:
 
-External model calls should be explicit by provider configuration and visible in status/report output.
+- Code may go to an open-weight model on an endpoint the operator configures (Ollama on localhost by default, or a host the operator borrows), or to a coding agent the operator already uses on that code.
+- Secrets are stripped before anything leaves the process.
+- Nothing else receives code, and the public build ships no hosted provider enabled by default.
+
+Model calls stay visible in status/report output.
+
+#### The HTTP link step (spec 009)
+
+The first feature that sends code during indexing. For each HTTP call the rules did not settle (not external, no rule match, at least one candidate endpoint), the link step asks the configured decider (`http_links.decider`, default `nimble:9b` on `http://localhost:11434`, `PROJECTLENS_HTTP_DECIDER_ENDPOINT` overrides the host) which of up to 20 listed endpoints the call reaches. The prompt holds:
+
+- the caller's redacted excerpt and URL expression, and the wrapper function's excerpt when the call goes through one;
+- the config values that bear on the call's base URL (only URL-like keys from files git tracks; `.env*`, untracked files and symlinks never; a key that looks like a secret is dropped);
+- the candidate endpoints (redacted route and handler, resolved path).
+
+Calls the rules or the external-host rule settled send nothing. Redaction runs before the prompt is built: URL userinfo and query tokens are stripped, and credential-shaped text in excerpts is masked (counts are reported as `redaction` in the link summary). The same redacted text is what MCP answers and `lens` output show as `evidence`. The operator turns the step off with `http_links.decider.enabled: false`, after which no model is contacted; a coding-agent decider is a follow-up in [`tasks.md`](tasks.md). Egress to the decider is visible: the summary, `lens status` and `index_status` name the model and whether it was reachable.
+
+Accepted redaction residuals (shapes that stay unmasked or are masked unevenly) are listed in the [`tasks.md`](tasks.md) row "Excerpt redaction residuals (spec 006)"; they matter more here than in `lens eval-http` because the link step runs on every index. The endpoint is the operator's own choice, which is why the residuals are accepted rather than blocked.
 
 ### Scrub Before Derived Storage
 

@@ -49,6 +49,7 @@ flowchart TD
 7. Chunks are symbol-shaped in every language, not arbitrary token windows, and stay bounded before embedding.
 8. Graph construction: the Go call graph emits `calls` and `implements` edges and runs only when the census found Go files; if it fails, the Go language is recorded as degraded and the run continues. Go `callgraph` and `parser` edges are replaced each run the same way, deleted just before the new set is inserted and only once the graph has built, so a failed build leaves the old edges. The syntax resolver replaces all `syntax` edges (see below).
 9. Data access (only when the workspace declares `datastore.data`): see [Data Access Step](#data-access-step).
+9a. HTTP facts (every member): see [HTTP Facts Step](#http-facts-step); the workspace link step that uses them runs after the index commands ([HTTP Link Step](#http-link-step)).
 10. Per-language results are written to the code stage's `index_runs.metrics.languages` (see [Per-language run metrics](#per-language-run-metrics)).
 11. Summaries and embeddings are generated for missing work, depending on the command and provider configuration.
 
@@ -138,6 +139,50 @@ Design: [`specs/004-cross-repo-data-consumers/`](../specs/004-cross-repo-data-co
 
 Syntax `calls` edges gain a `line` property (the first call site of the caller and callee pair; additive). Edges stored before it use the symbol's first line.
 
+### HTTP Facts Step
+
+Step 9c of the code stage (`internal/indexer/http.go`; design: [`specs/009-cross-service-http-links/`](../specs/009-cross-service-http-links/) research R1). It runs for every member, whether or not the workspace declares `datastore.data`.
+
+| Part | What it does |
+|---|---|
+| Reads | `httpeval.LoadCorpus` loads the member's indexed, non-test, non-generated source from the checkout (a file whose content no longer matches its indexed checksum is skipped and counted) and the config values git tracks (`appsettings*.json`, `*.yaml`, `*.yml`, `*.toml`; `.env*`, untracked files and symlinks never). Only URL-like config keys are kept. |
+| Extracts | `httpeval.ExtractFacts` finds endpoints (routes and handlers, router prefixes composed), outbound calls (with the wrapper function, when a call goes through one) and config values. Every text kept for display or for a prompt goes through the redactor first: URL userinfo and query tokens are stripped, excerpts masked. |
+| Stores | `ReplaceHTTPFacts` replaces the member's facts whole in one transaction: `http_endpoints`, `http_calls`, `http_config_values` and the single `http_facts_meta` row (commit, `extractor_version`, extraction time, metrics). No meta row means the member has no HTTP facts. |
+| Failure | A failure is logged and recorded as a failed `http_facts` stage run; it never fails the code run, and the member keeps its previous facts. |
+| No-op path | A run with no changed files still stores facts when the member has no meta row or its `extractor_version` differs from the current `httpeval` version (extractor plus redactor version), so an old member gets facts on a plain `reindex`. A member whose census finds no supported files stores empty facts (tracked config still counts). |
+
+The stage run's metrics carry `files_read`, `files_skipped_changed`, `files_skipped_missing`, `endpoints`, `endpoints_folded`, `calls`, `config_kept`, `config_dropped`, `urls_stripped` and `excerpt_redactions`.
+
+### HTTP Link Step
+
+The link step (`internal/httplink`, pure Go: `lens-mcp` and `lens-tui` can import it, since it never reaches `internal/indexer` or tree-sitter) turns the members' stored facts into the workspace's link set. It reads each member's facts from the member schemas, never a checkout, and writes only to the catalog ([Catalog Tables](#catalog-tables)). Commands and output: [`operations.md`](operations.md#cross-service-http-links). Entry: `cmd/lens/links.go` (`lens index-links`, and the hook that runs it after `bootstrap`, `reindex` and `index-all`).
+
+```mermaid
+flowchart LR
+    Facts["member facts<br/>http_endpoints, http_calls,<br/>http_config_values"] --> Step["link step<br/>lock, outcomes, cache"]
+    Step --> Catalog["catalog<br/>http_link_* tables"]
+    Catalog --> MCP["get_http_links<br/>get_symbol_context.http<br/>index_status"]
+```
+
+1. **Lock.** The step holds a Postgres advisory lock on the catalog (`pg_advisory_lock` of the catalog schema and `:http_links`, on its own connection); a second step waits. The catalog pool therefore needs two connections.
+2. **Load.** Each active, ready member's facts are read in slug order with calls ordered by id. A member without a meta row is listed as `no_facts`, and contributes nothing.
+3. **Outcomes, in this order**, per call: *external* (the resolved host is named by no member's config), *matched* (the rules pick one endpoint of the call's shortlist), the model (below), otherwise *unresolved*. A call with no candidate endpoint is plainly unresolved: no model question, no note. The shortlist is at most 20 endpoints in rank order, de-duplicated by endpoint identity (`<member>|<normalised route>|<handler>`); it is stored in `http_link_candidates` for every non-external call.
+4. **Model step.** The digest of the configured model is read once from the service's `/api/tags`; an unreachable service or a missing model makes the model unavailable for the run (`cannot connect`, `model not found`). Each call the rules left open is looked up in the **decision cache** by key, else asked. The key is the sha256 of the cache version (extractor plus redactor version), model name, model digest, the caller's material (caller, wrapper and config sections of the prompt) and the candidate identities in rank order, so a change in the member that makes a call re-asks only that call, and an endpoint moving lines in another member does not. A new digest (a different model build) misses the cache. Errors are never cached.
+5. **Cutoff.** A model choice whose probability is at or above the cutoff recorded for the model's name and digest is `model_linked`; below it, or when none is recorded, `possible`; the choice `none` is `unresolved` with the score kept. The cutoff table is `internal/httplink/cutoff.go`, measured per model and digest with the evaluation harness (`lens eval-http`, [`bench/eval-http-oss/`](../bench/eval-http-oss/README.md)); it requires a minimum number of choices at or above the cutoff and precision confirmed on held-out cases, otherwise the entry has no cutoff.
+
+   | Label | Provenance | `confidence_class` | Confidence |
+   |---|---|---|---|
+   | `matched` | `http_rule` | `inferred` | 1.0 |
+   | `external` | `http_rule` | `inferred` | 1.0 |
+   | `model_linked` | `http_model` | `inferred` | the score |
+   | `possible` | `http_model` | `ambiguous` | the score |
+   | `unresolved` | none | none | the score when the model chose `none`, else none |
+6. **Breaker.** Three consecutive decisions failing with a timeout or a lost connection stop the model step for the rest of the run (`model.reason` `3 consecutive timeouts or connection failures`); later calls are `unresolved` with note `model_unavailable`. A model service that stops answering at all does the same at once. Other decision errors count under `decisions.errors` and leave the call unresolved with the error reason. Each decision has its own timeout (`http_links.decider.timeout_seconds`).
+7. **Atomic replace.** All model calls happen before any write. Then one transaction deletes and re-inserts `http_link_endpoints`, `http_link_calls` and `http_link_candidates`, upserts the decisions the run used, and inserts the `http_link_runs` row, so a reader sees the old set or the new one, never a mix. Unused decisions are deleted only by a run that looked every key up (model available at the start), so a run with the model off or down does not empty the cache. The latest 20 run rows are kept.
+8. **Failure.** An error once the lock is held leaves the link set as it was and records a `failed` run best-effort (summary so far plus an `error` key). `duration_ms` in the summary is taken before the final write transaction.
+
+Redaction: the facts hold redacted display text and raw matching text derived from source (`template`, `handler`, caller material), like the `chunks` table; config secrets, URL userinfo and query tokens never reach storage. What the prompt contains and the accepted residuals: [privacy design](2026-05-21-privacy-egress-and-redaction-lessons.md).
+
 ### Datastore Stage
 
 `index-datastore` scans configured migration paths and SQL scan paths. It writes `datastore_tables` and emits polymorphic edges from code symbols or files to datastore tables for read/write relationships.
@@ -198,7 +243,7 @@ Every edge carries two text-enum axes alongside the numeric `confidence` score:
 
 | Column | Vocabulary | Meaning |
 |---|---|---|
-| `provenance` | `parser`, `callgraph`, `sql_scanner`, `history`, `knowledge`, `docs`, `syntax`, `data_access` | Which producer wrote the edge. |
+| `provenance` | `parser`, `callgraph`, `sql_scanner`, `history`, `knowledge`, `docs`, `syntax`, `data_access` (plus `http_rule`, `http_model` on HTTP links, below) | Which producer wrote the edge. |
 | `confidence_class` | `extracted`, `inferred`, `ambiguous` | Graphify-style epistemic strength of the claim. |
 
 Both are CHECK-constrained (migrations 006 and 007; 010 added `syntax`, 011 `data_access`). Adding a new producer requires extending the `provenance` CHECK in the same migration that adds the writer.
@@ -214,6 +259,8 @@ Writers and their defaults (see `cmd/lens/main.go::edgeProvenanceDefaults` and p
 | `internal/datastore/indexer.go` | `reads_table`, `writes_table` | `sql_scanner` | `extracted` |
 | `internal/indexer/data.go` (data access step) | `reads_table`, `writes_table`, `references_table` (C#/Python, declared data) | `data_access` | `extracted` (direct, `confidence = 1.0`), `inferred` (helper hop, `0.8`) or `ambiguous` (database not determined, `1/n`) |
 | `internal/storage/knowledge.go` | `knowledge_about` | `knowledge` | `extracted` |
+
+HTTP links carry the same two axes but are not `edges` rows: an edge between two members lives in the catalog's `http_link_calls` table, and its CHECK constraints take their own vocabulary (migration `c002`): provenance `http_rule` (a rule decided: `matched`, `external`) or `http_model` (the model decided: `model_linked`, `possible`; the spec's "rule" and "model"), and `confidence_class` `inferred` or `ambiguous`. The label maps to the class: `matched`, `model_linked` and `external` are `inferred`; `possible` is `ambiguous`; `unresolved` has neither (NULL), as it is no link. Table of labels and confidence: [HTTP Link Step](#http-link-step). A new link producer extends those CHECKs in the same migration, like any other.
 
 Go `imports` edges are not stored: their endpoint is a package, not a symbol (see the `P2` row in [`tasks.md`](tasks.md)).
 
@@ -237,6 +284,10 @@ Go `imports` edges are not stored: their endpoint is a package, not a symbol (se
 | `data_catalog_values` | The values of the declared catalogs this member defines (`catalog`, `member`, `value`, `file_path`, `line`), replaced each code run. |
 | `outbound_calls` | Migration 013. Calls a member could not resolve inside its own project and whose target may live in another one: caller (`source_type` `symbol` or `file`, `source_id`), `language`, `name`, `line`, `mode` (`qualified` or `member`), `targets` (qualified names), `local_candidates`, `bound_types`, and (migration 014) `declared`, a qualified row typed by a declaration. Replaced each code run by the data step. See [Cross-repository links](#cross-repository-links). |
 | `python_reexports` | Migration 013. One row per module-level Python `from ... import ...` (`module`, `name`, `target_module`, `target_name`, `file_path`, `line`; a wildcard stores `*`), replaced each code run. |
+| `http_facts_meta` | Migration 015. One row per member holding HTTP facts: `commit_sha`, `extractor_version`, `extracted_at`, `metrics`. No row means no facts. Replaced whole, with the three tables below, by each code run's HTTP facts step ([HTTP Facts Step](#http-facts-step)). |
+| `http_endpoints` | Migration 015. The member's endpoints: `identity` (`<norm>\|<handler>`), `language`, sorted `methods` (empty means any), `template`, `norm`, redacted `shown_template`/`shown_handler`, `handler`, `handler_scip`, `file_path`, `line`. |
+| `http_calls` | Migration 015. The member's outbound HTTP calls: site (`file_path`, `line`), `symbol_name`, `symbol_scip`, `language`, `method`, redacted `url_expr`, and the prepared caller as `caller` JSONB. |
+| `http_config_values` | Migration 015. Redacted URL-like values read from tracked config files: `file_path`, `line`, `key`, `value`. They feed the workspace's host list and the prompt's config section. |
 | `documents` | External document metadata/body for planned docs ingestion. |
 | `symbol_history` | Commits touching symbols. |
 | `file_history` | Commits touching files. |
@@ -325,12 +376,17 @@ One Postgres database holds every workspace. Each workspace gets one **catalog**
 
 ### Catalog Tables
 
-The catalog runs the full repository migration chain first (so it has `knowledge_entries`, `chunks`, `embeddings`, `edges`, `index_runs`, and the rest), then the catalog-only chain in `migrations/catalog/` (`c001_catalog.up.sql`). The `c` prefix keeps the names distinct inside the catalog's own `schema_migrations`. The repository chain never reads `catalog/`, because `ReadMigrationFiles` skips subdirectories.
+The catalog runs the full repository migration chain first (so it has `knowledge_entries`, `chunks`, `embeddings`, `edges`, `index_runs`, and the rest), then the catalog-only chain in `migrations/catalog/` (`c001_catalog.up.sql`, and `c002_http_links.up.sql` for the HTTP link tables, applied by `lens migrate`). The `c` prefix keeps the names distinct inside the catalog's own `schema_migrations`. The repository chain never reads `catalog/`, because `ReadMigrationFiles` skips subdirectories.
 
 | Table | Contents |
 |---|---|
 | `repos` | Observed membership: `slug`, `path`, `storage_schema`, `status` (`active` or `missing`), `discovered_at`, `last_seen_at`, `missing_since`. `lens-mcp` mounts one endpoint per row. |
 | `workspace_runs` | One row per workspace-wide CLI index run (no `--repo`): `command`, `started_at`, `completed_at`, `status` (`running`, then `completed` or `failed`), and `members` JSONB mapping each slug to `{outcome: succeeded\|failed\|skipped, reason, duration_ms}`. Single-member runs stay in that member's `index_runs`. |
+| `http_link_runs` | Migration `c002`. One row per link step: `started_at`, `completed_at`, `trigger`, `status` (`completed`, `failed`), `summary` JSONB (the `lens index-links --json` object; a failed run's adds `error`). The latest 20 are kept. |
+| `http_link_endpoints` | Migration `c002`. The workspace's endpoints, replaced by each link step: `identity` (`<member>\|<normalised route>\|<handler>`), `repo`, `language`, `methods`, `norm`, redacted `shown_template`/`shown_handler`, `handler_scip`, `file_path`, `line`, `facts_commit`. |
+| `http_link_calls` | Migration `c002`. One row per call: site, `outcome` (`matched`, `model_linked`, `possible`, `unresolved`, `external`), `endpoint_identity` or `external_host`, `provenance`, `confidence_class`, `confidence`, the deciding `model`/`model_digest`/`evidence`, `model_note`, `facts_commit`, `decided_at`. CHECKs tie the columns to the outcome (a linked call has an endpoint and both trust axes; an unresolved one has neither). It names endpoints by identity, never a row id. |
+| `http_link_candidates` | Migration `c002`. Each call's shortlist: `(call_id, rank, endpoint_identity)`, deleted with the call. |
+| `http_link_decisions` | Migration `c002`. The decision cache: `key`, `choice`, `score`, `model`, `model_digest`, `material`, `decided_at`, `used_at`. Upserted and pruned by the link step; not part of the link set. |
 | `knowledge_member_anchors` | Anchors of workspace-wide knowledge entries: `(knowledge_id, repo, anchor_type, ref, raw_ref)`, deleted with the entry. `ref` is the canonical ref resolved in the member at save time (the SCIP id for a symbol); `raw_ref` is the ref as given. |
 
 ### Membership Lifecycle

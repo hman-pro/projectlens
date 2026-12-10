@@ -47,6 +47,7 @@ flowchart LR
 | Code | `files`, `symbols`, `chunks`, `edges` | `bootstrap`, `reindex`, `index-all` | MCP tools, CLI inspect/query/report/export |
 | Datastore | `datastore_tables` (`origin = 'migration'`), SQL scanner edges | `index-datastore`, `index-all` | `get_data_context`, `list_data_containers`, reports, graph export |
 | Data containers | `datastore_tables` (`origin = 'code'`), `data_catalog_values`, `data_access` edges, `outbound_calls`, `python_reexports` | code stage (`bootstrap`, `reindex`, `index-all`), only when the workspace declares `datastore.data` | `get_data_context`, `list_data_containers`, `get_symbol_context.data_access`, `index_status.data` |
+| HTTP links | Member: `http_facts_meta`, `http_endpoints`, `http_calls`, `http_config_values`. Catalog: `http_link_runs`, `http_link_endpoints`, `http_link_calls`, `http_link_candidates`, `http_link_decisions` | Member facts: the code stage (`bootstrap`, `reindex`, `index-all`). Link set: the workspace link step (`index-links`, and after those commands) | `get_http_links`, `get_symbol_context.http`, `index_status.http_links`, `lens status` |
 | History | `file_history`, `symbol_history`, coupling edges | `index-history`, `index-all` | `get_change_history`, `get_coupling`, reports |
 | Docs and knowledge | `documents`, `knowledge_entries`, knowledge chunks/edges | `save_knowledge`; external docs ingestion is planned | `search_knowledge`, related-knowledge blocks, reports |
 | Embeddings | `embeddings` | `index-embed`, `index-all`, `bootstrap`/`reindex` where applicable | semantic retrieval and knowledge search |
@@ -98,10 +99,29 @@ Mechanics (schema naming, catalog tables, sync, merge rules): [`internals.md`](i
 
 Edges carry two trust axes alongside the numeric `confidence` score:
 
-- `provenance` — which producer wrote the edge (`parser`, `callgraph`, `sql_scanner`, `history`, `knowledge`, `docs`, `syntax`, `data_access`).
+- `provenance` — which producer wrote the edge (`parser`, `callgraph`, `sql_scanner`, `history`, `knowledge`, `docs`, `syntax`, `data_access`; HTTP links in the catalog use `http_rule` and `http_model`).
 - `confidence_class` — graphify-style epistemic strength (`extracted`, `inferred`, `ambiguous`).
 
 Both are CHECK-constrained. `lens report`, `lens export graph` (schema `projectlens-graph/v2`), and the MCP tools that return edges (`get_symbol_context`, `get_data_context`, `get_coupling`) surface them as per-hit fields and a top-level `Trust.worst_class` summary.
+
+## HTTP Link Layer
+
+Cross-service HTTP links join a call in one member to the endpoint it reaches in another, so the link layer sits between the member schemas and the catalog:
+
+```mermaid
+flowchart LR
+    subgraph members["member schemas (written by lens, code stage)"]
+        F["http_endpoints, http_calls,<br/>http_config_values"]
+    end
+    F --> Step["workspace link step<br/>internal/httplink (pure Go)<br/>rules, then model with a decision cache"]
+    Model[("operator's model service<br/>Ollama, redacted prompts")] <--> Step
+    Step --> Cat[("catalog schema<br/>http_link_* tables")]
+    Cat --> MCP["lens-mcp<br/>get_http_links, symbol context, index_status"]
+```
+
+Each member stores only its own facts (a member's code run replaces them whole); the link step reads them from the members, never from a checkout, and replaces the workspace's link set in the catalog in one transaction, so readers never see a mix. The MCP server reads the catalog only. An edge between two members lives in a typed catalog table, names each end by stable identity, and carries the two [trust axes](#edge-trust). The model step is on by default against the operator's own model service and sends only redacted text ([privacy design](2026-05-21-privacy-egress-and-redaction-lessons.md)).
+
+The facts step runs inside `lens` (it reads the checkout), and `lens` also runs the link step. `internal/httplink`, `internal/httpeval` and the catalog storage are cgo-free, so `lens-mcp` and `lens-tui` import them without reaching tree-sitter (see the [cgo boundary](#parser-seam-and-cgo-boundary)). Mechanics: [`internals.md`](internals.md#http-link-step). Commands and MCP usage: [`operations.md`](operations.md#cross-service-http-links).
 
 ## Indexing Flow
 

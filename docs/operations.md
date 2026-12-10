@@ -536,6 +536,86 @@ For docs, pair a Gephi screenshot with a small legend:
 | `symbol -> table` | `reads_table`, `writes_table` |
 | `knowledge -> target` | `knowledge_about` |
 
+### Cross-service HTTP links
+
+Which service calls which HTTP endpoint across the members of a workspace (spec 009; design: [`specs/009-cross-service-http-links/`](../specs/009-cross-service-http-links/), mechanism: [`internals.md`](internals.md#http-link-step)). Each member's code run stores its HTTP endpoints, outbound calls and tracked URL-like config values; a workspace **link step** reads those facts, settles each call by rules and then by a model, and replaces the workspace's link set in the catalog. Nothing is read from a member checkout by the link step.
+
+**Run it.** The step runs by itself after `bootstrap`, `reindex` and `index-all` (workspace-wide or `--repo`), and alone with `lens index-links`:
+
+```bash
+./bin/lens index-links --workspace shop
+./bin/lens index-links --workspace shop --json
+```
+
+| `lens index-links` | |
+|---|---|
+| Scope | The whole workspace. `--repo` is refused (`index-links is workspace-wide; drop --repo`). `--registry`, `--workspace` as for other commands. `--json` prints the summary below. |
+| Exit 0 | A summary was produced, including when the model is unavailable or off. |
+| Exit 1 | The workspace cannot be opened, the catalog is unmigrated (`lens migrate`), the database is unreachable, the `http_links` config is invalid, or writing the link set fails. |
+
+Text output is the counts, `decisions: <n> sent, <n> reused, <n> errors`, the model line (`model <name>: available, cutoff <c>` or `no cutoff`, `unavailable: <reason>` or `off`), and one `<repo>: no HTTP facts, re-index` line per member without facts. `--json` (the same object is stored in `http_link_runs.summary`):
+
+```json
+{"workspace": "w", "run_id": 12, "trigger": "index-links",
+ "counts": {"matched": 4, "model_linked": 0, "possible": 1, "unresolved": 2, "external": 1},
+ "decisions": {"sent": 3, "reused": 0, "errors": 0},
+ "model": {"name": "nimble:9b", "digest": "sha256:…", "enabled": true, "available": true, "reason": "", "cutoff": null},
+ "redaction": {"config_dropped": 1, "stripped": 2, "masked": 1},
+ "members": {"storefront": {"facts_commit": "abc1234"}, "legacy": {"no_facts": true}},
+ "duration_ms": 2412}
+```
+
+- `trigger` is the command that ran the step (`index-links`, `bootstrap`, `reindex`, `index-all`). `model.reason` is set when the model is enabled but unavailable: `cannot connect`, `model not found`, or `3 consecutive timeouts or connection failures` (the breaker, see [internals](internals.md#http-link-step)). `model.cutoff` is `null` when no cutoff is recorded for the model's name and digest.
+- `duration_ms` runs from the start of the step to just before the final write transaction, so it excludes that write.
+- A **failed** run is stored too (`http_link_runs.status = 'failed'`); its stored summary adds an `error` key and holds whatever counts were reached. The previous link set stays in place. `lens index-links` itself prints no summary for it: it exits 1 with the error.
+- `redaction` sums what the facts and this run dropped or masked (config values dropped by the secret-key rule, URL userinfo/query stripped, excerpt spans masked).
+
+**After the index commands.** `bootstrap`, `reindex` and `index-all` validate the `http_links` config before indexing (a bad block fails the command at once), run the link step after the index body, and print one line to stderr: `http links: matched 4, model_linked 0, possible 1, unresolved 2, external 1 (model available)`, or `(model unavailable: <reason>)`, or `(model off)`, or `http links: failed: <error>`. The command's exit status is the index body's: a failing link step never changes it. The step still runs when some members failed (exit 1) and is skipped for `reindex --dry-run`, a cancelled run, or any other error. No other command runs it. After upgrading to a build with this feature, run `lens migrate` (catalog tables, migration `c002`) and re-index each member once so it stores HTTP facts (`reindex` stores them for a member with none, even when no file changed).
+
+**Config.** The workspace config (`configs/index.yaml` shape) takes one block; every key is optional:
+
+```yaml
+http_links:
+  decider:
+    enabled: true                     # off switch: no model is contacted
+    endpoint: http://localhost:11434  # an Ollama with /v1/systemone
+    model: nimble:9b
+    timeout_seconds: 120              # per decision
+```
+
+`PROJECTLENS_HTTP_DECIDER_ENDPOINT` overrides `endpoint`; it is separate from `PROJECTLENS_OLLAMA_ENDPOINT` so the decider and the embeddings can live on different hosts. A `timeout_seconds` of 0 or less, or an empty `model` while `enabled: true`, fails config validation (exit 1). With `enabled: false` no model is contacted and every call the rules leave open is `unresolved` with note `model_off`. What is sent to the model: [privacy design](2026-05-21-privacy-egress-and-redaction-lessons.md).
+
+**Labels.** Each call gets one label, stored with provenance and confidence class (table: [Edge Trust](internals.md#edge-trust)):
+
+| Label | Meaning |
+|---|---|
+| `matched` | The rules matched the call to one endpoint (confidence 1.0). |
+| `model_linked` | The model chose an endpoint with a probability at or above the cutoff measured for that model build. |
+| `possible` | The model chose an endpoint below the cutoff, or no cutoff is recorded: a candidate, not a link. |
+| `unresolved` | No link. The call keeps its shortlist (at most 20 candidates, rank order) so you can check it; `model_note` says why (`none` when the model chose no endpoint, an error reason, `model_unavailable`, `model_off`). |
+| `external` | The call's resolved host is named by no member's config. |
+
+The cutoff is measured per model and digest (`internal/httplink/cutoff.go`, method and data in [`bench/eval-http-oss/`](../bench/eval-http-oss/README.md)); a model build without a recorded cutoff produces `possible` links and no `model_linked` ones. Links are `inferred` or `ambiguous`, never certain.
+
+**MCP: `get_http_links`.** Reads the catalog only. Args: `mode` (required), `repo`, `symbol`, `method`, `route`, `unresolved_repo`.
+
+| `mode` | Args | Answer |
+|---|---|---|
+| `callers` | `symbol` (a handler SCIP id or name) with optional `repo`; or `repo` + `route` (template `/invoices/{id}` or a concrete path `/invoices/42`) with optional `method` | `endpoint`, `callers.{matched,model_linked,possible}`, `unresolved` (calls whose shortlist names the endpoint, ordered by `rank`, capped at 50 unless `unresolved_repo` names one member or `*`) with `unresolved_total` and `unresolved_capped`. Several matching endpoints: `ambiguous: true` and `candidates`; none: `not_found: true`. |
+| `dependencies` | `repo` (the home member by default) | The calls `repo` makes: `endpoints[]` (`endpoint`, `calls[]`), `external[]` (`host`, `calls[]`), `unresolved[]` (`call`, `candidates[]`). Includes calls to the member's own endpoints. |
+| `dependents` | `repo` | Which members call `repo`: `members[]` (`repo`, `counts` of matched, model_linked, possible) and `unresolved_candidates`. Leaves out the member's calls to its own endpoints; they are in `map.self`. |
+| `map` | none | `edges[]` (`from`, `to`, `counts`), `self[]`, `external[]` (`from`, `host`, `calls`), `unresolved[]` (`repo`, `calls`). |
+
+Every answer carries `link_run` (the latest run: `run_id`, `trigger`, `status`, `error` when failed, `started_at`, `completed_at`, `counts`, `model`, `members`) and `members_without_facts`. A member without stored HTTP facts is **unknown**, not callerless: the text says `<repo>: no HTTP facts, re-index`. After a failed latest run the answer is the last completed run's links, and the text says so; before the first run it says to run `lens index-links`. An unmigrated catalog is a tool error naming `lens migrate --workspace <ws>`. A handler lookup (`symbol`) without `repo` searches only the home member, as `get_symbol_context` does; pass `repo: "*"` to search every member. A route lookup needs `repo`. `dependencies` and `dependents` take one member, not `*`.
+
+A caller (`HTTPCaller`) has `repo`, `file`, `line`, `symbol`, `scip_symbol`, `method`, `url_expr`, `label`, `provenance`, `confidence_class`, `confidence`, `facts_commit`, and, when they apply: `endpoint` (the identity `<member>|<route>|<handler>` of the endpoint a matched, model_linked or possible call reaches), `external_host`, `rank` (unresolved lists), and for model outcomes `model`, `model_digest`, `evidence` (the redacted material the model saw) and `model_note`. An endpoint (`HTTPEndpoint`) has `identity`, `repo`, `methods`, `route`, `handler`, `scip_symbol`, `file`, `line`, `facts_commit`. Keys are pinned by `internal/mcpserver/types_test.go`.
+
+**`get_symbol_context.http`** (omitted when the symbol neither serves an endpoint nor makes a call): `serves[]` (`endpoint`, `counts` of matched, model_linked, possible, unresolved candidates, and up to 10 linked `callers`, matched first), `calls[]` (the symbol's own calls), and `members_without_facts` (omitted when empty). `mode=callers` lists them all. Like every `get_symbol_context` lookup, one without `repo` searches only the home member, so on a member endpoint a symbol that lives in another member needs `repo` or `repo: "*"`.
+
+**Status.** `index_status` and `lens status` (`--json`) carry `http_links`, the latest link run (`run_id`, `trigger`, `status`, `started_at`, `completed_at`, `counts`, `model`, `members`), omitted before the first run; for a failed run it adds `error` and the counts of the last completed run. `lens status` text adds `http links: run <id> <status> at <time>: <counts>; model <name> <available|unavailable|off>`, and for a failed run appends ` (<error>)` after the time.
+
+**Known limits.** One hop of wrapper functions, within one member; HTTP/REST only (no gRPC or queues); the model sees at most the 20 best-ranked candidates of a call, so a call whose true endpoint is not on that shortlist cannot be linked to it (it can only be `unresolved` or linked wrongly). Open items are rows in [`tasks.md`](tasks.md).
+
 ### HTTP evaluation (experimental)
 
 `lens eval-http` scores ways of linking an HTTP client call in one member to the endpoint it reaches in another, against cases labelled by hand, so the HTTP cross-service resolver can pick a decider on evidence (spec 006). It is hidden from `lens --help`. It reads the index and the member checkouts and stores nothing: no ProjectLens table, no file in a member repository, no migration.
@@ -759,6 +839,7 @@ MCP tools, from `internal/mcpserver/tools.go` and `internal/mcpserver/knowledge_
 | `find_symbol` | Find a symbol (Go, C#, or Python) by name, optionally filtered by kind and language. |
 | `search_code` | Natural-language search for relevant code in any indexed language, optionally filtered by language. Renamed from `search_go_context` in 0.1. |
 | `get_symbol_context` | Symbol, callers, callees, implementors, bases, and derived types. Takes `name` or `scip_symbol` (below). `data_access[]` lists the containers and tables the symbol reads, writes, or references (`direction`, `kind`, `database`, `name`, `line`, `confidence_class`, `provenance`, `via`, `candidate_databases`; `catalog`/`member` when no member defines the value; `hops`, `via_scip`, `calls`, `via_repo` for a container reached through a helper in another member), sorted by kind, database, name; the key is absent when there are none. |
+| `get_http_links` | Cross-service HTTP links read from the workspace catalog: `mode` `callers`, `dependencies`, `dependents` or `map`. Args, payload keys and labels: [Cross-service HTTP links](#cross-service-http-links). `get_symbol_context` also returns an `http` block. |
 | `get_package_summary` | Purpose, exports, and dependencies of a Go package, C# namespace, or Python module. |
 | `get_data_context` | Who reads and writes one data container or SQL table, across every member by default. Args: `name` (container or table name; `edges` or `public.edges`), optional `database`, `kind`, `repo`. Lines are grouped by `repos[]` (`readers`, `writers`, `references` are full counts; `lines[]` and `reference_lines[]` capped at 200 in all, `truncated` then true); each line has `direction` (`read`, `write`, `both`, `reference`), `symbol` (empty for module-level code), `scip_symbol`, `file_path`, `line`, `confidence_class`, `provenance` (`data_access` or `sql_scanner`), plus `via`/`hops` when inferred and `candidate_databases` when ambiguous. SQL tables also return `columns`. A name in several databases returns `ambiguous: true` with `candidates[]` (`kind`, `database`, and `repo` for a SQL table) and no lines: call again with `database`, or with `repo` when the same SQL table name exists in several members. For SQL names, an exact table name in any member wins over `.<name>` suffix matches. `unresolved[]` (capped at 20, `unresolved_count` the total) lists catalog-named accesses whose catalog member no indexed member defines: they might be the container. It is also returned with `not_found` and `ambiguous` answers (of `kind` when given, else any kind). Consumers that reach the container through a helper in another member are listed too, with optional `via_scip`, `calls` and `via_repo` beside `via` and `hops`, and `unresolved_calls[]` + `unresolved_call_count` list calls that several helpers match ([Linked consumers](#data-containers)). A call with `repo` set answers for the containers that repo's linked lines reach. SQL readers and writers come from the SQL scanner (`datastore.sql_scan_paths`); C#/Python SQL or ORM access is not detected. Contract: [`contracts/mcp-tools.md`](../specs/003-shared-data-containers/contracts/mcp-tools.md). |
 | `list_data_containers` | Every data container and SQL table the workspace knows, as `databases[]` (`kind`, `database`, `containers[]` with `name`, `readers`, `writers`, `references`, `repos`), sorted by kind, database, name; `database: ""` holds SQL migration tables and containers whose database is unknown. Each member's migration tables are listed on their own, with `repo` naming the member; code containers merge across members and carry no `repo`. Optional `kind`, `database`, `repo`. `unresolved_count` counts catalog members no member gives a value. `readers`, `writers` and `repos` include linked consumers (a container a repo reaches only through a library is listed for it, also with `repo` set); `unresolved_call_count` counts unresolved calls ([Linked consumers](#data-containers)). |
@@ -906,6 +987,10 @@ A non-zero result indicates a writer that is not yet attaching trust fields; add
 | C# or Python files missing from the index | `lens census` counts them as excluded, or `index_status.languages` lacks the language. | Check `index.include_patterns` in the member's config lists `**/*.cs` and `**/*.py`, and that no global exclude covers them. See [Index Configuration](#index-configuration). |
 | Missing TUI binary | TUI says `lens binary not found`. | Run `make build-lens`, set `PROJECTLENS_BINARY`, keep `lens` next to `lens-tui`, or add it to `PATH`. |
 | Agent does not use ProjectLens | Agent sees no tools or greps first. | Confirm MCP server is running, agent config points at `/<ws>/<repo>/mcp` (`lens agent doctor`), and skills/hooks from `docs/AGENT_SETUP.md` are installed. |
+| HTTP link step: model unavailable | `http links: ... (model unavailable: cannot connect)`, `model not found`, or `3 consecutive timeouts or connection failures` in the summary or on stderr; unresolved calls carry note `model_unavailable`. | Start the model service, pull the model, or point `http_links.decider.endpoint` (or `PROJECTLENS_HTTP_DECIDER_ENDPOINT`) at a host that has it, then `lens index-links`. Rule matches and external links are written anyway; decisions already made are reused from the cache. |
+| HTTP links say `no HTTP facts, re-index` | `<repo>: no HTTP facts, re-index` in `lens index-links` or an MCP answer, and the repo in `members_without_facts`. | The member has no stored facts (indexed before this feature, or its facts step failed). Run `make reindex REPO=<slug>`, then `lens index-links`. Treat the member as unknown, not as having no callers. |
+| Turn the model step off | You want no model contacted during indexing. | Set `http_links.decider.enabled: false`. Rules and external links still run; the rest is `unresolved` with note `model_off`. |
+| `get_http_links` says the catalog has no HTTP link tables | Tool error naming `lens migrate --workspace <ws>`. | Run `lens migrate --workspace <ws>`, then `lens index-links`. |
 | Edge trust NULLs in report | Edge Trust section shows non-zero `Unknown` column, or the NULL-count psql query above returns > 0. | Run `lens index-backfill-provenance`. If non-zero rows remain, a writer is not attaching trust fields — add it to the writer table in `docs/internals.md`. |
 | Edge CHECK constraint violation | INSERT fails with `edges_confidence_class_check` or `edges_provenance_check`. | A writer is emitting a value outside the documented vocabulary. Fix the writer or extend the CHECK in a new migration (and document the new producer). |
 
