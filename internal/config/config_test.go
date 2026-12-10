@@ -208,7 +208,6 @@ func TestLoad_RejectsInvalidHTTPMembers(t *testing.T) {
 		{"no member", "http_links:\n  members:\n    - hosts: [a.internal]\n", "http_links.members[0].member"},
 		{"host twice", "http_links:\n  members:\n    - member: a\n      hosts: [x.internal]\n    - member: b\n      hosts: [\"http://X.internal:80\"]\n", `host "x.internal"`},
 		{"key twice", "http_links:\n  members:\n    - member: a\n      config_keys: [K]\n    - member: b\n      config_keys: [K]\n", `config key "K"`},
-		{"host twice in one entry", "http_links:\n  members:\n    - member: a\n      hosts: [x.internal, \"http://x.internal\"]\n", `host "x.internal"`},
 	}
 	for _, tt := range tests {
 		dir := t.TempDir()
@@ -226,5 +225,12 @@ func TestLoad_RejectsInvalidHTTPMembers(t *testing.T) {
 	_ = os.WriteFile(p, []byte("http_links:\n  members:\n    - member: a\n      hosts: [x]\n    - member: b\n      hosts: [x]\n"), 0o644)
 	if _, err := Load(p); err == nil || !strings.Contains(err.Error(), "members[0]") || !strings.Contains(err.Error(), "members[1]") {
 		t.Errorf("duplicate err = %v, want both entries named", err)
+	}
+}
+
+func TestLoad_HTTPMembersSameHostTwiceInOneEntry(t *testing.T) {
+	cfg := loadHTTPYAML(t, "http_links:\n  members:\n    - member: a\n      hosts: [x.internal, \"http://x.internal:80\"]\n")
+	if got := cfg.HTTPLinks.Members[0].Hosts; !reflect.DeepEqual(got, []string{"x.internal"}) {
+		t.Errorf("hosts = %v, want the one host once", got)
 	}
 }

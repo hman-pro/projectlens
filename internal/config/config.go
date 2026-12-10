@@ -76,7 +76,9 @@ func (c *HTTPLinksConfig) validateMembers() error {
 			if host == "" {
 				return fmt.Errorf("http_links.members[%d].hosts: %q names no host", i, h)
 			}
-			if j, dup := hostAt[host]; dup {
+			if j, seen := hostAt[host]; seen && j == i {
+				continue // the same host twice in one entry is one host
+			} else if seen {
 				return fmt.Errorf("http_links.members[%d]: host %q is already listed in http_links.members[%d]", i, host, j)
 			}
 			hostAt[host] = i
@@ -86,7 +88,9 @@ func (c *HTTPLinksConfig) validateMembers() error {
 			if strings.TrimSpace(k) == "" {
 				continue
 			}
-			if j, dup := keyAt[k]; dup {
+			if j, seen := keyAt[k]; seen && j == i {
+				continue
+			} else if seen {
 				return fmt.Errorf("http_links.members[%d]: config key %q is already listed in http_links.members[%d]", i, k, j)
 			}
 			keyAt[k] = i
