@@ -59,6 +59,10 @@ is the next spec (`docs/tasks.md`, "Resolve more caller paths").
 - Q: Do status and the link run summary report calls by path state? → A: Yes, per member counts of
   `resolved`, `partial` and `unresolved` calls, so an operator sees how much of a workspace is
   unresolved.
+- Q: What is the smallest sample that may show a precision number? → A: 10 measured links. The
+  public benchmark has 19 rule-matched links (precision 0.84, interval 0.62-0.94); a bar of 20
+  would hide the most trusted label. The interval, always shown, carries the small-sample
+  uncertainty. Adding labelled cases is the fallback if 10 proves too loose.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -141,13 +145,13 @@ more.
 
 **Independent Test**: With the shipped precision table, a `matched` caller shows the public
 benchmark's measured precision, sample size and interval; a `possible` caller from a model and
-digest with fewer than 20 measured links shows "not measured".
+digest with fewer than 10 measured links shows "not measured".
 
 **Acceptance Scenarios**:
 
 1. **Given** a caller matched by rules, **When** shown, **Then** it carries the rules' measured
    precision for `matched`, its sample size, its 95% interval and the measurement's source.
-2. **Given** a caller linked by a model and digest that has no entry, or fewer than 20 measured
+2. **Given** a caller linked by a model and digest that has no entry, or fewer than 10 measured
    links for that label, **When** shown, **Then** it says "not measured".
 3. **Given** any linked caller, **When** shown, **Then** its existing numeric confidence is
    unchanged.
@@ -243,7 +247,8 @@ cannot-be-ruled-out part and in no other member's.
 
 - **FR-010**: Every linked caller MUST carry the measured precision of its label for its decider
   (the rules, or the model and digest), with sample size, 95% interval and source, or "not
-  measured" when the table has no entry or the entry has fewer than 20 measured links.
+  measured" when the table has no entry or the entry has fewer than 10 measured links. The 95%
+  interval MUST always be shown with the value, since it carries how small the sample is.
 - **FR-011**: The precision table MUST ship with the code beside the model cutoff table, be produced
   from the public benchmark's committed results, and hold only public numbers. The existing numeric
   `confidence`, `provenance` and `confidence_class` MUST NOT change.
