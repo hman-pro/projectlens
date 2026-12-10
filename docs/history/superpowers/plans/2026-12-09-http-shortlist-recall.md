@@ -8,7 +8,7 @@
 
 **Tech Stack:** Go, regexp over file text (no tree-sitter; `internal/httpeval` imports no cgo package).
 
-**Spec:** `docs/superpowers/specs/2026-12-09-http-shortlist-recall-design.md`
+**Spec:** `docs/history/superpowers/specs/2026-12-09-http-shortlist-recall-design.md`
 
 ## Global Constraints
 
