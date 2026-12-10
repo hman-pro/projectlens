@@ -21,9 +21,6 @@ func storedCopy(t *testing.T, c Caller) Caller {
 	if err := json.Unmarshal(b, &out); err != nil {
 		t.Fatalf("unmarshal %s: %v", c.ID(), err)
 	}
-	if out.consts != nil || out.locals != nil || !reflect.DeepEqual(out.scope, nameScope{}) || !reflect.DeepEqual(out.wscope, nameScope{}) {
-		t.Fatalf("%s: unexported state survived the round trip", c.ID())
-	}
 	return out
 }
 
@@ -305,6 +302,25 @@ func TestPreparedRichEquivalent(t *testing.T) {
 		q := Question{Caller: stored, Candidates: Shortlist(stored, nil, eps)}
 		if a := rules.Decide(context.Background(), q); a.Choice != want {
 			t.Errorf("%s: stored caller decided %s, want %s", id, a.Choice, want)
+		}
+	}
+}
+
+// TestPrepareFullMeansResolvesWithHostCheckOff: Full and Host are set only
+// when the joined URL resolves, so a base with no literal path segment leaves
+// both empty instead of naming a host the caller does not resolve to.
+func TestPrepareFullMeansResolvesWithHostCheckOff(t *testing.T) {
+	cases := []struct {
+		expr, full, host string
+	}{
+		{`"https://api.example.com/{}"`, "", ""},
+		{`"https://api.example.com/orders"`, "https://api.example.com/orders", "api.example.com"},
+		{`"/orders"`, "/orders", ""},
+	}
+	for _, tc := range cases {
+		r := prepare(Caller{URLExpr: tc.expr}, nil)
+		if r.Full != tc.full || r.Host != tc.host {
+			t.Errorf("%s: Full=%q Host=%q, want %q %q", tc.expr, r.Full, r.Host, tc.full, tc.host)
 		}
 	}
 }

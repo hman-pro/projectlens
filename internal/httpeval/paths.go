@@ -68,7 +68,8 @@ var sprintfVerb = regexp.MustCompile(`%[-+# 0-9.*]*[a-zA-Z%]`)
 // cannot be resolved: a leading variable that matches no config value, an
 // absolute URL whose host is no host of cfg, a host or variable host part, a
 // wrapper whose parameter is not found, or no literal path segment at all. It
-// never matches on a literal suffix alone.
+// never matches on a literal suffix alone. A prepared caller (Res set)
+// resolves from Res.Full and ignores cfg.
 func ResolvePath(c Caller, cfg []ConfigValue) (string, bool) {
 	return resolvePath(c, cfg, configHosts(cfg))
 }
@@ -205,6 +206,9 @@ func hostOf(u string) string {
 	}
 	return strings.ToLower(u)
 }
+
+// ConfigHosts is the set of hosts named by the workspace config values.
+func ConfigHosts(cfg []ConfigValue) map[string]bool { return configHosts(cfg) }
 
 // configHosts is the set of hosts named by the workspace config values.
 func configHosts(cfg []ConfigValue) map[string]bool {
