@@ -319,10 +319,10 @@ func TestIndexStatusPayloadJSONKeys(t *testing.T) {
 	full := IndexStatusPayload{
 		Workspace: "w", Home: "a", Members: []workspace.MemberStatus{}, Providers: []ProviderHealth{},
 		WorkspaceRun: &workspace.WorkspaceRunView{ID: 1}, Scope: fullScope(),
-		DataDeclarationsUnmatched: []string{"catalogs[0] a.B"},
+		DataDeclarationsUnmatched: []string{"catalogs[0] a.B"}, HTTPLinks: &workspace.HTTPLinkRunView{RunID: 1},
 	}
 	assertKeys(t, "full IndexStatusPayload", full,
-		"workspace", "home", "members", "workspace_run", "providers", "scope", "data_declarations_unmatched")
+		"workspace", "home", "members", "workspace_run", "providers", "scope", "data_declarations_unmatched", "http_links")
 	assertKeys(t, "IndexStatusPayload without home and run", IndexStatusPayload{},
 		"workspace", "members", "providers", "scope")
 	assertKeys(t, "IndexStatusPayload judged, all matched", IndexStatusPayload{DataDeclarationsUnmatched: []string{}},
@@ -375,6 +375,21 @@ func TestHTTPPayloadJSONKeys(t *testing.T) {
 		"members_without_facts", "link_run")
 	assertKeys(t, "not-found HTTPCallersPayload", HTTPCallersPayload{Mode: "callers", NotFound: true},
 		"mode", "not_found", "ambiguous", "callers", "unresolved", "unresolved_total", "unresolved_capped", "members_without_facts")
+	assertKeys(t, "HTTPDependenciesPayload", HTTPDependenciesPayload{Mode: "dependencies", LinkRun: &LinkRunView{}},
+		"mode", "repo", "endpoints", "external", "unresolved", "members_without_facts", "link_run")
+	assertKeys(t, "HTTPDependencyEndpoint", HTTPDependencyEndpoint{}, "endpoint", "calls")
+	assertKeys(t, "HTTPDependencyExternal", HTTPDependencyExternal{}, "host", "calls")
+	assertKeys(t, "HTTPDependencyUnresolved", HTTPDependencyUnresolved{}, "call", "candidates")
+	assertKeys(t, "HTTPDependentsPayload", HTTPDependentsPayload{Mode: "dependents", LinkRun: &LinkRunView{}},
+		"mode", "repo", "members", "unresolved_candidates", "members_without_facts", "link_run")
+	assertKeys(t, "HTTPDependentMember", HTTPDependentMember{}, "repo", "counts")
+	assertKeys(t, "HTTPLinkedCounts", HTTPLinkedCounts{}, "matched", "model_linked", "possible")
+	assertKeys(t, "HTTPMapPayload", HTTPMapPayload{Mode: "map", LinkRun: &LinkRunView{}},
+		"mode", "edges", "self", "external", "unresolved", "members_without_facts", "link_run")
+	assertKeys(t, "HTTPMapEdge", HTTPMapEdge{}, "from", "to", "counts")
+	assertKeys(t, "HTTPMapSelf", HTTPMapSelf{}, "repo", "counts")
+	assertKeys(t, "HTTPMapExternal", HTTPMapExternal{}, "from", "host", "calls")
+	assertKeys(t, "HTTPMapUnresolved", HTTPMapUnresolved{}, "repo", "calls")
 	assertKeys(t, "HTTPCallersByLabel", HTTPCallersByLabel{}, "matched", "model_linked", "possible")
 	assertKeys(t, "HTTPServed", HTTPServed{}, "endpoint", "counts", "callers")
 	assertKeys(t, "HTTPServedCounts", HTTPServedCounts{}, "matched", "model_linked", "possible", "unresolved")

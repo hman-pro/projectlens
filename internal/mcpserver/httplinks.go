@@ -2,17 +2,16 @@ package mcpserver
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/hman-pro/projectlens/internal/httpeval"
 	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/internal/workspace"
 )
 
 const (
@@ -32,8 +31,12 @@ func (w *Workspace) handleGetHTTPLinks(ctx context.Context, req mcp.CallToolRequ
 	switch mode {
 	case "callers":
 		return w.httpCallers(ctx, req, home)
-	case "dependencies", "dependents", "map":
-		return mcp.NewToolResultError(fmt.Sprintf("get_http_links: mode %q is not implemented yet; only callers is available", mode)), nil
+	case "dependencies":
+		return w.httpDependencies(ctx, req, home)
+	case "dependents":
+		return w.httpDependents(ctx, req, home)
+	case "map":
+		return w.httpMap(ctx)
 	case "":
 		return mcp.NewToolResultError("get_http_links: missing required argument 'mode'"), nil
 	}
@@ -65,7 +68,7 @@ func (w *Workspace) httpCallers(ctx context.Context, req mcp.CallToolRequest, ho
 		Callers: HTTPCallersByLabel{Matched: []HTTPCaller{}, ModelLinked: []HTTPCaller{}, Possible: []HTTPCaller{}}}
 	err = w.catalog.HTTPLinkSnapshot(ctx, func(r *storage.HTTPLinkReader) error {
 		var err error
-		if payload.LinkRun, err = readLinkRunView(ctx, r); err != nil {
+		if payload.LinkRun, err = workspace.ReadHTTPLinkRunView(ctx, r); err != nil {
 			return err
 		}
 		if payload.MembersWithoutFacts, err = r.HTTPLinkRunMembersWithoutFacts(ctx); err != nil {
@@ -177,51 +180,6 @@ func toHTTPCaller(c storage.HTTPLinkCallRow) HTTPCaller {
 		Method: c.Method, URLExpr: c.URLExpr, Label: c.Outcome, Provenance: c.Provenance, ConfidenceClass: c.ConfidenceClass,
 		Confidence: c.Confidence, Model: c.Model, ModelDigest: c.ModelDigest, Evidence: c.Evidence, ModelNote: c.ModelNote,
 		Rank: c.Rank, ExternalHost: c.ExternalHost, FactsCommit: c.FactsCommit}
-}
-
-// readLinkRunView builds the LinkRunView inside a snapshot: status and error
-// from the latest run row, counts, model and members from the latest
-// completed one. It is nil before the first run.
-func readLinkRunView(ctx context.Context, r *storage.HTTPLinkReader) (*LinkRunView, error) {
-	latest, ok, err := r.LatestRun(ctx)
-	if err != nil || !ok {
-		return nil, err
-	}
-	done, hasDone := latest, latest.Status == "completed"
-	if !hasDone {
-		if done, hasDone, err = r.LatestCompletedRun(ctx); err != nil {
-			return nil, err
-		}
-	}
-	return linkRunView(latest, done, hasDone), nil
-}
-
-// linkRunView combines the latest run row with the latest completed one
-// (done; hasDone false when there is none, so counts are absent). A summary
-// that does not parse leaves its parts out.
-func linkRunView(latest, done storage.HTTPLinkRun, hasDone bool) *LinkRunView {
-	v := &LinkRunView{RunID: latest.ID, Trigger: latest.Trigger, Status: latest.Status,
-		StartedAt: latest.StartedAt.UTC().Format(time.RFC3339), CompletedAt: latest.CompletedAt.UTC().Format(time.RFC3339)}
-	var ls struct {
-		Error string `json:"error"`
-	}
-	if err := json.Unmarshal(latest.Summary, &ls); err == nil {
-		v.Error = ls.Error
-	}
-	if !hasDone {
-		return v
-	}
-	var ds struct {
-		Counts  *LinkCounts           `json:"counts"`
-		Model   *LinkModel            `json:"model"`
-		Members map[string]LinkMember `json:"members"`
-	}
-	if err := json.Unmarshal(done.Summary, &ds); err != nil {
-		slog.Warn("http link run summary unreadable", "run", done.ID, "error", err)
-		return v
-	}
-	v.Counts, v.Model, v.Members = ds.Counts, ds.Model, ds.Members
-	return v
 }
 
 // symbolHTTP reads the http block of get_symbol_context for the symbol with
@@ -404,5 +362,267 @@ func renderSymbolHTTP(h *SymbolHTTP) string {
 			fmt.Fprintf(&b, "  - %s %s\n", c.Label, callerText(c))
 		}
 	}
+	return b.String()
+}
+
+// linkRepo validates the repo argument of dependencies and dependents: one
+// workspace member, and a catalog to read.
+func (w *Workspace) linkRepo(ctx context.Context, req mcp.CallToolRequest, home, mode string) (string, *mcp.CallToolResult) {
+	if req.GetString("repo", "") == "" && home == "" {
+		return "", mcp.NewToolResultError(fmt.Sprintf("get_http_links: mode %s needs 'repo', the member to look up", mode))
+	}
+	res, err := w.resolve(ctx, home, req.GetString("repo", ""))
+	if err != nil {
+		return "", mcp.NewToolResultError(err.Error())
+	}
+	if !res.single {
+		return "", mcp.NewToolResultError(fmt.Sprintf("get_http_links: mode %s needs one member in 'repo', not every member", mode))
+	}
+	if w.catalog == nil {
+		return "", mcp.NewToolResultError("get_http_links: this server has no workspace catalog")
+	}
+	return res.targets[0].slug, nil
+}
+
+// readRunHeader fills the link run and the members without facts of a graph
+// answer inside its snapshot.
+func readRunHeader(ctx context.Context, r *storage.HTTPLinkReader) (*LinkRunView, []string, error) {
+	run, err := workspace.ReadHTTPLinkRunView(ctx, r)
+	if err != nil {
+		return nil, nil, err
+	}
+	noFacts, err := r.HTTPLinkRunMembersWithoutFacts(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if noFacts == nil {
+		noFacts = []string{}
+	}
+	return run, noFacts, nil
+}
+
+func (w *Workspace) httpDependencies(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
+	repo, errRes := w.linkRepo(ctx, req, home, "dependencies")
+	if errRes != nil {
+		return errRes, nil
+	}
+	payload := HTTPDependenciesPayload{Mode: "dependencies", Repo: repo, Endpoints: []HTTPDependencyEndpoint{},
+		External: []HTTPDependencyExternal{}, Unresolved: []HTTPDependencyUnresolved{}}
+	err := w.catalog.HTTPLinkSnapshot(ctx, func(r *storage.HTTPLinkReader) error {
+		var err error
+		if payload.LinkRun, payload.MembersWithoutFacts, err = readRunHeader(ctx, r); err != nil {
+			return err
+		}
+		calls, err := r.HTTPLinkCallsByRepo(ctx, repo)
+		if err != nil {
+			return err
+		}
+		var identities []string
+		for _, c := range calls {
+			if c.EndpointIdentity != "" {
+				identities = append(identities, c.EndpointIdentity)
+			}
+			identities = append(identities, c.Candidates...)
+		}
+		rows, err := r.HTTPLinkEndpointsByIdentity(ctx, identities)
+		if err != nil {
+			return err
+		}
+		eps := make(map[string]HTTPEndpoint, len(rows))
+		for _, e := range rows {
+			eps[e.Identity] = toHTTPEndpoint(e)
+		}
+		groupOf, hostOf := map[string]int{}, map[string]int{}
+		for _, c := range calls {
+			switch c.Outcome {
+			case "matched", "model_linked", "possible":
+				ep, ok := eps[c.EndpointIdentity]
+				if !ok {
+					continue
+				}
+				i, seen := groupOf[c.EndpointIdentity]
+				if !seen {
+					payload.Endpoints = append(payload.Endpoints, HTTPDependencyEndpoint{Endpoint: ep, Calls: []HTTPCaller{}})
+					i = len(payload.Endpoints) - 1
+					groupOf[c.EndpointIdentity] = i
+				}
+				payload.Endpoints[i].Calls = append(payload.Endpoints[i].Calls, toHTTPCaller(c))
+			case "external":
+				i, seen := hostOf[c.ExternalHost]
+				if !seen {
+					payload.External = append(payload.External, HTTPDependencyExternal{Host: c.ExternalHost, Calls: []HTTPCaller{}})
+					i = len(payload.External) - 1
+					hostOf[c.ExternalHost] = i
+				}
+				payload.External[i].Calls = append(payload.External[i].Calls, toHTTPCaller(c))
+			default:
+				u := HTTPDependencyUnresolved{Call: toHTTPCaller(c), Candidates: []HTTPEndpoint{}}
+				for _, id := range c.Candidates {
+					if ep, ok := eps[id]; ok {
+						u.Candidates = append(u.Candidates, ep)
+					}
+				}
+				payload.Unresolved = append(payload.Unresolved, u)
+			}
+		}
+		sortDependencyEndpoints(payload.Endpoints)
+		sort.SliceStable(payload.External, func(i, j int) bool { return payload.External[i].Host < payload.External[j].Host })
+		for i := range payload.Endpoints {
+			cs := payload.Endpoints[i].Calls
+			sort.SliceStable(cs, func(a, b int) bool { return labelOrder(cs[a].Label) < labelOrder(cs[b].Label) })
+		}
+		return nil
+	})
+	if err != nil {
+		return mcp.NewToolResultError("get_http_links: " + err.Error()), nil
+	}
+	return mcp.NewToolResultStructured(payload, renderHTTPDependencies(payload)), nil
+}
+
+// sortDependencyEndpoints orders endpoint groups by member, then route, then
+// identity: the order the endpoint lookup uses.
+func sortDependencyEndpoints(g []HTTPDependencyEndpoint) {
+	sort.SliceStable(g, func(i, j int) bool {
+		a, b := g[i].Endpoint, g[j].Endpoint
+		if a.Repo != b.Repo {
+			return a.Repo < b.Repo
+		}
+		if a.Route != b.Route {
+			return a.Route < b.Route
+		}
+		return a.Identity < b.Identity
+	})
+}
+
+func (w *Workspace) httpDependents(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
+	repo, errRes := w.linkRepo(ctx, req, home, "dependents")
+	if errRes != nil {
+		return errRes, nil
+	}
+	payload := HTTPDependentsPayload{Mode: "dependents", Repo: repo, Members: []HTTPDependentMember{}}
+	err := w.catalog.HTTPLinkSnapshot(ctx, func(r *storage.HTTPLinkReader) error {
+		var err error
+		if payload.LinkRun, payload.MembersWithoutFacts, err = readRunHeader(ctx, r); err != nil {
+			return err
+		}
+		members, unresolved, err := r.HTTPDependentCounts(ctx, repo)
+		if err != nil {
+			return err
+		}
+		for _, m := range members {
+			payload.Members = append(payload.Members, HTTPDependentMember{Repo: m.Repo, Counts: linkedCounts(m.Counts)})
+		}
+		payload.UnresolvedCandidates = unresolved
+		return nil
+	})
+	if err != nil {
+		return mcp.NewToolResultError("get_http_links: " + err.Error()), nil
+	}
+	return mcp.NewToolResultStructured(payload, renderHTTPDependents(payload)), nil
+}
+
+func (w *Workspace) httpMap(ctx context.Context) (*mcp.CallToolResult, error) {
+	if w.catalog == nil {
+		return mcp.NewToolResultError("get_http_links: this server has no workspace catalog"), nil
+	}
+	payload := HTTPMapPayload{Mode: "map", Edges: []HTTPMapEdge{}, Self: []HTTPMapSelf{}, External: []HTTPMapExternal{}, Unresolved: []HTTPMapUnresolved{}}
+	err := w.catalog.HTTPLinkSnapshot(ctx, func(r *storage.HTTPLinkReader) error {
+		var err error
+		if payload.LinkRun, payload.MembersWithoutFacts, err = readRunHeader(ctx, r); err != nil {
+			return err
+		}
+		m, err := r.HTTPServiceMap(ctx)
+		if err != nil {
+			return err
+		}
+		for _, e := range m.Edges {
+			payload.Edges = append(payload.Edges, HTTPMapEdge{From: e.From, To: e.To, Counts: linkedCounts(e.Counts)})
+		}
+		for _, s := range m.Self {
+			payload.Self = append(payload.Self, HTTPMapSelf{Repo: s.Repo, Counts: linkedCounts(s.Counts)})
+		}
+		for _, x := range m.External {
+			payload.External = append(payload.External, HTTPMapExternal{From: x.From, Host: x.Host, Calls: x.Calls})
+		}
+		for _, u := range m.Unresolved {
+			payload.Unresolved = append(payload.Unresolved, HTTPMapUnresolved{Repo: u.Repo, Calls: u.Calls})
+		}
+		return nil
+	})
+	if err != nil {
+		return mcp.NewToolResultError("get_http_links: " + err.Error()), nil
+	}
+	return mcp.NewToolResultStructured(payload, renderHTTPMap(payload)), nil
+}
+
+func linkedCounts(c storage.HTTPLabelCounts) HTTPLinkedCounts {
+	return HTTPLinkedCounts{Matched: c.Matched, ModelLinked: c.ModelLinked, Possible: c.Possible}
+}
+
+func countsText(c HTTPLinkedCounts) string {
+	return fmt.Sprintf("%d matched, %d model_linked, %d possible", c.Matched, c.ModelLinked, c.Possible)
+}
+
+// renderHTTPDependencies is the text form of a dependencies answer.
+func renderHTTPDependencies(p HTTPDependenciesPayload) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "HTTP dependencies of %s: %d endpoints, %d external hosts, %d unresolved calls\n",
+		p.Repo, len(p.Endpoints), len(p.External), len(p.Unresolved))
+	for _, g := range p.Endpoints {
+		fmt.Fprintf(&b, "\nEndpoint: %s\n", endpointText(g.Endpoint))
+		for _, c := range g.Calls {
+			fmt.Fprintf(&b, "  - %s %s\n", c.Label, callerText(c))
+		}
+	}
+	for _, g := range p.External {
+		fmt.Fprintf(&b, "\nExternal host %s:\n", g.Host)
+		for _, c := range g.Calls {
+			fmt.Fprintf(&b, "  - %s\n", callerText(c))
+		}
+	}
+	if len(p.Unresolved) > 0 {
+		b.WriteString("\nUnresolved calls (candidates in rank order):\n")
+		for _, u := range p.Unresolved {
+			fmt.Fprintf(&b, "  - %s\n", callerText(u.Call))
+			for _, e := range u.Candidates {
+				fmt.Fprintf(&b, "      candidate: %s\n", endpointText(e))
+			}
+		}
+	}
+	b.WriteString(linkRunNote(p.LinkRun, p.MembersWithoutFacts))
+	return b.String()
+}
+
+// renderHTTPDependents is the text form of a dependents answer.
+func renderHTTPDependents(p HTTPDependentsPayload) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "HTTP dependents of %s: %d members call it\n", p.Repo, len(p.Members))
+	for _, m := range p.Members {
+		fmt.Fprintf(&b, "  - %s: %s\n", m.Repo, countsText(m.Counts))
+	}
+	if p.UnresolvedCandidates > 0 {
+		fmt.Fprintf(&b, "%d unresolved calls from other members name an endpoint of %s as a candidate\n", p.UnresolvedCandidates, p.Repo)
+	}
+	b.WriteString(linkRunNote(p.LinkRun, p.MembersWithoutFacts))
+	return b.String()
+}
+
+// renderHTTPMap is the text form of a service map answer.
+func renderHTTPMap(p HTTPMapPayload) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "HTTP service map: %d links between members\n", len(p.Edges))
+	for _, e := range p.Edges {
+		fmt.Fprintf(&b, "  %s -> %s: %s\n", e.From, e.To, countsText(e.Counts))
+	}
+	for _, s := range p.Self {
+		fmt.Fprintf(&b, "  %s -> itself: %s\n", s.Repo, countsText(s.Counts))
+	}
+	for _, x := range p.External {
+		fmt.Fprintf(&b, "  %s -> external %s: %d calls\n", x.From, x.Host, x.Calls)
+	}
+	for _, u := range p.Unresolved {
+		fmt.Fprintf(&b, "  %s: %d unresolved calls\n", u.Repo, u.Calls)
+	}
+	b.WriteString(linkRunNote(p.LinkRun, p.MembersWithoutFacts))
 	return b.String()
 }

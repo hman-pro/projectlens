@@ -842,6 +842,10 @@ func (w *Workspace) handleIndexStatus(ctx context.Context, req mcp.CallToolReque
 			runNote = fmt.Sprintf("\nworkspace run: unavailable (%v)\n", err)
 		}
 		payload.WorkspaceRun = run
+		if payload.HTTPLinks, err = workspace.LatestHTTPLinkRunView(ctx, w.catalog); err != nil {
+			slog.Warn("index_status: http link run lookup failed", "workspace", w.slug, "error", err)
+			runNote += fmt.Sprintf("\nhttp links: unavailable (%v)\n", err)
+		}
 	}
 	// The unmatched check judges every workspace member, whatever the scope.
 	if un, ok := w.unmatchedDecls(ctx); ok {

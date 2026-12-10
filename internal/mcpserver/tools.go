@@ -122,13 +122,13 @@ func getSymbolContextTool() mcp.Tool {
 // getHTTPLinksTool defines the get_http_links tool (spec 009).
 func getHTTPLinksTool() mcp.Tool {
 	return mcp.NewTool("get_http_links",
-		mcp.WithDescription("Cross-service HTTP links of the workspace, read from the link step's stored results. mode=callers lists who calls an HTTP endpoint (named by its handler symbol, or by repo + method + route), grouped by link label: matched, model_linked, possible, plus the unresolved calls that name it as a candidate. Links are inferred or ambiguous, never certain."),
+		mcp.WithDescription("Cross-service HTTP links of the workspace, read from the link step's stored results. mode=callers lists who calls an HTTP endpoint (named by its handler symbol, or by repo + method + route), grouped by link label: matched, model_linked, possible, plus the unresolved calls that name it as a candidate. mode=dependencies lists the calls a member (repo) makes, by endpoint reached, external host and unresolved call with its candidates. mode=dependents lists which members call a member (repo), with counts per label. mode=map is the workspace's service map: member-to-member call counts, self calls, external hosts, unresolved calls. Links are inferred or ambiguous, never certain."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 		repoParam(),
 		mcp.WithString("mode",
 			mcp.Required(),
-			mcp.Description("callers: who calls an endpoint. dependencies, dependents and map are not available yet."),
+			mcp.Description("callers: who calls an endpoint. dependencies: the calls repo makes. dependents: who calls repo. map: every member-to-member link."),
 			mcp.Enum("callers", "dependencies", "dependents", "map"),
 		),
 		mcp.WithString("symbol",

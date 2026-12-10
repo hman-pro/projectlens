@@ -219,7 +219,6 @@ func TestIntegration_GetHTTPLinks(t *testing.T) {
 			{"mode": "callers"},
 			{"mode": "callers", "method": "GET", "route": "/x"},
 			{"mode": "bogus"},
-			{"mode": "dependencies", "repo": "web"},
 			{"mode": "callers", "symbol": "x", "repo": "nope"},
 		} {
 			if res := wsRaw(t, w, "", "get_http_links", args); !res.IsError {

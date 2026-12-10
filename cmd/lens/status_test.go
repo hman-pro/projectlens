@@ -47,6 +47,25 @@ func TestStatusReportJSONKeys(t *testing.T) {
 	if got, want := keysOf(t, back.WorkspaceRun), "command,completed_at,id,members,started_at,status"; got != want {
 		t.Errorf("workspace_run keys = %s, want %s", got, want)
 	}
+	withLinks, _ := json.Marshal(statusReport{Workspace: "w", Members: []workspace.MemberStatus{},
+		HTTPLinks: &workspace.HTTPLinkRunView{RunID: 2, Trigger: "index-all", Status: "completed",
+			Counts: &workspace.HTTPLinkCounts{}, Model: &workspace.HTTPLinkModel{}, Members: map[string]workspace.HTTPLinkMember{"a": {NoFacts: true}}}})
+	if got, want := keysOf(t, withLinks), "http_links,members,workspace"; got != want {
+		t.Errorf("report with http_links keys = %s, want %s", got, want)
+	}
+	var links struct {
+		HTTPLinks json.RawMessage `json:"http_links"`
+	}
+	_ = json.Unmarshal(withLinks, &links)
+	if got, want := keysOf(t, links.HTTPLinks), "completed_at,counts,members,model,run_id,started_at,status,trigger"; got != want {
+		t.Errorf("http_links keys = %s, want %s", got, want)
+	}
+	var out bytes.Buffer
+	renderStatusReport(&out, statusReport{Workspace: "w", HTTPLinks: &workspace.HTTPLinkRunView{RunID: 2, Status: "completed",
+		CompletedAt: "T", Counts: &workspace.HTTPLinkCounts{Matched: 5}, Model: &workspace.HTTPLinkModel{Name: "m", Enabled: true, Available: true}}})
+	if !strings.Contains(out.String(), "http links: run 2 completed at T: matched 5, model_linked 0, possible 0, unresolved 0, external 0; model m available") {
+		t.Errorf("text output lacks the http links line:\n%s", out.String())
+	}
 	raw, _ = json.Marshal(statusReport{Workspace: "w", Members: []workspace.MemberStatus{}})
 	if got, want := keysOf(t, raw), "members,workspace"; got != want {
 		t.Errorf("report without a run keys = %s, want %s", got, want)

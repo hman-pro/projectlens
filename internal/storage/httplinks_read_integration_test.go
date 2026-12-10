@@ -138,3 +138,139 @@ func TestHTTPLinkSnapshotRunRows(t *testing.T) {
 		return nil
 	})
 }
+
+// u14Seed: web calls api (2 matched, 1 model_linked, 1 possible) and other
+// (1 matched) and an external host (2); api calls itself (matched) and
+// other (possible); zed has one unresolved call with api candidates.
+func u14Seed(t *testing.T, db *storage.DB) {
+	t.Helper()
+	ep := func(repo, norm, handler string) storage.HTTPLinkEndpointRow {
+		return storage.HTTPLinkEndpointRow{Identity: repo + "|" + norm + "|" + handler, Repo: repo, Language: "go",
+			Methods: []string{"GET"}, Norm: norm, ShownTemplate: norm, ShownHandler: handler, FilePath: "h.go", Line: 3, FactsCommit: "c1"}
+	}
+	call := func(repo, file string, line int, outcome, ident string, cands ...string) storage.HTTPLinkCallRow {
+		c := storage.HTTPLinkCallRow{Repo: repo, FilePath: file, Line: line, SymbolName: "Fn", Language: "go", Method: "GET",
+			URLExpr: "/x", Outcome: outcome, EndpointIdentity: ident, FactsCommit: "c", DecidedAt: time.Now(), Candidates: cands}
+		switch outcome {
+		case "matched", "model_linked":
+			c.Provenance, c.ConfidenceClass = "http_rule", "inferred"
+		case "possible":
+			c.Provenance, c.ConfidenceClass = "http_rule", "ambiguous"
+		case "external":
+			c.Provenance, c.ConfidenceClass, c.ExternalHost = "http_rule", "inferred", "x.example.com"
+		}
+		return c
+	}
+	const a, b, o = "api|/a|A", "api|/b|B", "other|/o|O"
+	set := storage.HTTPLinkSet{
+		Endpoints: []storage.HTTPLinkEndpointRow{ep("api", "/a", "A"), ep("api", "/b", "B"), ep("other", "/o", "O")},
+		Calls: []storage.HTTPLinkCallRow{
+			call("web", "1.go", 1, "matched", a), call("web", "2.go", 1, "matched", b),
+			call("web", "3.go", 1, "model_linked", a), call("web", "4.go", 1, "possible", b),
+			call("web", "5.go", 1, "matched", o),
+			call("web", "6.go", 1, "external", ""), call("web", "7.go", 1, "external", ""),
+			call("web", "8.go", 1, "unresolved", "", b, o),
+			call("api", "s.go", 1, "matched", a), call("api", "t.go", 1, "possible", o),
+			call("zed", "u.go", 1, "unresolved", "", a, b),
+			call("zed", "v.go", 1, "unresolved", "", o),
+		},
+	}
+	sum, _ := json.Marshal(map[string]any{"counts": map[string]int{"matched": 4}})
+	if _, err := db.ReplaceHTTPLinks(context.Background(), set, storage.HTTPLinkRun{StartedAt: time.Now(),
+		CompletedAt: time.Now(), Trigger: "t", Status: "completed", Summary: sum}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHTTPLinkCallsByRepo(t *testing.T) {
+	_, db := migrateScratchCatalog(t)
+	ctx := context.Background()
+	u14Seed(t, db)
+	err := db.HTTPLinkSnapshot(ctx, func(r *storage.HTTPLinkReader) error {
+		calls, err := r.HTTPLinkCallsByRepo(ctx, "web")
+		if err != nil || len(calls) != 8 || calls[0].FilePath != "1.go" || calls[7].FilePath != "8.go" {
+			t.Fatalf("web calls: %d %v", len(calls), err)
+		}
+		if got := calls[7].Candidates; !reflect.DeepEqual(got, []string{"api|/b|B", "other|/o|O"}) {
+			t.Errorf("unresolved candidates in rank order: %v", got)
+		}
+		if len(calls[0].Candidates) != 0 {
+			t.Errorf("matched call has candidates: %v", calls[0].Candidates)
+		}
+		eps, err := r.HTTPLinkEndpointsByIdentity(ctx, []string{"other|/o|O", "api|/a|A", "nope"})
+		if err != nil || len(eps) != 2 || eps[0].Identity != "api|/a|A" {
+			t.Errorf("by identity: %+v %v", eps, err)
+		}
+		if eps, err = r.HTTPLinkEndpointsByIdentity(ctx, nil); err != nil || len(eps) != 0 {
+			t.Errorf("by identity none: %+v %v", eps, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHTTPDependentCounts(t *testing.T) {
+	_, db := migrateScratchCatalog(t)
+	ctx := context.Background()
+	u14Seed(t, db)
+	err := db.HTTPLinkSnapshot(ctx, func(r *storage.HTTPLinkReader) error {
+		members, unresolved, err := r.HTTPDependentCounts(ctx, "api")
+		want := []storage.HTTPCallerCounts{{Repo: "web", Counts: storage.HTTPLabelCounts{Matched: 2, ModelLinked: 1, Possible: 1}}}
+		if err != nil || !reflect.DeepEqual(members, want) {
+			t.Errorf("api dependents: %+v %v", members, err)
+		}
+		// web 8.go and zed u.go name an api endpoint; the self call is not a dependent.
+		if unresolved != 2 {
+			t.Errorf("api unresolved candidates: %d", unresolved)
+		}
+		members, unresolved, err = r.HTTPDependentCounts(ctx, "other")
+		want = []storage.HTTPCallerCounts{
+			{Repo: "api", Counts: storage.HTTPLabelCounts{Possible: 1}},
+			{Repo: "web", Counts: storage.HTTPLabelCounts{Matched: 1}}}
+		if err != nil || !reflect.DeepEqual(members, want) || unresolved != 2 {
+			t.Errorf("other dependents: %+v %d %v", members, unresolved, err)
+		}
+		members, unresolved, err = r.HTTPDependentCounts(ctx, "web")
+		if err != nil || len(members) != 0 || unresolved != 0 {
+			t.Errorf("web dependents: %+v %d %v", members, unresolved, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHTTPServiceMap(t *testing.T) {
+	_, db := migrateScratchCatalog(t)
+	ctx := context.Background()
+	u14Seed(t, db)
+	err := db.HTTPLinkSnapshot(ctx, func(r *storage.HTTPLinkReader) error {
+		m, err := r.HTTPServiceMap(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantEdges := []storage.HTTPMapEdge{
+			{From: "api", To: "other", Counts: storage.HTTPLabelCounts{Possible: 1}},
+			{From: "web", To: "api", Counts: storage.HTTPLabelCounts{Matched: 2, ModelLinked: 1, Possible: 1}},
+			{From: "web", To: "other", Counts: storage.HTTPLabelCounts{Matched: 1}}}
+		if !reflect.DeepEqual(m.Edges, wantEdges) {
+			t.Errorf("edges: %+v", m.Edges)
+		}
+		if want := []storage.HTTPCallerCounts{{Repo: "api", Counts: storage.HTTPLabelCounts{Matched: 1}}}; !reflect.DeepEqual(m.Self, want) {
+			t.Errorf("self: %+v", m.Self)
+		}
+		if want := []storage.HTTPExternalCount{{From: "web", Host: "x.example.com", Calls: 2}}; !reflect.DeepEqual(m.External, want) {
+			t.Errorf("external: %+v", m.External)
+		}
+		if want := []storage.HTTPUnresolvedCount{{Repo: "web", Calls: 1}, {Repo: "zed", Calls: 2}}; !reflect.DeepEqual(m.Unresolved, want) {
+			t.Errorf("unresolved: %+v", m.Unresolved)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

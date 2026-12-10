@@ -43,6 +43,8 @@ type HTTPLinkCallRow struct {
 	Candidates                              []string
 	// Rank is the 1-based candidate rank, set only by HTTPUnresolvedForEndpoint.
 	Rank int
+	// ID is the row id, set only by HTTPLinkCallsByRepo (read-side only).
+	ID int64
 }
 
 // HTTPDecisionRow is one http_link_decisions cache row. UsedAt is set by the

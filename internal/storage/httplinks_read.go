@@ -109,8 +109,11 @@ func (r *HTTPLinkReader) calls(ctx context.Context, query string, extra int, arg
 		var scip, ident, host, prov, class, model, digest, note, evidence *string
 		dest := []any{&c.Repo, &c.FilePath, &c.Line, &c.SymbolName, &scip, &c.Language, &c.Method, &c.URLExpr, &c.Outcome,
 			&ident, &host, &prov, &class, &c.Confidence, &model, &digest, &note, &evidence, &c.FactsCommit, &c.DecidedAt}
-		if extra > 0 {
+		switch extra {
+		case 1:
 			dest = append(dest, &c.Rank)
+		case 2:
+			dest = append(dest, &c.ID)
 		}
 		if err := rows.Scan(dest...); err != nil {
 			return nil, fmt.Errorf("storage: scan http link call: %w", err)
@@ -188,4 +191,195 @@ func (r *HTTPLinkReader) HTTPLinkRunMembersWithoutFacts(ctx context.Context) ([]
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+// HTTPLinkCallsByRepo lists every call a member makes, every outcome, ordered
+// by file and line. An unresolved call carries its candidate identities in
+// rank order.
+func (r *HTTPLinkReader) HTTPLinkCallsByRepo(ctx context.Context, repo string) ([]HTTPLinkCallRow, error) {
+	calls, err := r.calls(ctx, `SELECT `+httpLinkCallCols+`, c.id FROM http_link_calls c
+		WHERE c.repo = $1 ORDER BY c.file_path, c.line, c.id`, 2, repo)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.tx.Query(ctx, `SELECT k.call_id, k.endpoint_identity FROM http_link_candidates k
+		JOIN http_link_calls c ON c.id = k.call_id WHERE c.repo = $1 ORDER BY k.call_id, k.rank`, repo)
+	if err != nil {
+		return nil, fmt.Errorf("storage: http link candidates: %w", err)
+	}
+	defer rows.Close()
+	byID := map[int64][]string{}
+	for rows.Next() {
+		var id int64
+		var ident string
+		if err := rows.Scan(&id, &ident); err != nil {
+			return nil, fmt.Errorf("storage: scan http link candidate: %w", err)
+		}
+		byID[id] = append(byID[id], ident)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: http link candidates: %w", err)
+	}
+	for i := range calls {
+		calls[i].Candidates = byID[calls[i].ID]
+	}
+	return calls, nil
+}
+
+// HTTPLinkEndpointsByIdentity returns the endpoints with the given
+// identities, ordered by repo and route; unknown identities are skipped.
+func (r *HTTPLinkReader) HTTPLinkEndpointsByIdentity(ctx context.Context, identities []string) ([]HTTPLinkEndpointRow, error) {
+	if len(identities) == 0 {
+		return nil, nil
+	}
+	return r.endpoints(ctx, `identity = ANY($1)`, identities)
+}
+
+// HTTPLabelCounts are linked calls per label.
+type HTTPLabelCounts struct{ Matched, ModelLinked, Possible int }
+
+// HTTPCallerCounts is a member's linked-call counts.
+type HTTPCallerCounts struct {
+	Repo   string
+	Counts HTTPLabelCounts
+}
+
+// HTTPMapEdge is the linked calls from one member to another's endpoints.
+type HTTPMapEdge struct {
+	From, To string
+	Counts   HTTPLabelCounts
+}
+
+// HTTPExternalCount is a member's calls to one external host.
+type HTTPExternalCount struct {
+	From, Host string
+	Calls      int
+}
+
+// HTTPUnresolvedCount is a member's unresolved calls.
+type HTTPUnresolvedCount struct {
+	Repo  string
+	Calls int
+}
+
+// HTTPServiceMapRows is the workspace's service map: member-to-member edges
+// (self pairs apart), external hosts and unresolved calls.
+type HTTPServiceMapRows struct {
+	Edges      []HTTPMapEdge
+	Self       []HTTPCallerCounts
+	External   []HTTPExternalCount
+	Unresolved []HTTPUnresolvedCount
+}
+
+func (c *HTTPLabelCounts) add(outcome string, n int) {
+	switch outcome {
+	case "matched":
+		c.Matched += n
+	case "model_linked":
+		c.ModelLinked += n
+	case "possible":
+		c.Possible += n
+	}
+}
+
+// linkedPairs counts linked calls per (caller repo, endpoint repo,
+// outcome), ordered by the pair.
+func (r *HTTPLinkReader) linkedPairs(ctx context.Context, where string, args ...any) ([]HTTPMapEdge, error) {
+	rows, err := r.tx.Query(ctx, `SELECT c.repo, e.repo, c.outcome, count(*) FROM http_link_calls c
+		JOIN http_link_endpoints e ON e.identity = c.endpoint_identity
+		WHERE c.outcome IN ('matched', 'model_linked', 'possible') `+where+`
+		GROUP BY c.repo, e.repo, c.outcome ORDER BY c.repo, e.repo`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("storage: http link pair counts: %w", err)
+	}
+	defer rows.Close()
+	var out []HTTPMapEdge
+	for rows.Next() {
+		var from, to, outcome string
+		var n int
+		if err := rows.Scan(&from, &to, &outcome, &n); err != nil {
+			return nil, fmt.Errorf("storage: scan http link pair count: %w", err)
+		}
+		if len(out) == 0 || out[len(out)-1].From != from || out[len(out)-1].To != to {
+			out = append(out, HTTPMapEdge{From: from, To: to})
+		}
+		out[len(out)-1].Counts.add(outcome, n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: http link pair counts: %w", err)
+	}
+	return out, nil
+}
+
+// HTTPDependentCounts counts, per other member, the linked calls whose
+// endpoint belongs to repo, and the unresolved calls of other members that
+// name one of repo's endpoints as a candidate. A member's calls to its own
+// endpoints are not dependents.
+func (r *HTTPLinkReader) HTTPDependentCounts(ctx context.Context, repo string) ([]HTTPCallerCounts, int, error) {
+	pairs, err := r.linkedPairs(ctx, `AND e.repo = $1 AND c.repo <> $1`, repo)
+	if err != nil {
+		return nil, 0, err
+	}
+	var out []HTTPCallerCounts
+	for _, p := range pairs {
+		out = append(out, HTTPCallerCounts{Repo: p.From, Counts: p.Counts})
+	}
+	var unresolved int
+	if err := r.tx.QueryRow(ctx, `SELECT count(DISTINCT c.id) FROM http_link_calls c
+		JOIN http_link_candidates k ON k.call_id = c.id
+		JOIN http_link_endpoints e ON e.identity = k.endpoint_identity
+		WHERE c.outcome = 'unresolved' AND e.repo = $1 AND c.repo <> $1`, repo).Scan(&unresolved); err != nil {
+		return nil, 0, fmt.Errorf("storage: count unresolved http candidates: %w", err)
+	}
+	return out, unresolved, nil
+}
+
+// HTTPServiceMap summarises the whole link set by member pair.
+func (r *HTTPLinkReader) HTTPServiceMap(ctx context.Context) (HTTPServiceMapRows, error) {
+	var m HTTPServiceMapRows
+	pairs, err := r.linkedPairs(ctx, ``)
+	if err != nil {
+		return m, err
+	}
+	for _, p := range pairs {
+		if p.From == p.To {
+			m.Self = append(m.Self, HTTPCallerCounts{Repo: p.From, Counts: p.Counts})
+		} else {
+			m.Edges = append(m.Edges, p)
+		}
+	}
+	rows, err := r.tx.Query(ctx, `SELECT repo, external_host, count(*) FROM http_link_calls
+		WHERE outcome = 'external' GROUP BY repo, external_host ORDER BY repo, external_host`)
+	if err != nil {
+		return m, fmt.Errorf("storage: http link external counts: %w", err)
+	}
+	for rows.Next() {
+		var x HTTPExternalCount
+		if err := rows.Scan(&x.From, &x.Host, &x.Calls); err != nil {
+			rows.Close()
+			return m, fmt.Errorf("storage: scan http link external count: %w", err)
+		}
+		m.External = append(m.External, x)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return m, fmt.Errorf("storage: http link external counts: %w", err)
+	}
+	rows, err = r.tx.Query(ctx, `SELECT repo, count(*) FROM http_link_calls
+		WHERE outcome = 'unresolved' GROUP BY repo ORDER BY repo`)
+	if err != nil {
+		return m, fmt.Errorf("storage: http link unresolved counts: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var u HTTPUnresolvedCount
+		if err := rows.Scan(&u.Repo, &u.Calls); err != nil {
+			return m, fmt.Errorf("storage: scan http link unresolved count: %w", err)
+		}
+		m.Unresolved = append(m.Unresolved, u)
+	}
+	if err := rows.Err(); err != nil {
+		return m, fmt.Errorf("storage: http link unresolved counts: %w", err)
+	}
+	return m, nil
 }

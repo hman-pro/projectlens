@@ -540,6 +540,9 @@ type IndexStatusPayload struct {
 	// scope: [] when all match; omitted (nil) unless the workspace declares
 	// data and every member has a code run that recorded its matches.
 	DataDeclarationsUnmatched []string `json:"data_declarations_unmatched,omitzero"`
+	// HTTPLinks is the latest HTTP link run (spec 009); omitted before the
+	// first one.
+	HTTPLinks *workspace.HTTPLinkRunView `json:"http_links,omitempty"`
 }
 
 // HTTPCaller is one HTTP call of the workspace link set (spec 009,
@@ -609,43 +612,110 @@ type HTTPCallersPayload struct {
 }
 
 // LinkRunView is the HTTP link step's state, shared by get_http_links and
-// index_status.http_links. Status and Error come from the latest run row;
-// Counts, Model and Members from the latest completed one (absent when none).
-type LinkRunView struct {
-	RunID       int64                 `json:"run_id"`
-	Trigger     string                `json:"trigger"`
-	Status      string                `json:"status"`
-	Error       string                `json:"error,omitempty"`
-	StartedAt   string                `json:"started_at"`
-	CompletedAt string                `json:"completed_at"`
-	Counts      *LinkCounts           `json:"counts,omitempty"`
-	Model       *LinkModel            `json:"model,omitempty"`
-	Members     map[string]LinkMember `json:"members,omitempty"`
-}
+// index_status.http_links. It is defined once, in the workspace package,
+// where lens status uses it too. Status and Error come from the latest run
+// row; Counts, Model and Members from the latest completed one.
+type (
+	LinkRunView = workspace.HTTPLinkRunView
+	LinkCounts  = workspace.HTTPLinkCounts
+	LinkModel   = workspace.HTTPLinkModel
+	LinkMember  = workspace.HTTPLinkMember
+)
 
-// LinkCounts are the calls per outcome.
-type LinkCounts struct {
+// HTTPLinkedCounts are linked calls per label.
+type HTTPLinkedCounts struct {
 	Matched     int `json:"matched"`
 	ModelLinked int `json:"model_linked"`
 	Possible    int `json:"possible"`
-	Unresolved  int `json:"unresolved"`
-	External    int `json:"external"`
 }
 
-// LinkModel is the model step's state in a link run; Cutoff is null when
-// none is recorded.
-type LinkModel struct {
-	Name      string   `json:"name"`
-	Digest    string   `json:"digest"`
-	Available bool     `json:"available"`
-	Enabled   bool     `json:"enabled"`
-	Cutoff    *float64 `json:"cutoff"`
+// HTTPDependenciesPayload is the structured response for get_http_links
+// mode=dependencies: the calls repo makes, by endpoint it reaches, external
+// host, and unresolved call with its candidates.
+type HTTPDependenciesPayload struct {
+	Mode                string                     `json:"mode"`
+	Repo                string                     `json:"repo"`
+	Endpoints           []HTTPDependencyEndpoint   `json:"endpoints"`
+	External            []HTTPDependencyExternal   `json:"external"`
+	Unresolved          []HTTPDependencyUnresolved `json:"unresolved"`
+	MembersWithoutFacts []string                   `json:"members_without_facts"`
+	LinkRun             *LinkRunView               `json:"link_run,omitempty"`
 }
 
-// LinkMember is a member's facts commit in the run, or NoFacts.
-type LinkMember struct {
-	FactsCommit string `json:"facts_commit,omitempty"`
-	NoFacts     bool   `json:"no_facts,omitempty"`
+// HTTPDependencyEndpoint is one endpoint repo calls and the calls that reach it.
+type HTTPDependencyEndpoint struct {
+	Endpoint HTTPEndpoint `json:"endpoint"`
+	Calls    []HTTPCaller `json:"calls"`
+}
+
+// HTTPDependencyExternal is one external host repo calls.
+type HTTPDependencyExternal struct {
+	Host  string       `json:"host"`
+	Calls []HTTPCaller `json:"calls"`
+}
+
+// HTTPDependencyUnresolved is an unresolved call of repo and its candidate
+// endpoints, in rank order.
+type HTTPDependencyUnresolved struct {
+	Call       HTTPCaller     `json:"call"`
+	Candidates []HTTPEndpoint `json:"candidates"`
+}
+
+// HTTPDependentsPayload is the structured response for get_http_links
+// mode=dependents: the members that call repo, with linked counts per label,
+// and how many unresolved calls of other members name a repo endpoint as a
+// candidate.
+type HTTPDependentsPayload struct {
+	Mode                 string                `json:"mode"`
+	Repo                 string                `json:"repo"`
+	Members              []HTTPDependentMember `json:"members"`
+	UnresolvedCandidates int                   `json:"unresolved_candidates"`
+	MembersWithoutFacts  []string              `json:"members_without_facts"`
+	LinkRun              *LinkRunView          `json:"link_run,omitempty"`
+}
+
+// HTTPDependentMember is one calling member's linked counts.
+type HTTPDependentMember struct {
+	Repo   string           `json:"repo"`
+	Counts HTTPLinkedCounts `json:"counts"`
+}
+
+// HTTPMapPayload is the structured response for get_http_links mode=map:
+// the workspace's service map.
+type HTTPMapPayload struct {
+	Mode                string              `json:"mode"`
+	Edges               []HTTPMapEdge       `json:"edges"`
+	Self                []HTTPMapSelf       `json:"self"`
+	External            []HTTPMapExternal   `json:"external"`
+	Unresolved          []HTTPMapUnresolved `json:"unresolved"`
+	MembersWithoutFacts []string            `json:"members_without_facts"`
+	LinkRun             *LinkRunView        `json:"link_run,omitempty"`
+}
+
+// HTTPMapEdge is the linked calls from one member to another's endpoints.
+type HTTPMapEdge struct {
+	From   string           `json:"from"`
+	To     string           `json:"to"`
+	Counts HTTPLinkedCounts `json:"counts"`
+}
+
+// HTTPMapSelf is a member's linked calls to its own endpoints.
+type HTTPMapSelf struct {
+	Repo   string           `json:"repo"`
+	Counts HTTPLinkedCounts `json:"counts"`
+}
+
+// HTTPMapExternal is a member's calls to one external host.
+type HTTPMapExternal struct {
+	From  string `json:"from"`
+	Host  string `json:"host"`
+	Calls int    `json:"calls"`
+}
+
+// HTTPMapUnresolved is a member's unresolved calls.
+type HTTPMapUnresolved struct {
+	Repo  string `json:"repo"`
+	Calls int    `json:"calls"`
 }
 
 // SymbolHTTP is get_symbol_context's http block: the endpoints the symbol
