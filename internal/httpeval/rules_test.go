@@ -292,3 +292,9 @@ func TestRouteMatches(t *testing.T) {
 		}
 	}
 }
+
+func TestFoldsCase(t *testing.T) {
+	if !FoldsCase("csharp") || FoldsCase("go") || FoldsCase("python") {
+		t.Error("only csharp folds case")
+	}
+}

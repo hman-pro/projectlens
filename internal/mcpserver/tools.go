@@ -132,7 +132,7 @@ func getHTTPLinksTool() mcp.Tool {
 			mcp.Enum("callers", "dependencies", "dependents", "map"),
 		),
 		mcp.WithString("symbol",
-			mcp.Description("callers: the endpoint's handler, as a SCIP id or a name"),
+			mcp.Description("callers: the endpoint's handler, as a SCIP id or a name; without repo only the home member is searched (pass repo=\"*\" for every member)"),
 		),
 		mcp.WithString("method",
 			mcp.Description("callers: HTTP method, with route (omitted: any method)"),

@@ -357,13 +357,13 @@ func fullHTTPCaller() HTTPCaller {
 	c := 1.0
 	return HTTPCaller{Repo: "web", File: "a.py", Line: 1, Symbol: "f", ScipSymbol: "s", Method: "GET", URLExpr: "/x",
 		Label: "possible", Provenance: "http_model", ConfidenceClass: "ambiguous", Confidence: &c, Model: "m",
-		ModelDigest: "d", Evidence: "e", ModelNote: "n", Rank: 2, ExternalHost: "h", FactsCommit: "c"}
+		ModelDigest: "d", Evidence: "e", ModelNote: "n", Rank: 2, ExternalHost: "h", FactsCommit: "c", Endpoint: "api|/x|h"}
 }
 
 func TestHTTPPayloadJSONKeys(t *testing.T) {
 	assertKeys(t, "full HTTPCaller", fullHTTPCaller(),
 		"repo", "file", "line", "symbol", "scip_symbol", "method", "url_expr", "label", "provenance", "confidence_class",
-		"confidence", "model", "model_digest", "evidence", "model_note", "rank", "external_host", "facts_commit")
+		"confidence", "model", "model_digest", "evidence", "model_note", "rank", "external_host", "facts_commit", "endpoint")
 	assertKeys(t, "minimal HTTPCaller", HTTPCaller{Repo: "web", File: "a.py", Line: 1, Symbol: "f", Method: "GET", URLExpr: "/x", Label: "unresolved", FactsCommit: "c"},
 		"repo", "file", "line", "symbol", "method", "url_expr", "label", "facts_commit")
 	assertKeys(t, "HTTPEndpoint", HTTPEndpoint{Methods: []string{}, ScipSymbol: "s"},
@@ -391,6 +391,8 @@ func TestHTTPPayloadJSONKeys(t *testing.T) {
 	assertKeys(t, "HTTPMapExternal", HTTPMapExternal{}, "from", "host", "calls")
 	assertKeys(t, "HTTPMapUnresolved", HTTPMapUnresolved{}, "repo", "calls")
 	assertKeys(t, "HTTPCallersByLabel", HTTPCallersByLabel{}, "matched", "model_linked", "possible")
+	assertKeys(t, "SymbolHTTP", SymbolHTTP{}, "serves", "calls")
+	assertKeys(t, "SymbolHTTP with members", SymbolHTTP{MembersWithoutFacts: []string{"x"}}, "serves", "calls", "members_without_facts")
 	assertKeys(t, "HTTPServed", HTTPServed{}, "endpoint", "counts", "callers")
 	assertKeys(t, "HTTPServedCounts", HTTPServedCounts{}, "matched", "model_linked", "possible", "unresolved")
 	assertKeys(t, "full LinkRunView", LinkRunView{Error: "x", Counts: &LinkCounts{}, Model: &LinkModel{}, Members: map[string]LinkMember{"a": {}}},

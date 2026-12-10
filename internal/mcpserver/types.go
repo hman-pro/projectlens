@@ -568,6 +568,9 @@ type HTTPCaller struct {
 	Rank            int      `json:"rank,omitempty"`
 	ExternalHost    string   `json:"external_host,omitempty"`
 	FactsCommit     string   `json:"facts_commit"`
+	// Endpoint is the identity of the endpoint a linked call reaches
+	// (matched, model_linked, possible); empty for unresolved and external.
+	Endpoint string `json:"endpoint,omitempty"`
 }
 
 // HTTPEndpoint is one HTTP endpoint of a member; Route and Handler are the
@@ -721,8 +724,11 @@ type HTTPMapUnresolved struct {
 // SymbolHTTP is get_symbol_context's http block: the endpoints the symbol
 // serves and the calls it makes.
 type SymbolHTTP struct {
-	Serves []HTTPServed `json:"serves,omitempty"`
-	Calls  []HTTPCaller `json:"calls,omitempty"`
+	Serves []HTTPServed `json:"serves"`
+	Calls  []HTTPCaller `json:"calls"`
+	// MembersWithoutFacts are the members the latest completed link run had
+	// no HTTP facts for (FR-016a).
+	MembersWithoutFacts []string `json:"members_without_facts,omitempty"`
 }
 
 // HTTPServedCounts counts an endpoint's callers per label.

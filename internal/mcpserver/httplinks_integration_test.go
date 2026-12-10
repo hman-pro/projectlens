@@ -194,7 +194,7 @@ func TestIntegration_GetHTTPLinks(t *testing.T) {
 		if !p.Ambiguous || p.Endpoint != nil || len(p.Candidates) != 2 || len(p.Callers.Matched) != 0 {
 			t.Fatalf("%+v", p)
 		}
-		if !strings.Contains(text, "ThingA") || !strings.Contains(text, "ThingB") {
+		if !strings.Contains(text, "ThingA") || !strings.Contains(text, "ThingB") || !strings.Contains(text, "SCIP id") {
 			t.Errorf("text: %s", text)
 		}
 	})
@@ -208,6 +208,10 @@ func TestIntegration_GetHTTPLinks(t *testing.T) {
 		if !strings.Contains(text, "No endpoint") {
 			t.Errorf("text: %s", text)
 		}
+		_, homeText := wsCall[HTTPCallersPayload](t, w, "api", "get_http_links", map[string]any{"mode": "callers", "symbol": "Zzz"})
+		if !strings.Contains(homeText, `repo="*"`) {
+			t.Errorf("home not_found text lacks the repo hint: %s", homeText)
+		}
 		p, _ = wsCall[HTTPCallersPayload](t, w, "", "get_http_links", map[string]any{"mode": "callers", "symbol": "Zzz"})
 		if !p.NotFound {
 			t.Fatalf("symbol: %+v", p)
@@ -220,6 +224,7 @@ func TestIntegration_GetHTTPLinks(t *testing.T) {
 			{"mode": "callers", "method": "GET", "route": "/x"},
 			{"mode": "bogus"},
 			{"mode": "callers", "symbol": "x", "repo": "nope"},
+			{"mode": "callers", "symbol": "GetInvoice", "unresolved_repo": "nope"},
 		} {
 			if res := wsRaw(t, w, "", "get_http_links", args); !res.IsError {
 				t.Errorf("%v: want a tool error, got %s", args, resultText(res))
@@ -237,11 +242,14 @@ func TestIntegration_GetHTTPLinks(t *testing.T) {
 			len(s.Callers) != 3 || s.Callers[0].Label != "matched" {
 			t.Errorf("served: %+v", s)
 		}
+		if len(p.HTTP.MembersWithoutFacts) != 1 || p.HTTP.MembersWithoutFacts[0] != "legacy-api" {
+			t.Errorf("members_without_facts = %v", p.HTTP.MembersWithoutFacts)
+		}
 		if !strings.Contains(text, "HTTP") || !strings.Contains(text, inv) {
 			t.Errorf("text lacks the http block:\n%s", text)
 		}
 		p, _ = wsCall[SymbolContextPayload](t, w, "", "get_symbol_context", map[string]any{"name": "Fetch", "repo": "web"})
-		if p.HTTP == nil || len(p.HTTP.Serves) != 0 || len(p.HTTP.Calls) != 1 || p.HTTP.Calls[0].Label != "matched" {
+		if p.HTTP == nil || len(p.HTTP.Serves) != 0 || len(p.HTTP.Calls) != 1 || p.HTTP.Calls[0].Label != "matched" || p.HTTP.Calls[0].Endpoint != inv {
 			t.Fatalf("calls: %+v", p.HTTP)
 		}
 	})
@@ -268,4 +276,22 @@ func TestIntegration_GetHTTPLinks(t *testing.T) {
 			t.Errorf("http = %+v", p.HTTP)
 		}
 	})
+}
+
+func TestIntegration_FailedRunWithoutCompletedSaysNoLinkSet(t *testing.T) {
+	ctx := context.Background()
+	sw := newScratchWorkspace(t, "mcp_httpf", 4)
+	api := sw.addMember(t, "api", 2)
+	if _, err := sw.catalog.UpsertRepoSeen(ctx, "api", "/repos/api", sw.memberSchema("api")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sw.catalog.RecordFailedHTTPLinkRun(ctx, storage.HTTPLinkRun{StartedAt: time.Now(), CompletedAt: time.Now(),
+		Trigger: "index-links", Summary: json.RawMessage(`{"error":"boom"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	w := NewWorkspaceFromParts("acme", sw.catalog, []MemberParts{{Slug: "api", StorageSchema: sw.memberSchema("api"), DB: api}}, nil)
+	_, text := wsCall[HTTPCallersPayload](t, w, "", "get_http_links", map[string]any{"mode": "callers", "symbol": "x"})
+	if !strings.Contains(text, "no link set yet") || strings.Contains(text, "last completed run") {
+		t.Errorf("text: %s", text)
+	}
 }

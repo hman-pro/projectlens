@@ -63,6 +63,14 @@ func (w *Workspace) httpCallers(ctx context.Context, req mcp.CallToolRequest, ho
 		return mcp.NewToolResultError("get_http_links: this server has no workspace catalog"), nil
 	}
 	method, unresolvedRepo := req.GetString("method", ""), req.GetString("unresolved_repo", "")
+	if unresolvedRepo != "" {
+		if _, err := w.resolve(ctx, "", unresolvedRepo); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		if unresolvedRepo == "*" {
+			unresolvedRepo = ""
+		}
+	}
 
 	payload := HTTPCallersPayload{Mode: "callers", Candidates: nil, Unresolved: []HTTPCaller{}, MembersWithoutFacts: []string{},
 		Callers: HTTPCallersByLabel{Matched: []HTTPCaller{}, ModelLinked: []HTTPCaller{}, Possible: []HTTPCaller{}}}
@@ -136,7 +144,11 @@ func (w *Workspace) httpCallers(ctx context.Context, req mcp.CallToolRequest, ho
 	if err != nil {
 		return mcp.NewToolResultError("get_http_links: " + err.Error()), nil
 	}
-	return mcp.NewToolResultStructured(payload, renderHTTPCallers(payload)), nil
+	text := renderHTTPCallers(payload)
+	if payload.NotFound && symbol != "" && res.requested == "home" {
+		text += "\nA handler lookup without repo searches only the home member; pass repo=\"*\" to search every member.\n"
+	}
+	return mcp.NewToolResultStructured(payload, text), nil
 }
 
 // matchRoute picks the endpoints a route (a template or a concrete path)
@@ -152,7 +164,7 @@ func matchRoute(eps []storage.HTTPLinkEndpointRow, method, route string) []stora
 		if method != "" && len(e.Methods) > 0 && !containsString(e.Methods, method) {
 			continue
 		}
-		fold := e.Language == "csharp"
+		fold := httpeval.FoldsCase(e.Language)
 		if e.Norm == path || fold && strings.EqualFold(e.Norm, path) {
 			exact = append(exact, e)
 		}
@@ -179,7 +191,7 @@ func toHTTPCaller(c storage.HTTPLinkCallRow) HTTPCaller {
 	return HTTPCaller{Repo: c.Repo, File: c.FilePath, Line: c.Line, Symbol: c.SymbolName, ScipSymbol: c.SymbolScip,
 		Method: c.Method, URLExpr: c.URLExpr, Label: c.Outcome, Provenance: c.Provenance, ConfidenceClass: c.ConfidenceClass,
 		Confidence: c.Confidence, Model: c.Model, ModelDigest: c.ModelDigest, Evidence: c.Evidence, ModelNote: c.ModelNote,
-		Rank: c.Rank, ExternalHost: c.ExternalHost, FactsCommit: c.FactsCommit}
+		Rank: c.Rank, ExternalHost: c.ExternalHost, FactsCommit: c.FactsCommit, Endpoint: c.EndpointIdentity}
 }
 
 // symbolHTTP reads the http block of get_symbol_context for the symbol with
@@ -187,7 +199,7 @@ func toHTTPCaller(c storage.HTTPLinkCallRow) HTTPCaller {
 // A catalog read error is logged and leaves the block out; nil when the
 // symbol does neither.
 func (w *Workspace) symbolHTTP(ctx context.Context, repo, scip string) *SymbolHTTP {
-	var out SymbolHTTP
+	out := SymbolHTTP{Serves: []HTTPServed{}, Calls: []HTTPCaller{}}
 	err := w.catalog.HTTPLinkSnapshot(ctx, func(r *storage.HTTPLinkReader) error {
 		eps, err := r.HTTPLinkEndpointsByHandler(ctx, repo, scip)
 		if err != nil {
@@ -234,7 +246,10 @@ func (w *Workspace) symbolHTTP(ctx context.Context, repo, scip string) *SymbolHT
 		for _, c := range calls {
 			out.Calls = append(out.Calls, toHTTPCaller(c))
 		}
-		return nil
+		if len(out.Serves) > 0 || len(out.Calls) > 0 {
+			out.MembersWithoutFacts, err = r.HTTPLinkRunMembersWithoutFacts(ctx)
+		}
+		return err
 	})
 	if err != nil {
 		slog.Warn("get_symbol_context: http links lookup failed", "member", repo, "error", err)
@@ -276,6 +291,9 @@ func callerText(c HTTPCaller) string {
 		}
 		s += "]"
 	}
+	if c.Endpoint != "" {
+		s += " -> " + c.Endpoint
+	}
 	if c.Rank > 0 {
 		s += fmt.Sprintf(" (candidate rank %d)", c.Rank)
 	}
@@ -289,7 +307,7 @@ func renderHTTPCallers(p HTTPCallersPayload) string {
 	case p.NotFound:
 		b.WriteString("No endpoint found for that handler or route.\n")
 	case p.Ambiguous:
-		fmt.Fprintf(&b, "%d endpoints match; name one by its handler symbol:\n", len(p.Candidates))
+		fmt.Fprintf(&b, "%d endpoints match; pass repo + method + route, or the handler's SCIP id:\n", len(p.Candidates))
 		for _, e := range p.Candidates {
 			fmt.Fprintf(&b, "  - %s\n", endpointText(e))
 		}
@@ -335,7 +353,11 @@ func linkRunNote(run *LinkRunView, noFacts []string) string {
 		if run.Error != "" {
 			fmt.Fprintf(&b, ": %s", run.Error)
 		}
-		b.WriteString("; showing the links of the last completed run.\n")
+		if run.Counts == nil {
+			b.WriteString("; there is no link set yet.\n")
+		} else {
+			b.WriteString("; showing the links of the last completed run.\n")
+		}
 	default:
 		fmt.Fprintf(&b, "\nLink run %d (%s) completed %s.\n", run.RunID, run.Trigger, run.CompletedAt)
 	}
@@ -361,6 +383,9 @@ func renderSymbolHTTP(h *SymbolHTTP) string {
 		for _, c := range h.Calls {
 			fmt.Fprintf(&b, "  - %s %s\n", c.Label, callerText(c))
 		}
+	}
+	for _, m := range h.MembersWithoutFacts {
+		fmt.Fprintf(&b, "\n%s: no HTTP facts, re-index\n", m)
 	}
 	return b.String()
 }

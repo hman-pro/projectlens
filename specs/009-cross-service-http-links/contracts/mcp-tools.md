@@ -16,12 +16,14 @@ All three read the workspace catalog only. Key sets are pinned in
   "provenance": "http_rule | http_model", "confidence_class": "inferred | ambiguous",
   "confidence": 1.0, "model": "nimble:9b", "model_digest": "sha256:…",
   "evidence": "…redacted material…", "model_note": "none",
-  "rank": 2, "external_host": "api.example.com", "facts_commit": "abc1234"
+  "rank": 2, "external_host": "api.example.com", "facts_commit": "abc1234",
+  "endpoint": "billing-api|/invoices/{}|GetInvoice"
 }
 ```
 
 Fields that do not apply are omitted (`omitempty`): `rank` only in an unresolved list,
-`external_host` only for external, model fields only when the model decided, `evidence` only for
+`external_host` only for external, `endpoint` (the identity of the endpoint reached) only for linked
+calls (matched, model_linked, possible), model fields only when the model decided, `evidence` only for
 model outcomes.
 
 `HTTPEndpoint`:
@@ -99,9 +101,13 @@ New key `http` (omitted when the symbol neither serves an endpoint nor makes a c
   "serves": [ { "endpoint": HTTPEndpoint,
                 "counts": { "matched": 3, "model_linked": 0, "possible": 1, "unresolved": 2 },
                 "callers": [HTTPCaller] } ],
-  "calls": [HTTPCaller]
+  "calls": [HTTPCaller],
+  "members_without_facts": []
 }
 ```
+
+`serves` and `calls` are always arrays (possibly empty); `members_without_facts` is omitted when
+empty and comes from the latest completed link run (FR-016a).
 
 `serves[].callers` lists at most 10 linked callers (matched first); the full list is
 `get_http_links mode=callers`.
