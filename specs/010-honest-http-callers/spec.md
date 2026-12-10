@@ -216,8 +216,11 @@ cannot-be-ruled-out part and in no other member's.
   host map does not place its base in another member.
 - **FR-002**: A call MUST be listed under FR-001 whatever its current outcome (unresolved, or linked
   `possible`/`model_linked` to another endpoint), with that outcome and, for a link, its target
-  shown. A call already linked to this endpoint or already shortlisted for it MUST appear only in
-  its existing part, not twice.
+  shown. A call linked `possible` or `model_linked` to another endpoint that lists this endpoint
+  among its candidates MUST also be listed, whatever its path state: the model's pick is uncertain
+  and the endpoint was a real option. A call already linked to this endpoint, or `unresolved` with
+  this endpoint among its candidates (the existing unresolved part), MUST appear only in its
+  existing part, not twice.
 - **FR-003**: Calls MUST count regardless of language.
 - **FR-004**: "Contradict" MUST use the same segment matching the link step uses for a resolved
   path: a partly resolved path whose literal segments, in order, cannot fit the route's template is
