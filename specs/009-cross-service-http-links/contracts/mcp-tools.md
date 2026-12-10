@@ -45,7 +45,7 @@ Arguments:
 | Name | Type | Notes |
 |---|---|---|
 | `mode` | string, required | `callers`, `dependencies`, `dependents`, `map` |
-| `repo` | string | member; required for `dependencies`/`dependents`, and with `method`+`route` |
+| `repo` | string | member; for `dependencies`/`dependents` it defaults to the home member on a per-repo endpoint and is required on the workspace endpoint (one member, not `*`); required with `method`+`route` |
 | `symbol` | string | `callers`: handler SCIP id or name |
 | `method`, `route` | string | `callers`: route as template or concrete path (FR-020) |
 | `unresolved_repo` | string | `callers`: list unresolved callers from this member only, uncapped (FR-019) |
