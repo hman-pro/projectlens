@@ -153,6 +153,15 @@ func (r *Registry) Validate() error {
 		if err != nil {
 			return err
 		}
+		slugs := make(map[string]bool, len(members))
+		for _, m := range members {
+			slugs[m.Slug] = true
+		}
+		for i, e := range wsCfg.HTTPLinks.Members {
+			if !slugs[e.Member] {
+				return fmt.Errorf("http_links.members[%d].member %q is not a member of workspace %s", i, e.Member, w.Slug)
+			}
+		}
 		for _, m := range members {
 			if prev, dup := pathOwner[m.Path]; dup {
 				return fmt.Errorf("repository %s is in workspaces %s and %s; a repository belongs to one workspace",
@@ -171,6 +180,9 @@ func (r *Registry) Validate() error {
 			}
 			if mc.Datastore.Data != nil {
 				return fmt.Errorf("member %s of workspace %s: datastore.data belongs in the workspace config_path", m.Slug, w.Slug)
+			}
+			if len(mc.HTTPLinks.Members) > 0 {
+				return fmt.Errorf("member %s of workspace %s: http_links.members belongs in the workspace config_path", m.Slug, w.Slug)
 			}
 			if mc.Embeddings.Model != wsCfg.Embeddings.Model || mc.Embeddings.Dimensions != wsCfg.Embeddings.Dimensions {
 				return fmt.Errorf("member %s uses embedding %s/%d; workspace %s uses %s/%d (FR-005)",
