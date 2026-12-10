@@ -7,7 +7,10 @@ All decisions read the code on `main` at `83bf0c4`. File references are to that 
 **Decision**: Derive the path state from the `Resolution` the extractor already stores with each
 call (`internal/httpeval/types.go`, `Caller.Res`): `resolved` when `Res.Full != ""` (the extractor
 joined the whole path, `prepare.go`), `partial` when `Full == ""` and `Res.Segments` is non-empty,
-`unresolved` otherwise. Store it explicitly as `Res.State` so readers never re-derive it, and
+`unresolved` otherwise. A joined path with no leading `/` and no scheme (for example `pools/{}`, a
+client method's path relative to a base the client adds at run time) is `partial`, not `resolved`:
+its base is unknown, so its pattern is `*/` followed by the path with each `{}` as `*`. The rules
+still read `Full`, so links do not change. Store it explicitly as `Res.State` so readers never re-derive it, and
 derive it from `Full`/`Segments` when reading facts of an older extractor version.
 
 **Rationale**: `Full` is exactly what the rules and the shortlist call "resolved" (`resolvePath`),

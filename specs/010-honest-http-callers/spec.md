@@ -192,8 +192,9 @@ cannot-be-ruled-out part and in no other member's.
 - A call whose base resolves to an external host (outcome `external`): never listed for a workspace
   endpoint.
 - A call whose path is fully resolved but whose candidates the link step left unresolved: it is a
-  shortlisted or unlisted unresolved call as today, not a cannot-be-ruled-out call; its path is
-  resolved, so the rules and the shortlist saw its true path.
+  shortlisted or unlisted unresolved call as today, not a cannot-be-ruled-out call. A path counts as
+  fully resolved only when it starts at `/` or names its host; a path relative to a base the code
+  adds at run time is partly resolved, because its base prefix is unknown.
 - A call with an unknown method (`?`): compatible with every method.
 - A route whose template is all parameters (`/{path}`): no literal segment can contradict it, so
   every compatible unresolved call is listed.
