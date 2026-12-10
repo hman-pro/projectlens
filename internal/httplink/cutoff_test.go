@@ -27,3 +27,10 @@ func TestCutoffIn(t *testing.T) {
 		t.Error("empty builtin table must report no cutoff")
 	}
 }
+
+// The measured nimble:9b build has no cutoff, so its choices stay possible.
+func TestBuiltinNimbleHasNoCutoff(t *testing.T) {
+	if _, ok := Cutoff("nimble:9b", "13ae0a50610239c7cc52589608fc86f8405c5cf1daddd98798771a159e549792"); ok {
+		t.Error("nimble:9b reports a cutoff; T040 measured none")
+	}
+}
