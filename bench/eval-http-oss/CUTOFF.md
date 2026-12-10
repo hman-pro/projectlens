@@ -25,8 +25,8 @@ Research R7 of [spec 009](../../specs/009-cross-service-http-links/research.md),
 3. The held-out set must reach precision 0.90 at that score as well; otherwise there is no cutoff.
 
 The development and held-out sets are the maintainer's private labelled cases (two halves, labelled
-blind). Their results are reported in the pull request conversation as aggregates only. At the
-development cutoff the held-out set fell below 0.90, so there is no cutoff.
+blind). Their numbers stay with the maintainer, since the code is not public. At the development
+cutoff the held-out set fell below 0.90, so there is no cutoff.
 
 ## Precision per label (SC-002)
 
