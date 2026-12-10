@@ -501,26 +501,37 @@ def load_mapped(base):
 def section_coverage(runs, cases):
     lines = ["", "### Coverage of the callers answer (spec 010 SC-001)", "",
              "A labelled link case is covered when its endpoint is the call's link target, is on the call's "
-             "candidate list, or the call cannot be ruled out for it. Counted over link cases whose endpoint was "
-             "extracted; link cases not scored (the endpoint or caller was not extracted) are listed apart and "
-             "are not counted as misses. The rules decider is the only decider; coverage does not depend on a model.", ""]
+             "candidate list, or the call cannot be ruled out for it. Measured over scored link cases (the "
+             "endpoint was extracted). Cases the rules decider matched to a wrong endpoint on a fully resolved "
+             "path are excluded and counted apart (the answer shows that wrong link, FR-003); link cases not "
+             "scored (the endpoint or caller was not extracted) are listed apart and are not counted as misses. "
+             "The rules decider is the only decider; coverage does not depend on a model.", ""]
     per = spec010_runs(runs, cases)
     if not any(per.values()):
         return lines + ["No rules report carries coverage keys; regenerate with `./run.sh rules`."]
-    lines += ["| workspace | link cases | covered | not covered | unscored link cases |", "|---|---|---|---|---|"]
-    tot = [0, 0]
+    outcomes = merged_outcomes(runs.get(("rules", False), {}))
+    lines += ["| workspace | scored link cases | wrongly matched, resolved (excluded) | measured | covered | not covered "
+              "| unscored link cases |", "|---|---|---|---|---|---|---|"]
+    tot = collections.Counter()
+    miss, wrong = [], []
     for ws, d in per.items():
         scored = {cases[t]["caller"] for t in d}
         unscored = sorted(t for t, c in cases.items() if c["workspace"] == ws and c["kind"] == "link"
                           and c["caller"] not in scored)
-        cov = sum(1 for e in d.values() if e["covered"])
-        tot[0] += cov
-        tot[1] += len(d)
-        lines.append(f"| {ws} | {len(d)} | {cov} | {len(d) - cov} | {len(unscored)}"
+        ex = sorted(t for t, e in d.items() if outcomes.get(t) == "wrong_link" and e["path_state"] == "resolved")
+        measured = {t: e for t, e in d.items() if t not in ex}
+        cov = sum(1 for e in measured.values() if e["covered"])
+        tot.update(scored=len(d), excluded=len(ex), measured=len(measured), covered=cov)
+        wrong += ex
+        miss += sorted(t for t, e in measured.items() if not e["covered"])
+        lines.append(f"| {ws} | {len(d)} | {len(ex)} | {len(measured)} | {cov} | {len(measured) - cov} | {len(unscored)}"
                      + (f" ({', '.join(unscored)})" if unscored else "") + " |")
-    lines.append(f"| all | {tot[1]} | {tot[0]} | {tot[1] - tot[0]} | |")
-    miss = sorted(t for d in per.values() for t, e in d.items() if not e["covered"])
-    lines += ["", "Not covered: " + (", ".join(miss) if miss else "none") + "."]
+    lines.append(f"| all | {tot['scored']} | {tot['excluded']} | {tot['measured']} | {tot['covered']} | "
+                 f"{tot['measured'] - tot['covered']} | |")
+    pct = 100.0 * tot["covered"] / tot["measured"] if tot["measured"] else 0.0
+    lines += ["", f"Covered: {tot['covered']} of {tot['measured']} measured link cases ({pct:.0f}%). "
+              "Not covered: " + (", ".join(sorted(miss)) if miss else "none") + ". "
+              "Excluded (wrongly matched on a resolved path): " + (", ".join(sorted(wrong)) if wrong else "none") + "."]
     return lines
 
 

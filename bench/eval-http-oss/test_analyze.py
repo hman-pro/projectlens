@@ -201,16 +201,26 @@ class Spec010(unittest.TestCase):
     def test_coverage_counts_scored_link_cases_and_lists_unscored(self):
         cases, runs = self.sections()
         lines = analyze.section_coverage(runs, cases)
-        self.assertIn("| eshop | 3 | 2 | 1 | 0 |", lines)   # none case e003 is not a link case
-        self.assertIn("| all | 3 | 2 | 1 | |", lines)
-        self.assertIn("Not covered: e004.", lines)
+        self.assertIn("| eshop | 3 | 0 | 3 | 2 | 1 | 0 |", lines)   # none case e003 is not a link case
+        self.assertIn("| all | 3 | 0 | 3 | 2 | 1 | |", lines)
+        self.assertEqual(lines[-1], "Covered: 2 of 3 measured link cases (67%). Not covered: e004. "
+                         "Excluded (wrongly matched on a resolved path): none.")
+
+    def test_wrong_match_on_resolved_path_is_excluded_not_a_miss(self):
+        cases, runs = self.sections()
+        rep = runs[("rules", False)]["eshop"]
+        rep["deciders"][0]["by_tag"]["e001"] = {"wrong_link": 1}
+        rep["deciders"][0]["cases"][0]["covered"] = False
+        lines = analyze.section_coverage(runs, cases)
+        self.assertIn("| eshop | 3 | 1 | 2 | 1 | 1 | 0 |", lines)
+        self.assertTrue(lines[-1].endswith("Excluded (wrongly matched on a resolved path): e001."))
 
     def test_unscored_link_case_is_reported_apart(self):
         cases, runs = self.sections()
         rep = runs[("rules", False)]["eshop"]
         rep["deciders"][0]["cases"] = [e for e in rep["deciders"][0]["cases"] if e["caller"] != "m:a.cs:4"]
         lines = analyze.section_coverage(runs, cases)
-        self.assertIn("| eshop | 2 | 2 | 0 | 1 (e004) |", lines)
+        self.assertIn("| eshop | 2 | 0 | 2 | 2 | 0 | 1 (e004) |", lines)
 
     def test_not_ruled_out_median_and_p90(self):
         cases, runs = self.sections()
