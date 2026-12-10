@@ -15,6 +15,9 @@ import (
 
 // Member is one active workspace member and its scoped storage. The caller
 // passes active members only: a removed (missing) member contributes nothing.
+// DB is nil for an active member that is not ready to read (its schema is
+// missing or its config fails); it is listed as without facts, never dropped
+// (FR-016a).
 type Member struct {
 	Slug string
 	DB   *storage.DB
@@ -142,13 +145,18 @@ type loaded struct {
 }
 
 // loadMembers reads each member's facts in slug order, calls sorted by id; a
-// member without a meta row is listed in noFacts.
+// member without a pool, without fact tables or without a meta row is listed
+// in noFacts.
 func loadMembers(ctx context.Context, ms []Member) ([]loaded, []string, error) {
 	sorted := append([]Member(nil), ms...)
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Slug < sorted[j].Slug })
 	var out []loaded
 	var noFacts []string
 	for _, m := range sorted {
+		if m.DB == nil {
+			noFacts = append(noFacts, m.Slug)
+			continue
+		}
 		rows, ok, err := m.DB.LoadHTTPFacts(ctx)
 		if err != nil {
 			return nil, nil, fmt.Errorf("httplink: load %s facts: %w", m.Slug, err)

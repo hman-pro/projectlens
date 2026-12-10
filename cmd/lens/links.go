@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/hman-pro/projectlens/internal/httplink"
+	"github.com/hman-pro/projectlens/internal/storage"
 	"github.com/hman-pro/projectlens/internal/workspace"
 )
 
@@ -18,9 +19,9 @@ import (
 const linkStepAnnotation = "projectlens/link-step"
 
 // runLinkStep runs the workspace link step (research R9): the workspace
-// config is validated, the active members whose database is ready are the
-// inputs (a workspace with none ready still writes an empty link set), and
-// httplink.Run does the rest.
+// config is validated, the active members are the inputs (one not ready to
+// read is listed without facts; a workspace with none ready still writes an
+// empty link set), and httplink.Run does the rest.
 func runLinkStep(ctx context.Context, sc *scope, trigger string) (httplink.Summary, error) {
 	cfg, err := sc.Workspace.LoadConfig()
 	if err != nil {
@@ -35,25 +36,37 @@ func runLinkStep(ctx context.Context, sc *scope, trigger string) (httplink.Summa
 	}
 	defer rt.Close()
 
-	var members []httplink.Member
-	for _, slug := range rt.Order {
-		m := rt.Members[slug]
-		if m.Status != "active" || m.DB == nil || m.NotReady != "" {
-			continue
-		}
-		members = append(members, httplink.Member{Slug: slug, DB: m.DB})
-	}
 	d := cfg.HTTPLinks.Decider
 	return httplink.Run(ctx, httplink.Input{
 		Workspace: rt.Workspace.Slug,
 		Trigger:   trigger,
-		Members:   members,
+		Members:   linkMembers(rt),
 		Catalog:   rt.Catalog,
 		Decider: httplink.DeciderSettings{
 			On: d.On(), Endpoint: d.Endpoint, Model: d.Model,
 			Timeout: time.Duration(d.TimeoutSeconds) * time.Second,
 		},
 	})
+}
+
+// linkMembers are the link step's inputs in slug order: every active
+// member. One that is not ready to read goes in without a pool, so the step
+// lists it as without facts instead of reading its silence as no callers
+// (FR-016a); only a member the registry marks missing is left out.
+func linkMembers(rt *workspace.Runtime) []httplink.Member {
+	var members []httplink.Member
+	for _, slug := range rt.Order {
+		m := rt.Members[slug]
+		if m.Status != "active" {
+			continue
+		}
+		var db *storage.DB
+		if m.NotReady == "" {
+			db = m.DB
+		}
+		members = append(members, httplink.Member{Slug: slug, DB: db})
+	}
+	return members
 }
 
 // newIndexLinksCmd is `lens index-links`: the link step alone

@@ -166,8 +166,18 @@ func queryHTTPFactsMeta(ctx context.Context, q rowQuerier) (HTTPFactsMeta, bool,
 }
 
 // LoadHTTPFacts reads the member's whole fact set from one snapshot; ok is
-// false when there is no meta row.
+// false when there is no meta row, or when the member's schema has no fact
+// tables yet (migration 015 not applied): such a member has no facts, which
+// the link step reports, rather than failing the workspace (FR-016a).
 func (db *DB) LoadHTTPFacts(ctx context.Context) (HTTPFacts, bool, error) {
+	f, ok, err := db.loadHTTPFacts(ctx)
+	if isUndefinedTable(err) {
+		return HTTPFacts{}, false, nil
+	}
+	return f, ok, err
+}
+
+func (db *DB) loadHTTPFacts(ctx context.Context) (HTTPFacts, bool, error) {
 	tx, err := db.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return HTTPFacts{}, false, fmt.Errorf("storage: load http facts: begin: %w", err)

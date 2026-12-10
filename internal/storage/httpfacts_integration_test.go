@@ -145,3 +145,16 @@ func TestHTTPFactsReplaceIsAtomic(t *testing.T) {
 type mixError struct{ n int }
 
 func (e *mixError) Error() string { return "observed mixed total" }
+
+// TestLoadHTTPFactsUnmigrated: a member schema without the fact tables
+// (migration 015 not applied) reads as "no facts", not an error.
+func TestLoadHTTPFactsUnmigrated(t *testing.T) {
+	db := testdb.Scratch(t, "httpfacts_unmig")
+	ctx := context.Background()
+	if _, err := db.Pool.Exec(ctx, `DROP TABLE http_endpoints, http_calls, http_config_values, http_facts_meta`); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := db.LoadHTTPFacts(ctx); err != nil || ok {
+		t.Fatalf("LoadHTTPFacts = ok %v, err %v; want no facts, no error", ok, err)
+	}
+}

@@ -12,6 +12,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/hman-pro/projectlens/internal/httplink"
+	"github.com/hman-pro/projectlens/internal/storage"
+	"github.com/hman-pro/projectlens/internal/workspace"
 )
 
 // hookRun runs withLinkStepUsing around run on a command with a --dry-run flag
@@ -161,5 +163,25 @@ func TestIndexLinksUnreachableDatabase(t *testing.T) {
 	root.SetArgs([]string{"index-links", "--registry", reg, "--workspace", "w", "--db", "postgres://u:p@127.0.0.1:1/x?sslmode=disable&connect_timeout=2"})
 	if err := root.Execute(); err == nil {
 		t.Fatal("want an error for an unreachable database")
+	}
+}
+
+// TestLinkMembers_NotReadyListedMissingDropped (FR-016a): an active member
+// that is not ready reaches the link step without a pool (listed without
+// facts); only a missing member is left out.
+func TestLinkMembers_NotReadyListedMissingDropped(t *testing.T) {
+	ready := &storage.DB{}
+	rt := &workspace.Runtime{
+		Order: []string{"gone", "ready", "unready"},
+		Members: map[string]*workspace.MemberRuntime{
+			"gone":    {Slug: "gone", Status: "missing", NotReady: "missing"},
+			"ready":   {Slug: "ready", Status: "active", DB: ready},
+			"unready": {Slug: "unready", Status: "active", NotReady: "not_ready: schema ws_x__unready does not exist"},
+		},
+	}
+	got := linkMembers(rt)
+	want := []httplink.Member{{Slug: "ready", DB: ready}, {Slug: "unready"}}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("linkMembers = %+v, want %+v", got, want)
 	}
 }

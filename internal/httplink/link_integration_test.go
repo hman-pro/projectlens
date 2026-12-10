@@ -508,6 +508,29 @@ func TestLinkMembers(t *testing.T) {
 	}
 }
 
+// TestLinkUnreadableMembers (FR-016a): a member whose schema lacks the HTTP
+// fact tables, and an active member that is not ready (no pool), are listed
+// as without facts; the rest still link.
+func TestLinkUnreadableMembers(t *testing.T) {
+	members, catalog := fixtureWorkspace(t)
+	unmigrated := testdb.Scratch(t, "hl_unmig")
+	if _, err := unmigrated.Pool.Exec(context.Background(),
+		`DROP TABLE http_endpoints, http_calls, http_config_values, http_facts_meta`); err != nil {
+		t.Fatal(err)
+	}
+	all := append(append([]httplink.Member(nil), members...),
+		httplink.Member{Slug: "unmigrated", DB: unmigrated}, httplink.Member{Slug: "not-ready"})
+	s := run(t, input(all, catalog, &fakeDecider{}, 0, false))
+	for _, slug := range []string{"unmigrated", "not-ready"} {
+		if !s.Members[slug].NoFacts {
+			t.Errorf("%s not listed without facts: %+v", slug, s.Members)
+		}
+	}
+	if s.Members["storefront"].FactsCommit != "sf1" || s.Counts.Matched == 0 {
+		t.Errorf("the other members did not link: %+v %+v", s.Members, s.Counts)
+	}
+}
+
 // TestLinkModelUnavailable (f): a digest error completes the run with every
 // unsettled call unresolved model_unavailable and no decider call.
 func TestLinkModelUnavailable(t *testing.T) {

@@ -232,9 +232,11 @@ These are the recurring shapes. Follow them — don't reinvent.
 4. `unresolved_capped: true` means only 50 of `unresolved_total` are shown;
    pass `unresolved_repo` (a member, or `"*"`) for that member's full list.
 5. **`members_without_facts` means unknown, not "no callers".** Those members
-   have no stored HTTP facts; tell the user they need a re-index (`lens
-   reindex`, then `lens index-links`). The same holds for a `link_run` that is
-   missing (no run yet) or `failed` (the answer is the last completed run).
+   have no stored HTTP facts (or are not ready to read); tell the user they
+   need a re-index (`lens reindex`, which re-runs the link step itself; `lens
+   migrate` first if `lens status` says the member is not ready). The same
+   holds for a `link_run` that is missing (no run yet) or `failed` (the
+   answer is the last completed run).
 6. A symbol you already looked up with `get_symbol_context` carries an `http`
    block (`serves[]`, `calls[]`) when it is a handler or makes calls; it caps
    callers at 10, `get_http_links` lists all. Both read the same link set.
