@@ -18,7 +18,8 @@ catalog's link tables in one transaction under a catalog advisory lock (R8). The
 `bootstrap`, `reindex` and `index-all` (R9) and alone as `lens index-links --json` (R10). Agents
 read links through a new MCP tool `get_http_links` (callers, dependencies, dependents, map),
 `get_symbol_context`'s new `http` block, and `index_status`/`lens status` (R11). Principle II is
-amended (constitution 2.0.0) with the new egress rule (R12).
+amended (constitution 2.0.0) with the new egress rule (R12); principle III is reworded (2.1.0) so
+the link step's links to the same member live in the catalog with the rest of its set.
 
 ## Technical Context
 
@@ -59,7 +60,7 @@ endpoints per workspace; candidate lists of at most 20 (`httpeval.ShortlistSize`
 |---|---|---|
 | I. Read-only target repository | Pass | The facts step reads indexed files and `git ls-files`-tracked config from the working tree; writes only the member schema. |
 | II. Local-first, injected providers | **Amend** | The model step is on by default and sends redacted code to the configured endpoint. This plan amends principle II (MAJOR → 2.0.0, R12) together with `AGENTS.md` and the privacy design doc, as FR-025 requires. The decider is config-driven and constructor-injected (`httplink.Decider` interface over `httpeval.Decider`); no credential is involved. |
-| III. Typed graph | Pass (1.3.0) | Cross-member links live in typed catalog tables, name ends by stable identity (member + SCIP symbol / endpoint identity), are derived from member facts only, and carry `provenance` (`http_rule`, `http_model`) and `confidence_class` with CHECKs in the same migration. |
+| III. Typed graph | Pass (2.1.0) | Links from the workspace link step (cross-member, and a member's links to itself) live in typed catalog tables, name ends by stable identity (member + SCIP symbol / endpoint identity), are derived from member facts only, and carry `provenance` (`http_rule`, `http_model`) and `confidence_class` with CHECKs in the same migration. |
 | IV. Test-first | Pass | Each task starts from a failing test; the fixture's expectations drive integration and smoke tests. |
 | V. Append-only, safe storage | Pass | New migrations 015 and c002; schema names via `ValidateStorageSchema` + `Sanitize()`; batch inserts by `COPY`. |
 | VI. One canonical home | Pass | `docs/operations.md` (command, MCP tool, payloads, config), `docs/internals.md` (tables, steps, edge trust), `docs/architecture.md` (link layer), privacy doc, skill, `AGENTS.md`, `docs/tasks.md`. |
