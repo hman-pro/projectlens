@@ -114,11 +114,18 @@ func (r *HTTPLinkReader) HTTPLinkEndpointsByRepo(ctx context.Context, repo strin
 
 // HTTPLinkEndpointsByHandler lists the endpoints whose handler is arg: its
 // SCIP id, its shown text, or its last name segment (after a '.', '/' or
-// ':'), case-sensitive. repo "" searches every member.
+// ':'), case-sensitive. repo "" searches every member. A Go anonymous
+// handler's text is "<enclosing>:<METHOD or *>" (Ruling R-f): the method
+// suffix is dropped first, so the enclosing function's name finds it and the
+// method alone does not.
 func (r *HTTPLinkReader) HTTPLinkEndpointsByHandler(ctx context.Context, repo, scipOrName string) ([]HTTPLinkEndpointRow, error) {
 	return r.endpoints(ctx, `($1 = '' OR repo = $1) AND (handler_scip = $2 OR shown_handler = $2
-		OR regexp_replace(shown_handler, '^.*[./:]', '') = $2)`, repo, scipOrName)
+		OR regexp_replace(regexp_replace(shown_handler, $3, ''), '^.*[./:]', '') = $2)`, repo, scipOrName, anonMethodSuffix)
 }
+
+// anonMethodSuffix matches the ":<METHOD or *>" a Go anonymous handler's text
+// ends with (Ruling R-f).
+const anonMethodSuffix = `:(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|TRACE|CONNECT|\*)$`
 
 const httpLinkCallCols = `c.repo, c.file_path, c.line, c.symbol_name, c.symbol_scip, c.language, c.method, c.url_expr, c.outcome,
 	c.endpoint_identity, c.external_host, c.provenance, c.confidence_class, c.confidence, c.model, c.model_digest,

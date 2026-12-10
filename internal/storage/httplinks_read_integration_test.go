@@ -274,3 +274,45 @@ func TestHTTPServiceMap(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestHTTPLinkEndpointsByHandlerAnonymous: a Go anonymous handler's text is
+// "<enclosing>:<METHOD or *>" (Ruling R-f); it is found by the enclosing
+// function's name, never by the method.
+func TestHTTPLinkEndpointsByHandlerAnonymous(t *testing.T) {
+	_, db := migrateScratchCatalog(t)
+	ctx := context.Background()
+	ep := func(norm, handler string) storage.HTTPLinkEndpointRow {
+		return storage.HTTPLinkEndpointRow{Identity: "api|" + norm + "|" + handler, Repo: "api", Language: "go",
+			Methods: []string{"GET"}, Norm: norm, ShownTemplate: norm, ShownHandler: handler, FilePath: "h.go", Line: 3, FactsCommit: "c1"}
+	}
+	set := storage.HTTPLinkSet{Endpoints: []storage.HTTPLinkEndpointRow{
+		ep("/a", "Server.routes:GET"), ep("/b", "routes:*"), ep("/c", "Handlers.GET")}}
+	if _, err := db.ReplaceHTTPLinks(ctx, set, storage.HTTPLinkRun{StartedAt: time.Now(),
+		CompletedAt: time.Now(), Trigger: "t", Status: "completed", Summary: json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	err := db.HTTPLinkSnapshot(ctx, func(r *storage.HTTPLinkReader) error {
+		for arg, want := range map[string][]string{
+			"routes":            {"/a", "/b"},
+			"Server.routes:GET": {"/a"},
+			"GET":               {"/c"}, // a named handler called GET, not the anonymous ones
+			"*":                 nil,
+		} {
+			eps, err := r.HTTPLinkEndpointsByHandler(ctx, "api", arg)
+			if err != nil {
+				return err
+			}
+			var got []string
+			for _, e := range eps {
+				got = append(got, e.Norm)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("by handler %q = %v, want %v", arg, got, want)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
