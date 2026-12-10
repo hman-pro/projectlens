@@ -45,6 +45,10 @@ type (
 		// links joins the symbol's outbound calls to the helpers of other
 		// members (spec 004); nil in a single-project server.
 		links func(ctx context.Context, m *member, symbolID int64, startLine int) ([]datalink.Linked, []SkippedMember, error)
+		// http reads the HTTP endpoints the symbol serves and the calls it
+		// makes from the workspace catalog (spec 009); nil without a
+		// catalog, nil result when there are none.
+		http func(ctx context.Context, repo, scip string) *SymbolHTTP
 	}
 	packageSummaryArgs struct{ packageName, language string }
 	changeHistoryArgs  struct {
@@ -326,6 +330,13 @@ func (m *member) symbolContext(ctx context.Context, a symbolContextArgs) (Symbol
 			// Unmapped catalog accesses may only be unread values: say so.
 			payload.Scope = &ScopeReport{Requested: m.slug, Members: []string{m.slug}, Counts: map[string]int{m.slug: 1}, Skipped: skipped}
 			b.WriteString(scopeNote(payload.Scope))
+		}
+	}
+
+	if a.http != nil && target.ScipSymbol != "" {
+		if h := a.http(ctx, m.slug, target.ScipSymbol); h != nil {
+			payload.HTTP = h
+			b.WriteString(renderSymbolHTTP(h))
 		}
 	}
 

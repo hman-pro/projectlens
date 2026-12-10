@@ -172,7 +172,10 @@ type SymbolContextPayload struct {
 	// DataAccess lists the data containers and SQL tables the target reads,
 	// writes or references (spec 003).
 	DataAccess []DataAccessHit `json:"data_access,omitempty"`
-	Trust      *Trust          `json:"trust,omitempty"`
+	// HTTP lists the HTTP endpoints the symbol serves and the calls it
+	// makes (spec 009); omitted when it does neither.
+	HTTP  *SymbolHTTP `json:"http,omitempty"`
+	Trust *Trust      `json:"trust,omitempty"`
 	// Scope is set only on a not-found answer from several members (R9).
 	Scope *ScopeReport `json:"scope,omitempty"`
 }
@@ -537,4 +540,133 @@ type IndexStatusPayload struct {
 	// scope: [] when all match; omitted (nil) unless the workspace declares
 	// data and every member has a code run that recorded its matches.
 	DataDeclarationsUnmatched []string `json:"data_declarations_unmatched,omitzero"`
+}
+
+// HTTPCaller is one HTTP call of the workspace link set (spec 009,
+// contracts/mcp-tools.md). Fields that do not apply are omitted: Rank only
+// in an unresolved list, ExternalHost only for external, the model fields
+// only when the model decided.
+type HTTPCaller struct {
+	Repo            string   `json:"repo"`
+	File            string   `json:"file"`
+	Line            int      `json:"line"`
+	Symbol          string   `json:"symbol"`
+	ScipSymbol      string   `json:"scip_symbol,omitempty"`
+	Method          string   `json:"method"`
+	URLExpr         string   `json:"url_expr"`
+	Label           string   `json:"label"`
+	Provenance      string   `json:"provenance,omitempty"`
+	ConfidenceClass string   `json:"confidence_class,omitempty"`
+	Confidence      *float64 `json:"confidence,omitempty"`
+	Model           string   `json:"model,omitempty"`
+	ModelDigest     string   `json:"model_digest,omitempty"`
+	Evidence        string   `json:"evidence,omitempty"`
+	ModelNote       string   `json:"model_note,omitempty"`
+	Rank            int      `json:"rank,omitempty"`
+	ExternalHost    string   `json:"external_host,omitempty"`
+	FactsCommit     string   `json:"facts_commit"`
+}
+
+// HTTPEndpoint is one HTTP endpoint of a member; Route and Handler are the
+// redacted display forms.
+type HTTPEndpoint struct {
+	Identity    string   `json:"identity"`
+	Repo        string   `json:"repo"`
+	Methods     []string `json:"methods"`
+	Route       string   `json:"route"`
+	Handler     string   `json:"handler"`
+	ScipSymbol  string   `json:"scip_symbol,omitempty"`
+	File        string   `json:"file"`
+	Line        int      `json:"line"`
+	FactsCommit string   `json:"facts_commit"`
+}
+
+// HTTPCallersByLabel groups an endpoint's linked callers by label.
+type HTTPCallersByLabel struct {
+	Matched     []HTTPCaller `json:"matched"`
+	ModelLinked []HTTPCaller `json:"model_linked"`
+	Possible    []HTTPCaller `json:"possible"`
+}
+
+// HTTPCallersPayload is the structured response for get_http_links
+// mode=callers. Ambiguous: Endpoint is omitted, Candidates lists the
+// matches and Callers is empty. NotFound: no endpoint matched. Unresolved
+// lists the unresolved calls that name the endpoint as a candidate, capped
+// at 50 unless unresolved_repo was given; UnresolvedTotal is the full count.
+// The other modes get their own payload types, since "unresolved" differs.
+type HTTPCallersPayload struct {
+	Mode                string             `json:"mode"`
+	Endpoint            *HTTPEndpoint      `json:"endpoint,omitempty"`
+	NotFound            bool               `json:"not_found,omitempty"`
+	Ambiguous           bool               `json:"ambiguous"`
+	Candidates          []HTTPEndpoint     `json:"candidates,omitempty"`
+	Callers             HTTPCallersByLabel `json:"callers"`
+	Unresolved          []HTTPCaller       `json:"unresolved"`
+	UnresolvedTotal     int                `json:"unresolved_total"`
+	UnresolvedCapped    bool               `json:"unresolved_capped"`
+	MembersWithoutFacts []string           `json:"members_without_facts"`
+	LinkRun             *LinkRunView       `json:"link_run,omitempty"`
+}
+
+// LinkRunView is the HTTP link step's state, shared by get_http_links and
+// index_status.http_links. Status and Error come from the latest run row;
+// Counts, Model and Members from the latest completed one (absent when none).
+type LinkRunView struct {
+	RunID       int64                 `json:"run_id"`
+	Trigger     string                `json:"trigger"`
+	Status      string                `json:"status"`
+	Error       string                `json:"error,omitempty"`
+	StartedAt   string                `json:"started_at"`
+	CompletedAt string                `json:"completed_at"`
+	Counts      *LinkCounts           `json:"counts,omitempty"`
+	Model       *LinkModel            `json:"model,omitempty"`
+	Members     map[string]LinkMember `json:"members,omitempty"`
+}
+
+// LinkCounts are the calls per outcome.
+type LinkCounts struct {
+	Matched     int `json:"matched"`
+	ModelLinked int `json:"model_linked"`
+	Possible    int `json:"possible"`
+	Unresolved  int `json:"unresolved"`
+	External    int `json:"external"`
+}
+
+// LinkModel is the model step's state in a link run; Cutoff is null when
+// none is recorded.
+type LinkModel struct {
+	Name      string   `json:"name"`
+	Digest    string   `json:"digest"`
+	Available bool     `json:"available"`
+	Enabled   bool     `json:"enabled"`
+	Cutoff    *float64 `json:"cutoff"`
+}
+
+// LinkMember is a member's facts commit in the run, or NoFacts.
+type LinkMember struct {
+	FactsCommit string `json:"facts_commit,omitempty"`
+	NoFacts     bool   `json:"no_facts,omitempty"`
+}
+
+// SymbolHTTP is get_symbol_context's http block: the endpoints the symbol
+// serves and the calls it makes.
+type SymbolHTTP struct {
+	Serves []HTTPServed `json:"serves,omitempty"`
+	Calls  []HTTPCaller `json:"calls,omitempty"`
+}
+
+// HTTPServedCounts counts an endpoint's callers per label.
+type HTTPServedCounts struct {
+	Matched     int `json:"matched"`
+	ModelLinked int `json:"model_linked"`
+	Possible    int `json:"possible"`
+	Unresolved  int `json:"unresolved"`
+}
+
+// HTTPServed is one endpoint a symbol serves: counts per label and up to 10
+// linked callers, matched first.
+type HTTPServed struct {
+	Endpoint HTTPEndpoint     `json:"endpoint"`
+	Counts   HTTPServedCounts `json:"counts"`
+	Callers  []HTTPCaller     `json:"callers"`
 }

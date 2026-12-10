@@ -29,6 +29,7 @@ func (w *Workspace) toolRegistry(home string) []toolRegistration {
 		{findSymbolTool(), bind(w.handleFindSymbol)},
 		{searchCodeTool(), bind(w.handleSearchCode)},
 		{getSymbolContextTool(), bind(w.handleGetSymbolContext)},
+		{getHTTPLinksTool(), bind(w.handleGetHTTPLinks)},
 		{getPackageSummaryTool(), bind(w.handleGetPackageSummary)},
 		{getDataContextTool(), bind(w.handleGetDataContext)},
 		{listDataContainersTool(), bind(w.handleListDataContainers)},
@@ -114,6 +115,33 @@ func getSymbolContextTool() mcp.Tool {
 		),
 		mcp.WithString("file_path",
 			mcp.Description("Optional repo-relative file path: keep only candidates declared in that file"),
+		),
+	)
+}
+
+// getHTTPLinksTool defines the get_http_links tool (spec 009).
+func getHTTPLinksTool() mcp.Tool {
+	return mcp.NewTool("get_http_links",
+		mcp.WithDescription("Cross-service HTTP links of the workspace, read from the link step's stored results. mode=callers lists who calls an HTTP endpoint (named by its handler symbol, or by repo + method + route), grouped by link label: matched, model_linked, possible, plus the unresolved calls that name it as a candidate. Links are inferred or ambiguous, never certain."),
+		mcp.WithReadOnlyHintAnnotation(true),
+		mcp.WithDestructiveHintAnnotation(false),
+		repoParam(),
+		mcp.WithString("mode",
+			mcp.Required(),
+			mcp.Description("callers: who calls an endpoint. dependencies, dependents and map are not available yet."),
+			mcp.Enum("callers", "dependencies", "dependents", "map"),
+		),
+		mcp.WithString("symbol",
+			mcp.Description("callers: the endpoint's handler, as a SCIP id or a name"),
+		),
+		mcp.WithString("method",
+			mcp.Description("callers: HTTP method, with route (omitted: any method)"),
+		),
+		mcp.WithString("route",
+			mcp.Description("callers: the endpoint's route, as a template (/invoices/{id}) or a concrete path (/invoices/42); needs repo"),
+		),
+		mcp.WithString("unresolved_repo",
+			mcp.Description("callers: list the unresolved callers from this member only, without the cap of 50"),
 		),
 	)
 }

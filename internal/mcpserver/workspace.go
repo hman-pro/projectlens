@@ -497,6 +497,9 @@ func (w *Workspace) handleGetSymbolContext(ctx context.Context, req mcp.CallTool
 		return values, skipped
 	}
 	a.links = w.symbolLinks
+	if w.catalog != nil {
+		a.http = w.symbolHTTP
+	}
 	return singleMemberTool(ctx, res, query, bindMethod((*member).symbolContext, a),
 		func(p SymbolContextPayload) bool { return p.NotFound },
 		func(p SymbolContextPayload, sc *ScopeReport) SymbolContextPayload {

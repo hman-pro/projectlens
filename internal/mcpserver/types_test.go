@@ -200,6 +200,9 @@ func TestSymbolContextPayloadJSONKeys(t *testing.T) {
 			Callers: h, Callees: h, Implementors: h, Bases: h, Derived: h, Trust: &Trust{WorstClass: "inferred"},
 		},
 		"repo", "query", "target", "callers", "callees", "implementors", "bases", "derived", "trust")
+	assertKeys(t, "SymbolContextPayload with http",
+		SymbolContextPayload{Repo: "alpha", Query: "GetInvoice", Target: fullHit(), HTTP: &SymbolHTTP{Serves: []HTTPServed{{}}, Calls: []HTTPCaller{{}}}},
+		"repo", "query", "target", "http")
 	assertKeys(t, "not-found SymbolContextPayload", SymbolContextPayload{Repo: "alpha", Query: "Nope", NotFound: true},
 		"repo", "query", "not_found", "target")
 	assertKeys(t, "workspace not-found SymbolContextPayload", SymbolContextPayload{Query: "Nope", NotFound: true, Scope: fullScope()},
@@ -348,4 +351,38 @@ func TestSearchKnowledgePayloadJSONKeys(t *testing.T) {
 		"repo", "query", "total", "entries", "scope")
 	assertKeys(t, "all-members SearchKnowledgePayload", SearchKnowledgePayload{Entries: []KnowledgeHit{}, Scope: fullScope()},
 		"total", "entries", "scope")
+}
+
+func fullHTTPCaller() HTTPCaller {
+	c := 1.0
+	return HTTPCaller{Repo: "web", File: "a.py", Line: 1, Symbol: "f", ScipSymbol: "s", Method: "GET", URLExpr: "/x",
+		Label: "possible", Provenance: "http_model", ConfidenceClass: "ambiguous", Confidence: &c, Model: "m",
+		ModelDigest: "d", Evidence: "e", ModelNote: "n", Rank: 2, ExternalHost: "h", FactsCommit: "c"}
+}
+
+func TestHTTPPayloadJSONKeys(t *testing.T) {
+	assertKeys(t, "full HTTPCaller", fullHTTPCaller(),
+		"repo", "file", "line", "symbol", "scip_symbol", "method", "url_expr", "label", "provenance", "confidence_class",
+		"confidence", "model", "model_digest", "evidence", "model_note", "rank", "external_host", "facts_commit")
+	assertKeys(t, "minimal HTTPCaller", HTTPCaller{Repo: "web", File: "a.py", Line: 1, Symbol: "f", Method: "GET", URLExpr: "/x", Label: "unresolved", FactsCommit: "c"},
+		"repo", "file", "line", "symbol", "method", "url_expr", "label", "facts_commit")
+	assertKeys(t, "HTTPEndpoint", HTTPEndpoint{Methods: []string{}, ScipSymbol: "s"},
+		"identity", "repo", "methods", "route", "handler", "scip_symbol", "file", "line", "facts_commit")
+	assertKeys(t, "HTTPEndpoint without scip", HTTPEndpoint{Methods: []string{}},
+		"identity", "repo", "methods", "route", "handler", "file", "line", "facts_commit")
+	assertKeys(t, "HTTPCallersPayload", HTTPCallersPayload{Mode: "callers", Endpoint: &HTTPEndpoint{}, Candidates: []HTTPEndpoint{{}}, LinkRun: &LinkRunView{}},
+		"mode", "endpoint", "ambiguous", "candidates", "callers", "unresolved", "unresolved_total", "unresolved_capped",
+		"members_without_facts", "link_run")
+	assertKeys(t, "not-found HTTPCallersPayload", HTTPCallersPayload{Mode: "callers", NotFound: true},
+		"mode", "not_found", "ambiguous", "callers", "unresolved", "unresolved_total", "unresolved_capped", "members_without_facts")
+	assertKeys(t, "HTTPCallersByLabel", HTTPCallersByLabel{}, "matched", "model_linked", "possible")
+	assertKeys(t, "HTTPServed", HTTPServed{}, "endpoint", "counts", "callers")
+	assertKeys(t, "HTTPServedCounts", HTTPServedCounts{}, "matched", "model_linked", "possible", "unresolved")
+	assertKeys(t, "full LinkRunView", LinkRunView{Error: "x", Counts: &LinkCounts{}, Model: &LinkModel{}, Members: map[string]LinkMember{"a": {}}},
+		"run_id", "trigger", "status", "error", "started_at", "completed_at", "counts", "model", "members")
+	assertKeys(t, "bare LinkRunView", LinkRunView{}, "run_id", "trigger", "status", "started_at", "completed_at")
+	assertKeys(t, "LinkCounts", LinkCounts{}, "matched", "model_linked", "possible", "unresolved", "external")
+	assertKeys(t, "LinkModel", LinkModel{}, "name", "digest", "available", "enabled", "cutoff")
+	assertKeys(t, "LinkMember", LinkMember{FactsCommit: "c"}, "facts_commit")
+	assertKeys(t, "LinkMember no facts", LinkMember{NoFacts: true}, "no_facts")
 }
