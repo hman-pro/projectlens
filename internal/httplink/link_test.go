@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hman-pro/projectlens/internal/config"
 	"github.com/hman-pro/projectlens/internal/httpeval"
 	"github.com/hman-pro/projectlens/internal/storage"
 )
@@ -50,7 +51,8 @@ func TestSummaryJSONKeys(t *testing.T) {
 		Model:   ModelSummary{Name: "nimble:9b", Enabled: true},
 		Members: map[string]MemberSummary{"storefront": {FactsCommit: "abc1234"}, "legacy": {NoFacts: true}},
 	}
-	assertKeys(t, "summary", s, "workspace", "run_id", "trigger", "counts", "decisions", "model", "redaction", "members", "duration_ms")
+	assertKeys(t, "summary", s, "workspace", "run_id", "trigger", "counts", "decisions", "model", "redaction", "members", "duration_ms", "host_map")
+	assertKeys(t, "host_map", s.HostMap, "declared", "entries")
 	assertKeys(t, "counts", s.Counts, "matched", "model_linked", "possible", "unresolved", "external")
 	assertKeys(t, "decisions", s.Decisions, "sent", "reused", "errors")
 	assertKeys(t, "model", s.Model, "name", "digest", "enabled", "available", "reason", "cutoff")
@@ -60,7 +62,7 @@ func TestSummaryJSONKeys(t *testing.T) {
 
 	failed := s
 	failed.Error = "boom"
-	assertKeys(t, "failed summary", failed, "workspace", "run_id", "trigger", "counts", "decisions", "model", "redaction", "members", "duration_ms", "error")
+	assertKeys(t, "failed summary", failed, "workspace", "run_id", "trigger", "counts", "decisions", "model", "redaction", "members", "duration_ms", "host_map", "error")
 
 	raw, _ := json.Marshal(s)
 	if !strings.Contains(string(raw), `"cutoff":null`) || !strings.Contains(string(raw), `"no_facts":true`) {
@@ -90,10 +92,25 @@ func TestSummaryWriteText(t *testing.T) {
 	want := "http links: 4 matched, 0 model_linked, 1 possible, 2 unresolved, 1 external\n" +
 		"decisions: 3 sent, 0 reused, 0 errors\n" +
 		"model nimble:9b: available, cutoff 0.9\n" +
+		"host map: none declared\n" +
 		"aaa: no HTTP facts, re-index\n" +
 		"legacy: no HTTP facts, re-index\n"
 	if b.String() != want {
 		t.Errorf("text:\n%s\nwant:\n%s", b.String(), want)
+	}
+	// A declared map and member path states add their lines (spec 010 FR-015).
+	s.HostMap = HostMapSummary{Declared: true, Entries: 2}
+	s.Members["storefront"] = MemberSummary{FactsCommit: "abc", PathStates: &PathStates{Resolved: 4, Partial: 1, Unresolved: 2}, PathSources: true}
+	s.Members["v1"] = MemberSummary{FactsCommit: "d", PathStates: &PathStates{Resolved: 1}}
+	b.Reset()
+	if err := s.WriteText(&b); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"host map: declared, 2 entries\n", "storefront: paths 4 resolved, 1 partial, 2 unresolved\n",
+		"v1: paths 1 resolved, 0 partial, 0 unresolved; no path sources, re-index\n"} {
+		if !strings.Contains(b.String(), line) {
+			t.Errorf("text lacks %q:\n%s", line, b.String())
+		}
 	}
 	for _, tc := range []struct {
 		m    ModelSummary
@@ -365,5 +382,84 @@ func TestComputePathFacts(t *testing.T) {
 	raw, _ := json.Marshal(a)
 	if !strings.Contains(string(raw), `"path_states":{"resolved":1,"partial":1,"unresolved":1}`) || !strings.Contains(string(raw), `"path_sources":true`) {
 		t.Errorf("member JSON %s", raw)
+	}
+}
+
+// hostMapMembers adds to unitMembers a call to a host no config value names
+// (placed by the map in member "b") and a second endpoint member "c" with the
+// same route.
+func hostMapMembers() []loaded {
+	ms := unitMembers()
+	ms[0].facts.Calls = append(ms[0].facts.Calls,
+		httpeval.Caller{Ref: httpeval.Ref{Member: "a", File: "c.py", Line: 11}, Language: "python", Method: "GET",
+			URLExpr: `"http://gw.internal/items/7"`, Symbol: "g",
+			Res: &httpeval.Resolution{Full: "http://gw.internal/items/7", Host: "gw.internal", BaseHost: "gw.internal", Segments: []string{"items"}}},
+		httpeval.Caller{Ref: httpeval.Ref{Member: "a", File: "c.py", Line: 13}, Language: "python", Method: "GET",
+			URLExpr: "base + path", Symbol: "h",
+			Res: &httpeval.Resolution{State: httpeval.StatePartial, Pattern: "/*", BaseKey: "B_URL", Segments: []string{"items"}}})
+	ep := httpeval.FactEndpoint{Key: "/items/{}|getItem", Methods: []string{"GET"}, Language: "go",
+		Template: "/items/{id}", Norm: "/items/{}", Handler: "getItem", ShownTemplate: "/items/{id}", ShownHandler: "getItem", File: "main.go", Line: 10}
+	return append(ms, loaded{slug: "c", commit: "cc", facts: httpeval.MemberFacts{Endpoints: []httpeval.FactEndpoint{ep}}})
+}
+
+// TestComputeHostMap (T029): a declared host joins the workspace hosts (its
+// call is not external), a placed call's shortlist holds only its member's
+// endpoints and its row records placed_repo; the summary records the map.
+func TestComputeHostMap(t *testing.T) {
+	hm := NewHostMap([]config.HTTPMemberHosts{{Member: "b", Hosts: []string{"gw.internal"}, ConfigKeys: []string{"B_URL"}}})
+	run := func(h HostMap) (storage.HTTPLinkSet, Summary) {
+		in := Input{Workspace: "w", Trigger: "index-links", HostMap: h}
+		set, sum, err := compute(context.Background(), in, hostMapMembers(), nil, nil, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return set, sum
+	}
+	by := func(set storage.HTTPLinkSet) map[int]storage.HTTPLinkCallRow {
+		m := map[int]storage.HTTPLinkCallRow{}
+		for _, c := range set.Calls {
+			m[c.Line] = c
+		}
+		return m
+	}
+
+	set, sum := run(hm)
+	rows := by(set)
+	if c := rows[11]; c.Outcome == "external" || c.PlacedRepo != "b" {
+		t.Errorf("declared-host call = outcome %q placed %q, want not external and placed in b", c.Outcome, c.PlacedRepo)
+	} else {
+		for _, id := range c.Candidates {
+			if !strings.HasPrefix(id, "b|") {
+				t.Errorf("placed call candidate %q is outside member b", id)
+			}
+		}
+		if len(c.Candidates) == 0 && c.Outcome != "matched" {
+			t.Errorf("placed call has no candidates: %+v", c)
+		}
+	}
+	if c := rows[13]; c.PlacedRepo != "b" {
+		t.Errorf("config-key call placed %q, want b", c.PlacedRepo)
+	} else {
+		for _, id := range c.Candidates {
+			if !strings.HasPrefix(id, "b|") {
+				t.Errorf("config-key call candidate %q is outside member b", id)
+			}
+		}
+	}
+	if rows[3].PlacedRepo != "" || rows[5].PlacedRepo != "" {
+		t.Errorf("calls the map does not name are placed: %q %q", rows[3].PlacedRepo, rows[5].PlacedRepo)
+	}
+	if sum.HostMap != (HostMapSummary{Declared: true, Entries: 1}) {
+		t.Errorf("summary host_map = %+v", sum.HostMap)
+	}
+
+	// No map: nothing is placed, the gateway call is external as before.
+	set, sum = run(HostMap{})
+	rows = by(set)
+	if rows[11].Outcome != "external" || rows[11].PlacedRepo != "" || rows[13].PlacedRepo != "" {
+		t.Errorf("no map: call 11 = %q placed %q, call 13 placed %q", rows[11].Outcome, rows[11].PlacedRepo, rows[13].PlacedRepo)
+	}
+	if sum.HostMap != (HostMapSummary{}) {
+		t.Errorf("no map: host_map = %+v", sum.HostMap)
 	}
 }

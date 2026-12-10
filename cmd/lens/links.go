@@ -42,6 +42,7 @@ func runLinkStep(ctx context.Context, sc *scope, trigger string) (httplink.Summa
 		Trigger:   trigger,
 		Members:   linkMembers(rt),
 		Catalog:   rt.Catalog,
+		HostMap:   httplink.NewHostMap(cfg.HTTPLinks.Members),
 		Decider: httplink.DeciderSettings{
 			On: d.On(), Endpoint: d.Endpoint, Model: d.Model,
 			Timeout: time.Duration(d.TimeoutSeconds) * time.Second,

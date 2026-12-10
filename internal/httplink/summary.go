@@ -24,8 +24,17 @@ type Summary struct {
 	Redaction  Redaction                `json:"redaction"`
 	Members    map[string]MemberSummary `json:"members"`
 	DurationMS int64                    `json:"duration_ms"`
+	// HostMap records whether the workspace declared an HTTP host map and how
+	// many entries it holds (spec 010 FR-015).
+	HostMap HostMapSummary `json:"host_map"`
 	// Error is set only on a failed run's stored summary (Ruling R-i).
 	Error string `json:"error,omitempty"`
+}
+
+// HostMapSummary is the host map a link run used.
+type HostMapSummary struct {
+	Declared bool `json:"declared"`
+	Entries  int  `json:"entries"`
 }
 
 // Counts are the calls per outcome; every label is present, zero included.
@@ -132,6 +141,28 @@ func (m MemberSummary) MarshalJSON() ([]byte, error) {
 	}{m.FactsCommit, *m.PathStates, m.PathSources})
 }
 
+// HostMapText is "host map: declared, N entries" or "host map: none declared".
+func (h HostMapSummary) HostMapText() string {
+	if !h.Declared {
+		return "host map: none declared"
+	}
+	if h.Entries == 1 {
+		return "host map: declared, 1 entry"
+	}
+	return fmt.Sprintf("host map: declared, %d entries", h.Entries)
+}
+
+// PathStatesLine is a member's path-state line, "<slug>: paths 4 resolved, 1
+// partial, 2 unresolved", with "; no path sources, re-index" when its facts
+// predate path sources.
+func PathStatesLine(slug string, p PathStates, sources bool) string {
+	line := fmt.Sprintf("%s: paths %d resolved, %d partial, %d unresolved", slug, p.Resolved, p.Partial, p.Unresolved)
+	if !sources {
+		line += "; no path sources, re-index"
+	}
+	return line
+}
+
 // CountsText is the counts as one phrase, e.g. "4 matched, 0 model_linked,
 // 1 possible, 2 unresolved, 1 external".
 func (s Summary) CountsText() string {
@@ -152,7 +183,8 @@ func (s Summary) ModelText() string {
 }
 
 // WriteText renders the summary as text: the counts, the decisions, the
-// model, and one line per member without facts (slug order).
+// model, the host map, one path-state line per counted member and one line
+// per member without facts (slug order).
 func (s Summary) WriteText(w io.Writer) error {
 	model := s.ModelText()
 	if s.Model.Enabled && s.Model.Available {
@@ -167,13 +199,25 @@ func (s Summary) WriteText(w io.Writer) error {
 		s.CountsText(), d.Sent, d.Reused, d.Errors, s.Model.Name, model); err != nil {
 		return fmt.Errorf("httplink: write summary: %w", err)
 	}
-	var missing []string
+	if _, err := fmt.Fprintln(w, s.HostMap.HostMapText()); err != nil {
+		return fmt.Errorf("httplink: write summary: %w", err)
+	}
+	var missing, counted []string
 	for slug, m := range s.Members {
 		if m.NoFacts {
 			missing = append(missing, slug)
+		} else if m.PathStates != nil {
+			counted = append(counted, slug)
 		}
 	}
 	sort.Strings(missing)
+	sort.Strings(counted)
+	for _, slug := range counted {
+		m := s.Members[slug]
+		if _, err := fmt.Fprintln(w, PathStatesLine(slug, *m.PathStates, m.PathSources)); err != nil {
+			return fmt.Errorf("httplink: write summary: %w", err)
+		}
+	}
 	for _, slug := range missing {
 		if _, err := fmt.Fprintf(w, "%s: no HTTP facts, re-index\n", slug); err != nil {
 			return fmt.Errorf("httplink: write summary: %w", err)

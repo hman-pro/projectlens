@@ -82,6 +82,7 @@ func (w *Workspace) httpCallers(ctx context.Context, req mcp.CallToolRequest, ho
 		if payload.LinkRun, err = workspace.ReadHTTPLinkRunView(ctx, r); err != nil {
 			return err
 		}
+		payload.HostMapDeclared = payload.LinkRun != nil && payload.LinkRun.HostMap != nil && payload.LinkRun.HostMap.Declared
 		if payload.MembersWithoutFacts, err = r.HTTPLinkRunMembersWithoutFacts(ctx); err != nil {
 			return err
 		}

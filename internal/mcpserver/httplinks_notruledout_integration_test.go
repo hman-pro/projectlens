@@ -19,6 +19,13 @@ import (
 // the shapes spec 010 US1 names, plus extraWeb and extraZed opaque calls.
 func notRuledOutWorkspace(t *testing.T, extraWeb, extraZed int, summary string) *Workspace {
 	t.Helper()
+	return notRuledOutWorkspaceWith(t, extraWeb, extraZed, summary, nil)
+}
+
+// notRuledOutWorkspaceWith is notRuledOutWorkspace plus extra stored calls
+// (given by repo, file, line and placed repo, all opaque GET calls).
+func notRuledOutWorkspaceWith(t *testing.T, extraWeb, extraZed int, summary string, placed []storage.HTTPLinkCallRow) *Workspace {
+	t.Helper()
 	ctx := context.Background()
 	sw := newScratchWorkspace(t, "mcp_nro", 4)
 	api, web, zed := sw.addMember(t, "api", 2), sw.addMember(t, "web", 2), sw.addMember(t, "zed", 2)
@@ -64,6 +71,7 @@ func notRuledOutWorkspace(t *testing.T, extraWeb, extraZed int, summary string) 
 			call("web", "rule.py", 9, "GET", "matched", "resolved", "", reviews),
 		},
 	}
+	set.Calls = append(set.Calls, placed...)
 	for i := 0; i < extraWeb+extraZed; i++ {
 		repo := "web"
 		if i >= extraWeb {
@@ -194,5 +202,37 @@ func TestIntegration_SymbolContextNotRuledOut(t *testing.T) {
 	raw, _ := json.Marshal(p.HTTP.Serves[0].Counts)
 	if !strings.Contains(string(raw), `"not_ruled_out":3`) {
 		t.Errorf("counts json = %s", raw)
+	}
+}
+
+// TestIntegration_CallersHostMapPlacement (T029, T030): a call the host map
+// placed in another member is ruled out for this member's endpoint, one placed
+// in this member stays; host_map_declared follows the latest run's summary.
+func TestIntegration_CallersHostMapPlacement(t *testing.T) {
+	open := func(file, placed string, line int) storage.HTTPLinkCallRow {
+		return storage.HTTPLinkCallRow{Repo: "web", FilePath: file, Line: line, SymbolName: "fetch", Language: "python", Method: "GET",
+			URLExpr: "url", Outcome: "unresolved", FactsCommit: "f1", DecidedAt: time.Now(),
+			PathState: "unresolved", PathPattern: "*", PlacedRepo: placed}
+	}
+	placed := []storage.HTTPLinkCallRow{open("placed_api.py", "api", 20), open("placed_zed.py", "zed", 21)}
+	summary := `{"host_map":{"declared":true,"entries":2},"members":{"api":{"facts_commit":"abc","path_sources":true},"web":{"facts_commit":"f1","path_sources":true},
+		"zed":{"facts_commit":"f1","path_sources":false}}}`
+	w := notRuledOutWorkspaceWith(t, 0, 0, summary, placed)
+	p, text := wsCall[HTTPCallersPayload](t, w, "", "get_http_links", map[string]any{"mode": "callers", "symbol": "GetItem"})
+	got := fileList(p.NotRuledOut)
+	if !slices.Contains(got, "placed_api.py") || slices.Contains(got, "placed_zed.py") {
+		t.Errorf("not_ruled_out = %v, want the call placed in api and not the one placed in zed", got)
+	}
+	if !p.HostMapDeclared {
+		t.Error("host_map_declared = false, want true from the run summary")
+	}
+	if strings.Contains(text, "No host map is declared") {
+		t.Errorf("text keeps the no-host-map hint:\n%s", text)
+	}
+	// Without a host_map in the summary the answer says so.
+	w = notRuledOutWorkspaceWith(t, 0, 0, nroSummary, placed)
+	p, _ = wsCall[HTTPCallersPayload](t, w, "", "get_http_links", map[string]any{"mode": "callers", "symbol": "GetItem"})
+	if p.HostMapDeclared {
+		t.Error("host_map_declared = true with no host map in the summary")
 	}
 }

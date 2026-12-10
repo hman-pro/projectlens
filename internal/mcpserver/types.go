@@ -644,7 +644,8 @@ type HTTPCallersPayload struct {
 	NotRuledOutTotal    int            `json:"not_ruled_out_total"`
 	NotRuledOutByMember map[string]int `json:"not_ruled_out_by_member"`
 	NotRuledOutCapped   bool           `json:"not_ruled_out_capped"`
-	// HostMapDeclared is true when the workspace declares http_links.members.
+	// HostMapDeclared is true when the latest link run used a declared host map
+	// (http_links.members).
 	HostMapDeclared bool `json:"host_map_declared"`
 	// MembersWithoutPathState are the members whose facts predate path
 	// states (extractor version 1): their calls cannot be narrowed.

@@ -40,6 +40,9 @@ type Input struct {
 	Members            []Member
 	Catalog            *storage.DB
 	Decider            DeciderSettings
+	// HostMap is the workspace's declared host map (zero when none): its hosts
+	// count as workspace hosts and it places calls in members (spec 010 US4).
+	HostMap HostMap
 	// Seams (nil → real implementations): the model decider, the digest
 	// lookup, the cutoff lookup.
 	NewDecider func(DeciderSettings) httpeval.Decider
@@ -264,14 +267,15 @@ func defaultDecider(s DeciderSettings) httpeval.Decider {
 
 // pending is one call between the rule pass and the model pass.
 type pending struct {
-	m     *loaded
-	call  httpeval.Caller
-	q     httpeval.Question
-	cands []httpeval.Endpoint
-	ids   []string
-	ext   string
-	rule  string
-	key   string // cache key; "" when the call does not reach the model
+	m      *loaded
+	placed string // member the host map places the call in, "" when none
+	call   httpeval.Caller
+	q      httpeval.Question
+	cands  []httpeval.Endpoint
+	ids    []string
+	ext    string
+	rule   string
+	key    string // cache key; "" when the call does not reach the model
 }
 
 // compute settles every call and builds the link set and summary; it writes
@@ -296,6 +300,14 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 		sum.Members[s] = MemberSummary{NoFacts: true}
 	}
 	hosts := httpeval.ConfigHosts(allCfg)
+	for h := range in.HostMap.Hosts() {
+		hosts[h] = true
+	}
+	sum.HostMap = HostMapSummary{Declared: in.HostMap.Declared(), Entries: in.HostMap.Entries()}
+	epsByMember := map[string][]httpeval.Endpoint{}
+	for _, e := range allEps {
+		epsByMember[e.Member] = append(epsByMember[e.Member], e)
+	}
 	rules := httpeval.NewRules(allCfg)
 	red := httpeval.NewRedactor()
 	version := httpeval.FactsVersion()
@@ -310,9 +322,15 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 		m := &members[i]
 		for _, cl := range m.facts.Calls {
 			p := pending{m: m, call: cl, ext: ExternalHost(cl, hosts)}
+			eps := allEps
+			if cl.Res != nil {
+				if mem, ok := in.HostMap.Place(*cl.Res); ok {
+					p.placed, eps = mem, epsByMember[mem]
+				}
+			}
 			if p.ext == "" {
 				cfg := m.facts.Config
-				p.cands, p.ids = dedupeByIdentity(httpeval.Shortlist(cl, cfg, allEps))
+				p.cands, p.ids = dedupeByIdentity(httpeval.Shortlist(cl, cfg, eps))
 				p.q = httpeval.BuildQuestion(cl, cfg, p.cands, hosts, red)
 				if a := rules.Decide(ctx, p.q); a.Choice != httpeval.NoneChoice {
 					p.rule = identityOf(a.Choice, p.cands, p.ids)
@@ -431,6 +449,7 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 			Provenance: o.Provenance, ConfidenceClass: o.Class, Confidence: o.Confidence, ModelNote: o.Note,
 			FactsCommit: p.m.commit, DecidedAt: decidedAt, Candidates: p.ids,
 			PathState: res.State, PathSource: res.Source, PathSourceName: res.SourceName, PathPattern: res.Pattern,
+			PlacedRepo: p.placed,
 		}
 		if dec != nil {
 			row.Model, row.ModelDigest, row.Evidence = dec.Model, dec.ModelDigest, dec.Material
