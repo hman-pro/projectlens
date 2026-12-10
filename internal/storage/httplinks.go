@@ -62,17 +62,22 @@ type HTTPLinkRun struct {
 }
 
 // HTTPLinkSet is one link step's output: replaced whole, except Decisions,
-// which are the cache rows used this run (upserted; others pruned).
+// which are the cache rows used this run (upserted). PruneDecisions deletes
+// every other cache row; set it only when the run looked up every call's
+// key (the model was available), so a run with the model off or down keeps
+// the cache (Ruling R-l).
 type HTTPLinkSet struct {
-	Endpoints []HTTPLinkEndpointRow
-	Calls     []HTTPLinkCallRow
-	Decisions []HTTPDecisionRow
+	Endpoints      []HTTPLinkEndpointRow
+	Calls          []HTTPLinkCallRow
+	Decisions      []HTTPDecisionRow
+	PruneDecisions bool
 }
 
 // ReplaceHTTPLinks replaces the workspace's link set in one transaction and
 // records the run, returning its id (also stored as summary.run_id; the
-// summary must be a JSON object). The decision cache is upserted with the
-// used rows and pruned of the rest; only the latest 20 runs are kept.
+// summary must be a JSON object or null). The decision cache is upserted with
+// the used rows and, with PruneDecisions, pruned of the rest; only the latest
+// 20 runs are kept.
 func (db *DB) ReplaceHTTPLinks(ctx context.Context, set HTTPLinkSet, run HTTPLinkRun) (int64, error) {
 	tx, err := db.Pool.Begin(ctx)
 	if err != nil {
@@ -156,8 +161,10 @@ func (db *DB) ReplaceHTTPLinks(ctx context.Context, set HTTPLinkSet, run HTTPLin
 			return 0, fmt.Errorf("storage: replace http links: upsert decision: %w", err)
 		}
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM http_link_decisions WHERE NOT (key = ANY($1))`, used); err != nil {
-		return 0, fmt.Errorf("storage: replace http links: prune decisions: %w", err)
+	if set.PruneDecisions {
+		if _, err := tx.Exec(ctx, `DELETE FROM http_link_decisions WHERE NOT (key = ANY($1))`, used); err != nil {
+			return 0, fmt.Errorf("storage: replace http links: prune decisions: %w", err)
+		}
 	}
 
 	runID, err := insertHTTPLinkRun(ctx, tx, run)
@@ -283,6 +290,9 @@ func insertHTTPLinkRun(ctx context.Context, tx pgx.Tx, run HTTPLinkRun) (int64, 
 		if err := json.Unmarshal(run.Summary, &fields); err != nil {
 			return 0, fmt.Errorf("summary is not a JSON object: %w", err)
 		}
+	}
+	if fields == nil { // a JSON null
+		fields = map[string]json.RawMessage{}
 	}
 	fields["run_id"] = json.RawMessage(strconv.FormatInt(id, 10))
 	summary, err := json.Marshal(fields)

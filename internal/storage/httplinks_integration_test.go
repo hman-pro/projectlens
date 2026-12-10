@@ -117,7 +117,7 @@ func TestReplaceHTTPLinksReplacesAndPrunes(t *testing.T) {
 
 	// Second replace: smaller set, only k2 used; k1 pruned, k3 added.
 	set2 := storage.HTTPLinkSet{Endpoints: linkEndpoints(1), Calls: linkCalls(0),
-		Decisions: []storage.HTTPDecisionRow{decision("k2"), decision("k3")}}
+		Decisions: []storage.HTTPDecisionRow{decision("k2"), decision("k3")}, PruneDecisions: true}
 	id2, err := db.ReplaceHTTPLinks(ctx, set2, run("reindex"))
 	if err != nil || id2 <= id1 {
 		t.Fatalf("second: id=%d err=%v", id2, err)
@@ -317,5 +317,53 @@ func TestRecordFailedHTTPLinkRun(t *testing.T) {
 	}
 	if n := countRows(t, db, "http_link_runs"); n != 20 {
 		t.Fatalf("runs kept: %d", n)
+	}
+}
+
+// TestReplaceHTTPLinksKeepsCacheWithoutPrune (Ruling R-l): a run that
+// computed no cache keys (model off or unavailable) upserts what it used and
+// prunes nothing.
+func TestReplaceHTTPLinksKeepsCacheWithoutPrune(t *testing.T) {
+	_, db := migrateScratchCatalog(t)
+	ctx := context.Background()
+	if _, err := db.ReplaceHTTPLinks(ctx, storage.HTTPLinkSet{
+		Decisions: []storage.HTTPDecisionRow{decision("k1"), decision("k2")}, PruneDecisions: true}, run("a")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ReplaceHTTPLinks(ctx, storage.HTTPLinkSet{Calls: linkCalls(1)}, run("off")); err != nil {
+		t.Fatal(err)
+	}
+	if n := countRows(t, db, "http_link_decisions"); n != 2 {
+		t.Fatalf("decisions after a run without prune: %d, want 2", n)
+	}
+	if _, err := db.ReplaceHTTPLinks(ctx, storage.HTTPLinkSet{Decisions: []storage.HTTPDecisionRow{decision("k3")}}, run("b")); err != nil {
+		t.Fatal(err)
+	}
+	if n := countRows(t, db, "http_link_decisions"); n != 3 {
+		t.Fatalf("decisions after an upsert without prune: %d, want 3", n)
+	}
+}
+
+// TestHTTPLinkRunNullSummary: a JSON null summary is stored as an object
+// with the run id, not a panic.
+func TestHTTPLinkRunNullSummary(t *testing.T) {
+	_, db := migrateScratchCatalog(t)
+	ctx := context.Background()
+	r := run("x")
+	r.Summary = json.RawMessage(`null`)
+	id, err := db.RecordFailedHTTPLinkRun(ctx, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest, _, _ := db.LatestHTTPLinkRun(ctx)
+	if summaryRunID(t, latest) != id {
+		t.Errorf("summary %s", latest.Summary)
+	}
+	if _, err := db.ReplaceHTTPLinks(ctx, storage.HTTPLinkSet{}, r); err != nil {
+		t.Fatal(err)
+	}
+	r.Summary = json.RawMessage(`[1]`)
+	if _, err := db.ReplaceHTTPLinks(ctx, storage.HTTPLinkSet{}, r); err == nil {
+		t.Error("a non-object summary was accepted")
 	}
 }
