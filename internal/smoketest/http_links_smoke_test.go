@@ -586,7 +586,7 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 		var pending []string
 		for _, l := range strings.Split(string(body), "\n") {
 			switch {
-			case strings.HasPrefix(l, "  # call:"):
+			case strings.HasPrefix(l, "  # call:"), strings.HasPrefix(l, "  # path:"):
 				pending = nil
 			case strings.HasPrefix(l, "  # "):
 				pending = append(pending, strings.Fields(strings.TrimPrefix(l, "  # "))[0])
