@@ -56,6 +56,7 @@ type part struct {
 	lit    string
 	expr   string
 	isExpr bool
+	wrap   bool // from a wrapper's own URL expression, read in Caller.wscope
 }
 
 var sprintfVerb = regexp.MustCompile(`%[-+# 0-9.*]*[a-zA-Z%]`)
@@ -80,9 +81,16 @@ func resolvePath(c Caller, cfg []ConfigValue, hosts map[string]bool) (string, bo
 		return "", false
 	}
 	var sb strings.Builder
+	// slashed: the config base ended in "/" and no literal has followed it
+	// yet; a relative literal then keeps that "/" instead of gluing on.
+	slashed := false
 	for i, p := range parts {
 		switch {
 		case !p.isExpr:
+			if slashed && p.lit != "" && !strings.ContainsAny(p.lit[:1], "/?#") {
+				sb.WriteByte('/')
+			}
+			slashed = slashed && p.lit == ""
 			sb.WriteString(p.lit)
 		case i == 0:
 			v, ok := configBase(p.expr, cfg)
@@ -90,7 +98,9 @@ func resolvePath(c Caller, cfg []ConfigValue, hosts map[string]bool) (string, bo
 				return "", false
 			}
 			sb.WriteString(strings.TrimRight(v, "/"))
+			slashed = strings.HasSuffix(v, "/")
 		default:
+			slashed = false
 			sb.WriteString("{}")
 		}
 	}
@@ -111,8 +121,30 @@ func resolvePath(c Caller, cfg []ConfigValue, hosts map[string]bool) (string, bo
 }
 
 // callerParts parses the caller's URL expression, substituting the bound
-// argument into the wrapper's expression for a wrapper caller.
+// argument into the wrapper's expression for a wrapper caller, and replaces
+// every name that resolves to a path constant (read in its own scope) by the
+// constant's value.
 func callerParts(c Caller) ([]part, bool) {
+	parts, ok := rawCallerParts(c)
+	for i, p := range parts {
+		if p.isExpr {
+			if v, found := c.consts.lookupIn(p.expr, c.partScope(p)); found {
+				parts[i] = part{lit: v, wrap: p.wrap}
+			}
+		}
+	}
+	return parts, ok
+}
+
+// partScope is the scope a part's names are read in.
+func (c Caller) partScope(p part) nameScope {
+	if p.wrap {
+		return c.wscope
+	}
+	return c.scope
+}
+
+func rawCallerParts(c Caller) ([]part, bool) {
 	if c.Wrapper == nil {
 		return parseExpr(strings.TrimSpace(c.URLExpr)), true
 	}
@@ -125,6 +157,7 @@ func callerParts(c Caller) ([]part, bool) {
 			found = true
 			continue
 		}
+		p.wrap = true
 		out = append(out, p)
 	}
 	return out, found
@@ -321,10 +354,17 @@ func operandParts(op string) []part {
 		i++
 	}
 	prefix := strings.ToLower(op[:i])
-	if i < len(op) && (op[i] == '"' || op[i] == '\'' || op[i] == '`') && skipString(op, i) == len(op)-1 {
+	if i < len(op) && len(op)-i >= 2 && (op[i] == '"' || op[i] == '\'' || op[i] == '`') && skipString(op, i) == len(op)-1 && op[len(op)-1] == op[i] {
 		q := op[i]
 		body := op[i+1 : len(op)-1]
-		if strings.HasPrefix(op[i:], string(q)+string(q)+string(q)) && len(op)-i >= 6 {
+		if strings.HasPrefix(op[i:], string(q)+string(q)+string(q)) {
+			if len(op)-i < 6 {
+				// an opener or a stub such as """, never a complete literal
+				return []part{{expr: op, isExpr: true}}
+			}
+			if !strings.HasSuffix(op, string(q)+string(q)+string(q)) {
+				return []part{{expr: op, isExpr: true}}
+			}
 			body = op[i+3 : len(op)-3]
 		}
 		if strings.ContainsAny(prefix, "f$") {
@@ -366,7 +406,11 @@ func interpolate(body string) []part {
 				}
 			}
 			flush()
-			out = append(out, part{expr: body[i+1 : j-1], isExpr: true})
+			end := j - 1
+			if depth > 0 {
+				end = len(body) // unterminated hole: the rest is the expression
+			}
+			out = append(out, part{expr: body[i+1 : end], isExpr: true})
 			i = j - 1
 		default:
 			lit.WriteByte(c)
@@ -374,4 +418,42 @@ func interpolate(body string) []part {
 	}
 	flush()
 	return out
+}
+
+// pathTail is the path that follows the last opaque part of the caller's URL
+// (a variable with no known value, such as a wrapper's self.url): everything
+// after it must be literal text or an interpolation standing in a path
+// segment (directly after a "/"). It reports false unless the tail starts
+// with "/" and holds a non-placeholder segment. It only informs model
+// deciders; the rules decider never uses it.
+func pathTail(c Caller) (string, bool) {
+	parts, ok := callerParts(c)
+	if !ok {
+		return "", false
+	}
+	var sb strings.Builder
+	for _, p := range parts {
+		switch {
+		case !p.isExpr:
+			sb.WriteString(p.lit)
+		case strings.HasSuffix(sb.String(), "/"):
+			sb.WriteString("{}")
+		default:
+			if strings.ContainsAny(sb.String(), "?#") {
+				return "", false
+			}
+			sb.Reset()
+		}
+	}
+	tail := sb.String()
+	if !strings.HasPrefix(tail, "/") || strings.Contains(tail, "://") {
+		return "", false
+	}
+	path := Normalize(tail)
+	for _, s := range strings.Split(path, "/") {
+		if s != "" && !strings.Contains(s, "{}") {
+			return path, true
+		}
+	}
+	return "", false
 }

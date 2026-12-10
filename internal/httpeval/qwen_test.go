@@ -277,7 +277,7 @@ func bigConfigQuestion(n int) Question {
 func TestQwenFitsTheInputLimit(t *testing.T) {
 	s := newChatServer(t, chatContent(`{"choice":"none","confidence":0.5,"evidence":[]}`))
 	d := newQwen(s.URL)
-	d.NumCtx = 2048 // limit 1024 tokens = about 2560 bytes
+	d.NumCtx = 2304 // limit 1280 tokens = 3200 bytes; was 2048 before the system text gained the resolved-path clause
 	q := bigConfigQuestion(30)
 	if a := d.Decide(context.Background(), q); a.Err != nil {
 		t.Fatalf("Decide: %v", a.Err)
@@ -292,8 +292,8 @@ func TestQwenFitsTheInputLimit(t *testing.T) {
 	if n := strings.Count(req.Messages[1].Content, strings.Repeat("v", 400)); n == 0 || n >= 30 {
 		t.Errorf("%d of 30 config values sent, want some but not all", n)
 	}
-	if est := estimateTokens(len(qwenSystem) + len(req.Messages[1].Content) + len(req.Format)); est > 1024 {
-		t.Errorf("estimate %d tokens over the limit 1024", est)
+	if est := estimateTokens(len(qwenSystem) + len(req.Messages[1].Content) + len(req.Format)); est > 1280 {
+		t.Errorf("estimate %d tokens over the limit 1280", est)
 	}
 	if st := d.Settings(); st.Asked != 1 || st.Fitted != 1 || st.TooLarge != 0 || st.Refitted != 0 {
 		t.Errorf("settings %+v", st)

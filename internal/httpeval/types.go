@@ -77,6 +77,9 @@ type Endpoint struct {
 	Ref
 	Language, Method, Template, Norm, Handler string
 	ShownTemplate, ShownHandler               string
+	// router is the last name segment of the receiver the route was registered
+	// on; unexported so it never reaches output. Empty for Django and Go.
+	router string
 }
 
 // RawCall is one client call found in source.
@@ -102,6 +105,10 @@ type Caller struct {
 	Language, Method, URLExpr, Symbol, Snippet string
 	SnippetStart                               int
 	Wrapper                                    *WrapperSite
+	consts                                     *pathConsts         // the caller member's path constants; nil is empty
+	locals                                     map[string][]string // bare local names in the URL expression to the literal path texts of their one assignment; scoring only
+	scope                                      nameScope           // where names in URLExpr are read: the call's enclosing function and class
+	wscope                                     nameScope           // the same for names in Wrapper.URLExpr (the wrapper's raw call)
 }
 
 // Question asks a Decider to pick the endpoint a caller reaches.
@@ -109,6 +116,14 @@ type Question struct {
 	Caller     Caller
 	Config     []ConfigValue
 	Candidates []Endpoint
+
+	// resolved is the redacted path the rules decider would resolve for the
+	// caller, computed from the full config before input fitting; empty when
+	// the path does not resolve. resolvedMode says how: strict, host-unchecked
+	// (resolvedUnchecked) or only the tail after an unresolved base
+	// (resolvedTail). The rules decider ignores these fields.
+	resolved     string
+	resolvedMode resolvedMode
 }
 
 // LineRef is evidence cited by a decider.
@@ -125,3 +140,12 @@ type Answer struct {
 	Latency  time.Duration
 	Err      error
 }
+
+// resolvedMode records how Question.resolved was obtained.
+type resolvedMode int
+
+const (
+	resolvedStrict    resolvedMode = iota // the path the rules decider uses
+	resolvedUnchecked                     // host check off; base URL not confirmed
+	resolvedTail                          // only the part after an unresolved base
+)

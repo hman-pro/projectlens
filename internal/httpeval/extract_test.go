@@ -69,6 +69,33 @@ public class InvoicesController : ControllerBase
 		{"csharp minimal api", ft("csharp", "Program.cs", `var app = builder.Build();
 app.MapControllers();
 app.MapPost("/orders", (Order o) => Results.Ok());`), []epWant{{"POST", "/orders", TopLevel, 3}}},
+		{"python add_api_route", ft("python", "r.py", `self.router.add_api_route("/items", list_items, methods=["POST"])
+router.add_api_route(
+    f"/{name}/poll",
+    endpoint=handlers.poll,
+    methods=["GET", "POST"],
+)
+app.add_api_route("/any", handler)`), []epWant{
+			{"POST", "/items", "list_items", 1},
+			{"", "/{name}/poll", "poll", 3},
+			{"", "/any", "handler", 7},
+		}},
+		{"python path keyword decorator", ft("python", "k.py", `@router.put(path="/{id}/pause")
+def pause(id): pass
+
+@router.get(
+    path="",
+)
+def root(): pass`), []epWant{{"PUT", "/{id}/pause", "pause", 1}, {"GET", "", "root", 5}}},
+		{"csharp health checks and map methods", ft("csharp", "Program.cs", `app.MapHealthChecks("/health/ready");
+app.MapMethods("/check", new[] { "OPTIONS" }, h);
+app.MapMethods("/multi", ["GET", "POST"], h);
+app.MapMethods("/hm", new[] { HttpMethods.Options }, h);`), []epWant{
+			{"GET", "/health/ready", TopLevel, 1},
+			{"OPTIONS", "/check", TopLevel, 2},
+			{"", "/multi", TopLevel, 3},
+			{"OPTIONS", "/hm", TopLevel, 4},
+		}},
 		{"go forms", ft("go", "m.go", "package main\n"+`func main() {
 	http.HandleFunc("/plain", h)
 	mux.HandleFunc("GET /y/{id}", h)
@@ -106,6 +133,9 @@ func TestExtractEndpointsNegativeAndMulti(t *testing.T) {
 	want := []epWant{{"", "ok/", TopLevel, 4}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("django: got %+v want %+v", got, want)
+	}
+	if got := gotEndpoints(ExtractEndpoints(ft("python", "v.py", "router.add_api_route(some_var, handler)"))); len(got) != 0 {
+		t.Fatalf("add_api_route without literal: got %+v", got)
 	}
 	g := ft("go", "m.go", "r.HandleFunc(\"/a\", h).Methods(\"GET\", \"POST\")\nr.HandleFunc(\"/b\", h).\n\tMethods(\"put\")")
 	got = gotEndpoints(ExtractEndpoints(g))

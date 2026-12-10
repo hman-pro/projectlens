@@ -90,6 +90,51 @@ func (r *Redactor) Excerpt(s string) string {
 	return capBytes(r.maskAll(out), maxExcerptBytes)
 }
 
+var (
+	tokenSegment = regexp.MustCompile(`^[A-Za-z0-9+=_-]{32,}$`)
+	wordPart     = regexp.MustCompile(`^(?:[a-z]{1,20}|v[0-9]{1,3})$`)
+)
+
+// tokenShaped fails closed: any segment of 32 or more base64/hex characters is
+// a token unless it is a descriptive name, that is words (1-20 lowercase
+// letters) or version tags (v2) joined by "-" or "_".
+func tokenShaped(sg string) bool {
+	if !tokenSegment.MatchString(sg) {
+		return false
+	}
+	if !strings.ContainsAny(sg, "-_") {
+		return true
+	}
+	for _, part := range strings.FieldsFunc(sg, func(r rune) bool { return r == '-' || r == '_' }) {
+		if !wordPart.MatchString(part) {
+			return true
+		}
+	}
+	return false
+}
+
+// Path redacts a resolved URL path. Excerpt masks a long token only when it
+// sits in quotes, and a resolved path is unquoted text, so a secret held in a
+// path constant (`/hooks/<32+ characters>`) would pass it. Path runs Excerpt,
+// then replaces every "/"-separated token-shaped segment (tokenShaped) with
+// [REDACTED], and counts one excerpt redaction when that
+// changed the path.
+func (r *Redactor) Path(p string) string {
+	out := r.Excerpt(p)
+	segs := strings.Split(out, "/")
+	changed := false
+	for i, sg := range segs {
+		if tokenShaped(sg) {
+			segs[i], changed = redacted, true
+		}
+	}
+	if !changed {
+		return out
+	}
+	r.counts.ExcerptRedactions++
+	return strings.Join(segs, "/")
+}
+
 // mayHoldPassword reports whether s has a "pw" or "pa" (any case), which
 // every connPassword keyword starts with, before its last "="; a byte scan
 // spares the regexp most text.

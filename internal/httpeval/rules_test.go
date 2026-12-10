@@ -263,3 +263,15 @@ func TestRulesPythonAndGoRoutesKeepCase(t *testing.T) {
 		}
 	}
 }
+
+func TestRulesResolvesConstantPart(t *testing.T) {
+	consts := buildPathConsts([]FileText{ft("python", "a.py", `ITEMS = "/items"`)})["m"]
+	cfg := []ConfigValue{{Member: "m", Key: "services.base.url", Value: "http://items-api"}}
+	items := ep("m", "s.py", 1, "GET", "/items")
+	orders := ep("m", "s.py", 2, "GET", "/orders")
+	c := Caller{Method: "GET", URLExpr: "BASE_URL + ITEMS", consts: consts}
+	got := NewRules(cfg).Decide(context.Background(), Question{Caller: c, Config: cfg, Candidates: []Endpoint{orders, items}})
+	if got.Choice != items.ID() {
+		t.Errorf("got %v", got.Choice)
+	}
+}

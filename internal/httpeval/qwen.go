@@ -25,7 +25,8 @@ const QwenReplyReserve = 1024
 // PromptMaterial.
 const qwenSystem = "You link an HTTP client call to the server endpoint it reaches in a workspace of " +
 	"services. Read the caller, the wrapper it passes its URL through (if any), the config values of " +
-	"the caller's service and the numbered candidates. Choose exactly one candidate id, or none when " +
+	"the caller's service and the numbered candidates. The resolved path, when shown, is the path the " +
+	"URL expression evaluates to; '(host not found in config)' means no config value names that host, and 'path after an unresolved base' is only the part after a base with no known value. Choose exactly one candidate id, or none when " +
 	"no listed endpoint matches. Reply in JSON: choice (a candidate id or none), confidence (the " +
 	"probability, from 0 to 1, that your choice is right) and evidence (the source line ranges you " +
 	"relied on: file is the file path as shown, without the member, and line_start/line_end are the " +

@@ -28,6 +28,19 @@ func PromptMaterial(q Question) string {
 	fmt.Fprintf(&b, "  language: %s\n", orDash(c.Language))
 	fmt.Fprintf(&b, "  method: %s\n", methodText(c.Method, "(not read)"))
 	fmt.Fprintf(&b, "  url expression: %s\n", c.URLExpr)
+	if q.resolved != "" {
+		// {} is the matcher's hole; {param} reads as a route template to a model
+		// (qwen answered none on exact matches shown with {}).
+		path := strings.ReplaceAll(q.resolved, "{}", "{param}")
+		switch q.resolvedMode {
+		case resolvedUnchecked:
+			fmt.Fprintf(&b, "  resolved path: %s (host not found in config)\n", path)
+		case resolvedTail:
+			fmt.Fprintf(&b, "  path after an unresolved base: %s\n", path)
+		default:
+			fmt.Fprintf(&b, "  resolved path: %s\n", path)
+		}
+	}
 	excerpt(&b, c.Snippet, c.SnippetStart)
 
 	if w := c.Wrapper; w != nil {

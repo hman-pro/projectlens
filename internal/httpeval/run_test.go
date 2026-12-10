@@ -652,3 +652,153 @@ func TestAssembleOracleConflict(t *testing.T) {
 	}}
 	mustAssemble(t, context.Background(), oracleCorpus(), RunInput{Workspace: "w", Cases: ok, Oracle: true, Extra: []Decider{&recordingDecider{}}})
 }
+
+// TestAssembleQuestionCarriesResolvedPath: a caller whose URL goes through a
+// namespace constant carries the path the rules decider resolves; one whose
+// path does not resolve carries none.
+func TestAssembleQuestionCarriesResolvedPath(t *testing.T) {
+	src := "import requests\n\napis = SimpleNamespace(save_license=\"/config/license\")\n\n\n" +
+		"def save():\n    return requests.post(apis.save_license)\n\n\n" +
+		"def other(p):\n    return requests.post(p)\n"
+	c := &Corpus{Redactor: NewRedactor(), Files: []FileText{memFile("connector", "svc/c.py", "python", src,
+		SymbolSpan{ID: 1, Name: "save", Start: 6, End: 7}, SymbolSpan{ID: 2, Name: "other", Start: 10, End: 11})}}
+	cf := CaseFile{Cases: []Case{
+		{Caller: "connector:svc/c.py:7", Expect: "none"},
+		{Caller: "connector:svc/c.py:11", Expect: "none"},
+	}}
+	fake := &recordingDecider{}
+	mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, Extra: []Decider{fake}})
+	if len(fake.qs) != 2 {
+		t.Fatalf("questions = %d, want 2", len(fake.qs))
+	}
+	got := map[int]string{}
+	for _, q := range fake.qs {
+		got[q.Caller.Line] = q.resolved
+	}
+	if got[7] != "/config/license" || got[11] != "" {
+		t.Errorf("resolved paths %v, want /config/license for line 7 and none for line 11", got)
+	}
+}
+
+// TestAssembleUncheckedResolvedPath: a wrapper-style caller whose base is a
+// literal host no config value names fails the strict resolution; the question still carries
+// the path with the host-unchecked flag, a strict one does not carry it, and
+// the rules decider still answers none for the unchecked caller.
+func TestAssembleUncheckedResolvedPath(t *testing.T) {
+	src := "import requests\n\nitems = SimpleNamespace(list_items=\"/items/list\")\n\n\n" +
+		"def list_all(self):\n    return self.get_url(path=items.list_items)\n\n\n" +
+		"def get_url(self, path):\n    return requests.get(f\"http://items-svc:8080{path}\")\n"
+	c := &Corpus{Redactor: NewRedactor(), sites: map[symKey][]CallSite{{"connector", 2}: {{Member: "connector",
+		Caller: SymbolSpan{ID: 1, Name: "list_all", Start: 6, End: 7}, File: "svc/c.py", Line: 7}}},
+		Files: []FileText{memFile("connector", "svc/c.py", "python", src,
+			SymbolSpan{ID: 1, Name: "list_all", Signature: "def list_all(self)", Start: 6, End: 7}, SymbolSpan{ID: 2, Name: "get_url", Signature: "def get_url(self, path)", Start: 10, End: 11})}}
+	cf := CaseFile{Cases: []Case{{Caller: "connector:svc/c.py:7", Expect: "none"}}}
+	fake := &recordingDecider{}
+	mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, Extra: []Decider{fake}})
+	if len(fake.qs) != 1 {
+		t.Fatalf("questions = %d, want 1", len(fake.qs))
+	}
+	q := fake.qs[0]
+	if q.resolved != "/items/list" || q.resolvedMode != resolvedUnchecked {
+		t.Fatalf("resolved %q mode %v, want /items/list unchecked", q.resolved, q.resolvedMode)
+	}
+	if p := PromptMaterial(q); !strings.Contains(p, "  resolved path: /items/list (host not found in config)\n") {
+		t.Errorf("prompt lacks the unchecked suffix:\n%s", p)
+	}
+	if got := (&Rules{}).Decide(context.Background(), q); got.Choice != "none" {
+		t.Errorf("rules answered %+v for an unchecked caller, want none", got)
+	}
+}
+
+// TestAssembleResolvedPathMasksTokens: a secret-like path segment never
+// reaches the prompt, and the masking is counted.
+func TestAssembleResolvedPathMasksTokens(t *testing.T) {
+	src := "import requests\n\nHOOK = \"/hooks/AbCdEf0123456789AbCdEf0123456789xyz\"\n\n\n" +
+		"def fire():\n    return requests.post(HOOK)\n"
+	c := &Corpus{Redactor: NewRedactor(), Files: []FileText{memFile("connector", "svc/h.py", "python", src,
+		SymbolSpan{ID: 1, Name: "fire", Start: 6, End: 7})}}
+	cf := CaseFile{Cases: []Case{{Caller: "connector:svc/h.py:7", Expect: "none"}}}
+	fake := &recordingDecider{}
+	mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, Extra: []Decider{fake}})
+	if len(fake.qs) != 1 || fake.qs[0].resolved != "/hooks/[REDACTED]" {
+		t.Fatalf("questions %+v, want resolved /hooks/[REDACTED]", fake.qs)
+	}
+	if p := PromptMaterial(fake.qs[0]); !strings.Contains(p, "  resolved path: /hooks/[REDACTED]\n") || strings.Contains(p, "AbCdEf") {
+		t.Errorf("prompt leaks or lacks the masked path:\n%s", p)
+	}
+	if n := c.Redactor.Counts().ExcerptRedactions; n != 1 {
+		t.Errorf("ExcerptRedactions = %d, want 1", n)
+	}
+}
+
+func TestRedactorPath(t *testing.T) {
+	r := NewRedactor()
+	if got := r.Path("/config/license"); got != "/config/license" || r.Counts().ExcerptRedactions != 0 {
+		t.Errorf("normal path changed: %q %+v", got, r.Counts())
+	}
+	for _, keep := range []string{"/config/connectors/sync-status-for-all-registered-items", "/a//b", "/x/items-v2-for-all-registered-users-list"} {
+		if got := r.Path(keep); got != keep {
+			t.Errorf("path %q changed to %q", keep, got)
+		}
+	}
+	if got := r.Path("/t/AbCdEfGhIjKlMnOpQrStUvWxYzAbCdEfGh"); got != "/t/[REDACTED]" {
+		t.Errorf("letter-only mixed-case token: %q", got)
+	}
+	for _, mask := range []string{strings.Repeat("a", 36), strings.Repeat("Q", 33), "123e4567-e89b-12d3-a456-426614174000"} {
+		if got := r.Path("/t/" + mask); got != "/t/[REDACTED]" {
+			t.Errorf("segment %q: %q", mask, got)
+		}
+	}
+	jwt := "/auth/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc"
+	if got := r.Path(jwt); strings.Contains(got, "eyJ") {
+		t.Errorf("jwt-shaped segment kept: %q", got)
+	}
+	if got := r.Path("/k/AbCdEf0123456789AbCdEf0123456789xyz/x"); got != "/k/[REDACTED]/x" {
+		t.Errorf("got %q", got)
+	}
+}
+
+// TestAssembleTailAfterUnresolvedBase: a wrapper building f"{self.url}{path}"
+// with a variable base shows only the known path tail; a tail that is only a
+// placeholder shows nothing; rules still answer none.
+func TestAssembleTailAfterUnresolvedBase(t *testing.T) {
+	run := func(arg string) Question {
+		src := "import requests\n\nitems = SimpleNamespace(list_items=\"/items/list\")\n\n\n" +
+			"def list_all(self):\n    return self.get_url(path=" + arg + ")\n\n\n" +
+			"def get_url(self, path):\n    return requests.get(f\"{self.url}{path}\")\n"
+		c := &Corpus{Redactor: NewRedactor(), sites: map[symKey][]CallSite{{"connector", 2}: {{Member: "connector",
+			Caller: SymbolSpan{ID: 1, Name: "list_all", Start: 6, End: 7}, File: "svc/c.py", Line: 7}}},
+			Files: []FileText{memFile("connector", "svc/c.py", "python", src,
+				SymbolSpan{ID: 1, Name: "list_all", Signature: "def list_all(self)", Start: 6, End: 7},
+				SymbolSpan{ID: 2, Name: "get_url", Signature: "def get_url(self, path)", Start: 10, End: 11})}}
+		cf := CaseFile{Cases: []Case{{Caller: "connector:svc/c.py:7", Expect: "none"}}}
+		fake := &recordingDecider{}
+		mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, Extra: []Decider{fake}})
+		if len(fake.qs) != 1 {
+			t.Fatalf("questions = %d, want 1", len(fake.qs))
+		}
+		return fake.qs[0]
+	}
+	q := run("items.list_items")
+	if p := PromptMaterial(q); !strings.Contains(p, "\n  path after an unresolved base: /items/list\n") {
+		t.Errorf("prompt lacks the tail line:\n%s", p)
+	}
+	if a := (&Rules{}).Decide(context.Background(), q); a.Choice != "none" {
+		t.Errorf("rules answered %+v, want none", a)
+	}
+	if p := PromptMaterial(run("x")); strings.Contains(p, "resolved path") || strings.Contains(p, "unresolved base") {
+		t.Errorf("placeholder-only tail shows a path line:\n%s", p)
+	}
+}
+
+// TestPathTailStopsAtQuery: text before an opaque part that holds a query or
+// fragment marker never yields a tail.
+func TestPathTailStopsAtQuery(t *testing.T) {
+	cl := Caller{URLExpr: `f"{base}/items?next={u}/more"`}
+	if p, ok := pathTail(cl); ok {
+		t.Errorf("pathTail = %q, want none", p)
+	}
+	if p, ok := pathTail(Caller{URLExpr: `f"{base}/items/{i}/more"`}); !ok || p != "/items/{}/more" {
+		t.Errorf("pathTail = %q %v, want /items/{}/more", p, ok)
+	}
+}

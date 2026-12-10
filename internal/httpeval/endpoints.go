@@ -206,11 +206,68 @@ func chainTail(s srcText, off int) string {
 }
 
 var (
-	pyDecoRe   = regexp.MustCompile(`@[\w.]+\.(route|get|post|put|patch|delete)\(`)
+	pyDecoRe   = regexp.MustCompile(`@([\w.]+)\.(route|get|post|put|patch|delete)\(`)
 	pyDefRe    = regexp.MustCompile(`(?:async\s+)?def\s+(\w+)`)
 	pyMethodRe = regexp.MustCompile(`methods\s*=\s*[\[(]([^\])]*)[\])]`)
 	pyPathRe   = regexp.MustCompile(`(?:^|[^.\w])path\(`)
+	// pyAddRouteRe captures the receiver (group 1), kept for router-prefix work.
+	pyAddRouteRe = regexp.MustCompile(`\b([\w.]+)\.add_api_route\(`)
+	pyPathKwRe   = regexp.MustCompile(`^path\s*=\s*`)
+	pyEndpointKw = regexp.MustCompile(`^endpoint\s*=\s*`)
+	pyFStringRe  = regexp.MustCompile(`^[fF]["']`)
+	pyDottedRe   = regexp.MustCompile(`^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$`)
 )
+
+// pyPathArg finds the route path of a decorator or add_api_route call: the
+// keyword path= when present, else the first positional argument. fstr allows
+// an f-string (holes kept as written). start is the offset of the path value.
+func pyPathArg(args []arg, fstr bool) (path string, start int, ok bool) {
+	val, start := args[0].text, args[0].start
+	for _, c := range args {
+		if loc := pyPathKwRe.FindStringIndex(c.text); loc != nil {
+			val, start = c.text[loc[1]:], c.start+loc[1]
+			break
+		}
+	}
+	if fstr && pyFStringRe.MatchString(val) {
+		val = val[1:]
+		start++
+	}
+	path, ok = literal(val)
+	return path, start, ok
+}
+
+// pyMethods lists the methods named by a methods=[...] argument.
+func pyMethods(args []arg) []string {
+	var ms []string
+	for _, a := range args {
+		if mm := pyMethodRe.FindStringSubmatch(a.text); mm != nil {
+			for _, p := range strings.Split(mm[1], ",") {
+				if v := strings.ToUpper(strings.Trim(strings.TrimSpace(p), `"'`)); v != "" {
+					ms = append(ms, v)
+				}
+			}
+		}
+	}
+	return ms
+}
+
+// pyHandlerArg returns the handler name of an add_api_route call: the second
+// positional argument or endpoint=, when a plain (dotted) name.
+func pyHandlerArg(args []arg) string {
+	for i, a := range args[1:] {
+		v := a.text
+		if loc := pyEndpointKw.FindStringIndex(v); loc != nil {
+			v = v[loc[1]:]
+		} else if i != 0 {
+			continue
+		}
+		if pyDottedRe.MatchString(v) {
+			return v[strings.LastIndexByte(v, '.')+1:]
+		}
+	}
+	return ""
+}
 
 func pythonEndpoints(f FileText, s srcText) []Endpoint {
 	var out []Endpoint
@@ -219,25 +276,15 @@ func pythonEndpoints(f FileText, s srcText) []Endpoint {
 		if !ok || len(args) == 0 {
 			continue
 		}
-		path, isLit := literal(args[0].text)
+		path, pathStart, isLit := pyPathArg(args, false)
 		if !isLit {
 			continue
 		}
-		verb := s.text[m[2]:m[3]]
+		verb := s.text[m[4]:m[5]]
 		method := strings.ToUpper(verb)
 		if verb == "route" {
 			method = "GET" // Flask and Quart default
-			var ms []string
-			for _, a := range args[1:] {
-				if mm := pyMethodRe.FindStringSubmatch(a.text); mm != nil {
-					for _, p := range strings.Split(mm[1], ",") {
-						if v := strings.ToUpper(strings.Trim(strings.TrimSpace(p), `"'`)); v != "" {
-							ms = append(ms, v)
-						}
-					}
-				}
-			}
-			switch {
+			switch ms := pyMethods(args[1:]); {
 			case len(ms) == 1:
 				method = ms[0]
 			case len(ms) > 1:
@@ -248,7 +295,27 @@ func pythonEndpoints(f FileText, s srcText) []Endpoint {
 		if dm := pyDefRe.FindStringSubmatch(s.text[m[0]:]); dm != nil {
 			handler = dm[1]
 		}
-		out = append(out, Endpoint{Ref: Ref{Line: s.line(args[0].start)}, Method: method, Template: path, Handler: handler})
+		out = append(out, Endpoint{Ref: Ref{Line: s.line(pathStart)}, Method: method, Template: path, Handler: handler, router: lastSeg(s.text[m[2]:m[3]])})
+	}
+	for _, m := range pyAddRouteRe.FindAllStringSubmatchIndex(s.text, -1) {
+		args, ok := parseArgs(s.text, m[1]-1, 0)
+		if !ok || len(args) == 0 {
+			continue
+		}
+		path, pathStart, isLit := pyPathArg(args, true)
+		if !isLit {
+			continue
+		}
+		line := s.line(pathStart)
+		handler := pyHandlerArg(args)
+		if handler == "" {
+			handler = handlerAt(f, line)
+		}
+		method := ""
+		if ms := pyMethods(args[1:]); len(ms) == 1 {
+			method = ms[0]
+		}
+		out = append(out, Endpoint{Ref: Ref{Line: line}, Method: method, Template: path, Handler: handler, router: lastSeg(s.text[m[2]:m[3]])})
 	}
 	for _, m := range pyPathRe.FindAllStringIndex(s.text, -1) {
 		args, ok := parseArgs(s.text, m[1]-1, 2)
@@ -269,8 +336,12 @@ var (
 	csClassRe    = regexp.MustCompile(`\bclass\s+(\w+)`)
 	csRouteRe    = regexp.MustCompile(`\[\s*Route\(\s*"([^"]*)"`)
 	csHTTPAttrRe = regexp.MustCompile(`\[\s*Http(Get|Post|Put|Patch|Delete|Head|Options)\b(\(\s*"([^"]*)")?`)
-	csMapRe      = regexp.MustCompile(`\b\w+\.Map(Get|Post|Put|Patch|Delete)\(\s*"([^"]*)"`)
-	csMethodRe   = regexp.MustCompile(`^[^()=;{]*?\b(\w+)\s*(?:<[^()]*>)?\s*\(`)
+	csMapRe      = regexp.MustCompile(`\b(\w+)\.Map(Get|Post|Put|Patch|Delete)\(\s*"([^"]*)"`)
+	// Group 1 is the receiver (kept for router-prefix work).
+	csHealthRe      = regexp.MustCompile(`\b(\w+)\.MapHealthChecks\(\s*"([^"]*)"`)
+	csMapMethRe     = regexp.MustCompile(`\b(\w+)\.MapMethods\(\s*"([^"]*)"`)
+	csHTTPMethodsRe = regexp.MustCompile(`"([A-Za-z]+)"|\bHttpMethods\.(\w+)`)
+	csMethodRe      = regexp.MustCompile(`^[^()=;{]*?\b(\w+)\s*(?:<[^()]*>)?\s*\(`)
 )
 
 type csClass struct {
@@ -341,9 +412,24 @@ func csharpEndpoints(f FileText, s srcText) []Endpoint {
 		out = append(out, Endpoint{Ref: Ref{Line: line}, Method: strings.ToUpper(s.text[m[2]:m[3]]), Template: tmpl, Handler: handler})
 	}
 	for _, m := range csMapRe.FindAllStringSubmatchIndex(s.text, -1) {
+		line := s.line(m[6])
+		out = append(out, Endpoint{Ref: Ref{Line: line}, Method: strings.ToUpper(s.text[m[4]:m[5]]),
+			Template: s.text[m[6]:m[7]], Handler: handlerAt(f, line), router: lastSeg(s.text[m[2]:m[3]])})
+	}
+	for _, m := range csHealthRe.FindAllStringSubmatchIndex(s.text, -1) {
 		line := s.line(m[4])
-		out = append(out, Endpoint{Ref: Ref{Line: line}, Method: strings.ToUpper(s.text[m[2]:m[3]]),
-			Template: s.text[m[4]:m[5]], Handler: handlerAt(f, line)})
+		out = append(out, Endpoint{Ref: Ref{Line: line}, Method: "GET", Template: s.text[m[4]:m[5]], Handler: handlerAt(f, line), router: s.text[m[2]:m[3]]})
+	}
+	for _, m := range csMapMethRe.FindAllStringSubmatchIndex(s.text, -1) {
+		line := s.line(m[4])
+		method := ""
+		open := m[0] + strings.IndexByte(s.text[m[0]:], '(')
+		if args, ok := parseArgs(s.text, open, 2); ok && len(args) == 2 {
+			if vs := csHTTPMethodsRe.FindAllStringSubmatch(args[1].text, -1); len(vs) == 1 {
+				method = strings.ToUpper(vs[0][1] + vs[0][2])
+			}
+		}
+		out = append(out, Endpoint{Ref: Ref{Line: line}, Method: method, Template: s.text[m[4]:m[5]], Handler: handlerAt(f, line), router: s.text[m[2]:m[3]]})
 	}
 	return out
 }
@@ -365,3 +451,6 @@ func csJoin(c csClass, action, method string) string {
 	t = strings.ReplaceAll(t, "[controller]", strings.TrimSuffix(c.name, "Controller"))
 	return strings.ReplaceAll(t, "[action]", method)
 }
+
+// lastSeg is the last dotted segment of a receiver: self.router -> router.
+func lastSeg(recv string) string { return recv[strings.LastIndexByte(recv, '.')+1:] }

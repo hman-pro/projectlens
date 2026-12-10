@@ -147,3 +147,45 @@ func TestSnippetBounds(t *testing.T) {
 		t.Errorf("top-level bounds = %d..%d, want 1..3", lo, hi)
 	}
 }
+
+func TestPromptShowsResolvedPath(t *testing.T) {
+	q := promptQuestion()
+	q.resolved = "/config/license"
+	p := PromptMaterial(q)
+	want := "  url expression: " + q.Caller.URLExpr + "\n  resolved path: /config/license\n"
+	if !strings.Contains(p, want) {
+		t.Errorf("prompt lacks the resolved path right after the url expression:\n%s", p)
+	}
+	if strings.Contains(PromptMaterial(promptQuestion()), "resolved path") {
+		t.Errorf("prompt shows a resolved path line for a question without one")
+	}
+}
+
+func TestPromptNamesPathHoles(t *testing.T) {
+	q := promptQuestion()
+	for _, mode := range []resolvedMode{resolvedStrict, resolvedUnchecked, resolvedTail} {
+		q.resolved, q.resolvedMode = "/pools/{}/slots/{}", mode
+		p := PromptMaterial(q)
+		if !strings.Contains(p, ": /pools/{param}/slots/{param}") || strings.Contains(p, "{}") {
+			t.Errorf("mode %d: holes not shown as {param}:\n%s", mode, p)
+		}
+	}
+}
+
+func TestPromptMarksUncheckedPath(t *testing.T) {
+	q := promptQuestion()
+	q.resolved, q.resolvedMode = "/items/list", resolvedUnchecked
+	if p := PromptMaterial(q); !strings.Contains(p, "\n  resolved path: /items/list (host not found in config)\n") {
+		t.Errorf("prompt lacks the unchecked suffix:\n%s", p)
+	}
+	q.resolvedMode = resolvedStrict
+	if p := PromptMaterial(q); strings.Contains(p, "not checked") {
+		t.Errorf("strict path carries the suffix:\n%s", p)
+	}
+}
+
+func TestQwenSystemNamesResolvedPath(t *testing.T) {
+	if !strings.Contains(qwenSystem, "resolved path") || !strings.Contains(qwenSystem, "host not found in config") {
+		t.Errorf("qwen system text does not explain the resolved path line")
+	}
+}

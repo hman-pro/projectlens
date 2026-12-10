@@ -96,3 +96,53 @@ func TestShortlistCSharpSegmentsIgnoreCase(t *testing.T) {
 		t.Errorf("resolved shortlist %v, want the C# route first", got)
 	}
 }
+
+func TestShortlistUsesPathConstants(t *testing.T) {
+	consts := buildPathConsts([]FileText{ft("python", "a.py", "apis = SimpleNamespace(list_items=\"/items/active\")")})["m"]
+	all := []Endpoint{
+		ep("m", "a.py", 1, "GET", "/items/{id}"),
+		ep("m", "a.py", 2, "GET", "/orders/active"),
+		ep("m", "a.py", 3, "GET", "/items/active"),
+	}
+	c := Caller{Method: "GET", URLExpr: "self.get_url(path=apis.list_items)", consts: consts}
+	got := Shortlist(c, nil, all)
+	if got[0].ID() != "m:a.py:3" {
+		t.Errorf("got %v", ids(got))
+	}
+}
+
+func TestShortlistWrapperTailSegments(t *testing.T) {
+	all := []Endpoint{
+		ep("m", "a.py", 1, "GET", "/zzz"),
+		ep("m", "a.py", 2, "GET", "/manage/state"),
+	}
+	c := Caller{Method: "GET", URLExpr: "base",
+		Wrapper: &WrapperSite{Param: "url", URLExpr: `f"{url}/manage/state"`}}
+	if got := Shortlist(c, nil, all); got[0].ID() != "m:a.py:2" {
+		t.Errorf("got %v", ids(got))
+	}
+}
+
+func TestShortlistLocalVariableSegments(t *testing.T) {
+	src := "class A {\n  void M() {\n    var url = $\"{baseUrl}/items/ready\";\n    client.GetAsync(url);\n  }\n  void N() {\n    var url = $\"{baseUrl}/items/ready\";\n    url = Other();\n    client.GetAsync(url);\n  }\n  void P() {\n    client.GetAsync(url);\n    var url = $\"{baseUrl}/items/late\";\n  }\n}"
+	f := ft("csharp", "A.cs", src, SymbolSpan{Name: "M", Start: 2, End: 5}, SymbolSpan{Name: "N", Start: 6, End: 10}, SymbolSpan{Name: "P", Start: 11, End: 14})
+	all := []Endpoint{
+		ep("m", "a.cs", 1, "GET", "/zzz"),
+		ep("m", "a.cs", 2, "GET", "/items/ready"),
+		ep("m", "a.cs", 3, "GET", "/items/late"),
+	}
+	mk := func(line int) Caller {
+		c := Caller{Ref: Ref{Member: "m", File: "A.cs", Line: line}, Method: "GET", URLExpr: "url"}
+		c.locals = localPathTexts(f, c)
+		return c
+	}
+	if got := Shortlist(mk(4), nil, all); got[0].ID() != "m:a.cs:2" {
+		t.Errorf("single assignment: %v", ids(got))
+	}
+	if got := Shortlist(mk(9), nil, all); got[0].ID() != "m:a.cs:1" {
+		t.Errorf("assigned twice must contribute nothing: %v", ids(got))
+	}
+	if got := Shortlist(mk(12), nil, all); got[0].ID() != "m:a.cs:1" {
+		t.Errorf("assignment after the call must not count: %v", ids(got))
+	}
+}

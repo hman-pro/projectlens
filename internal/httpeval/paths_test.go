@@ -24,3 +24,21 @@ func TestNormalize(t *testing.T) {
 		}
 	}
 }
+
+func TestParseExprLoneQuoteIsOpaque(t *testing.T) {
+	for _, in := range []string{`"`, `'`, `""`, `"""`, `f"`, `'''`, "`", `f"{`, `f"{x`, `"abc`, `"/items`, "'''abc"} {
+		parts := parseExpr(in)
+		for _, pt := range parts {
+			if !pt.isExpr && pt.lit != "" {
+				t.Errorf("parseExpr(%q) produced literal %q", in, pt.lit)
+			}
+		}
+	}
+}
+
+func TestParseExprEmptyLiteral(t *testing.T) {
+	parts := parseExpr(`""`)
+	if len(parts) != 1 || parts[0].isExpr || parts[0].lit != "" {
+		t.Errorf("parseExpr(empty quotes) = %+v, want one empty literal", parts)
+	}
+}

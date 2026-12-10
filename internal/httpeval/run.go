@@ -90,6 +90,7 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 	placed := 0
 	infos := make(map[string]CallerInfo, len(callers))
 	var questions []Question
+	hostSet := configHosts(c.Config) // the host set NewRules(c.Config) decides with
 	for _, cl := range callers {
 		id := cl.ID()
 		info := CallerInfo{Spans: callerSpans(c, cl)}
@@ -106,7 +107,15 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 					placed++
 				}
 			}
-			questions = append(questions, Question{Caller: cl, Config: cfg, Candidates: cands})
+			resolved, mode := "", resolvedStrict
+			if p, ok := resolvePath(cl, cfg, hostSet); ok {
+				resolved = c.Redactor.Path(p)
+			} else if p, ok := resolvePath(cl, cfg, nil); ok {
+				resolved, mode = c.Redactor.Path(p), resolvedUnchecked
+			} else if p, ok := pathTail(cl); ok {
+				resolved, mode = c.Redactor.Path(p), resolvedTail
+			}
+			questions = append(questions, Question{Caller: cl, Config: cfg, Candidates: cands, resolved: resolved, resolvedMode: mode})
 		}
 		infos[id] = info
 	}
@@ -199,18 +208,40 @@ func extractAll(c *Corpus) ([]Endpoint, map[string]Span, map[string]Endpoint, []
 	first := map[string]Endpoint{}
 	var raw []RawCall
 	epSpans := map[string]Span{}
+	var all []Endpoint
 	for _, f := range c.Files {
-		for _, e := range ExtractEndpoints(f) {
-			e.ShownTemplate, e.ShownHandler = c.Redactor.Excerpt(e.Template), c.Redactor.Excerpt(e.Handler)
-			eps = append(eps, e)
-			epSpans[e.ID()] = spanOf(f, e.Line)
-			if _, seen := first[e.ID()]; !seen {
-				first[e.ID()] = e
-			}
-		}
+		all = append(all, ExtractEndpoints(f)...)
 		raw = append(raw, ExtractCalls(f)...)
 	}
-	return eps, epSpans, first, BuildCallers(c, raw)
+	all = composePrefixes(c.Files, all)
+	fileOf := map[[2]string]FileText{}
+	for _, f := range c.Files {
+		fileOf[[2]string{f.Member, f.Path}] = f
+	}
+	for _, e := range all {
+		e.ShownTemplate, e.ShownHandler = c.Redactor.Excerpt(e.Template), c.Redactor.Excerpt(e.Handler)
+		eps = append(eps, e)
+		epSpans[e.ID()] = spanOf(fileOf[[2]string{e.Member, e.File}], e.Line)
+		if _, seen := first[e.ID()]; !seen {
+			first[e.ID()] = e
+		}
+	}
+	callers := BuildCallers(c, raw)
+	consts := buildPathConsts(c.Files)
+	for i := range callers {
+		cl := &callers[i]
+		cl.consts = consts[cl.Member]
+		if w := cl.Wrapper; w != nil {
+			if wf, ok := c.file(w.Member, w.File); ok {
+				cl.wscope = scopeAt(wf, w.Line)
+			}
+		}
+		if f, ok := c.file(cl.Member, cl.File); ok {
+			cl.scope = scopeAt(f, cl.Line)
+			cl.locals = localPathTexts(f, *cl)
+		}
+	}
+	return eps, epSpans, first, callers
 }
 
 // Shortlists lists every caller of the corpus in id order, each with its

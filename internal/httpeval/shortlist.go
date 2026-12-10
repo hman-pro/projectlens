@@ -25,11 +25,24 @@ func callerSegments(c Caller, cfg []ConfigValue, resolved string, ok bool) map[s
 		return literalSegments(resolved)
 	}
 	segs := map[string]bool{}
-	parts := parseExpr(strings.TrimSpace(c.URLExpr))
+	parts, ok := callerParts(c)
+	if !ok {
+		parts = parseExpr(strings.TrimSpace(c.URLExpr))
+	}
 	for _, p := range parts {
 		if !p.isExpr {
 			for s := range literalSegments(p.lit) {
 				segs[s] = true
+			}
+		} else {
+			vals := c.consts.refsInScope(p.expr, c.partScope(p))
+			if !p.wrap {
+				vals = append(vals, c.locals[strings.TrimSpace(p.expr)]...)
+			}
+			for _, v := range vals {
+				for s := range literalSegments(v) {
+					segs[s] = true
+				}
 			}
 		}
 	}

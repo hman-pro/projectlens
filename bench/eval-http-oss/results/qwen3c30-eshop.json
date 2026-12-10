@@ -2,8 +2,8 @@
   "workspace": "eshop",
   "totals": {
     "cases": 46,
-    "stale": 1,
-    "shortlist_recall": 0.8571428571428571,
+    "stale": 0,
+    "shortlist_recall": 0.896551724137931,
     "files_skipped_changed": 0,
     "files_skipped_missing": 0,
     "config_dropped": 1,
@@ -17,15 +17,15 @@
       "name": "qwen",
       "available": true,
       "counts": {
-        "correct_link": 11,
+        "correct_link": 9,
         "correct_none": 17,
         "error": 0,
         "false_link": 0,
-        "missed": 17,
+        "missed": 20,
         "wrong_link": 0
       },
       "precision": 1,
-      "recall": 0.39285714285714285,
+      "recall": 0.3103448275862069,
       "confidence_kind": "self_reported",
       "calibration": [
         {
@@ -43,23 +43,23 @@
         {
           "lo": 0.9,
           "hi": 1,
-          "n": 45,
-          "correct": 28
+          "n": 46,
+          "correct": 26
         }
       ],
       "calibration_below": 0,
-      "evidence_valid": 58,
-      "evidence_total": 59,
-      "latency_p50_ms": 1049,
-      "latency_p95_ms": 1684,
+      "evidence_valid": 59,
+      "evidence_total": 62,
+      "latency_p50_ms": 942,
+      "latency_p95_ms": 1789,
       "by_tag": {
         "config": {
-          "correct_link": 11,
-          "missed": 17
+          "correct_link": 9,
+          "missed": 19
         },
         "constants": {
-          "correct_link": 11,
-          "missed": 15
+          "correct_link": 9,
+          "missed": 17
         },
         "e001": {
           "missed": 1
@@ -74,13 +74,13 @@
           "correct_link": 1
         },
         "e005": {
-          "correct_link": 1
+          "missed": 1
         },
         "e006": {
           "correct_none": 1
         },
         "e007": {
-          "correct_link": 1
+          "missed": 1
         },
         "e008": {
           "missed": 1
@@ -122,7 +122,7 @@
           "correct_link": 1
         },
         "e021": {
-          "correct_link": 1
+          "missed": 1
         },
         "e022": {
           "missed": 1
@@ -179,7 +179,7 @@
           "correct_link": 1
         },
         "e040": {
-          "missed": 1
+          "correct_link": 1
         },
         "e041": {
           "missed": 1
@@ -196,29 +196,35 @@
         "e045": {
           "missed": 1
         },
+        "e046": {
+          "missed": 1
+        },
         "lookalike": {
-          "correct_link": 6,
-          "missed": 10
+          "correct_link": 7,
+          "missed": 9
         },
         "not-http": {
           "correct_none": 14
         },
         "param": {
           "correct_none": 3,
-          "missed": 2
+          "missed": 3
         },
         "prefix": {
-          "correct_link": 11,
-          "missed": 17
+          "correct_link": 9,
+          "missed": 19
         },
         "same-member": {
-          "correct_link": 11,
-          "missed": 17
+          "correct_link": 9,
+          "missed": 20
+        },
+        "unextracted": {
+          "missed": 1
         },
         "wrapper": {
-          "correct_link": 4,
+          "correct_link": 2,
           "correct_none": 3,
-          "missed": 7
+          "missed": 10
         }
       },
       "model": "qwen3-coder:30b",

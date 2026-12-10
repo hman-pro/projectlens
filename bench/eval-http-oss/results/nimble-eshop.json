@@ -2,8 +2,8 @@
   "workspace": "eshop",
   "totals": {
     "cases": 46,
-    "stale": 1,
-    "shortlist_recall": 0.8571428571428571,
+    "stale": 0,
+    "shortlist_recall": 0.896551724137931,
     "files_skipped_changed": 0,
     "files_skipped_missing": 0,
     "config_dropped": 1,
@@ -17,45 +17,45 @@
       "name": "autotrust",
       "available": true,
       "counts": {
-        "correct_link": 21,
-        "correct_none": 15,
+        "correct_link": 23,
+        "correct_none": 16,
         "error": 0,
-        "false_link": 2,
-        "missed": 6,
+        "false_link": 1,
+        "missed": 5,
         "wrong_link": 1
       },
-      "precision": 0.875,
-      "recall": 0.75,
+      "precision": 0.92,
+      "recall": 0.7931034482758621,
       "confidence_kind": "probability",
       "calibration": [
         {
           "lo": 0.5,
           "hi": 0.7,
-          "n": 2,
-          "correct": 2
+          "n": 4,
+          "correct": 3
         },
         {
           "lo": 0.7,
           "hi": 0.9,
-          "n": 2,
-          "correct": 1
+          "n": 4,
+          "correct": 3
         },
         {
           "lo": 0.9,
           "hi": 1,
-          "n": 35,
-          "correct": 31
+          "n": 36,
+          "correct": 33
         }
       ],
-      "calibration_below": 6,
+      "calibration_below": 2,
       "evidence_valid": 0,
       "evidence_total": 0,
-      "latency_p50_ms": 568,
-      "latency_p95_ms": 660,
+      "latency_p50_ms": 630,
+      "latency_p95_ms": 1143,
       "by_tag": {
         "config": {
-          "correct_link": 21,
-          "missed": 6,
+          "correct_link": 22,
+          "missed": 5,
           "wrong_link": 1
         },
         "constants": {
@@ -103,7 +103,7 @@
           "missed": 1
         },
         "e014": {
-          "false_link": 1
+          "correct_none": 1
         },
         "e015": {
           "missed": 1
@@ -193,38 +193,45 @@
           "correct_link": 1
         },
         "e044": {
-          "missed": 1
+          "correct_link": 1
         },
         "e045": {
           "correct_link": 1
         },
+        "e046": {
+          "correct_link": 1
+        },
         "lookalike": {
-          "correct_link": 12,
-          "missed": 3,
+          "correct_link": 13,
+          "missed": 2,
           "wrong_link": 1
         },
         "not-http": {
           "correct_none": 14
         },
         "param": {
-          "correct_none": 1,
-          "false_link": 2,
+          "correct_link": 1,
+          "correct_none": 2,
+          "false_link": 1,
           "missed": 2
         },
         "prefix": {
-          "correct_link": 21,
-          "missed": 6,
+          "correct_link": 22,
+          "missed": 5,
           "wrong_link": 1
         },
         "same-member": {
-          "correct_link": 21,
-          "missed": 6,
+          "correct_link": 23,
+          "missed": 5,
           "wrong_link": 1
         },
+        "unextracted": {
+          "correct_link": 1
+        },
         "wrapper": {
-          "correct_link": 6,
-          "correct_none": 1,
-          "false_link": 2,
+          "correct_link": 7,
+          "correct_none": 2,
+          "false_link": 1,
           "missed": 4,
           "wrong_link": 1
         }

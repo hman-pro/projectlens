@@ -3,14 +3,14 @@
   "totals": {
     "cases": 31,
     "stale": 12,
-    "shortlist_recall": 0,
+    "shortlist_recall": 1,
     "files_skipped_changed": 0,
     "files_skipped_missing": 0,
     "config_dropped": 1803,
     "urls_stripped": 7,
     "excerpt_redactions": 11,
     "oracle": true,
-    "oracle_placed": 1
+    "oracle_placed": 0
   },
   "deciders": [
     {
@@ -31,14 +31,14 @@
         {
           "lo": 0.5,
           "hi": 0.7,
-          "n": 1,
-          "correct": 1
+          "n": 0,
+          "correct": 0
         },
         {
           "lo": 0.7,
           "hi": 0.9,
-          "n": 2,
-          "correct": 2
+          "n": 3,
+          "correct": 3
         },
         {
           "lo": 0.9,
@@ -50,8 +50,8 @@
       "calibration_below": 0,
       "evidence_valid": 0,
       "evidence_total": 0,
-      "latency_p50_ms": 32,
-      "latency_p95_ms": 3861,
+      "latency_p50_ms": 31,
+      "latency_p95_ms": 82,
       "by_tag": {
         "config": {
           "correct_link": 1,
