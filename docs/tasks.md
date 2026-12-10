@@ -1,10 +1,25 @@
 # ProjectLens Tasks
 
-Date: 2026-12-09
+Date: 2026-12-10
 Status: canonical project task list
 
 This file owns the current task queue. Older dated priority notes and parked
 backlogs should be folded here instead of creating another competing list.
+
+## Direction
+
+Set 2026-12-10; every new feature follows it.
+
+- **AI-native first.** The first interface to ProjectLens is a coding agent: Claude first, with
+  Codex and OpenCode supported. Agents act on ProjectLens (set up, sync, index, check status,
+  evaluate) through `lens` CLI commands with `--json`; they get code context from ProjectLens
+  through MCP, always.
+- **Use LLMs fully.** Model stages (summarization, model-assisted decisions) are on by default.
+  Code may go to an open-weight model on any endpoint the operator configures (local or a borrowed
+  host) or to a coding agent the operator already uses on that code; secrets are stripped before
+  anything leaves the process, and nothing else receives code. This replaces "local-only by
+  default"; the constitution, `AGENTS.md` and the privacy design change with the cross-service
+  edges spec, the first feature that sends code during indexing.
 
 ## Priority Rules
 
@@ -25,12 +40,13 @@ backlogs should be folded here instead of creating another competing list.
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
+| `P1` | Cross-service dependency edges (HTTP/REST first; then gRPC/`.proto`, queues, generated clients) | Active | Brainstormed 2026-12-10, HTTP/REST only (gRPC, queues and generated clients are follow-on specs). Use: impact and dependency analysis, so a missing link is worse than a wrong one: links show as rule-matched, model-linked (score, evidence) or unresolved with candidates; the cutoff from measured precision sets the label, not visibility. The `nimble:9b` step is on by default. Each member stores its routes and outbound HTTP calls at index time; a workspace link step reads those facts, runs rules then the model with a decision cache, and stores links in the workspace catalog. Next: spec input and cold review. | Agents can see which service calls which endpoint, RPC, or queue across the members of a workspace, in C#, Python, and Go, with trust labels. |
 
 ## Next Tasks
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
-| — | None. The cross-service edges spec follows the Active row. | — | — | — |
+| — | None. Spec 009 and SQL/ORM data access follow the Active row. | — | — | — |
 
 ## Planned Tasks
 
@@ -49,7 +65,9 @@ backlogs should be folded here instead of creating another competing list.
 | `P2` | Residue census: size a model-assisted resolution stage | Planned | Run the spec 005 `syntax resolution` counts (`typed`, `typed_outside`, `kept`, `by_name`, `no_edge`) on a real workspace, per language and project, and sample the `by_name` and `no_edge` calls by cause. Input to whether a model-assisted stage (a model choosing among statically listed candidates, under its own provenance) is worth a spec. | A census table with counts and sampled causes is recorded, and the decision is a row here. |
 | `P2` | Data-access chains through a second library (consumer → library A helper → library B helper) | Planned | Follow-on of spec 004, which crosses one project boundary only. | A consumer reaching a container through two libraries is listed, `inferred`, within the hop budget. |
 | `P1` | SQL and ORM data access from C#/Python onto the same data nodes | Planned | Write the Spec Kit spec. Raised from P2 because relational stores are the common case: recognise SQL strings and ORM entity mappings in C#/Python and attach `reads_table`/`writes_table` edges to the existing `datastore_tables` nodes, with trust labels, as spec 003 did for document containers. | `get_data_context` on a migration table lists C#/Python readers and writers beside the Go SQL scanner's. |
-| `P1` | Cross-service dependency edges (HTTP/REST first; then gRPC/`.proto`, queues, generated clients) | Planned | Write the Spec Kit spec next: the decider is `nimble:9b` (Recently Done), and that row's extraction is the spec's starting point. It builds on 001 (C#/Python symbols) and 002 (workspaces: the services are members of one workspace, so an edge can link a caller in one member schema to an endpoint in another); it may split by transport. Any persisted model-suggested links need distinct provenance and supporting source evidence. Do not keep model links on a 0.9 score alone: with the real shortlist nimble's 0.9 scores hold 78–83% of the time (shortlist recall row, Recently Done); set the cutoff from measured precision. | Agents can see which service calls which endpoint, RPC, or queue across the members of a workspace, in C#, Python, and Go, with trust labels. |
+| `P2` | Summarization on by default | Planned | Direction (above). `configs/index.yaml` already sets `summarization.enabled: true`, but `AGENTS.md` and `docs/operations.md` ("summarization is disabled by default") say off. Make the defaults and docs agree, and check a fresh `index-all` summarizes without extra setup. | A fresh workspace index writes package summaries with the shipped config, and every doc says summarization is on by default. |
+| `P2` | `lens` CLI as the agents' action surface | Planned | Direction (above). Give every operational command (`workspace init/sync/list`, `index-*`, `status`, `eval-http`) `--json` output and documented exit codes, and add a skill that teaches agents to drive them; MCP stays the context surface. | An agent sets up, indexes and checks a workspace using only `lens` commands with `--json`, guided by the skill. |
+| `P2` | OpenCode support | Planned | Direction (above). Add `agent/opencode/` (MCP config, skills wiring) beside `agent/claude/` and `agent/codex/`, and its section in `docs/AGENT_SETUP.md`. | OpenCode connects to `lens-mcp` and uses the canonical skills, following `docs/AGENT_SETUP.md`. |
 | `P2` | Model-assisted decisions beyond HTTP, best fit first | Planned | Use `nimble:9b`, the decider the HTTP evaluation picked (Recently Done), only for "pick one of these listed candidates, or none" questions: (1) calls left `by_name` or `no_edge` (size them with the residue census first); (2) a data access whose database is `ambiguous` over the declared candidates; (3) yes/no classifications, first test vs production code for files no declared signal decides (Python helpers outside `tests/`, Django single-file `tests.py`, test-support libraries, dev fakes and fake servers, TS/JS later), then C# registration code that only builds objects, or generated files. Rules stay first: declared signals (`_test.go`, `IsTestProject`, exact test-framework references) are read, never asked, and the model sees only the residue, so a model error cannot drop code a rule already classified; (4) `search_code` intent routing in `internal/retrieval/router.go`. Not interface dispatch (spec 009): several implementations can all be called, so picking one is wrong by design. Persisted links need a new `model` provenance (extend the CHECK in the same migration), the probability in `confidence`, a threshold below which the link stays unresolved, and the model name and digest for reproducibility. | Each adopted place beats its no-model baseline on a labelled set, or a row here records why it was not adopted. |
 | `P2` | Excerpt redaction residuals (spec 006) | Planned | Excerpts reach only the configured model endpoint (local by default) and the private candidates file, but these shapes stay unmasked or are masked unevenly ([R6](../specs/006-http-eval/research.md#r6-redaction-before-any-prompt-or-output) out-of-scope list): a Go backtick query that continues on the next line; a quote after a word character, `-` or `/` (`x"…"`, `return"…"`, `-"…"`, `//"…"`); passwords containing spaces; ':'-style keys (`{"password": "x"}`); a value in a separate literal (`"Pwd=" "x"`, `"?key=" + "SECRET"`); a key after a letter or digit (`oldpwd=`); connection-string values beyond the password key; an environment lookup assigned to a password-like name is over-masked (`pw = os.environ["DB_PW"]` becomes `pw = [REDACTED]"[REDACTED]"[REDACTED]`: a shape change, no leak). `TestRedactorFuzz` plants no private-key, `Bearer` or JWT fragments, and has a 3-in-20k idempotence gap when a password or `Bearer` mask breaks a `BEGIN` line (no leak). | Each shape is masked or listed as accepted in R6 with a test, and the fuzz covers the three token kinds with no idempotence gap. |
 | `P3` | HTTP extraction precision follow-ups (spec 006 review) | Planned | Found in spec 006 review of `internal/httpeval` path extraction and resolution: path normalisation could collapse `//`; contiguous key tokens do not match `BILLING_SERVICE_BASE_URL` to `services.billing.base_url`; call sites with tuple generics are missed; Go mux mounts are emitted as endpoints; a slash-less literal relative URL is dropped with the non-HTTP calls in Python (`session.get("health")`) and in C# on a receiver that is not HTTP-like (`_svc.GetAsync("health")`) ([R3](../specs/006-http-eval/research.md#r3-pattern-extraction-instead-of-tree-sitter)). The decision run added: the regex extractor scans comments as code (a Python `# ... session.get(...)` line became a caller); a Django single-file `tests.py` is indexed as handwritten code, so its test-client calls count as HTTP callers; a call to an outside API can be linked to a same-path workspace endpoint. The cases that cost recall were fixed by the shortlist recall row (Recently Done). Left from it: endpoint templates shown to a model lack the long-token path mask the caller path has; the report does not record each case's pick; `qwen3-coder:30b` answers vary between identical temperature-0 runs. Carry these into the HTTP resolver spec. | Each case is handled with a test, or recorded as accepted in the resolver spec. |
