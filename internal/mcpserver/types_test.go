@@ -372,9 +372,9 @@ func TestHTTPPayloadJSONKeys(t *testing.T) {
 		"identity", "repo", "methods", "route", "handler", "file", "line", "facts_commit")
 	assertKeys(t, "HTTPCallersPayload", HTTPCallersPayload{Mode: "callers", Endpoint: &HTTPEndpoint{}, Candidates: []HTTPEndpoint{{}}, LinkRun: &LinkRunView{}},
 		"mode", "endpoint", "ambiguous", "candidates", "callers", "unresolved", "unresolved_total", "unresolved_capped",
-		"members_without_facts", "link_run")
+		"members_without_facts", "link_run", "not_ruled_out", "not_ruled_out_total", "not_ruled_out_by_member", "not_ruled_out_capped", "host_map_declared", "members_without_path_state")
 	assertKeys(t, "not-found HTTPCallersPayload", HTTPCallersPayload{Mode: "callers", NotFound: true},
-		"mode", "not_found", "ambiguous", "callers", "unresolved", "unresolved_total", "unresolved_capped", "members_without_facts")
+		"mode", "not_found", "ambiguous", "callers", "unresolved", "unresolved_total", "unresolved_capped", "members_without_facts", "not_ruled_out", "not_ruled_out_total", "not_ruled_out_by_member", "not_ruled_out_capped", "host_map_declared", "members_without_path_state")
 	assertKeys(t, "HTTPDependenciesPayload", HTTPDependenciesPayload{Mode: "dependencies", LinkRun: &LinkRunView{}},
 		"mode", "repo", "endpoints", "external", "unresolved", "members_without_facts", "link_run")
 	assertKeys(t, "HTTPDependencyEndpoint", HTTPDependencyEndpoint{}, "endpoint", "calls")
@@ -394,7 +394,7 @@ func TestHTTPPayloadJSONKeys(t *testing.T) {
 	assertKeys(t, "SymbolHTTP", SymbolHTTP{}, "serves", "calls")
 	assertKeys(t, "SymbolHTTP with members", SymbolHTTP{MembersWithoutFacts: []string{"x"}}, "serves", "calls", "members_without_facts")
 	assertKeys(t, "HTTPServed", HTTPServed{}, "endpoint", "counts", "callers")
-	assertKeys(t, "HTTPServedCounts", HTTPServedCounts{}, "matched", "model_linked", "possible", "unresolved")
+	assertKeys(t, "HTTPServedCounts", HTTPServedCounts{}, "matched", "model_linked", "possible", "unresolved", "not_ruled_out")
 	assertKeys(t, "full LinkRunView", LinkRunView{Error: "x", Counts: &LinkCounts{}, Model: &LinkModel{}, Members: map[string]LinkMember{"a": {}}},
 		"run_id", "trigger", "status", "error", "started_at", "completed_at", "counts", "model", "members")
 	assertKeys(t, "bare LinkRunView", LinkRunView{}, "run_id", "trigger", "status", "started_at", "completed_at")

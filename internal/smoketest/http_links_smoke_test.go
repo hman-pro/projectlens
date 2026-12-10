@@ -135,8 +135,8 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 	if err := yaml.Unmarshal(rawExpect, &expect); err != nil {
 		t.Fatalf("parse links-expect.yaml: %v", err)
 	}
-	if len(expect.Calls) != 10 || len(expect.Model) == 0 {
-		t.Fatalf("links-expect.yaml: %d calls and %d model rules, want 10 and at least 1", len(expect.Calls), len(expect.Model))
+	if len(expect.Calls) != 14 || len(expect.Model) == 0 {
+		t.Fatalf("links-expect.yaml: %d calls and %d model rules, want 14 and at least 1", len(expect.Calls), len(expect.Model))
 	}
 	for _, m := range expect.Model {
 		ollama.SetChoice(m.Match, m.Choose, m.Prob)
@@ -380,6 +380,47 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 		}
 	})
 
+	// Spec 010 US1: the cannot-be-ruled-out part of GET /items/{id}. The field
+	// and local callers have opaque paths and their shortlists (filled by the
+	// bulk routes) do not hold it; the contradict caller's literal path cannot
+	// reach it; the item-reviews call is linked possible to the reviews route
+	// and lists it among its candidates.
+	t.Run("not ruled out", func(t *testing.T) {
+		p := callers(map[string]any{"repo": "catalog-api", "method": "GET", "route": "/items/42"})
+		const dyn = "storefront:shop/dynamic_client.py:"
+		want := []string{dyn + "18", dyn + "22", dyn + "9"}
+		if got := callIDs(p.NotRuledOut); !slices.Equal(got, want) {
+			t.Fatalf("not_ruled_out = %v, want the field, local and item-reviews calls %v", got, want)
+		}
+		if p.NotRuledOutTotal != 3 || p.NotRuledOutCapped || !reflect.DeepEqual(p.NotRuledOutByMember, map[string]int{"storefront": 3}) || p.HostMapDeclared {
+			t.Errorf("total %d capped %v by member %v host map %v", p.NotRuledOutTotal, p.NotRuledOutCapped, p.NotRuledOutByMember, p.HostMapDeclared)
+		}
+		for _, c := range p.NotRuledOut {
+			switch callID(c) {
+			case dyn + "22":
+				if c.Label != "possible" || c.Endpoint == getItem.Identity || c.Endpoint == "" || c.Symbol != "item_reviews" || c.Line != 22 {
+					t.Errorf("item-reviews = %+v, want its current link (possible, reviews route)", c)
+				}
+			default:
+				if c.Label != "unresolved" || c.Endpoint != "" {
+					t.Errorf("%s = label %q endpoint %q, want unresolved and unlinked", callID(c), c.Label, c.Endpoint)
+				}
+			}
+		}
+		for _, c := range p.Unresolved {
+			if strings.Contains(callID(c), "dynamic_client.py:13") {
+				t.Errorf("the contradict call is in the unresolved part")
+			}
+		}
+		if len(p.MembersWithoutPathState) != 0 {
+			t.Errorf("members_without_path_state = %v, want none", p.MembersWithoutPathState)
+		}
+		out := callTool[mcpserver.HTTPCallersPayload](t, ws, "get_http_links", map[string]any{"mode": "callers", "repo": "catalog-api", "method": "GET", "route": "/items/42", "unresolved_repo": "storefront"})
+		if out.NotRuledOutTotal != 3 || len(out.NotRuledOut) != 3 {
+			t.Errorf("unresolved_repo storefront: total %d listed %d", out.NotRuledOutTotal, len(out.NotRuledOut))
+		}
+	})
+
 	t.Run("symbol context", func(t *testing.T) {
 		// A real handler and a real calling function, found through the member's
 		// symbols table: the SCIP ids the facts step stored must be the ids the
@@ -408,8 +449,8 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 			t.Fatalf("getItem serves %d endpoints, want 1", len(h.HTTP.Serves))
 		}
 		sv := h.HTTP.Serves[0]
-		if sv.Endpoint.Identity != getItem.Identity || sv.Counts.Matched != 2 || sv.Counts.Possible != 1 || sv.Counts.ModelLinked != 0 {
-			t.Errorf("getItem serves %s counts %+v, want %s with 2 matched, 1 possible", sv.Endpoint.Identity, sv.Counts, getItem.Identity)
+		if sv.Endpoint.Identity != getItem.Identity || sv.Counts.Matched != 2 || sv.Counts.Possible != 1 || sv.Counts.ModelLinked != 0 || sv.Counts.NotRuledOut != 3 {
+			t.Errorf("getItem serves %s counts %+v, want %s with 2 matched, 1 possible, 3 not ruled out", sv.Endpoint.Identity, sv.Counts, getItem.Identity)
 		}
 		if len(sv.Callers) != 3 || sv.Callers[0].Label != "matched" || sv.Callers[2].Label != "possible" {
 			t.Errorf("getItem callers = %v, want 2 matched then 1 possible", callIDs(sv.Callers))
@@ -442,8 +483,8 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 		for _, e := range p.Edges {
 			edges[e.From+"->"+e.To] = e.Counts
 		}
-		if got := edges["storefront->catalog-api"]; got != (mcpserver.HTTPLinkedCounts{Matched: 2, Possible: 1}) {
-			t.Errorf("storefront->catalog-api = %+v, want 2 matched, 1 possible", got)
+		if got := edges["storefront->catalog-api"]; got != (mcpserver.HTTPLinkedCounts{Matched: 2, Possible: 2}) {
+			t.Errorf("storefront->catalog-api = %+v, want 2 matched, 2 possible", got)
 		}
 		if got := edges["storefront->billing-api"]; got != (mcpserver.HTTPLinkedCounts{Matched: 3}) {
 			t.Errorf("storefront->billing-api = %+v, want 3 matched", got)
@@ -711,8 +752,8 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 			t.Fatal(err)
 		}
 		for slug, m := range members {
-			if got := keys(m); !reflect.DeepEqual(got, []string{"facts_commit"}) && !reflect.DeepEqual(got, []string{"no_facts"}) {
-				t.Errorf("member %s keys = %v, want facts_commit or no_facts", slug, got)
+			if got := keys(m); !reflect.DeepEqual(got, []string{"facts_commit", "path_sources", "path_states"}) && !reflect.DeepEqual(got, []string{"no_facts"}) {
+				t.Errorf("member %s keys = %v, want facts_commit, path_sources and path_states, or no_facts", slug, got)
 			}
 		}
 	})

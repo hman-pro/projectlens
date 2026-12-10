@@ -247,6 +247,18 @@ func rekeySystemone(rec, reqBody []byte) ([]byte, bool, error) {
 	return b, err == nil, nil
 }
 
+// optionLimitOf is the most options the request's model accepts: 26 for
+// nimble, 16 for any other (the smallest measured limit).
+func optionLimitOf(body []byte) int {
+	var req struct {
+		Model string `json:"model"`
+	}
+	if json.Unmarshal(body, &req) == nil && strings.HasPrefix(strings.ToLower(req.Model), "nimble") {
+		return 26
+	}
+	return 16
+}
+
 // criteriaCount is the largest number of criteria in the request's questions,
 // or -1 when the body has no question with criteria.
 func criteriaCount(body []byte) int {
@@ -437,8 +449,9 @@ func NewFakeOllama(dim int) *FakeOllama {
 			return
 		}
 		body, _ := io.ReadAll(r.Body)
-		// Like the real service: a choice takes 2-16 options (autotrust-jev).
-		if n := criteriaCount(body); n >= 0 && (n < 2 || n > 16) {
+		// Like the real service: a choice takes 2-16 options (autotrust-jev), up
+		// to 26 for nimble (httpeval.optionLimit).
+		if n := criteriaCount(body); n >= 0 && (n < 2 || n > optionLimitOf(body)) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"error":"question 0: AutoTrust decision choice requires 2–16 options"}`))

@@ -429,3 +429,103 @@ func TestHTTPLinkPathFactsRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// TestNotRuledOutCandidates: the query pre-filters the calls that may reach
+// an endpoint (spec 010 FR-001, FR-002); the Go rule decides the rest.
+func TestNotRuledOutCandidates(t *testing.T) {
+	_, db := migrateScratchCatalog(t)
+	ctx := context.Background()
+	ep := func(repo, norm string, methods ...string) storage.HTTPLinkEndpointRow {
+		return storage.HTTPLinkEndpointRow{Identity: repo + "|" + norm, Repo: repo, Language: "go", Methods: methods,
+			Norm: norm, ShownTemplate: norm, Template: norm, ShownHandler: "h", FilePath: "h.go", Line: 1, FactsCommit: "c"}
+	}
+	target := ep("api", "/items/{}", "GET")
+	other := ep("api", "/other", "GET")
+	call := func(repo string, line int, method, outcome, state, placed, ident string, cands ...string) storage.HTTPLinkCallRow {
+		c := storage.HTTPLinkCallRow{Repo: repo, FilePath: "c.py", Line: line, SymbolName: "f", Language: "python",
+			Method: method, URLExpr: "x", Outcome: outcome, EndpointIdentity: ident, FactsCommit: "c",
+			DecidedAt: time.Now(), Candidates: cands, PathState: state, PathPattern: "*", PlacedRepo: placed}
+		if outcome != "unresolved" {
+			c.Provenance, c.ConfidenceClass = "http_rule", "inferred"
+		}
+		if outcome == "external" {
+			c.ExternalHost = "x.example.com"
+		}
+		return c
+	}
+	set := storage.HTTPLinkSet{
+		Endpoints: []storage.HTTPLinkEndpointRow{target, other},
+		Calls: []storage.HTTPLinkCallRow{
+			call("web", 1, "GET", "unresolved", "unresolved", "", "", other.Identity),                             // in
+			call("web", 2, "?", "unresolved", "partial", "", ""),                                                  // in (unknown method)
+			call("web", 3, "POST", "unresolved", "unresolved", "", "", other.Identity),                            // method mismatch
+			call("web", 4, "GET", "unresolved", "resolved", "", "", other.Identity),                               // resolved
+			call("web", 5, "GET", "external", "unresolved", "", ""),                                               // external
+			call("web", 6, "GET", "unresolved", "unresolved", "billing", "", other.Identity),                      // placed elsewhere
+			call("web", 7, "GET", "unresolved", "unresolved", "api", "", other.Identity),                          // placed here: in
+			call("web", 8, "GET", "unresolved", "unresolved", "", "", target.Identity, other.Identity),            // lists target
+			call("web", 9, "GET", "possible", "unresolved", "", target.Identity, target.Identity, other.Identity), // linked to target
+			call("zed", 10, "GET", "possible", "resolved", "", other.Identity, other.Identity, target.Identity),   // elsewhere, lists target: in
+			call("zed", 11, "GET", "model_linked", "partial", "", other.Identity, other.Identity),                 // elsewhere, not listing, partial: in
+			call("zed", 12, "GET", "possible", "resolved", "", other.Identity, other.Identity),                    // elsewhere, not listing, resolved
+			call("zed", 13, "POST", "possible", "resolved", "", other.Identity, other.Identity, target.Identity),  // elsewhere, lists target, method ignored: in
+		},
+	}
+	if _, err := db.ReplaceHTTPLinks(ctx, set, storage.HTTPLinkRun{StartedAt: time.Now(), CompletedAt: time.Now(),
+		Trigger: "t", Status: "completed", Summary: json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	lines := func(rows []storage.HTTPLinkCallRow) []int {
+		var out []int
+		for _, r := range rows {
+			out = append(out, r.Line)
+		}
+		return out
+	}
+	err := db.HTTPLinkSnapshot(ctx, func(r *storage.HTTPLinkReader) error {
+		rows, err := r.NotRuledOutCandidates(ctx, target, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := lines(rows), []int{1, 2, 7, 10, 11, 13}; !reflect.DeepEqual(got, want) {
+			t.Errorf("candidates = %v, want %v", got, want)
+		}
+		for _, c := range rows {
+			if c.Line == 10 && (len(c.Candidates) != 2 || c.EndpointIdentity != other.Identity) {
+				t.Errorf("call 10 = %+v, want its candidates and its link target", c)
+			}
+		}
+		rows, err = r.NotRuledOutCandidates(ctx, target, "zed")
+		if err != nil || !reflect.DeepEqual(lines(rows), []int{10, 11, 13}) {
+			t.Errorf("repo zed: %v %v", lines(rows), err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHTTPLinkRunMembersWithoutPathState(t *testing.T) {
+	_, db := migrateScratchCatalog(t)
+	ctx := context.Background()
+	sum := json.RawMessage(`{"members":{
+		"v2":{"facts_commit":"c","path_states":{"resolved":1,"partial":0,"unresolved":0},"path_sources":true},
+		"v1":{"facts_commit":"c","path_states":{"resolved":1,"partial":0,"unresolved":0},"path_sources":false},
+		"old":{"facts_commit":"c"},
+		"none":{"no_facts":true}}}`)
+	if _, err := db.ReplaceHTTPLinks(ctx, storage.HTTPLinkSet{}, storage.HTTPLinkRun{StartedAt: time.Now(),
+		CompletedAt: time.Now(), Trigger: "t", Status: "completed", Summary: sum}); err != nil {
+		t.Fatal(err)
+	}
+	err := db.HTTPLinkSnapshot(ctx, func(r *storage.HTTPLinkReader) error {
+		got, err := r.HTTPLinkRunMembersWithoutPathState(ctx)
+		if err != nil || !reflect.DeepEqual(got, []string{"old", "v1"}) {
+			t.Errorf("members without path state = %v %v, want old and v1", got, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

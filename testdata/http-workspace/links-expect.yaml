@@ -7,6 +7,9 @@ model:
   - match: storefront:shop/catalog_client.py:9      # wrapper-chain: rules cannot settle
     choose: catalog-api:main.go:10
     prob: 0.95
+  - match: storefront:shop/dynamic_client.py:22     # item-reviews: the path has an opaque base
+    choose: catalog-api:main.go:11
+    prob: 0.95
 calls:
   - caller: storefront:shop/catalog_client.py:9     # wrapper-chain, settled by the model only
     outcome: possible
@@ -36,3 +39,12 @@ calls:
   - caller: catalog-api:selfcheck.go:7              # self call: catalog-api reaches its own route
     outcome: matched
     endpoint: catalog-api:main.go:10
+  - caller: storefront:shop/dynamic_client.py:9     # field: the path is self.url
+    outcome: unresolved
+  - caller: storefront:shop/dynamic_client.py:13    # contradict: */orders/bulk/refunds cannot reach GET /items/{id}
+    outcome: unresolved
+  - caller: storefront:shop/dynamic_client.py:18    # local: the path is a local assigned from a call
+    outcome: unresolved
+  - caller: storefront:shop/dynamic_client.py:22    # item-reviews: linked possible to the reviews route while its path is unresolved
+    outcome: possible
+    endpoint: catalog-api:main.go:11

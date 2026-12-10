@@ -428,3 +428,91 @@ func (r *HTTPLinkReader) HTTPServiceMap(ctx context.Context) (HTTPServiceMapRows
 	}
 	return m, nil
 }
+
+// NotRuledOutCandidates pre-filters the calls that cannot be ruled out as
+// callers of endpoint (spec 010 FR-001, FR-002): calls with a path state not
+// resolved, outcome not external, placed_repo null or the endpoint's member, a
+// compatible method (unknown, the endpoint lists none, or listed), not linked
+// to the endpoint and not an unresolved call listing it; plus every call
+// linked possible or model_linked elsewhere that lists it among its
+// candidates, whatever its path state or method. The caller applies
+// httpeval.CannotRuleOut to the rows, which carry their candidate identities.
+// repo "" is every member. Ordered by repo, file and line.
+func (r *HTTPLinkReader) NotRuledOutCandidates(ctx context.Context, endpoint HTTPLinkEndpointRow, repo string) ([]HTTPLinkCallRow, error) {
+	methods := endpoint.Methods
+	if methods == nil {
+		methods = []string{}
+	}
+	calls, err := r.calls(ctx, `SELECT `+httpLinkCallCols+`, c.id FROM http_link_calls c
+		WHERE ($4 = '' OR c.repo = $4)
+		  AND c.endpoint_identity IS DISTINCT FROM $1
+		  AND (
+		    (c.outcome IN ('possible', 'model_linked') AND EXISTS (
+		      SELECT 1 FROM http_link_candidates k WHERE k.call_id = c.id AND k.endpoint_identity = $1))
+		    OR (
+		      c.path_state IS DISTINCT FROM 'resolved'
+		      AND c.outcome <> 'external'
+		      AND (c.placed_repo IS NULL OR c.placed_repo = $2)
+		      AND (c.method IN ('?', '') OR cardinality($3::text[]) = 0 OR c.method = ANY($3::text[]))
+		      AND NOT (c.outcome = 'unresolved' AND EXISTS (
+		        SELECT 1 FROM http_link_candidates k WHERE k.call_id = c.id AND k.endpoint_identity = $1))))
+		ORDER BY c.repo, c.file_path, c.line, c.id`, callWithID, endpoint.Identity, endpoint.Repo, methods, repo)
+	if err != nil || len(calls) == 0 {
+		return calls, err
+	}
+	ids := make([]int64, len(calls))
+	for i, c := range calls {
+		ids[i] = c.ID
+	}
+	rows, err := r.tx.Query(ctx, `SELECT call_id, endpoint_identity FROM http_link_candidates
+		WHERE call_id = ANY($1) ORDER BY call_id, rank`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("storage: http link candidates: %w", err)
+	}
+	defer rows.Close()
+	byID := map[int64][]string{}
+	for rows.Next() {
+		var id int64
+		var ident string
+		if err := rows.Scan(&id, &ident); err != nil {
+			return nil, fmt.Errorf("storage: scan http link candidate: %w", err)
+		}
+		byID[id] = append(byID[id], ident)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: http link candidates: %w", err)
+	}
+	for i := range calls {
+		calls[i].Candidates = byID[calls[i].ID]
+	}
+	return calls, nil
+}
+
+// HTTPLinkRunMembersWithoutPathState returns, sorted, the members of the
+// latest completed run whose facts carry no path source (extractor version 1,
+// or a run from before spec 010): summary members.<slug>.path_sources is false
+// or absent. A member with no facts is not listed (it is in
+// HTTPLinkRunMembersWithoutFacts).
+func (r *HTTPLinkReader) HTTPLinkRunMembersWithoutPathState(ctx context.Context) ([]string, error) {
+	run, ok, err := r.LatestCompletedRun(ctx)
+	if err != nil || !ok {
+		return nil, err
+	}
+	var s struct {
+		Members map[string]struct {
+			NoFacts     bool `json:"no_facts"`
+			PathSources bool `json:"path_sources"`
+		} `json:"members"`
+	}
+	if err := json.Unmarshal(run.Summary, &s); err != nil {
+		return nil, fmt.Errorf("storage: http link run summary: %w", err)
+	}
+	var out []string
+	for slug, m := range s.Members {
+		if !m.NoFacts && !m.PathSources {
+			out = append(out, slug)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
