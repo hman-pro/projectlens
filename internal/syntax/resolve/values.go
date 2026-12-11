@@ -147,7 +147,8 @@ type refKey struct {
 // constructor reference (the call's edges' targets, before the cap).
 type callRef struct {
 	c       refCtx
-	ref     int // index into the file's Refs
+	ref     int    // index into the file's Refs
+	qual    string // the reference's Qualifier
 	cands   []*entry
 	step    string
 	outcome callOutcome
@@ -165,7 +166,7 @@ func valueCtx(b *binder, fi int, ref syntax.Reference) (refCtx, bool) {
 // record keeps reference ri of file fi with its final candidates.
 func (v *ValueIndex) record(c refCtx, ri int, ref syntax.Reference, cands []*entry, step string, outcome callOutcome) {
 	k := refKey{c.file, ref.FromSymbol, ref.Line, ref.Name}
-	v.calls[k] = append(v.calls[k], callRef{c: c, ref: ri, cands: cands, step: step, outcome: outcome})
+	v.calls[k] = append(v.calls[k], callRef{c: c, ref: ri, qual: ref.Qualifier, cands: cands, step: step, outcome: outcome})
 }
 
 // callRefs returns the references of call c of file fi: nil when none

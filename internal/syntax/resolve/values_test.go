@@ -1812,3 +1812,182 @@ func TestValueSetsCallResultFileOrder(t *testing.T) {
 		}
 	}
 }
+
+// ---- review round 1: definitions on every upward path, extension offset,
+// class-body defaults, same-line calls, local functions and outbound rows.
+
+const fix1MroPy = `import requests
+
+
+class Root:
+    def url(self):
+        return "/root"
+
+
+class Base(Root):
+    pass
+
+
+class Mixin:
+    def url(self):
+        return "/mixin"
+
+
+class Client(Base, Mixin):
+    def go(self):
+        requests.get(self.url())  # q:mro
+
+
+def typed():
+    c = Client()
+    requests.get(c.url())  # q:mro-typed
+
+
+def url():
+    return "/free"
+
+
+class Single:
+    def url(self):
+        return "/m"
+
+    def go(self):
+        requests.get(f"{self.url()}{url()}")  # q:same-line
+`
+
+const fix1DefaultPy = `import requests
+
+KIND = "m"
+LATE = "/late-m"
+
+
+class Api:
+    KIND = "c"
+
+    def kind(self, k=KIND):
+        return "/kind/" + k
+
+    def late(self, k=LATE):
+        return k
+
+    LATE = "/late-c"
+
+    def go(self):
+        requests.get(self.kind())  # q:class-default
+
+    def go_late(self):
+        requests.get(self.late())  # q:class-default-late
+`
+
+const fix1Cs = `using System.Net.Http;
+
+namespace Acme.App
+{
+    public class A0
+    {
+        public virtual string N() => "/a0";
+    }
+
+    public class A : A0 { }
+
+    public interface I
+    {
+        string N() => "/default";
+    }
+
+    public class C : A, I
+    {
+        private readonly HttpClient http;
+        public void Go() { http.GetAsync(N()); } // q:diamond-default
+    }
+
+    public interface J
+    {
+        string M();
+    }
+
+    public class B0
+    {
+        public virtual string M() => "/b0";
+    }
+
+    public class B : B0 { }
+
+    public class D : B, J
+    {
+        private readonly HttpClient http;
+        public void Go() { http.GetAsync(M()); } // q:diamond-abstract
+    }
+
+    public class E : D
+    {
+        public override string M() => "/e";
+    }
+
+    public static class Ext
+    {
+        private static readonly HttpClient http;
+        public static string P(this string b, string p) => "/x" + p;
+        public static void Go() { http.GetAsync(P("/a", "/b")); } // q:ext-bare
+        public static void Typed() { http.GetAsync(Ext.P("/a", "/c")); } // q:ext-type
+    }
+}
+`
+
+func TestValueSetsCallResultReview1(t *testing.T) {
+	py := extractAll(t, []srcFile{{rel: "app/m.py", module: "app.m", project: "app", src: fix1MroPy}})
+	runValues(t, py, "app/m.py", fix1MroPy, map[string]string{
+		// Client's MRO runs Root.url, which sits deeper than Mixin.url.
+		"mro":       "closed call_result:url '/mixin' '/root'",
+		"mro-typed": "closed call_result:url '/mixin' '/root'",
+		// self.url() and url() on one line stay apart.
+		"same-line": "closed call_result:url '/m/free'",
+	})
+	def := extractAll(t, []srcFile{{rel: "app/d.py", module: "app.d", project: "app", src: fix1DefaultPy}})
+	runValues(t, def, "app/d.py", fix1DefaultPy, map[string]string{
+		// A default is read in the class body first, as written before the def.
+		"class-default":      "closed call_result:kind '/kind/c'",
+		"class-default-late": "closed call_result:late '/late-m'",
+	})
+	cs := extractAll(t, []srcFile{{rel: "src/App/P.cs", project: "src/App", src: fix1Cs}})
+	runValues(t, cs, "src/App/P.cs", fix1Cs, map[string]string{
+		"diamond-default":  "closed call_result:N '/a0' '/default'",
+		"diamond-abstract": "closed call_result:M '/b0' '/e'",
+		"ext-bare":         "closed call_result:P '/x/b'",
+		"ext-type":         "closed call_result:P '/x/c'",
+	})
+}
+
+const localFnOutboundCs = `using static Records.Users.UserStore;
+
+namespace Billing
+{
+    public class Svc
+    {
+        public object Lookup()
+        {
+            object FindByEmail(string e) => null;
+            return FindByEmail("a");
+        }
+
+        public object Plain()
+        {
+            return FindByEmail("b");
+        }
+    }
+}
+`
+
+// A bare call of a C# local function is the function's own: no outbound
+// row, while the same name elsewhere is the `using static` import's.
+func TestLocalFunctionCallIsNoOutboundRow(t *testing.T) {
+	fs := extractAll(t, []srcFile{{rel: "Svc.cs", project: "billing", src: localFnOutboundCs}})
+	_, out, _, _ := resolve.ResolveLinks(fs, resolve.DefaultCap)
+	var got []string
+	for _, o := range out {
+		got = append(got, fmt.Sprintf("%s %d", o.Name, o.Line))
+	}
+	if want := []string{"FindByEmail 15"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("outbound rows: got %v, want %v", got, want)
+	}
+}

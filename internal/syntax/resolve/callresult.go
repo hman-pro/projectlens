@@ -31,9 +31,13 @@ type frameKey struct {
 // reached again while it is evaluated (recursion) makes the set open.
 type candKey struct{ cand *entry }
 
-// targetsKey names a call reference (file, index in Refs); its targets
-// do not depend on the frame it is evaluated in.
-type targetsKey struct{ file, ref int }
+// targetsKey names a call reference (file, index in Refs) and the shape
+// of the call expression it is evaluated for; its targets do not depend on
+// the frame it is evaluated in.
+type targetsKey struct {
+	file, ref int
+	bare, new bool
+}
 
 // targetsOf is a call reference's callTargets answer.
 type targetsOf struct {
@@ -99,7 +103,7 @@ func (ev *evaluator) callResult(s at, e syntax.Expr) result {
 		if !exprMatches(e, c.Expr) {
 			continue
 		}
-		for _, cr := range v.callRefs(s.file, c) {
+		for _, cr := range sameQualifier(v.callRefs(s.file, c), c.Expr, f.Language) {
 			if seen[cr.ref] {
 				continue
 			}
@@ -115,6 +119,56 @@ func (ev *evaluator) callResult(s at, e syntax.Expr) result {
 	r := union(rs).withForm(formCallResult, e.Text)
 	r.foreign = true
 	return r
+}
+
+// sameQualifier keeps the references whose qualifier is call e's receiver
+// as the extractors write it, so `self.url()` and `url()` on one line stay
+// apart; when none is (a receiver written another way), it keeps them all.
+func sameQualifier(crs []callRef, e syntax.Expr, lang string) []callRef {
+	q, ok := qualifierOf(e.Recv, lang)
+	if !ok || len(crs) < 2 {
+		return crs
+	}
+	var out []callRef
+	for _, cr := range crs {
+		if cr.qual == q {
+			out = append(out, cr)
+		}
+	}
+	if len(out) == 0 {
+		return crs
+	}
+	return out
+}
+
+// qualifierOf renders receiver r as a Reference.Qualifier: "" for none, a
+// dotted name chain, "super()"; Python `cls` is "self". ok is false for
+// any other receiver.
+func qualifierOf(r *syntax.Expr, lang string) (string, bool) {
+	if r == nil {
+		return "", true
+	}
+	switch r.Kind {
+	case syntax.ExprName:
+		if lang == "python" && r.Text == "cls" {
+			return "self", true
+		}
+		return r.Text, true
+	case syntax.ExprAttr:
+		if r.Recv == nil {
+			return "", false
+		}
+		q, ok := qualifierOf(r.Recv, lang)
+		if !ok || q == "" {
+			return "", false
+		}
+		return q + "." + r.Text, true
+	case syntax.ExprCall:
+		if lang == "python" && r.Text == "super" && r.Recv == nil {
+			return "super()", true
+		}
+	}
+	return "", false
 }
 
 // exprMatches reports whether e, an expression as recorded inside another
@@ -141,7 +195,7 @@ func exprMatches(e, c syntax.Expr) bool {
 // refResult evaluates call e at s through reference cr: leaf reports that
 // the reference settles no candidate.
 func (ev *evaluator) refResult(s at, e syntax.Expr, cr callRef) (r result, leaf bool) {
-	tk := targetsKey{cr.c.file, cr.ref}
+	tk := targetsKey{cr.c.file, cr.ref, e.Recv == nil, e.New}
 	got, ok := ev.targets[tk]
 	if !ok {
 		got.ts, got.d = ev.callTargets(s, e, cr)
@@ -257,7 +311,7 @@ func (ev *evaluator) callTargets(s at, e syntax.Expr, cr callRef) ([]target, dis
 		}
 		ts, d := ev.dispatch(starts, n, false, false)
 		for i := range ts {
-			ts[i].offset = ev.offset(ts[i].e, true)
+			ts[i].offset = ev.offset(ts[i].e, false)
 		}
 		return ts, d
 	}
@@ -289,7 +343,7 @@ func (ev *evaluator) functions(cands []*entry, byType bool) ([]target, dispatch)
 		if !ev.hasBody(c) {
 			return nil, dispOpen
 		}
-		ts = append(ts, target{e: c, offset: ev.offset(c, byType)})
+		ts = append(ts, target{e: c, offset: ev.offset(c, !byType)})
 	}
 	return ts, dispOK
 }
@@ -343,12 +397,12 @@ func (ev *evaluator) receiverTypes(c refCtx, ref syntax.Reference) ([]classKey, 
 }
 
 // dispatch returns the methods named n a call on starts may run: the
-// nearest definitions walking up from starts and, when virtual, every
-// definition in a subtype. It is open when a type of another project of
+// first definition on every path walking up from starts and, when virtual,
+// every definition in a subtype. It is open when a type of another project of
 // the member may define n, when a field of the hierarchy or a binding from
 // outside may hold a callable named n, or when a base outside the project
-// may define it first: in Python, any type on the walk (up to the level of
-// the definitions found) or below that does not define n itself; in C#,
+// may define it first: in Python, any type on the walk (before the first
+// definition of its path) or below that does not define n itself; in C#,
 // only when no body was found (a library base class may implement an
 // abstract or interface method, or define a virtual method a subtype
 // overrides). baseUnresolved says the type above starts (super()) has a
@@ -372,23 +426,29 @@ func (ev *evaluator) dispatch(starts []classKey, n string, virtual, baseUnresolv
 		return out
 	}
 	lacking := baseUnresolved // a type that may take n from outside the project
+	// Every upward path stops at its first definition; the union over the
+	// paths holds whatever Python's MRO or C#'s lookup picks.
 	var found []*entry
 	visited := map[classKey]bool{}
-	for level := starts; len(level) > 0 && len(found) == 0; {
-		var next []classKey
-		for _, k := range level {
-			if visited[k] {
-				continue
-			}
-			visited[k] = true
-			if ms := named(k); len(ms) > 0 {
-				found = append(found, ms...)
-			} else if len(v.unresolvedBases[k]) > 0 {
-				lacking = true
-			}
-			next = append(next, v.r.bases[k]...)
+	var up func(k classKey)
+	up = func(k classKey) {
+		if visited[k] {
+			return
 		}
-		level = next
+		visited[k] = true
+		if ms := named(k); len(ms) > 0 {
+			found = append(found, ms...)
+			return
+		}
+		if len(v.unresolvedBases[k]) > 0 {
+			lacking = true
+		}
+		for _, bk := range v.r.bases[k] {
+			up(bk)
+		}
+	}
+	for _, k := range starts {
+		up(k)
 	}
 	var down []*entry
 	lackingDown := false
@@ -426,7 +486,11 @@ func (ev *evaluator) dispatch(starts []classKey, n string, virtual, baseUnresolv
 	var ts []target
 	for _, e := range dedupe(append(found, down...)) {
 		if ev.hasBody(e) {
-			ts = append(ts, target{e: e, offset: ev.offset(e, false)})
+			// A Python method found through self or a typed receiver binds
+			// self; a C# member found in the hierarchy is called on it, so
+			// an extension method (its static class's member) is called
+			// bare and binds its `this` parameter explicitly.
+			ts = append(ts, target{e: e, offset: ev.offset(e, py)})
 		}
 	}
 	concrete := false
@@ -472,11 +536,13 @@ func (ev *evaluator) fieldNamed(k classKey, n string) bool {
 }
 
 // offset is the number of leading parameters of e a call binds
-// implicitly: a Python method's self (not when called through its type)
-// or cls, and the receiver of a C# extension method called on it.
-func (ev *evaluator) offset(e *entry, byType bool) int {
+// implicitly. instance says the call has a receiver object that is not
+// e's declaring type: it binds a Python method's self and a C# extension
+// method's `this` parameter. A Python classmethod always binds cls, a
+// staticmethod nothing.
+func (ev *evaluator) offset(e *entry, instance bool) int {
 	if e.lang != "python" {
-		if e.sym.Extension && !byType {
+		if e.sym.Extension && instance {
 			return 1
 		}
 		return 0
@@ -492,10 +558,10 @@ func (ev *evaluator) offset(e *entry, byType bool) int {
 			return 1
 		}
 	}
-	if byType {
-		return 0
+	if instance {
+		return 1
 	}
-	return 1
+	return 0
 }
 
 // decorators returns the decorator names of a Python symbol (without `@`),
@@ -511,7 +577,10 @@ func decorators(s *parser.Symbol) []string {
 	return out
 }
 
-// plainDecorators leave a function's returned value as written.
+// plainDecorators leave a function's returned value as written. A
+// decorator is named without its arguments (`@lru_cache(maxsize=8)` is
+// lru_cache); any other decorator, with or without arguments, opens the
+// set.
 var plainDecorators = set("staticmethod", "classmethod", "abstractmethod", "abc.abstractmethod",
 	"override", "typing.override", "typing_extensions.override", "cache", "functools.cache",
 	"lru_cache", "functools.lru_cache", "wraps", "functools.wraps")
@@ -618,7 +687,7 @@ func (ev *evaluator) bind(s at, e syntax.Expr, fi, sym, offset int) map[string]r
 			case kwSplat:
 				out[name] = openResult(ReasonUnknownBinding)
 			case l.Default != nil:
-				out[name] = ev.expr(ev.defaultScope(fi, sym), *l.Default)
+				out[name] = ev.defaultValue(fi, sym, *l.Default)
 			default:
 				out[name] = openResult(ReasonUnknownBinding)
 			}
@@ -651,6 +720,55 @@ func (ev *evaluator) defaultScope(fi, sym int) at {
 		}
 	}
 	return at{fi, best, false, 0}
+}
+
+// defaultValue is parameter default d of symbol sym of file fi,
+// evaluated in defaultScope. A Python method's default reads a name the
+// class body binds before the def from the class body: a string or None
+// there is its value, anything else (or such a name inside a larger
+// expression) is open.
+func (ev *evaluator) defaultValue(fi, sym int, d syntax.Expr) result {
+	s := ev.defaultScope(fi, sym)
+	f := &ev.v.r.files[fi]
+	if f.Language != "python" || s.sym < 0 || !typeKinds[f.Symbols[s.sym].Kind] {
+		return ev.expr(s, d)
+	}
+	names := map[string]bool{}
+	exprNames(d, names)
+	def := f.Symbols[sym].LineStart
+	var rs []result
+	for _, fd := range f.Fields {
+		if fd.FromSymbol != s.sym || fd.Outside || !names[fd.Name] || fd.Line >= def {
+			continue
+		}
+		switch {
+		case d.Kind != syntax.ExprName || fd.Value == nil || fd.Aug || fd.Ref:
+			return openResult(ReasonUnknownBinding)
+		case fd.Value.Kind == syntax.ExprString:
+			rs = append(rs, litResult(fd.Value.Text))
+		case fd.Value.Kind == syntax.ExprNull:
+			rs = append(rs, result{vals: []val{{null: true}}})
+		default:
+			return openResult(ReasonUnknownBinding)
+		}
+	}
+	if len(rs) == 0 {
+		return ev.expr(s, d) // not the class body's: module level
+	}
+	return union(rs)
+}
+
+// exprNames adds the bare names e reads to out.
+func exprNames(e syntax.Expr, out map[string]bool) {
+	if e.Kind == syntax.ExprName {
+		out[e.Text] = true
+	}
+	if e.Recv != nil {
+		exprNames(*e.Recv, out)
+	}
+	for _, a := range e.Args {
+		exprNames(a, out)
+	}
 }
 
 // paramsKey renders bound parameters for the memo key.
