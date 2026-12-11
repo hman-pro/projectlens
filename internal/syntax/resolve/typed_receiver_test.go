@@ -94,7 +94,7 @@ func extractTyped(t *testing.T, lang string, srcs []typedSrc) []syntax.FileResul
 				p.Root = path.Dir(s.proj)
 			}
 		}
-		fr, err := ex.Extract(syntax.FileContext{RelPath: s.rel, Project: p, Module: s.module, Facts: true}, []byte(s.code))
+		fr, err := ex.Extract(syntax.FileContext{RelPath: s.rel, Project: p, Module: s.module}, []byte(s.code))
 		if err != nil {
 			t.Fatalf("extract %s: %v", s.rel, err)
 		}

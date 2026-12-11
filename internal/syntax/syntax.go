@@ -60,13 +60,6 @@ type FileContext struct {
 	RelPath string  // repo-relative, slash-separated
 	Project Project // from ProjectIndex.ProjectFor
 	Module  string  // Python dotted module path (ProjectIndex.PythonModulePath); empty for C#
-
-	// Facts asks the extractor for FileResult.Calls and Constants. Off by
-	// default: a workspace without a data declaration pays nothing for them
-	// (spec 003 SC-005). Binding facts (Assigns, Locals, Fields) are
-	// collected in every run: the resolver's edges for a receiver bound to
-	// several types must not depend on the declaration (T027).
-	Facts bool
 }
 
 // FileResult is everything an extractor produced for one file.
@@ -83,15 +76,15 @@ type FileResult struct {
 	Refs       []Reference
 	ErrorNodes int // count of ERROR/MISSING nodes skipped (FR-005)
 
-	// Facts for data-access recognition (internal/dataaccess) and receiver
-	// typing, collected in the same walk as Symbols and Refs. Calls and
-	// Constants only when FileContext.Facts is set; the binding facts
-	// (Assigns, Locals, Fields) always.
+	// Facts for data-access recognition (internal/dataaccess), HTTP value
+	// sets and receiver typing, collected in the same walk as Symbols and
+	// Refs. All of them are collected in every run (spec 011).
 	Calls     []Call     // every call expression, nested ones included
 	Assigns   []Assign   // simple-name assignments
 	Locals    []Local    // other bindings: parameters, loop, with, catch, pattern targets, declarations
 	Fields    []Field    // values and union annotations given to fields of the enclosing type
 	Constants []Constant // class-body string constants
+	Returns   []Return   // every return statement of a function or method
 }
 
 // Expression kinds (Expr.Kind).
@@ -101,6 +94,7 @@ const (
 	ExprCall      = "call"      // a.f(x): Text "f", Recv a (nil for f(x)), Args [x]
 	ExprSubscript = "subscript" // a[i]: Recv a, Args [i]
 	ExprString    = "string"    // a plain string literal: Text is the unquoted value
+	ExprConcat    = "concat"    // a string built from ordered parts: Args are the parts, literal text an ExprString
 	ExprCond      = "cond"      // c ? a : b, a if c else b: Args [a, b] (the condition is not kept)
 	ExprNull      = "null"      // C# null, Python None
 	ExprLiteral   = "literal"   // another builtin value (see below)
@@ -108,10 +102,11 @@ const (
 )
 
 // An ExprLiteral is a value of a builtin type other than a plain string or
-// null: a number, a boolean, a character, an f-string or interpolated
-// string, a Python dict/list/set/tuple display or comprehension, a C#
+// null: a number, a boolean, a character, a Python
+// concatenated string literal, a Python dict/list/set/tuple display or comprehension, a C#
 // collection expression, array creation or array initializer. A receiver
-// bound to one holds no library's type (spec 004 way 5).
+// bound to one holds no library's type (spec 004 way 5). An f-string or
+// interpolated string is an ExprConcat.
 
 // MaxExprDepth bounds an expression tree: a node nested deeper than this
 // (the root is depth 1) is recorded as ExprOther. Six keeps the root of
@@ -164,6 +159,8 @@ func (e Expr) write(b *strings.Builder) {
 		writeArgs(b, "[", e.Args, "]", ", ")
 	case ExprString:
 		b.WriteString(strconv.Quote(e.Text))
+	case ExprConcat:
+		writeArgs(b, "concat(", e.Args, ")", ", ")
 	case ExprCond:
 		writeArgs(b, "<", e.Args, ">", " | ")
 	case ExprNull:
@@ -198,12 +195,19 @@ func writeArgs(b *strings.Builder, open string, args []Expr, end, sep string) {
 	b.WriteString(end)
 }
 
+// Pos is a source position: Line is 1-based, Col the 0-based byte column
+// within the line.
+type Pos struct{ Line, Col int }
+
 // Call is one call expression. Expr.Kind is ExprCall; Expr.Recv carries the
 // receiver chain and Expr.Args the arguments.
 type Call struct {
 	FromSymbol int // as Reference.FromSymbol: innermost enclosing symbol, -1 at file/module level
 	Expr       Expr
 	Line       int // 1-based line of the called name
+	// ArgPos has one entry per Expr.Args entry: the position of the
+	// argument's value expression (for `k=v` or `k: v`, the position of v).
+	ArgPos []Pos
 }
 
 // Assign is an assignment to a single simple name: Python `x = <expr>`
@@ -217,6 +221,9 @@ type Assign struct {
 	// Type is the declared type of a C# typed local (`T x = ...`), dotted,
 	// generic arguments dropped; "" for `var`, other assignments and Python.
 	Type string
+	// Aug marks an augmented assignment (`x += v`, any augmented operator);
+	// Value is v.
+	Aug bool
 }
 
 // Local is a name a function binds other than by `name = <expr>`: a
@@ -247,6 +254,21 @@ type Local struct {
 	// Such an annotation is also recorded at module level (FromSymbol -1),
 	// where no other Local is.
 	Union []string
+	// Param is the 0-based position of a parameter in the written parameter
+	// list (`self`/`cls` included), -1 for every other Local.
+	Param int
+	// Default is a parameter's default value, nil when it has none.
+	Default *Expr
+	// Variadic marks `*args`, `**kwargs` (Python) and `params` (C#).
+	Variadic bool
+}
+
+// Return is a return statement: Python `return v`, C# `return v;`. A bare
+// `return` and `return None` record Value ExprNull.
+type Return struct {
+	FromSymbol int // the enclosing symbol, as Assign.FromSymbol
+	Value      Expr
+	Line       int
 }
 
 // Field is a value or a union annotation a type gives one of its fields
@@ -281,6 +303,9 @@ type Field struct {
 	// that name in the project may hold a value nobody typed. Value and
 	// Union are not set.
 	Outside bool
+	// Aug marks an augmented assignment to the field (`self.x += v`); Value
+	// is v.
+	Aug bool
 }
 
 // Constant is a class-body string constant: Python `NAME = "v"` in a class

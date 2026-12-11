@@ -833,10 +833,10 @@ class Repo:
         return items
 `
 
-// extractFacts is extract with FileContext.Facts set.
+// extractFacts is extract; the facts are collected in every run (spec 011).
 func extractFacts(t *testing.T, relPath, module, src string) syntax.FileResult {
 	t.Helper()
-	res, err := newExtractor(t).Extract(syntax.FileContext{RelPath: relPath, Project: testProject, Module: module, Facts: true}, []byte(src))
+	res, err := newExtractor(t).Extract(syntax.FileContext{RelPath: relPath, Project: testProject, Module: module}, []byte(src))
 	if err != nil {
 		t.Fatalf("Extract: %v", err)
 	}
@@ -982,18 +982,6 @@ func TestFactsDoNotChangeSymbolsOrRefs(t *testing.T) {
 	wantCalls := []string{"4 db.connect", "10 .auto", "22 .query_items", "24 c.read_item", "25 db.query", "29 super().get"}
 	if strings.Join(calls, "|") != strings.Join(wantCalls, "|") {
 		t.Errorf("call refs:\n got  %v\n want %v", calls, wantCalls)
-	}
-}
-
-func TestFactsOffByDefault(t *testing.T) {
-	res := extract(t, "svc/pkg/data/containers.py", "pkg.data.containers", factsSrc)
-	if res.Calls != nil || res.Constants != nil {
-		t.Errorf("Facts false: got %d calls, %d constants; want none", len(res.Calls), len(res.Constants))
-	}
-	// Binding facts are collected in every run (T027): the resolver's edges
-	// must not depend on a data declaration.
-	if on := extractFacts(t, "svc/pkg/data/containers.py", "pkg.data.containers", factsSrc); len(res.Assigns) == 0 || !reflect.DeepEqual(res.Assigns, on.Assigns) {
-		t.Errorf("Facts false: got %d assigns, want the %d of a Facts run", len(res.Assigns), len(on.Assigns))
 	}
 }
 
@@ -1238,7 +1226,7 @@ class Svc:
 		`7 - SEEN = {lit}`,
 		`8 - SQUARES = {lit}`,
 		`9 - INDEX = {lit}`,
-		`10 - LABEL = {lit}`,
+		`10 - LABEL = concat("v", COUNT)`,
 		`11 - JOINED = {lit}`,
 		`12 - PLAIN = "users"`,
 		`13 - EMPTY = dict()`,
@@ -1466,4 +1454,157 @@ def f(a: Final, b: ClassVar, c: Self, d: Annotated, e: Callable, f1: Callable[[i
 			t.Errorf("%s type = %q, want none", l.Name, l.Type)
 		}
 	}
+}
+
+// Spec 011 (R4): f-strings and `+` chains with a string literal operand are
+// ExprConcat with ordered parts; format specs and conversions are dropped.
+func TestFactsConcat(t *testing.T) {
+	for _, c := range []struct{ expr, want string }{
+		{`f"a{x}b"`, `concat("a", x, "b")`},
+		{`f"{x!r:>8}"`, `concat(x)`},
+		{`f"/items/{a.b}/{c}"`, `concat("/items/", a.b, "/", c)`},
+		{`f"{{lit}}{x}"`, `concat("{lit}", x)`},
+		{`f"plain"`, `concat("plain")`},
+		{`"a" + x`, `concat("a", x)`},
+		{`x + "a"`, `concat(x, "a")`},
+		{`"a" + x + "b"`, `concat("a", x, "b")`},
+		{`"a" + (x + "b")`, `concat("a", x, "b")`},
+		{`a + b`, `?`},
+		{`"%s" % x`, `?`},
+		{`b"raw"`, `{lit}`},
+		{`"a" "b"`, `{lit}`},
+	} {
+		res := extractFacts(t, "svc/pkg/m.py", "pkg.m", "v = "+c.expr+"\n")
+		if len(res.Assigns) != 1 {
+			t.Errorf("%s: got %d assigns", c.expr, len(res.Assigns))
+			continue
+		}
+		if got := res.Assigns[0].Value.String(); got != c.want {
+			t.Errorf("%s: got %s, want %s", c.expr, got, c.want)
+		}
+	}
+}
+
+func TestFactsArgPos(t *testing.T) {
+	src := `f(a, key=v)
+g(x); h(  y, *rest)
+class C:
+    def m(self):
+        return super().m(
+            p,
+            q=r,
+        )
+`
+	res := extractFacts(t, "svc/pkg/m.py", "pkg.m", src)
+	var got []string
+	for _, c := range res.Calls {
+		if len(c.ArgPos) != len(c.Expr.Args) {
+			t.Errorf("%s: %d positions for %d args", c.Expr, len(c.ArgPos), len(c.Expr.Args))
+		}
+		got = append(got, fmt.Sprintf("%d %s %v", c.Line, c.Expr.Text, c.ArgPos))
+	}
+	compareFacts(t, "arg positions", got, []string{
+		"1 f [{1 2} {1 9}]",
+		"2 g [{2 2}]",
+		"2 h [{2 10} {2 13}]",
+		"5 super []",
+		"5 m [{6 12} {7 14}]",
+	})
+}
+
+func TestFactsAugmented(t *testing.T) {
+	src := `total = 0
+total += 1
+class C:
+    n += 1
+    def m(self):
+        s = "a"
+        s += "b"
+        self.p += s
+        self.q = "x"
+        other.r += 1
+`
+	res := extractFacts(t, "svc/pkg/m.py", "pkg.m", src)
+	var got []string
+	for _, a := range res.Assigns {
+		got = append(got, fmt.Sprintf("assign %d %s %s aug=%v", a.Line, a.Target, a.Value, a.Aug))
+	}
+	for _, f := range res.Fields {
+		if f.Value != nil {
+			got = append(got, fmt.Sprintf("field %d %s %s aug=%v", f.Line, f.Name, f.Value, f.Aug))
+		}
+	}
+	compareFacts(t, "augmented", got, []string{
+		"assign 1 total {lit} aug=false",
+		"assign 2 total {lit} aug=true",
+		"assign 6 s \"a\" aug=false",
+		"assign 7 s \"b\" aug=true",
+		"field 4 n {lit} aug=true",
+		"field 8 p s aug=true",
+		"field 9 q \"x\" aug=false",
+	})
+}
+
+func TestFactsParams(t *testing.T) {
+	src := `def f(self, a, b=1, *args, k, d="x", **kw): ...
+def g(p: str = "z", /, q: int = 2, *, r, **opts: int): ...
+def h(x):
+    return lambda y, z=3: y
+`
+	res := extractFacts(t, "svc/pkg/m.py", "pkg.m", src)
+	var got []string
+	for _, l := range res.Locals {
+		def := "-"
+		if l.Default != nil {
+			def = l.Default.String()
+		}
+		got = append(got, fmt.Sprintf("%s %s param=%d default=%s variadic=%v", fromName(t, res, l.FromSymbol), l.Name, l.Param, def, l.Variadic))
+	}
+	sort.Strings(got)
+	compareFacts(t, "params", got, []string{
+		"f self param=0 default=- variadic=false",
+		"f a param=1 default=- variadic=false",
+		"f b param=2 default={lit} variadic=false",
+		"f args param=3 default=- variadic=true",
+		"f k param=4 default=- variadic=false",
+		`f d param=5 default="x" variadic=false`,
+		"f kw param=6 default=- variadic=true",
+		`g p param=0 default="z" variadic=false`,
+		"g q param=1 default={lit} variadic=false",
+		"g r param=2 default=- variadic=false",
+		"g opts param=3 default=- variadic=true",
+		"h x param=0 default=- variadic=false",
+		"h y param=-1 default=- variadic=false",
+		"h z param=-1 default=- variadic=false",
+	})
+}
+
+func TestFactsReturns(t *testing.T) {
+	src := `def a():
+    return "x"
+def b(q):
+    if q:
+        return
+    return None
+def c():
+    def inner():
+        return f"{q}"
+    return inner
+def d():
+    return lambda: 1
+`
+	res := extractFacts(t, "svc/pkg/m.py", "pkg.m", src)
+	var got []string
+	for _, r := range res.Returns {
+		got = append(got, fmt.Sprintf("%d %s %s", r.Line, fromName(t, res, r.FromSymbol), r.Value))
+	}
+	sort.Strings(got)
+	compareFacts(t, "returns", got, []string{
+		`2 a "x"`,
+		"5 b null",
+		"6 b null",
+		"9 inner concat(q)",
+		"10 c inner",
+		"12 d ?",
+	})
 }

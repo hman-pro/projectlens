@@ -400,7 +400,7 @@ func (s *bound) addValue(lang string, fi int, v syntax.Expr, decl string) {
 			s.addValue(lang, fi, br, decl)
 		}
 		return
-	case syntax.ExprLiteral, syntax.ExprString:
+	case syntax.ExprLiteral, syntax.ExprConcat, syntax.ExprString:
 		s.literal = true
 		return
 	case syntax.ExprCall:

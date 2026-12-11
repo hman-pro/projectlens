@@ -281,9 +281,7 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 		w.fieldDecl(n, sc)
 	case "invocation_expression":
 		w.addCall(n, sc)
-		if w.fc.Facts {
-			w.addCallFact(n, sc)
-		}
+		w.addCallFact(n, sc)
 		w.walkChildren(n, sc)
 	case "variable_declaration":
 		// Locals (`var x = ...;`, `T x = ...;`, using and for declarations);
@@ -417,7 +415,7 @@ func (w *walker) fieldDecl(n *sitter.Node, sc scope) {
 	if n.Kind() == "event_field_declaration" {
 		kind = "event"
 	}
-	constant := w.fc.Facts && len(sc.types) > 0 && !sc.inInterface() && typ != nil && isStringType(typ.Utf8Text(w.src)) &&
+	constant := len(sc.types) > 0 && !sc.inInterface() && typ != nil && isStringType(typ.Utf8Text(w.src)) &&
 		(hasModifier(n, w.src, "const") || (hasModifier(n, w.src, "static") && hasModifier(n, w.src, "readonly")))
 	// Header: modifiers and type as written, before the declarators.
 	header := ""
@@ -1078,7 +1076,7 @@ func (w *walker) local(n *sitter.Node, sc scope) {
 	}
 	switch n.Kind() {
 	case "identifier", "implicit_parameter":
-		w.locals = append(w.locals, syntax.Local{FromSymbol: sc.from, Name: n.Utf8Text(w.src), Line: int(n.StartPosition().Row) + 1})
+		w.locals = append(w.locals, syntax.Local{FromSymbol: sc.from, Name: n.Utf8Text(w.src), Line: int(n.StartPosition().Row) + 1, Param: -1})
 	case "tuple_pattern", "parenthesized_variable_designation", "single_variable_designation":
 		for i := uint(0); i < n.NamedChildCount(); i++ {
 			w.local(n.NamedChild(i), sc)
@@ -1151,7 +1149,7 @@ func (w *walker) declare(n *sitter.Node, sc scope) {
 	if sc.from < 0 || n == nil || n.IsMissing() {
 		return
 	}
-	w.locals = append(w.locals, syntax.Local{FromSymbol: sc.from, Name: n.Utf8Text(w.src), Line: int(n.StartPosition().Row) + 1, Declared: true})
+	w.locals = append(w.locals, syntax.Local{FromSymbol: sc.from, Name: n.Utf8Text(w.src), Line: int(n.StartPosition().Row) + 1, Param: -1, Declared: true})
 }
 
 // assignFact records a simple `x = <expr>` assignment; compound operators

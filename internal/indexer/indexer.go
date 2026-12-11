@@ -795,7 +795,7 @@ func (idx *Indexer) parseSyntax(candidates []census.FileEntry, projects *syntax.
 			continue
 		}
 		rel := filepath.ToSlash(c.RelPath)
-		fc := syntax.FileContext{RelPath: rel, Project: c.Project, Facts: idx.data != nil}
+		fc := syntax.FileContext{RelPath: rel, Project: c.Project}
 		if c.Language == classifier.LangPython && projects != nil {
 			fc.Module = projects.PythonModulePath(rel)
 		}

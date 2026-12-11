@@ -916,10 +916,10 @@ namespace Shop.Data
 }
 `
 
-// extractFacts is extract with FileContext.Facts set.
+// extractFacts is extract; the facts are collected in every run (spec 011).
 func extractFacts(t *testing.T, relPath, src string) syntax.FileResult {
 	t.Helper()
-	res, err := newExtractor(t).Extract(syntax.FileContext{RelPath: relPath, Project: testProject, Facts: true}, []byte(src))
+	res, err := newExtractor(t).Extract(syntax.FileContext{RelPath: relPath, Project: testProject}, []byte(src))
 	if err != nil {
 		t.Fatalf("Extract: %v", err)
 	}
@@ -1124,18 +1124,6 @@ func TestFacts_DoNotChangeSymbolsOrRefs(t *testing.T) {
 	}
 }
 
-func TestFacts_OffByDefault(t *testing.T) {
-	res := extract(t, "Shop/Data/Repo.cs", factsSrc)
-	if res.Calls != nil || res.Constants != nil {
-		t.Errorf("Facts false: got %d calls, %d constants; want none", len(res.Calls), len(res.Constants))
-	}
-	// Binding facts are collected in every run (T027): the resolver's edges
-	// must not depend on a data declaration.
-	if on := extractFacts(t, "Shop/Data/Repo.cs", factsSrc); len(res.Assigns) == 0 || !reflect.DeepEqual(res.Assigns, on.Assigns) {
-		t.Errorf("Facts false: got %d assigns, want the %d of a Facts run", len(res.Assigns), len(on.Assigns))
-	}
-}
-
 func TestFacts_DeepReceiverAndMore(t *testing.T) {
 	src := `namespace Shop.Data;
 public static class Names { public static readonly string? Groups = "groups"; }
@@ -1235,9 +1223,6 @@ class C {
 	sort.Strings(want)
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("locals:\n got  %v\n want %v", got, want)
-	}
-	if plain := extract(t, "C.cs", src); !reflect.DeepEqual(plain.Locals, res.Locals) {
-		t.Errorf("Facts false: got %d locals, want the %d of a Facts run (bindings in every run, T027)", len(plain.Locals), len(res.Locals))
 	}
 }
 

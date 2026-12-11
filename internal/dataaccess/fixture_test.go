@@ -67,7 +67,7 @@ func loadMember(t testing.TB, name string, cap int) member {
 			continue
 		}
 		rel := filepath.ToSlash(f.RelPath)
-		fc := syntax.FileContext{RelPath: rel, Project: f.Project, Facts: true}
+		fc := syntax.FileContext{RelPath: rel, Project: f.Project}
 		if f.Language == classifier.LangPython {
 			fc.Module = res.Projects.PythonModulePath(rel)
 		}
