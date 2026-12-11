@@ -67,14 +67,18 @@ type ValueSource interface {
 // keeps the answers on the callers. A Go caller gets an open set with reason
 // go; an unbindable caller already holds no_call_site. A nil src asks nothing.
 func attachValueSets(callers []Caller, src ValueSource) {
+	if src == nil { // no value sets at all, preset ones included
+		for i := range callers {
+			callers[i].vals = nil
+		}
+		return
+	}
 	var qs []ValueQuery
 	var at []int
 	for i := range callers {
 		cl := &callers[i]
 		switch {
 		case cl.vals != nil:
-		case src == nil:
-			return // no value sets at all: the facts stay as the text rules give them
 		case cl.Language == "go":
 			cl.vals = &ValueSet{Reason: ReasonGo}
 		case cl.vq != nil:

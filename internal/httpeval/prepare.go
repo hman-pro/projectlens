@@ -72,13 +72,33 @@ const maxValues = 16
 // applyValueSet adds the caller's value set to r (research R9). Each value is
 // resolved by the text rules, fed as the caller's parts, so path constants
 // and config base URLs resolve as they do for URL text and anything else
-// becomes "*". A value with no literal or resolved part makes the set open.
+// becomes "*". A value with no literal path segment and no config base makes
+// the set open. Full, Segments and Tail stay raw for matching; only the
+// patterns are masked (FR-019).
 func applyValueSet(r *Resolution, c Caller, cfg []ConfigValue, red *Redactor) {
 	vs := c.vals
 	r.ValueSets = true
 	reason := vs.Reason
 	if vs.Closed {
-		reason = closedSetReason(vs, c, cfg)
+		reason = ""
+		switch {
+		case len(vs.Values) == 0:
+			reason = ReasonUnknownBinding
+		case len(vs.Values) > maxValues:
+			reason = ReasonTooManyValues
+		}
+	}
+	var vals []ValueRes
+	var bases []valueBase
+	if vs.Closed && reason == "" {
+		for _, v := range vs.Values {
+			vr, base, known := resolveValue(c, v, cfg)
+			if !known {
+				reason = opaqueReason(v)
+				break
+			}
+			vals, bases = append(vals, vr), append(bases, base)
+		}
 	}
 	if reason != "" || !vs.Closed {
 		if reason == "" {
@@ -87,29 +107,21 @@ func applyValueSet(r *Resolution, c Caller, cfg []ConfigValue, red *Redactor) {
 		r.OpenReason = reason
 		return
 	}
-	var bases []valueBase
+	literal := len(vals) == 1 && !strings.Contains(vals[0].Pattern, "*") // before masking adds stars
 	patterns := map[string]bool{}
-	for _, v := range vs.Values {
-		vc := valueCaller(c, v)
-		vr := textResolution(vc, cfg)
-		pattern, key, host := joinPattern(vc, cfg)
-		if vr.Full != "" && relativeFull(vr.Full) {
-			pattern = relativePattern(vr.Full)
-		}
-		out := ValueRes{Full: vr.Full, Host: vr.Host, Segments: vr.Segments, Tail: vr.Tail, Pattern: pattern}
-		out = redactValue(out, red)
-		r.Values = append(r.Values, out)
-		bases = append(bases, valueBase{key, host})
-		patterns[out.Pattern] = true
+	for i := range vals {
+		vals[i].Pattern = maskPattern(vals[i].Pattern, red)
+		patterns[vals[i].Pattern] = true
 	}
-	r.Closed, r.OwnLocal = true, vs.OwnLocal
+	r.Values, r.Closed, r.OwnLocal = vals, true, vs.OwnLocal
 	r.Patterns = make([]string, 0, len(patterns))
 	for p := range patterns {
 		r.Patterns = append(r.Patterns, p)
 	}
 	slices.Sort(r.Patterns)
-	if one := r.Values[0]; len(r.Values) == 1 && vs.OwnLocal && one.Full != "" && !strings.Contains(one.Pattern, "*") {
+	if one := vals[0]; literal && vs.OwnLocal && one.Full != "" {
 		r.State, r.Full, r.Host = StateResolved, one.Full, one.Host
+		r.Segments, r.Tail = one.Segments, one.Tail
 		r.Pattern, r.Source, r.SourceName = "", "", ""
 		r.BaseKey, r.BaseHost = bases[0].key, bases[0].host
 		return
@@ -122,38 +134,43 @@ func applyValueSet(r *Resolution, c Caller, cfg []ConfigValue, red *Redactor) {
 
 type valueBase struct{ key, host string }
 
-// closedSetReason is the reason a closed set cannot be kept: too many values,
-// or a value with no literal text and no resolved leaf (FR-007). "" keeps it.
-func closedSetReason(vs *ValueSet, c Caller, cfg []ConfigValue) string {
-	if len(vs.Values) == 0 {
-		return ReasonUnknownBinding
+// resolveValue resolves one value by the text rules. known is false when the
+// result has no literal path segment, no root path and no config base: the
+// whole value is unknown (FR-007).
+func resolveValue(c Caller, v Value, cfg []ConfigValue) (ValueRes, valueBase, bool) {
+	vc := valueCaller(c, v)
+	vr := textResolution(vc, cfg)
+	pattern, key, host := joinPattern(vc, cfg)
+	if vr.Full != "" && relativeFull(vr.Full) {
+		pattern = relativePattern(vr.Full)
 	}
-	if len(vs.Values) > maxValues {
-		return ReasonTooManyValues
-	}
-	for _, v := range vs.Values {
-		if !valueKnown(valueCaller(c, v), cfg) {
-			return opaqueReason(v)
+	out := ValueRes{Full: vr.Full, Host: vr.Host, Segments: vr.Segments, Tail: vr.Tail, Pattern: pattern}
+	known := key != "" || !strings.Contains(pattern, "*")
+	for _, sg := range strings.Split(pattern, "/") {
+		if strings.Trim(sg, "*") != "" {
+			known = true
 		}
 	}
-	return ""
+	return out, valueBase{key, host}, known
 }
 
-// valueKnown reports whether a value has a literal part, a leaf that is a
-// path constant, or a leading leaf that is a config base URL.
-func valueKnown(vc Caller, cfg []ConfigValue) bool {
-	parts, _ := callerParts(vc)
-	for i, p := range parts {
-		switch {
-		case !p.isExpr && p.lit != "":
-			return true
-		case p.isExpr && i == 0:
-			if _, ok := configBase(p.expr, cfg); ok {
-				return true
-			}
+// maskPattern masks token-like text in a pattern: Excerpt, then every
+// "/"-separated segment that is token-shaped (ignoring "*" and "{}" around
+// it) becomes "*", so the pattern stays sound for matching. One redaction is
+// counted per masked segment.
+func maskPattern(p string, red *Redactor) string {
+	if red == nil {
+		return p
+	}
+	segs := strings.Split(red.Excerpt(p), "/")
+	for i, sg := range segs {
+		core := strings.ReplaceAll(strings.Trim(sg, "*"), "{}", "")
+		if tokenShaped(core) {
+			segs[i] = "*"
+			red.counts.ExcerptRedactions++
 		}
 	}
-	return false
+	return strings.Join(segs, "/")
 }
 
 // opaqueReason is library_call when the value's only leaf is a call, else
@@ -194,15 +211,3 @@ func valueCaller(c Caller, v Value) Caller {
 // opaqueName stands for an opaque piece: not an identifier, so no constant or
 // config key matches it.
 const opaqueName = "<opaque>"
-
-// redactValue masks token-like path text in a value (FR-019).
-func redactValue(v ValueRes, red *Redactor) ValueRes {
-	if red == nil {
-		return v
-	}
-	v.Full, v.Tail, v.Pattern = red.Path(v.Full), red.Path(v.Tail), red.Path(v.Pattern)
-	for i, s := range v.Segments {
-		v.Segments[i] = red.Path(s)
-	}
-	return v
-}

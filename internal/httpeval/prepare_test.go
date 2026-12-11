@@ -173,14 +173,56 @@ func TestPrepareValueSets(t *testing.T) {
 	})
 	t.Run("token-like literal is masked", func(t *testing.T) {
 		tok := strings.Repeat("a1B2", 10)
-		r := prepare(pyCaller(closedSet(true, "local", val(lit("/hooks/"+tok), lit("/x")), val(lit("/ok")))), cfg, NewRedactor())
-		for _, p := range append(append([]string{}, r.Patterns...), r.Values[0].Pattern, r.Values[0].Full) {
+		red := NewRedactor()
+		r := prepare(pyCaller(closedSet(true, "local", val(lit("/hooks/"+tok), lit("/x")), val(lit("/ok")))), cfg, red)
+		for _, p := range append(append([]string{}, r.Patterns...), r.Values[0].Pattern) {
 			if strings.Contains(p, tok) {
 				t.Errorf("token leaked: %q", p)
 			}
 		}
-		if len(r.Patterns) != 2 {
+		if !reflect.DeepEqual(r.Patterns, []string{"/hooks/*/x", "/ok"}) {
 			t.Errorf("patterns = %v", r.Patterns)
+		}
+		if r.Values[0].Full != "/hooks/"+tok+"/x" {
+			t.Errorf("Full must stay raw for matching: %q", r.Values[0].Full)
+		}
+		if n := red.Counts().ExcerptRedactions; n != 1 {
+			t.Errorf("redactions = %d, want 1", n)
+		}
+	})
+	t.Run("token with trailing star is masked", func(t *testing.T) {
+		tok := strings.Repeat("a1B2", 10)
+		r := prepare(pyCaller(closedSet(true, "local", val(lit("/hooks/"+tok), vleaf("x")))), cfg, NewRedactor())
+		if !reflect.DeepEqual(r.Patterns, []string{"/hooks/*"}) {
+			t.Errorf("patterns = %v", r.Patterns)
+		}
+	})
+	t.Run("resolved value keeps raw full, segments and tail", func(t *testing.T) {
+		tok := strings.Repeat("a1B2", 10)
+		r := prepare(pyCaller(closedSet(true, "local", val(lit("/hooks/"+tok+"/run")))), cfg, NewRedactor())
+		if r.State != StateResolved || r.Full != "/hooks/"+tok+"/run" || len(r.Segments) == 0 || r.Tail != "" && r.Tail != r.Values[0].Tail {
+			t.Errorf("res = %+v", r)
+		}
+		if !reflect.DeepEqual(r.Segments, r.Values[0].Segments) || r.Patterns[0] != "/hooks/*/run" {
+			t.Errorf("segments/patterns = %v %v", r.Segments, r.Patterns)
+		}
+	})
+	t.Run("no literal path segment opens the set", func(t *testing.T) {
+		for _, v := range []Value{
+			val(opaque(), lit("?page=1")),
+			val(lit("http://"), opaque(), lit(":"), opaque()),
+			val(opaque(), lit("/"), opaque()),
+		} {
+			r := prepare(pyCaller(closedSet(true, "local", v)), cfg, nil)
+			if r.Closed || r.OpenReason != ReasonUnknownBinding {
+				t.Errorf("%+v: res = %+v", v, r)
+			}
+		}
+	})
+	t.Run("root path is known", func(t *testing.T) {
+		r := prepare(pyCaller(closedSet(true, "local", val(lit("/")))), cfg, nil)
+		if !r.Closed {
+			t.Errorf("res = %+v", r)
 		}
 	})
 	t.Run("deduplicated patterns", func(t *testing.T) {
@@ -238,5 +280,18 @@ func TestCallAtNamedArgLanguage(t *testing.T) {
 		if len(got) != 1 || got[0].urlPos != tc.want {
 			t.Errorf("%s: calls = %+v, want pos %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestAttachValueSetsNilSourceClearsPreset(t *testing.T) {
+	callers := []Caller{{Language: "python", vals: &ValueSet{Reason: ReasonNoCallSite}}, {Language: "go"}}
+	attachValueSets(callers, nil)
+	for _, c := range callers {
+		if c.vals != nil {
+			t.Errorf("vals = %+v", c.vals)
+		}
+	}
+	if r := prepare(callers[0], nil, nil); r.ValueSets || r.OpenReason != "" {
+		t.Errorf("res = %+v", r)
 	}
 }
