@@ -3,6 +3,8 @@
 # member:file:line of the call. Every call the extractor finds in the fixture is listed once.
 # With no cutoff recorded for the stand-in model's digest, a scripted choice is `possible`, and a
 # call the model answers none (the stand-in's default) is `unresolved`.
+# indexer_only: true marks a call found only through the indexer's call graph or in a file outside
+# the unit-test corpus (internal/httpeval skips it; the smoke test checks it).
 model:
   - match: storefront:shop/catalog_client.py:9      # wrapper-chain: rules cannot settle
     choose: catalog-api:main.go:10
@@ -52,19 +54,28 @@ calls:
     outcome: unresolved
   - caller: storefront:shop/value_sets.py:10    # local: two literal paths assigned in if/else
     outcome: unresolved
-  - caller: storefront:shop/value_sets.py:21    # field: assigned in the constructor and in one method
+    indexer_only: true
+  - caller: storefront:shop/value_sets.py:21    # field: archive path in the constructor, reaching path in one method
     outcome: unresolved
+    indexer_only: true
   - caller: storefront:shop/value_sets.py:29    # ctor-param: a constructor parameter passed by two call sites
     outcome: unresolved
-  - caller: storefront:shop/value_sets.py:49    # fstring-return: the section_path f-string over its parameter, two call sites
+    indexer_only: true
+  - caller: storefront:shop/value_sets.py:49    # fstring-return: wrapper call site, bound to its own argument (reports)
     outcome: unresolved
-  - caller: storefront:shop/value_sets.py:53    # fstring-return: second call site
+    indexer_only: true
+  - caller: storefront:shop/value_sets.py:53    # fstring-return: wrapper call site (archive)
     outcome: unresolved
+    indexer_only: true
   - caller: storefront:shop/value_sets.py:61    # two-hops: a parameter passed through load_section and get_json
     outcome: unresolved
-  - caller: billing-api:Clients/StockClient.cs:23    # field: assigned in the constructor and in one method
+    indexer_only: true
+  - caller: billing-api:Clients/StockClient.cs:23    # field: archive path in the constructor, reaching path in one method
     outcome: unresolved
-  - caller: billing-api:Clients/StockClient.cs:33    # interpolation-return: PathFor's interpolated string over its parameters, two call sites
+    indexer_only: true
+  - caller: billing-api:Clients/StockClient.cs:33    # interpolation-return: PathFor over its parameters, bound to this call's arguments
     outcome: unresolved
+    indexer_only: true
   - caller: billing-api:Clients/StockClient.cs:38    # interpolation-return: second call site
     outcome: unresolved
+    indexer_only: true

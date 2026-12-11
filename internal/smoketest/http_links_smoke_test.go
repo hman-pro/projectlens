@@ -486,11 +486,14 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 		}
 	})
 
-	// Spec 011 US1: value_sets.py holds the five shapes whose path is a closed
-	// set of two values, one of which reaches GET /api/reports/{id} and none of
-	// which reaches the other endpoints. Each call is listed for the reports
-	// endpoint (callers, unresolved or not_ruled_out) and counted as not_fit,
-	// and listed with not_fit_repo, for the others.
+	// Spec 011 US1: value_sets.py and StockClient.cs hold the shapes whose path
+	// is a closed set; each site's values reach GET /api/reports/{id} (Python),
+	// GET /items/{id} (C#) or nothing. A site whose values reach an endpoint is
+	// listed for it; one that reaches nothing is in unresolved when the endpoint
+	// is on its shortlist (read from http_link_candidates, a call is in one
+	// part) and counted as not_fit, listed with not_fit_repo, otherwise.
+	// This subtest must run before "US4 host map": the map places calls and
+	// changes every answer.
 	t.Run("not fit", func(t *testing.T) {
 		closed := queryStrings(t, db, "SELECT count(*)::text FROM "+table(catalog, "http_link_calls")+
 			" WHERE file_path = 'shop/value_sets.py' AND path_values > 0")
@@ -498,46 +501,54 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 			t.Skip("the indexer does not yet record value sets for the HTTP facts (spec 011 unit U11); drop this skip when it does")
 		}
 		const vs, cs = "storefront:shop/value_sets.py:", "billing-api:Clients/StockClient.cs:"
-		pySites := []string{vs + "10", vs + "21", vs + "29", vs + "49", vs + "53", vs + "61"}
-		csSites := []string{cs + "23", cs + "33", cs + "38"}
+		// Per site, the values' reach: py sites 49 and 53 are one-value call sites
+		// (reports, archive); cs 33 and 38 are direct calls with one value each.
+		reports := []string{vs + "10", vs + "21", vs + "29", vs + "49", vs + "61"}
+		items := []string{cs + "23", cs + "33"}
+		all := []string{vs + "10", vs + "21", vs + "29", vs + "49", vs + "53", vs + "61", cs + "23", cs + "33", cs + "38"}
 		listed := func(p mcpserver.HTTPCallersPayload) []string {
 			var out []string
-			for _, cs := range [][]mcpserver.HTTPCaller{p.Callers.Matched, p.Callers.ModelLinked, p.Callers.Possible, p.Unresolved, p.NotRuledOut} {
-				out = append(out, callIDs(cs)...)
+			for _, part := range [][]mcpserver.HTTPCaller{p.Callers.Matched, p.Callers.ModelLinked, p.Callers.Possible, p.Unresolved, p.NotRuledOut} {
+				out = append(out, callIDs(part)...)
 			}
 			sort.Strings(out)
 			return out
 		}
-		// Each endpoint: the sites one of whose values reaches it, and the sites
-		// none of whose values do.
 		for _, tc := range []struct {
-			repo, route   string
-			reach, notFit []string
+			repo, route string
+			reach       []string
 		}{
-			{"billing-api", "/api/reports/1", pySites, csSites},
-			{"catalog-api", "/items/42", csSites, pySites},
-			{"billing-api", "/api/invoices/42", nil, slices.Concat(pySites, csSites)},
+			{"billing-api", "/api/reports/1", reports},
+			{"catalog-api", "/items/42", items},
+			{"billing-api", "/api/invoices/42", nil},
 		} {
 			p := callers(map[string]any{"repo": tc.repo, "method": "GET", "route": tc.route, "not_fit_repo": "*"})
-			got, fit := listed(p), callIDs(p.NotFit)
-			for _, id := range tc.reach {
-				if !slices.Contains(got, id) {
-					t.Errorf("%s: %s is not listed (callers, unresolved or not_ruled_out): %v", tc.route, id, got)
-				}
-				if slices.Contains(fit, id) {
-					t.Errorf("%s: %s is counted not_fit though one of its values reaches the route", tc.route, id)
+			if p.Endpoint == nil {
+				t.Fatalf("%s: no endpoint: %+v", tc.route, p)
+			}
+			shortlisted := queryStrings(t, db, "SELECT c.repo||':'||c.file_path||':'||c.line FROM "+table(catalog, "http_link_calls")+
+				" c JOIN "+table(catalog, "http_link_candidates")+" k ON k.call_id = c.id WHERE k.endpoint_identity = $1", p.Endpoint.Identity)
+			got, unresolved, fit := listed(p), callIDs(p.Unresolved), callIDs(p.NotFit)
+			wantFit := 0
+			for _, id := range all {
+				switch {
+				case slices.Contains(tc.reach, id):
+					if !slices.Contains(got, id) || slices.Contains(fit, id) {
+						t.Errorf("%s: %s reaches it: want it listed and not in not_fit (listed %v, not_fit %v)", tc.route, id, got, fit)
+					}
+				case slices.Contains(shortlisted, id):
+					if !slices.Contains(unresolved, id) || slices.Contains(fit, id) {
+						t.Errorf("%s: %s is on the shortlist and reaches nothing: want it in unresolved only (unresolved %v, not_fit %v)", tc.route, id, unresolved, fit)
+					}
+				default:
+					wantFit++
+					if !slices.Contains(fit, id) || slices.Contains(got, id) {
+						t.Errorf("%s: %s reaches nothing and is not shortlisted: want it in not_fit only (not_fit %v, listed %v)", tc.route, id, fit, got)
+					}
 				}
 			}
-			for _, id := range tc.notFit {
-				if !slices.Contains(fit, id) {
-					t.Errorf("%s: %s is not in not_fit (listed with not_fit_repo=*): %v", tc.route, id, fit)
-				}
-				if slices.Contains(got, id) {
-					t.Errorf("%s: %s is in not_fit and also in another part", tc.route, id)
-				}
-			}
-			if p.NotFitTotal < len(tc.notFit) || len(p.NotFit) != p.NotFitTotal {
-				t.Errorf("%s: not_fit_total %d, listed %d, want every call listed and at least %d", tc.route, p.NotFitTotal, len(p.NotFit), len(tc.notFit))
+			if p.NotFitTotal < wantFit || len(p.NotFit) != p.NotFitTotal {
+				t.Errorf("%s: not_fit_total %d, listed %d, want every call listed and at least %d", tc.route, p.NotFitTotal, len(p.NotFit), wantFit)
 			}
 			bare := callers(map[string]any{"repo": tc.repo, "method": "GET", "route": tc.route})
 			if len(bare.NotFit) != 0 || bare.NotFitTotal != p.NotFitTotal {
@@ -945,12 +956,13 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 			"storefront:shop/billing_client.py:23=billing-api", "storefront:shop/catalog_client.py:13=catalog-api",
 			"storefront:shop/catalog_client.py:17=catalog-api", "storefront:shop/catalog_client.py:21=catalog-api",
 			"storefront:shop/catalog_client.py:9=catalog-api",
-			// value_sets.py names the billing host.
+			// value_sets.py names the billing host. Sites :49 and :53 are wrapper
+			// call sites and are not placed today; FR-013 may change that.
 			"storefront:shop/value_sets.py:10=billing-api", "storefront:shop/value_sets.py:21=billing-api",
 			"storefront:shop/value_sets.py:29=billing-api", "storefront:shop/value_sets.py:61=billing-api",
 		}
 		if !slices.Equal(placedRows, wantPlaced) {
-			t.Errorf("placed calls = %v, want %v (the calls whose host or key the map names; billing_client.py:19 names none, :27 is external)", placedRows, wantPlaced)
+			t.Errorf("placed calls = %v, want %v (the calls whose host or key the map names; billing_client.py:19 names none, :27 is external; value_sets.py:49 and :53 are wrapper call sites, not placed)", placedRows, wantPlaced)
 		}
 
 		// Placed in catalog-api, the wrapper call is ruled out for billing-api's

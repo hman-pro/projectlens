@@ -10,12 +10,12 @@ public class StockClient
 
     public StockClient()
     {
-        _path = "/items/1";
+        _path = "/archive/1";
     }
 
-    public void UseArchive()
+    public void UseItems()
     {
-        _path = "/archive/1";
+        _path = "/items/1";
     }
 
     public Task<string> Fetch()

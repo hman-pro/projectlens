@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -21,6 +20,8 @@ type linksExpect struct {
 		Outcome  string `yaml:"outcome"`
 		Endpoint string `yaml:"endpoint"`
 		Host     string `yaml:"host"`
+		// IndexerOnly: found only through the indexer, not by this corpus.
+		IndexerOnly bool `yaml:"indexer_only"`
 	} `yaml:"calls"`
 }
 
@@ -81,10 +82,8 @@ func TestLinksExpectMatchesExtraction(t *testing.T) {
 			t.Errorf("%s listed twice", e.Caller)
 		}
 		listed[e.Caller] = true
-		// value_sets.py and StockClient.cs hold wrapper call sites, which come
-		// from the indexer's call graph; this corpus has none. The smoke test
-		// covers them.
-		if strings.HasPrefix(e.Caller, "storefront:shop/value_sets.py:") || strings.HasPrefix(e.Caller, "billing-api:Clients/StockClient.cs:") {
+		// The smoke test covers calls this corpus cannot extract.
+		if e.IndexerOnly {
 			continue
 		}
 		g, ok := found[e.Caller]

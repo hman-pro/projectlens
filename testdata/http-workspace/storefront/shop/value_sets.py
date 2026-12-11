@@ -12,10 +12,10 @@ def report_or_archive(final):
 
 class ReportClient:
     def __init__(self):
-        self.report_path = "/api/reports/2"
-
-    def switch_to_archive(self):
         self.report_path = "/api/archive/2"
+
+    def switch_to_reports(self):
+        self.report_path = "/api/reports/2"
 
     def fetch(self):
         return requests.get("http://billing-api:5000" + self.report_path).json()

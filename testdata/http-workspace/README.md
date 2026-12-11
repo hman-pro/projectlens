@@ -89,15 +89,18 @@ the other value is `/api/archive/...` (or, in C#, `/archive/...`), which no serv
 | Caller | Shape | Values | Reaches |
 |---|---|---|---|
 | `value_sets.py:10` | a local assigned two literal paths in if/else | `/api/archive/1`, `/api/reports/1` | `GET /api/reports/{id}` |
-| `value_sets.py:21` | a field assigned in the constructor and in one method | `/api/reports/2`, `/api/archive/2` | `GET /api/reports/{id}` |
+| `value_sets.py:21` | a field: the constructor assigns the archive path, one method the reaching path | `/api/archive/2`, `/api/reports/2` | `GET /api/reports/{id}` |
 | `value_sets.py:29` | a constructor parameter passed by two call sites | `/api/reports/3`, `/api/archive/3` | `GET /api/reports/{id}` |
-| `value_sets.py:49`, `:53` | a function returning an f-string over its parameter, two call sites | `/api/reports/4`, `/api/archive/4` | `GET /api/reports/{id}` |
+| `value_sets.py:49` | a wrapper call site (`fetch_section`, f-string over its parameter) bound to its own argument | `/api/reports/4` | `GET /api/reports/{id}` |
+| `value_sets.py:53` | the other wrapper call site | `/api/archive/4` | nothing |
 | `value_sets.py:61` | a parameter passed through two hops | `/api/reports/5`, `/api/archive/5` | `GET /api/reports/{id}` |
-| `StockClient.cs:23` | a field assigned in the constructor and in one method | `/items/1`, `/archive/1` | `GET /items/{id}` |
-| `StockClient.cs:33`, `:38` | a method returning an interpolated string over its parameters, two call sites | `/items/2`, `/archive/2` | `GET /items/{id}` |
+| `StockClient.cs:23` | a field: the constructor assigns the archive path, one method the reaching path | `/archive/1`, `/items/1` | `GET /items/{id}` |
+| `StockClient.cs:33` | a direct call, `PathFor`'s interpolation bound to this call's arguments | `/items/2` | `GET /items/{id}` |
+| `StockClient.cs:38` | the other direct call | `/archive/2` | nothing |
 
 Each call is expected under the endpoint it can reach (callers, unresolved or not_ruled_out) and
-counted as "visible values do not fit" under every other one (`not_fit_repo` lists them); the
-smoke test's "not fit" subtest checks that. `links-expect.yaml` lists the nine calls as `unresolved`
+either in `unresolved` (the endpoint is on its stored shortlist) or counted as "visible values do
+not fit" (`not_fit_repo` lists them) under every other one; the smoke test's "not fit" subtest
+checks that, reading the shortlists from `http_link_candidates`. `links-expect.yaml` lists the nine calls as `unresolved`
 while the indexer does not yet record value sets for the HTTP facts (spec 011 unit U11); the
 subtest skips until it does.
