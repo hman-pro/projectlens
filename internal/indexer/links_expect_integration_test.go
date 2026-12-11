@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -54,6 +55,9 @@ func TestLinksExpectMatchesExtraction(t *testing.T) {
 			Outcome  string `yaml:"outcome"`
 			Endpoint string `yaml:"endpoint"`
 			Host     string `yaml:"host"`
+			// Patterns, when listed, are the call's closed value set
+			// (state several), sorted.
+			Patterns []string `yaml:"patterns"`
 		} `yaml:"calls"`
 	}
 	if err := yaml.Unmarshal(raw, &exp); err != nil {
@@ -82,7 +86,11 @@ func TestLinksExpectMatchesExtraction(t *testing.T) {
 
 	type got struct{ rule, ext string }
 	found := map[string]got{}
+	several := map[string][]string{} // the closed value set's patterns of each several call
 	for _, cl := range callers {
+		if cl.Res != nil && cl.Res.State == httpeval.StateSeveral {
+			several[cl.ID()] = cl.Res.Patterns
+		}
 		if cl.Res == nil || !cl.Res.ValueSets {
 			t.Errorf("%s: extracted without value sets", cl.ID())
 		}
@@ -117,6 +125,11 @@ func TestLinksExpectMatchesExtraction(t *testing.T) {
 		if !ok {
 			t.Errorf("%s: listed but the extractor finds no such call", e.Caller)
 			continue
+		}
+		if e.Patterns != nil || several[e.Caller] != nil {
+			if !slices.Equal(several[e.Caller], e.Patterns) {
+				t.Errorf("%s: value set %q, links-expect.yaml lists %q", e.Caller, several[e.Caller], e.Patterns)
+			}
 		}
 		switch e.Outcome {
 		case "matched":
