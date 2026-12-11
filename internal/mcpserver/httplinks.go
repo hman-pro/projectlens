@@ -293,6 +293,17 @@ func toHTTPCaller(c storage.HTTPLinkCallRow) HTTPCaller {
 	if state != "resolved" {
 		out.PathSource, out.PathSourceName = c.PathSource, c.PathSourceName
 	}
+	out.PathValues = c.PathValues
+	if len(c.PathPatterns) > 0 && (c.PathValues > 0 || state != "resolved") {
+		out.PathPatterns = append([]string(nil), c.PathPatterns...)
+		sort.Strings(out.PathPatterns)
+	}
+	if state == "partial" || state == "unresolved" {
+		out.PathOpenReason = c.PathOpenReason
+		if out.PathOpenReason == "" {
+			out.PathOpenReason = "no_value_sets"
+		}
+	}
 	switch c.Outcome {
 	case "matched", "model_linked", "possible":
 		out.Measured = measuredFor(c)
@@ -408,13 +419,22 @@ func callerText(c HTTPCaller) string {
 	s := fmt.Sprintf("%s/%s:%d %s %s %s", c.Repo, c.File, c.Line, c.Symbol, c.Method, c.URLExpr)
 	if c.PathState != "" {
 		s += " [" + c.PathState
+		if c.PathValues > 0 {
+			s += fmt.Sprintf(" %d", c.PathValues)
+		}
 		if c.PathSource != "" {
 			s += "; " + c.PathSource
 			if c.PathSourceName != "" {
 				s += " " + c.PathSourceName
 			}
 		}
+		if c.PathOpenReason != "" {
+			s += "; " + c.PathOpenReason
+		}
 		s += "]"
+		if len(c.PathPatterns) > 0 {
+			s += " " + strings.Join(c.PathPatterns, ", ")
+		}
 	}
 	if c.ConfidenceClass != "" {
 		s += " [" + c.ConfidenceClass

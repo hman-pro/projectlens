@@ -359,6 +359,7 @@ func fullHTTPCaller() HTTPCaller {
 		Label: "possible", Provenance: "http_model", ConfidenceClass: "ambiguous", Confidence: &c, Model: "m",
 		ModelDigest: "d", Evidence: "e", ModelNote: "n", Rank: 2, ExternalHost: "h", FactsCommit: "c", Endpoint: "api|/x|h",
 		PathState: "unresolved", PathSource: "parameter", PathSourceName: "base",
+		PathValues: 2, PathPatterns: []string{"/x/*"}, PathOpenReason: "no_call_site",
 		Measured: &HTTPMeasured{Precision: &c, N: 19, Low: &c, High: &c, Source: "s"}}
 }
 
@@ -366,7 +367,7 @@ func TestHTTPPayloadJSONKeys(t *testing.T) {
 	assertKeys(t, "full HTTPCaller", fullHTTPCaller(),
 		"repo", "file", "line", "symbol", "scip_symbol", "method", "url_expr", "label", "provenance", "confidence_class",
 		"confidence", "model", "model_digest", "evidence", "model_note", "rank", "external_host", "facts_commit", "endpoint",
-		"path_state", "path_source", "path_source_name", "measured")
+		"path_state", "path_source", "path_source_name", "path_values", "path_patterns", "path_open_reason", "measured")
 	assertKeys(t, "minimal HTTPCaller", HTTPCaller{Repo: "web", File: "a.py", Line: 1, Symbol: "f", Method: "GET", URLExpr: "/x", Label: "unresolved", FactsCommit: "c", PathState: "resolved"},
 		"repo", "file", "line", "symbol", "method", "url_expr", "label", "facts_commit", "path_state")
 	assertKeys(t, "HTTPMeasured", *fullHTTPCaller().Measured, "precision", "n", "low", "high", "source")

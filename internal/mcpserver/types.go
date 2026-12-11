@@ -578,6 +578,13 @@ type HTTPCaller struct {
 	PathState      string `json:"path_state"`
 	PathSource     string `json:"path_source,omitempty"`
 	PathSourceName string `json:"path_source_name,omitempty"`
+	// PathValues and PathPatterns describe a closed value set (state several,
+	// or resolved from a set); PathPatterns is sorted and holds the one stored
+	// pattern of an open call. PathOpenReason says why a partial or
+	// unresolved call is open (no_value_sets for facts from before spec 011).
+	PathValues     int      `json:"path_values,omitempty"`
+	PathPatterns   []string `json:"path_patterns,omitempty"`
+	PathOpenReason string   `json:"path_open_reason,omitempty"`
 	// Measured is the measured precision of the call's label for the decider
 	// that linked it (spec 010); only on linked callers.
 	Measured *HTTPMeasured `json:"measured,omitempty"`
