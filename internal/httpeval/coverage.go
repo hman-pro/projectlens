@@ -28,6 +28,8 @@ type callFacts struct {
 	target string   // identity of the endpoint the rules decider linked, "" when none
 	source string   // the path source, "" when resolved
 	cands  []string // identities of the endpoints the shortlist names
+	// openReason is why the call's value set is open, "" otherwise.
+	openReason string
 }
 
 // measureCoverage measures, for every live case, the call's path state and
@@ -81,6 +83,7 @@ func measureCoverage(ctx context.Context, c *Corpus, callers []Caller, eps []End
 		state, source := callerPath(cl)
 		f := callFacts{call: NotRuledOutCall{State: state, Method: cl.Method}, source: source}
 		if cl.Res != nil {
+			f.openReason = cl.Res.OpenReason
 			f.call.Patterns, f.call.Closed = []string{cl.Res.Pattern}, cl.Res.Closed
 			if cl.Res.Closed {
 				f.call.Patterns = cl.Res.Patterns
@@ -116,7 +119,10 @@ func measureCoverage(ctx context.Context, c *Corpus, callers []Caller, eps []End
 		if !known {
 			continue
 		}
-		cv := CaseCoverage{PathState: f.call.State, PathSource: f.source}
+		cv := CaseCoverage{PathState: f.call.State, PathSource: f.source, OpenReason: f.openReason}
+		if f.call.Closed {
+			cv.PathValues = f.call.Patterns
+		}
 		e, ok := first[cs.Expect]
 		if cs.Expect == NoneChoice || !ok {
 			out[cs.Caller] = cv
@@ -139,9 +145,11 @@ func measureCoverage(ctx context.Context, c *Corpus, callers []Caller, eps []End
 		listed := slices.Contains(f.cands, id)
 		f.call.Listed = listed
 		cv.NotRuledOut = size
+		part := Classify(f.call, ep)
+		cv.NotFit = part == AnswerNotFit
 		cv.Covered = f.target == id ||
 			(f.call.Outcome == "unresolved" && listed) ||
-			CannotRuleOut(f.call, ep)
+			part == AnswerNotRuledOut
 		cv.WrongRuleMatch = f.target != "" && f.target != id && f.call.State == StateResolved
 		out[cs.Caller] = cv
 	}

@@ -26,6 +26,7 @@ func newEvalHTTPCmd() *cobra.Command {
 		cases, deciders string
 		mf              modelFlags
 		asJSON, oracle  bool
+		reextract       bool
 	)
 	cmd := &cobra.Command{
 		Use:    "eval-http",
@@ -102,7 +103,7 @@ func newEvalHTTPCmd() *cobra.Command {
 			if err := wcfg.HTTPLinks.Validate(); err != nil {
 				return err
 			}
-			in := httpeval.RunInput{Workspace: rt.Workspace.Slug, Cases: cf, Timeout: mf.timeout, Oracle: oracle,
+			in := httpeval.RunInput{Workspace: rt.Workspace.Slug, Cases: cf, Timeout: mf.timeout, Oracle: oracle, Reextract: reextract,
 				Placement: placementFor(wcfg.HTTPLinks.Members),
 				UseRules:  useRules, Extra: extra, Unavailable: reportUnavailable(cmd.ErrOrStderr()),
 				Errors: reportErrors(cmd.ErrOrStderr()), Capped: reportCap(cmd.ErrOrStderr()), Fitted: reportFit(cmd.ErrOrStderr())}
@@ -130,6 +131,7 @@ func newEvalHTTPCmd() *cobra.Command {
 	f.IntVar(&mf.autotrustInputLimit, "autotrust-input-limit", 0, "token limit autotrust fits each question to (default: the model table; must be > 0 when given)")
 	f.DurationVar(&mf.timeout, "timeout", 120*time.Second, "time limit per decision")
 	f.BoolVar(&oracle, "oracle", false, "oracle shortlist: put each case's expected endpoint among the first 15 candidates (measures deciders apart from retrieval)")
+	f.BoolVar(&reextract, "reextract", false, "re-extract calls from the checkout text instead of scoring the stored facts (no value sets)")
 	f.BoolVar(&asJSON, "json", false, "print the report as JSON")
 	_ = cmd.MarkFlagRequired("cases")
 	cmd.AddCommand(newEvalHTTPCandidatesCmd())

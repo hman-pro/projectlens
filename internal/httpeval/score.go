@@ -66,6 +66,8 @@ type ScoreInput struct {
 	// keyed by caller id; a caller without an entry reads as unresolved and
 	// not covered.
 	Coverage map[string]CaseCoverage
+	// ValueSets: the callers came from stored facts that carry value sets.
+	ValueSets bool
 }
 
 // CaseCoverage is what eval-http measures about one case besides the decider's
@@ -75,6 +77,12 @@ type CaseCoverage struct {
 	Covered               bool
 	NotRuledOut           int
 	WrongRuleMatch        bool
+	// From the stored value set (spec 011): the closed set's patterns, the
+	// reason an open set is open, and whether the call is in the labelled
+	// endpoint's not-fit part.
+	PathValues []string
+	OpenReason string
+	NotFit     bool
 }
 
 // Bucket is one calibration band on the chosen option's probability.
@@ -103,6 +111,10 @@ type CaseAnswer struct {
 	// WrongRuleMatch: the rules decider linked the call to another endpoint
 	// and its path is resolved (spec 010 SC-001 sets these cases apart).
 	WrongRuleMatch bool
+	// PathValues, OpenReason and NotFit are CaseCoverage's (spec 011).
+	PathValues []string
+	OpenReason string
+	NotFit     bool
 }
 
 // DeciderScore is one decider's scores.
@@ -137,6 +149,13 @@ type Totals struct {
 	LinkCases, Covered, NotRuledOutMedian, NotRuledOutP90, WrongRuleMatches int
 	Oracle                                                                  bool // the run placed each answer on the candidate list
 	OraclePlaced                                                            int  // answers moved into or added to the first OracleSlots candidates, one per caller
+	// ValueSets: the calls were read from stored facts that carry value sets.
+	ValueSets bool
+	// Over the live link cases (spec 011 FR-022): their path states, the
+	// reasons their open sets are open, and how many are in the labelled
+	// endpoint's not-fit part.
+	PathStates, OpenReasons map[string]int
+	NotFitLinkCases         int
 }
 
 // Report is the full result of a run.
@@ -181,8 +200,9 @@ func Score(in ScoreInput) Report {
 	t := Totals{
 		Cases: len(in.Cases), Stale: stale,
 		FilesSkippedChanged: in.Stats.FilesSkippedChanged, FilesSkippedMissing: in.Stats.FilesSkippedMissing,
-		ConfigDropped: in.Stats.ConfigDropped,
-		URLsStripped:  in.Redaction.URLsStripped, ExcerptRedactions: in.Redaction.ExcerptRedactions,
+		ConfigDropped: in.Stats.ConfigDropped, ValueSets: in.ValueSets,
+		PathStates: map[string]int{}, OpenReasons: map[string]int{},
+		URLsStripped: in.Redaction.URLsStripped, ExcerptRedactions: in.Redaction.ExcerptRedactions,
 	}
 	if links > 0 {
 		t.ShortlistRecall = float64(hits) / float64(links)
@@ -199,6 +219,17 @@ func Score(in ScoreInput) Report {
 		}
 		if cv.WrongRuleMatch {
 			t.WrongRuleMatches++
+		}
+		state := cv.PathState
+		if state == "" {
+			state = StateUnresolved
+		}
+		t.PathStates[state]++
+		if cv.OpenReason != "" {
+			t.OpenReasons[cv.OpenReason]++
+		}
+		if cv.NotFit {
+			t.NotFitLinkCases++
 		}
 		sizes = append(sizes, cv.NotRuledOut)
 	}
@@ -267,7 +298,8 @@ func scoreDecider(in ScoreInput, live []Case, d DeciderInput) DeciderScore {
 			cv.PathState = StateUnresolved
 		}
 		ca := CaseAnswer{Caller: c.Caller, Expect: c.Expect, Outcome: o, Tags: c.Tags,
-			PathState: cv.PathState, PathSource: cv.PathSource, Covered: cv.Covered, NotRuledOut: cv.NotRuledOut, WrongRuleMatch: cv.WrongRuleMatch}
+			PathState: cv.PathState, PathSource: cv.PathSource, Covered: cv.Covered, NotRuledOut: cv.NotRuledOut, WrongRuleMatch: cv.WrongRuleMatch,
+			PathValues: cv.PathValues, OpenReason: cv.OpenReason, NotFit: cv.NotFit}
 		if answered && a.Err == nil {
 			ca.Choice = a.Choice
 			if withConf {

@@ -41,6 +41,13 @@ type RunInput struct {
 	// Placement is the host map and external-host rule of the link step; the
 	// coverage figures use them exactly as the callers answer does.
 	Placement Placement
+	// Facts, when non-nil, are the members' stored HTTP facts (see
+	// LoadStoredFacts): the run scores their prepared callers (value sets
+	// included), endpoints and config instead of re-extracting from text.
+	Facts map[string]MemberFacts
+	// Reextract is set by the command for the text path; it only selects
+	// whether Evaluate loads Facts.
+	Reextract bool
 }
 
 // capReporter is a decider that can say how often an option limit shortened a question.
@@ -64,7 +71,24 @@ func spanOf(f FileText, line int) Span {
 // scorer's: it gets every extracted caller and endpoint. A cancelled ctx is
 // an error and no report.
 func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
-	eps, epSpans, firstEP, callers := extractAll(c, nil)
+	var eps []Endpoint
+	var epSpans map[string]Span
+	var firstEP map[string]Endpoint
+	var callers []Caller
+	valueSets := false
+	redaction := func() RedactionCounts { return c.Redactor.Counts() }
+	if in.Facts != nil {
+		c, eps, epSpans, firstEP, callers = extractStored(c, in.Facts)
+		valueSets = anyValueSets(callers)
+		base := storedRedaction(in.Facts)
+		redaction = func() RedactionCounts {
+			r := c.Redactor.Counts()
+			return RedactionCounts{URLsStripped: base.URLsStripped + r.URLsStripped,
+				ExcerptRedactions: base.ExcerptRedactions + r.ExcerptRedactions}
+		}
+	} else {
+		eps, epSpans, firstEP, callers = extractAll(c, nil)
+	}
 	if in.Oracle {
 		if err := oracleConflicts(in.Cases, epSpans, callers); err != nil {
 			return Report{}, err
@@ -187,7 +211,7 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 
 	rep := Score(ScoreInput{
 		Workspace: in.Workspace, Cases: in.Cases.Cases, Callers: infos, Endpoints: epSpans,
-		Stats: c.Stats, Redaction: c.Redactor.Counts(), Deciders: inputs,
+		Stats: c.Stats, Redaction: redaction(), Deciders: inputs, ValueSets: valueSets,
 		Coverage: measureCoverage(ctx, c, callers, eps, firstEP, in.Cases.Cases, in.Placement),
 	})
 	rep.Totals.Oracle = in.Oracle
@@ -391,6 +415,13 @@ type Kinded interface{ ConfidenceKind() string }
 // Evaluate loads the corpus of every member and runs Assemble. The returned
 // warnings come from the corpus load.
 func Evaluate(ctx context.Context, members []MemberSource, in RunInput) (Report, []string, error) {
+	if !in.Reextract && in.Facts == nil {
+		facts, err := LoadStoredFacts(ctx, members)
+		if err != nil {
+			return Report{}, nil, err
+		}
+		in.Facts = facts
+	}
 	c, err := LoadCorpus(ctx, members, NewRedactor())
 	if err != nil {
 		return Report{}, nil, fmt.Errorf("eval-http: %w", err)
