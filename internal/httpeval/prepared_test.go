@@ -318,7 +318,7 @@ func TestPrepareFullMeansResolvesWithHostCheckOff(t *testing.T) {
 		{`"/orders"`, "/orders", ""},
 	}
 	for _, tc := range cases {
-		r := prepare(Caller{URLExpr: tc.expr}, nil)
+		r := prepare(Caller{URLExpr: tc.expr}, nil, nil)
 		if r.Full != tc.full || r.Host != tc.host {
 			t.Errorf("%s: Full=%q Host=%q, want %q %q", tc.expr, r.Full, r.Host, tc.full, tc.host)
 		}

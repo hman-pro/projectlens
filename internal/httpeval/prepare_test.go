@@ -1,6 +1,10 @@
 package httpeval
 
-import "testing"
+import (
+	"reflect"
+	"strings"
+	"testing"
+)
 
 func TestPreparePatternAndBase(t *testing.T) {
 	cfg := []ConfigValue{{Member: "m", Key: "services.orders.base_url", Value: "http://Orders-Svc:8080/api"}}
@@ -22,7 +26,7 @@ func TestPreparePatternAndBase(t *testing.T) {
 		{"config base with opaque tail", Caller{URLExpr: `ORDERS_BASE_URL + tail`}, StateUnresolved, "/api*", "services.orders.base_url", "orders-svc", ""},
 	}
 	for _, tc := range cases {
-		r := prepare(tc.c, cfg)
+		r := prepare(tc.c, cfg, nil)
 		if r.State != tc.state && !(tc.state == StateUnresolved && r.State == StatePartial && len(r.Segments) > 0) {
 			t.Errorf("%s: State = %q, want %q (%+v)", tc.name, r.State, tc.state, r)
 		}
@@ -49,8 +53,190 @@ func TestPrepareState(t *testing.T) {
 		{`url`, StateUnresolved},
 	}
 	for _, tc := range cases {
-		if r := prepare(Caller{URLExpr: tc.expr}, nil); r.State != tc.state {
+		if r := prepare(Caller{URLExpr: tc.expr}, nil, nil); r.State != tc.state {
 			t.Errorf("%s: State = %q, want %q", tc.expr, r.State, tc.state)
+		}
+	}
+}
+
+func lit(s string) Part      { return Part{Kind: PartLit, Text: s} }
+func vleaf(s string) Part    { return Part{Kind: PartLeaf, Text: s} }
+func opaque() Part           { return Part{Kind: PartOpaque} }
+func callLeaf(s string) Part { return Part{Kind: PartLeaf, Text: s, Call: true} }
+func val(ps ...Part) Value   { return Value{Parts: ps} }
+
+func closedSet(own bool, form string, vs ...Value) *ValueSet {
+	return &ValueSet{Closed: true, Values: vs, OwnLocal: own, Form: form, FormName: form + "_name"}
+}
+
+func pyCaller(vs *ValueSet) Caller {
+	return Caller{Language: "python", Method: "GET", URLExpr: "url", vals: vs}
+}
+
+func TestPrepareValueSets(t *testing.T) {
+	cfg := []ConfigValue{{Member: "m", Key: "services.orders.base_url", Value: "http://orders-svc:8080/api"}}
+
+	t.Run("two literals are several with two patterns", func(t *testing.T) {
+		r := prepare(pyCaller(closedSet(true, "local", val(lit("/b/x")), val(lit("/a/y")))), cfg, nil)
+		if r.State != StateSeveral || !r.Closed || !r.ValueSets || !r.OwnLocal {
+			t.Fatalf("res = %+v", r)
+		}
+		if !reflect.DeepEqual(r.Patterns, []string{"/a/y", "/b/x"}) || len(r.Values) != 2 {
+			t.Errorf("patterns = %v values = %+v", r.Patterns, r.Values)
+		}
+		if r.Values[0].Full != "/b/x" || r.Values[0].Pattern != "/b/x" {
+			t.Errorf("value 0 = %+v", r.Values[0])
+		}
+		if r.Source != SourceLocal || r.SourceName != "local_name" {
+			t.Errorf("source = %q %q", r.Source, r.SourceName)
+		}
+	})
+	t.Run("one own-local literal resolves", func(t *testing.T) {
+		r := prepare(pyCaller(closedSet(true, "local", val(lit("http://h/items/"), opaque()))), cfg, nil)
+		if r.State != StateSeveral {
+			t.Errorf("computed part: State = %q, want several", r.State)
+		}
+		r = prepare(pyCaller(closedSet(true, "local", val(lit("http://H/items")))), cfg, nil)
+		if r.State != StateResolved || r.Full != "http://H/items" || r.Host != "h" || r.Pattern != "" || r.Source != "" {
+			t.Errorf("res = %+v", r)
+		}
+		if !r.Closed || !reflect.DeepEqual(r.Patterns, []string{"/items"}) {
+			t.Errorf("closed/patterns = %v %v", r.Closed, r.Patterns)
+		}
+	})
+	t.Run("one field value is several", func(t *testing.T) {
+		r := prepare(pyCaller(closedSet(false, "field", val(lit("/orders")))), cfg, nil)
+		if r.State != StateSeveral || len(r.Values) != 1 || r.Source != SourceField || r.OwnLocal {
+			t.Errorf("res = %+v", r)
+		}
+	})
+	t.Run("leaf through config base", func(t *testing.T) {
+		r := prepare(pyCaller(closedSet(true, "local", val(vleaf("ORDERS_BASE_URL"), lit("/items")))), cfg, nil)
+		if r.State != StateResolved || r.Full != "http://orders-svc:8080/api/items" || r.BaseKey != "services.orders.base_url" || r.BaseHost != "orders-svc" {
+			t.Errorf("res = %+v", r)
+		}
+	})
+	t.Run("leaf through path constant", func(t *testing.T) {
+		c := pyCaller(closedSet(true, "local", val(vleaf("ITEMS_PATH"), lit("/list"))))
+		c.consts = newPathConsts()
+		c.consts.add("ITEMS_PATH", "/items")
+		r := prepare(c, cfg, nil)
+		if r.State != StateResolved || r.Full != "/items/list" {
+			t.Errorf("res = %+v", r)
+		}
+	})
+	t.Run("computed part is a star", func(t *testing.T) {
+		r := prepare(pyCaller(closedSet(true, "local", val(lit("/users/"), vleaf("uid"), lit("/posts")))), cfg, nil)
+		if r.State != StateSeveral || !reflect.DeepEqual(r.Patterns, []string{"/users/*/posts"}) {
+			t.Errorf("res = %+v", r)
+		}
+	})
+	t.Run("all opaque value opens the set", func(t *testing.T) {
+		r := prepare(pyCaller(closedSet(true, "local", val(lit("/a")), val(opaque()))), cfg, nil)
+		if r.Closed || r.OpenReason != ReasonUnknownBinding || len(r.Values) != 0 || len(r.Patterns) != 0 || !r.ValueSets {
+			t.Errorf("res = %+v", r)
+		}
+		if r.State != StateUnresolved || r.Pattern != "*" {
+			t.Errorf("text state lost: %+v", r)
+		}
+	})
+	t.Run("unresolved leaf opens the set", func(t *testing.T) {
+		r := prepare(pyCaller(closedSet(true, "local", val(vleaf("some_name")))), cfg, nil)
+		if r.Closed || r.OpenReason != ReasonUnknownBinding {
+			t.Errorf("res = %+v", r)
+		}
+	})
+	t.Run("unresolved call leaf is a library call", func(t *testing.T) {
+		r := prepare(pyCaller(closedSet(true, "local", val(callLeaf("get_url()")))), cfg, nil)
+		if r.Closed || r.OpenReason != ReasonLibraryCall {
+			t.Errorf("res = %+v", r)
+		}
+	})
+	t.Run("open set keeps text state", func(t *testing.T) {
+		c := Caller{Language: "python", URLExpr: `base + "/xcoms/" + x`, vals: &ValueSet{Reason: ReasonNoCallSite}}
+		r := prepare(c, cfg, nil)
+		if r.Closed || r.OpenReason != ReasonNoCallSite || r.State != StatePartial || r.Pattern != "*/xcoms/*" || !r.ValueSets {
+			t.Errorf("res = %+v", r)
+		}
+	})
+	t.Run("go caller", func(t *testing.T) {
+		r := prepare(Caller{Language: "go", URLExpr: `"/x"`, vals: &ValueSet{Reason: ReasonGo}}, cfg, nil)
+		if r.OpenReason != ReasonGo || !r.ValueSets || r.State != StateResolved {
+			t.Errorf("res = %+v", r)
+		}
+	})
+	t.Run("no value set", func(t *testing.T) {
+		r := prepare(Caller{Language: "python", URLExpr: `"/x"`}, cfg, nil)
+		if r.ValueSets || r.OpenReason != "" || r.Closed {
+			t.Errorf("res = %+v", r)
+		}
+	})
+	t.Run("token-like literal is masked", func(t *testing.T) {
+		tok := strings.Repeat("a1B2", 10)
+		r := prepare(pyCaller(closedSet(true, "local", val(lit("/hooks/"+tok), lit("/x")), val(lit("/ok")))), cfg, NewRedactor())
+		for _, p := range append(append([]string{}, r.Patterns...), r.Values[0].Pattern, r.Values[0].Full) {
+			if strings.Contains(p, tok) {
+				t.Errorf("token leaked: %q", p)
+			}
+		}
+		if len(r.Patterns) != 2 {
+			t.Errorf("patterns = %v", r.Patterns)
+		}
+	})
+	t.Run("deduplicated patterns", func(t *testing.T) {
+		r := prepare(pyCaller(closedSet(true, "local", val(lit("/a"), vleaf("x")), val(lit("/a"), vleaf("y")))), cfg, nil)
+		if !reflect.DeepEqual(r.Patterns, []string{"/a*"}) || len(r.Values) != 2 {
+			t.Errorf("res = %+v", r)
+		}
+	})
+	t.Run("more than 16 values opens the set", func(t *testing.T) {
+		var vs []Value
+		for i := 0; i < 17; i++ {
+			vs = append(vs, val(lit("/p"+strings.Repeat("x", i))))
+		}
+		r := prepare(pyCaller(closedSet(true, "local", vs...)), cfg, nil)
+		if r.Closed || r.OpenReason != ReasonTooManyValues {
+			t.Errorf("res = %+v", r)
+		}
+	})
+}
+
+func TestAttachValueSetsShortAnswer(t *testing.T) {
+	f := fileOf("python", "a.py", "requests.get(u)\nrequests.get(v)")
+	callers := BuildCallers(wrapperCorpus([]FileText{f}, nil), ExtractCalls(f))
+	attachValueSets(callers, shortSource{})
+	for _, c := range callers {
+		if c.vals == nil {
+			t.Fatalf("%s has no set", c.ID())
+		}
+	}
+	if !callers[0].vals.Closed {
+		t.Errorf("first = %+v", callers[0].vals)
+	}
+	if v := callers[1].vals; v.Closed || v.Reason != ReasonUnknownBinding {
+		t.Errorf("second = %+v", v)
+	}
+}
+
+type shortSource struct{}
+
+func (shortSource) ValueSets(qs []ValueQuery) []ValueSet {
+	return []ValueSet{{Closed: true, Values: []Value{{Parts: []Part{lit("/x")}}}}}
+}
+
+func TestCallAtNamedArgLanguage(t *testing.T) {
+	tests := []struct {
+		name, lang, src string
+		want            Pos
+	}{
+		{"python lambda not skipped", "python", `requests.get(lambda: x)`, Pos{1, 13}},
+		{"csharp global alias not skipped", "csharp", `http.GetAsync(global::X.Url);`, Pos{1, 14}},
+		{"csharp named still skipped", "csharp", `http.GetAsync(requestUri: route);`, Pos{1, 26}},
+	}
+	for _, tc := range tests {
+		got := ExtractCalls(fileOf(tc.lang, "f", tc.src))
+		if len(got) != 1 || got[0].urlPos != tc.want {
+			t.Errorf("%s: calls = %+v, want pos %v", tc.name, got, tc.want)
 		}
 	}
 }

@@ -73,9 +73,11 @@ func attachValueSets(callers []Caller, src ValueSource) {
 		cl := &callers[i]
 		switch {
 		case cl.vals != nil:
+		case src == nil:
+			return // no value sets at all: the facts stay as the text rules give them
 		case cl.Language == "go":
 			cl.vals = &ValueSet{Reason: ReasonGo}
-		case cl.vq != nil && src != nil:
+		case cl.vq != nil:
 			qs = append(qs, *cl.vq)
 			at = append(at, i)
 		}
@@ -87,6 +89,8 @@ func attachValueSets(callers []Caller, src ValueSource) {
 	for k, i := range at {
 		if k < len(res) {
 			callers[i].vals = &res[k]
+		} else {
+			callers[i].vals = &ValueSet{Reason: ReasonUnknownBinding} // a short answer never leaves a caller without a set
 		}
 	}
 }

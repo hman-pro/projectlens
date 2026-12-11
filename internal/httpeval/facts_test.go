@@ -416,7 +416,7 @@ func TestFactsCallerJSONRoundTrip(t *testing.T) {
 }
 
 func TestFactsVersion(t *testing.T) {
-	if got := FactsVersion(); got != "2.1" {
+	if got := FactsVersion(); got != "3.1" {
 		t.Errorf("FactsVersion = %q", got)
 	}
 }
@@ -456,5 +456,41 @@ func TestFactsFromRowsVersion1(t *testing.T) {
 		if r.Pattern != "" || r.SourceName != "" || r.BaseKey != "" || r.BaseHost != "" {
 			t.Errorf("call %d: new fields not empty: %+v", i, r)
 		}
+	}
+}
+
+// TestFactsFromRowsVersion2 reads callers stored by extractor version 2 (no
+// value-set fields): they keep their state and pattern and carry no value
+// set, so they behave as spec 010 (T021).
+func TestFactsFromRowsVersion2(t *testing.T) {
+	b, err := os.ReadFile("testdata/callers_v2.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raws []json.RawMessage
+	if err := json.Unmarshal(b, &raws); err != nil {
+		t.Fatal(err)
+	}
+	var rows storage.HTTPFacts
+	for _, r := range raws {
+		rows.Calls = append(rows.Calls, storage.HTTPCallRow{Caller: r})
+	}
+	f, err := FactsFromRows("svc", rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []struct{ state, pattern string }{{StatePartial, "*/xcoms/*"}, {StateResolved, ""}}
+	for i, c := range f.Calls {
+		r := c.Res
+		if r.ValueSets || r.Closed || r.OpenReason != "" || len(r.Values) != 0 || len(r.Patterns) != 0 || r.OwnLocal {
+			t.Errorf("call %d: value-set fields set: %+v", i, r)
+		}
+		if r.State != want[i].state || r.Pattern != want[i].pattern {
+			t.Errorf("call %d: State/Pattern = %q/%q", i, r.State, r.Pattern)
+		}
+	}
+	back, err := json.Marshal(f.Calls[0])
+	if err != nil || strings.Contains(string(back), "value_sets") || strings.Contains(string(back), "closed") {
+		t.Errorf("round trip adds value-set keys: %s %v", back, err)
 	}
 }

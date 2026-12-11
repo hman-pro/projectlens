@@ -128,14 +128,15 @@ type Caller struct {
 	// after extraction (Shortlist, Rules, Assemble, the prompt) uses it
 	// instead of the unexported state below, so a stored Caller decides
 	// the same without the member's source.
-	Res    *Resolution         `json:"res,omitempty"`
-	consts *pathConsts         // the caller member's path constants; nil is empty
-	locals map[string][]string // bare local names in the URL expression to the literal path texts of their one assignment; scoring only
-	scope  nameScope           // where names in URLExpr are read: the call's enclosing function and class
-	wscope nameScope           // the same for names in Wrapper.URLExpr (the wrapper's raw call)
-	fn     fnInfo              // the function holding the call (for a wrapper caller, the call site's), for path-source classification
-	vq     *ValueQuery         // the value-set query of a C#/Python caller; nil for Go and unbindable callers
-	vals   *ValueSet           // the value set src answered, or the open set of a Go or unbindable caller
+	Res      *Resolution         `json:"res,omitempty"`
+	consts   *pathConsts         // the caller member's path constants; nil is empty
+	locals   map[string][]string // bare local names in the URL expression to the literal path texts of their one assignment; scoring only
+	scope    nameScope           // where names in URLExpr are read: the call's enclosing function and class
+	wscope   nameScope           // the same for names in Wrapper.URLExpr (the wrapper's raw call)
+	fn       fnInfo              // the function holding the call (for a wrapper caller, the call site's), for path-source classification
+	vq       *ValueQuery         // the value-set query of a C#/Python caller; nil for Go and unbindable callers
+	valParts []part              // set only on the copy prepare resolves a value-set value with: the value's parts replace those of URLExpr
+	vals     *ValueSet           // the value set src answered, or the open set of a Go or unbindable caller
 }
 
 // Resolution is a caller's URL resolution against its own member's config
@@ -164,11 +165,37 @@ type Resolution struct {
 	// a literal or a config value. Both are "" when there is none.
 	BaseKey  string `json:"base_key,omitempty"`
 	BaseHost string `json:"base_host,omitempty"`
+
+	// The fields below come from the caller's value set (spec 011); all are
+	// empty for facts of extractor version 2 and for a caller extracted without
+	// value sets.
+
+	// Closed: the value set is closed, Values lists its values and Patterns
+	// their sorted, deduplicated, redacted patterns. An open set has
+	// OpenReason (a Reason* constant) and keeps the text-rule fields above.
+	Closed     bool       `json:"closed,omitempty"`
+	Values     []ValueRes `json:"values,omitempty"`
+	Patterns   []string   `json:"patterns,omitempty"`
+	OpenReason string     `json:"open_reason,omitempty"`
+	// OwnLocal: every value comes from literals, leaves and own-function locals.
+	OwnLocal bool `json:"own_local,omitempty"`
+	// ValueSets: the caller was extracted with a ValueSource.
+	ValueSets bool `json:"value_sets,omitempty"`
+}
+
+// ValueRes is one value of a closed value set, resolved by the text rules.
+type ValueRes struct {
+	Full     string   `json:"full,omitempty"`
+	Host     string   `json:"host,omitempty"`
+	Segments []string `json:"segments,omitempty"`
+	Tail     string   `json:"tail,omitempty"`
+	Pattern  string   `json:"pattern,omitempty"`
 }
 
 // Path states of a Resolution.
 const (
 	StateResolved   = "resolved"
+	StateSeveral    = "several"
 	StatePartial    = "partial"
 	StateUnresolved = "unresolved"
 )

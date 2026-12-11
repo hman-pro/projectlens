@@ -269,7 +269,7 @@ func extractAll(c *Corpus, src ValueSource) ([]Endpoint, map[string]Span, map[st
 		}
 	}
 	attachValueSets(callers, src)
-	PrepareCallers(callers, c.Config)
+	PrepareCallers(callers, c.Config, c.Redactor)
 	return eps, epSpans, first, callers
 }
 

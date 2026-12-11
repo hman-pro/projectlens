@@ -1,0 +1,14 @@
+[
+  {
+    "Member": "svc", "File": "client.py", "Line": 12,
+    "Language": "python", "Method": "GET", "URLExpr": "self._path(\"xcoms\", key)",
+    "Symbol": "fetch", "Snippet": "return requests.get(self._path(\"xcoms\", key))", "SnippetStart": 12,
+    "res": {"state": "partial", "segments": ["xcoms"], "pattern": "*/xcoms/*", "source": "call_result", "source_name": "_path"}
+  },
+  {
+    "Member": "svc", "File": "client.py", "Line": 20,
+    "Language": "python", "Method": "GET", "URLExpr": "\"http://orders-svc/orders\"",
+    "Symbol": "orders", "Snippet": "requests.get(\"http://orders-svc/orders\")", "SnippetStart": 20,
+    "res": {"full": "http://orders-svc/orders", "host": "orders-svc", "segments": ["orders"], "state": "resolved", "base_host": "orders-svc"}
+  }
+]
