@@ -85,6 +85,10 @@ type FileResult struct {
 	Fields    []Field    // values and union annotations given to fields of the enclosing type
 	Constants []Constant // class-body string constants
 	Returns   []Return   // every return statement of a function or method
+	// Constructions are C# object creations `new T(a)` (Expr.New), kept
+	// apart from Calls since no method is invoked: a constructor's call
+	// sites (spec 011). Python constructions are Calls.
+	Constructions []Call
 }
 
 // Expression kinds (Expr.Kind).

@@ -25,6 +25,7 @@ type frame struct {
 type frameKey struct {
 	cand *entry
 	args string
+	hops int
 }
 
 // candKey is the cycle key of a call-result candidate: a candidate
@@ -67,6 +68,7 @@ const (
 func (v *ValueIndex) buildCalls() {
 	files := v.r.files
 	v.scopeCalls = make([]map[int][]int, len(files))
+	v.scopeNews = make([]map[int][]int, len(files))
 	v.returns = map[*parser.Symbol][]syntax.Return{}
 	v.symIndex = map[*parser.Symbol]int{}
 	v.typeKinds = map[classKey]string{}
@@ -80,6 +82,10 @@ func (v *ValueIndex) buildCalls() {
 		v.scopeCalls[fi] = map[int][]int{}
 		for ci, c := range f.Calls {
 			v.scopeCalls[fi][c.FromSymbol] = append(v.scopeCalls[fi][c.FromSymbol], ci)
+		}
+		v.scopeNews[fi] = map[int][]int{}
+		for ci, c := range f.Constructions {
+			v.scopeNews[fi][c.FromSymbol] = append(v.scopeNews[fi][c.FromSymbol], ci)
 		}
 		for si := range f.Symbols {
 			v.symIndex[&f.Symbols[si]] = si
@@ -651,7 +657,7 @@ func (ev *evaluator) candidate(s at, e syntax.Expr, t target) result {
 		return openResult(ReasonUnknownBinding) // recursion
 	}
 	params := ev.bind(s, e, c.file, sym, t.offset)
-	fk := frameKey{c, paramsKey(params)}
+	fk := frameKey{c, paramsKey(params), s.hops}
 	if r, ok := ev.memo[fk]; ok {
 		return r
 	}
@@ -662,7 +668,7 @@ func (ev *evaluator) candidate(s at, e syntax.Expr, t target) result {
 		ev.frameIDs[fk] = id
 	}
 	ev.stack[ck] = true
-	in := at{c.file, sym, false, id}
+	in := at{file: c.file, sym: sym, frame: id, hops: s.hops}
 	rs := make([]result, 0, len(rets))
 	for _, ret := range rets {
 		rs = append(rs, ev.expr(in, ret.Value))
@@ -674,69 +680,95 @@ func (ev *evaluator) candidate(s at, e syntax.Expr, t target) result {
 }
 
 // bind binds the parameters of symbol sym of file fi to the arguments of
-// call e at s: by keyword, else by position after offset implicit ones,
-// else the parameter's default. A variadic parameter, one a `*x` or `**x`
-// argument may fill, and one with no argument and no default are open. A
-// parameter before offset (self) stays unbound.
+// call e at s (bindParam). A parameter before offset that nothing binds
+// (Python self or cls) stays unbound.
 func (ev *evaluator) bind(s at, e syntax.Expr, fi, sym, offset int) map[string]result {
-	var pos []syntax.Expr
-	kw := map[string]syntax.Expr{}
-	splat, kwSplat := -1, false
-	for _, a := range e.Args {
-		switch key := a.Key; {
-		case a.Kind == syntax.ExprOther && a.Text == "**":
-			kwSplat = true
-		case key != "":
-			a.Key = ""
-			kw[key] = a
-		case a.Kind == syntax.ExprOther && a.Text == "*":
-			if splat < 0 {
-				splat = len(pos)
-			}
-			pos = append(pos, a)
-		default:
-			pos = append(pos, a)
-		}
-	}
+	a := argsOf(e)
 	out := map[string]result{}
 	for name, ls := range ev.v.b.locals[fi][sym] {
 		for _, l := range ls {
 			if l.Param < 0 {
 				continue
 			}
-			i := l.Param - offset
-			a, named := kw[name]
-			switch {
-			case i < 0 && !named:
-				continue
-			case l.Variadic:
-				out[name] = openResult(ReasonUnknownBinding)
-			case named:
-				out[name] = ev.expr(s, a)
-			case splat >= 0 && i >= splat:
-				out[name] = openResult(ReasonUnknownBinding)
-			case i < len(pos):
-				out[name] = ev.expr(s, pos[i])
-			case kwSplat:
-				out[name] = openResult(ReasonUnknownBinding)
-			case l.Default != nil:
-				out[name] = ev.defaultValue(fi, sym, *l.Default)
-			default:
-				out[name] = openResult(ReasonUnknownBinding)
+			if r, ok := ev.bindParam(s, a, fi, sym, offset, l); ok {
+				out[name] = r
 			}
 		}
 	}
 	return out
 }
 
+// callArgs are a call's arguments as binding reads them: positional ones,
+// keyword ones by name, the position of the first `*x` (-1: none), whether
+// a `**x` is present, and the receiver.
+type callArgs struct {
+	pos     []syntax.Expr
+	kw      map[string]syntax.Expr
+	splat   int
+	kwSplat bool
+	recv    *syntax.Expr
+}
+
+func argsOf(e syntax.Expr) callArgs {
+	a := callArgs{kw: map[string]syntax.Expr{}, splat: -1, recv: e.Recv}
+	for _, x := range e.Args {
+		switch key := x.Key; {
+		case x.Kind == syntax.ExprOther && x.Text == "**":
+			a.kwSplat = true
+		case key != "":
+			x.Key = ""
+			a.kw[key] = x
+		case x.Kind == syntax.ExprOther && x.Text == "*":
+			if a.splat < 0 {
+				a.splat = len(a.pos)
+			}
+			a.pos = append(a.pos, x)
+		default:
+			a.pos = append(a.pos, x)
+		}
+	}
+	return a
+}
+
+// bindParam is the value a call's arguments a at s give parameter l of
+// symbol sym of file fi: by keyword, else by position after offset implicit
+// ones, else the parameter's default. A variadic parameter, one a `*x` or
+// `**x` argument may fill, and one with no argument and no default are
+// open. Before offset, a C# extension method's `this` parameter is the
+// call's receiver; ok is false for any other (Python self or cls).
+func (ev *evaluator) bindParam(s at, a callArgs, fi, sym, offset int, l syntax.Local) (r result, ok bool) {
+	i := l.Param - offset
+	x, named := a.kw[l.Name]
+	switch {
+	case i < 0 && !named:
+		if a.recv != nil && ev.v.r.files[fi].Symbols[sym].Extension {
+			return ev.expr(s, *a.recv), true
+		}
+		return result{}, false
+	case l.Variadic:
+		return openResult(ReasonUnknownBinding), true
+	case named:
+		return ev.expr(s, x), true
+	case a.splat >= 0 && i >= a.splat:
+		return openResult(ReasonUnknownBinding), true
+	case i < len(a.pos):
+		return ev.expr(s, a.pos[i]), true
+	case a.kwSplat:
+		return openResult(ReasonUnknownBinding), true
+	case l.Default != nil:
+		return ev.defaultValue(fi, sym, *l.Default, s.hops), true
+	}
+	return openResult(ReasonUnknownBinding), true
+}
+
 // defaultScope is where a parameter default of symbol sym of file fi is
 // evaluated: C# defaults are constants of the member's scope; a Python
 // default is evaluated where the def is, in the enclosing function or
 // class, else at module level.
-func (ev *evaluator) defaultScope(fi, sym int) at {
+func (ev *evaluator) defaultScope(fi, sym, hops int) at {
 	f := &ev.v.r.files[fi]
 	if f.Language != "python" {
-		return at{fi, sym, false, 0}
+		return at{file: fi, sym: sym, hops: hops}
 	}
 	in := &f.Symbols[sym]
 	best := -1
@@ -752,7 +784,7 @@ func (ev *evaluator) defaultScope(fi, sym int) at {
 			best = i
 		}
 	}
-	return at{fi, best, false, 0}
+	return at{file: fi, sym: best, hops: hops}
 }
 
 // defaultValue is parameter default d of symbol sym of file fi,
@@ -764,8 +796,8 @@ func (ev *evaluator) defaultScope(fi, sym int) at {
 // value, the name inside a larger expression, or a class-body binding
 // that records no value (an import, a loop or other local target, a def
 // or class of that name).
-func (ev *evaluator) defaultValue(fi, sym int, d syntax.Expr) result {
-	s := ev.defaultScope(fi, sym)
+func (ev *evaluator) defaultValue(fi, sym int, d syntax.Expr, hops int) result {
+	s := ev.defaultScope(fi, sym, hops)
 	f := &ev.v.r.files[fi]
 	if f.Language != "python" || s.sym < 0 || !typeKinds[f.Symbols[s.sym].Kind] {
 		return ev.expr(s, d)

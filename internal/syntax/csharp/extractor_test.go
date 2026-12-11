@@ -1888,3 +1888,49 @@ func TestFacts_RefWrites(t *testing.T) {
 		"local 5 x",
 	})
 }
+
+// Object creations are construction facts (spec 011 U8: a constructor's
+// call sites), kept apart from Calls: no method is invoked. Their line and
+// name match the constructor reference's.
+func TestFacts_Constructions(t *testing.T) {
+	src := "namespace N {\n" +
+		"class C {\n" +
+		"  C f = new C(\"/f\");\n" +
+		"  void M(string u) {\n" +
+		"    new C(u, k: \"/k\");\n" +
+		"    var x = new A.B.T(\n" +
+		"      \"/t\");\n" +
+		"    C y = new(\"/n\");\n" +
+		"    var z = new List<int> { 1 };\n" +
+		"  }\n" +
+		"}\n" +
+		"}\n"
+	res := extractFacts(t, "C.cs", src)
+	var got []string
+	for _, c := range res.Constructions {
+		if !c.Expr.New || len(c.ArgPos) != len(c.Expr.Args) {
+			t.Errorf("construction %s: New %v, %d positions for %d args", c.Expr, c.Expr.New, len(c.ArgPos), len(c.Expr.Args))
+		}
+		got = append(got, fmt.Sprintf("%d %s %s %v", c.Line, fromName(t, res, c.FromSymbol), c.Expr, c.ArgPos))
+	}
+	sort.Strings(got)
+	compareFacts(t, "constructions", got, []string{
+		`3 f C("/f") [{3 14}]`,
+		`5 M C(u, k="/k") [{5 10} {5 16}]`,
+		`6 M A.B.T("/t") [{7 6}]`,
+		`9 M List() []`,
+	})
+	for _, c := range res.Calls {
+		if c.Expr.New {
+			t.Errorf("call fact %s is a construction", c.Expr)
+		}
+	}
+	var refs []string
+	for _, r := range res.Refs {
+		if r.IsConstructor {
+			refs = append(refs, fmt.Sprintf("%d %s %s", r.Line, r.Qualifier, r.Name))
+		}
+	}
+	sort.Strings(refs)
+	compareFacts(t, "constructor refs", refs, []string{"3  C", "5  C", "6 A.B T", "9  List"})
+}

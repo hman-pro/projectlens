@@ -73,18 +73,19 @@ func (e *Extractor) Extract(fc syntax.FileContext, src []byte) (syntax.FileResul
 	w.walk(root, scope{manager: syntax.ScipManager(fc.Project), from: -1})
 
 	res := syntax.FileResult{
-		Path:      fc.RelPath,
-		Language:  Language,
-		Project:   fc.Project.Key,
-		Package:   w.filePkg,
-		Symbols:   w.symbols,
-		Refs:      w.refs,
-		Calls:     w.calls,
-		Assigns:   w.assigns,
-		Locals:    w.locals,
-		Fields:    w.fields,
-		Constants: w.constants,
-		Returns:   w.returns,
+		Path:          fc.RelPath,
+		Language:      Language,
+		Project:       fc.Project.Key,
+		Package:       w.filePkg,
+		Symbols:       w.symbols,
+		Refs:          w.refs,
+		Calls:         w.calls,
+		Constructions: w.news,
+		Assigns:       w.assigns,
+		Locals:        w.locals,
+		Fields:        w.fields,
+		Constants:     w.constants,
+		Returns:       w.returns,
 	}
 	if root.HasError() {
 		res.ErrorNodes = countErrors(root)
@@ -183,6 +184,7 @@ type walker struct {
 	refs    []syntax.Reference
 	// Data-access facts (data-model.md § In-memory facts).
 	calls     []syntax.Call
+	news      []syntax.Call // object creations
 	assigns   []syntax.Assign
 	locals    []syntax.Local
 	constants []syntax.Constant
@@ -316,6 +318,7 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 		w.walkChildren(n, sc)
 	case "object_creation_expression":
 		w.addConstruction(n, sc)
+		w.constructionFact(n, sc)
 		w.walkChildren(n, sc)
 	case "parameter", "catch_declaration", "declaration_pattern", "declaration_expression", "from_clause":
 		before := len(w.locals)
@@ -1076,6 +1079,22 @@ func (w *walker) addCallFact(n *sitter.Node, sc scope) {
 		FromSymbol: sc.from,
 		Expr:       e,
 		Line:       int(name.StartPosition().Row) + 1,
+		ArgPos:     w.argPositions(n.ChildByFieldId(w.g.arguments)),
+	})
+}
+
+// constructionFact records object creation n as a construction fact, on
+// the line of its type name (the constructor reference's).
+func (w *walker) constructionFact(n *sitter.Node, sc scope) {
+	t := n.ChildByFieldId(w.g.typ)
+	e := w.expr(n, 1)
+	if t == nil || e.Kind != syntax.ExprCall || !e.New {
+		return
+	}
+	w.news = append(w.news, syntax.Call{
+		FromSymbol: sc.from,
+		Expr:       e,
+		Line:       int(t.StartPosition().Row) + 1,
 		ArgPos:     w.argPositions(n.ChildByFieldId(w.g.arguments)),
 	})
 }

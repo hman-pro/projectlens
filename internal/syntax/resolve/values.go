@@ -135,9 +135,11 @@ type ValueIndex struct {
 	// returns: each symbol's Returns; symIndex: each symbol's index in its
 	// file (call results).
 	scopeCalls []map[int][]int
+	scopeNews  []map[int][]int // by file and FromSymbol, its constructions
 	returns    map[*parser.Symbol][]syntax.Return
 	symIndex   map[*parser.Symbol]int
 	typeKinds  map[classKey]string // each declared type's kind
+	pi         *paramIndex         // the parameter rule's index, built on first use
 }
 
 // refKey finds the references of a syntax.Call: same file, enclosing
@@ -334,7 +336,8 @@ func (v *ValueIndex) ValueSets(qs []ValueQuery) []ValueSet {
 		return out
 	}
 	v.build()
-	ev := &evaluator{v: v, memo: map[any]result{}, stack: map[any]bool{}, frameIDs: map[frameKey]int{}, targets: map[targetsKey]targetsOf{}}
+	ev := &evaluator{v: v, memo: map[any]result{}, stack: map[any]bool{}, frameIDs: map[frameKey]int{}, targets: map[targetsKey]targetsOf{},
+		bindIDs: map[string]int{}}
 	for i, q := range qs {
 		out[i] = ev.query(q)
 	}
@@ -354,30 +357,38 @@ type evaluator struct {
 	frames   []frame
 	frameIDs map[frameKey]int
 	targets  map[targetsKey]targetsOf
+	// binds holds the queries' Bind maps; bind id i is binds[i-1].
+	// bindIDs finds one by its rendering.
+	binds   []map[string]ArgRef
+	bindIDs map[string]int
 }
 
 // scopeName and fieldName are the memo and cycle keys.
 type (
 	scopeName struct {
-		file, sym int
-		init      bool
-		frame     int
-		name      string
+		file, sym         int
+		init              bool
+		frame, hops, bind int
+		name              string
 	}
 	fieldName struct {
 		k    classKey
 		name string
+		hops int
 	}
 )
 
 // at is where an expression is evaluated: symbol sym of file file (-1:
 // module level); init says the code is a C# declarator's initializer (see
 // binder.primary); frame, when not 0, is the evaluator frame binding the
-// parameters of sym (a call result's candidate).
+// parameters of sym (a call result's candidate); hops counts the parameter
+// call sites entered from the query (MaxHops); bind, when not 0, is the
+// query's Bind, set only on the query's own scope.
 type at struct {
-	file, sym int
-	init      bool
-	frame     int
+	file, sym   int
+	init        bool
+	frame, hops int
+	bind        int
 }
 
 // val is one value under evaluation. bare marks a literal or other
@@ -431,7 +442,7 @@ func (ev *evaluator) query(q ValueQuery) ValueSet {
 	}
 	hit := v.args[fi][q.Arg][0]
 	c := v.r.files[fi].Calls[hit.call]
-	s := at{fi, c.FromSymbol, v.b.fieldDeclarator(fi, c.FromSymbol), 0}
+	s := at{file: fi, sym: c.FromSymbol, init: v.b.fieldDeclarator(fi, c.FromSymbol), bind: ev.bindID(q.Bind)}
 	r := ev.expr(s, c.Expr.Args[hit.arg])
 	if !r.open {
 		// A null whole value adds no value.
@@ -492,7 +503,7 @@ func (ev *evaluator) expr(s at, e syntax.Expr) result {
 	case syntax.ExprAttr:
 		if e.Recv != nil && e.Recv.Kind == syntax.ExprName && e.Recv.Recv == nil && e.Recv.Text == selfName(lang) {
 			if k, ok := ev.v.b.owner(s.file, s.sym); ok {
-				return ev.member(k, e.Text)
+				return ev.member(k, e.Text, s.hops)
 			}
 		}
 		return leafResult(e, false)
@@ -513,22 +524,6 @@ func selfName(lang string) string {
 		return "self"
 	}
 	return "this"
-}
-
-// parameter is the parameter hook (U8): a parameter l of scope s. A frame
-// of s binds it to a call's argument (a call result's candidate); else,
-// until call sites are followed, it is open.
-func (ev *evaluator) parameter(s at, l syntax.Local) result {
-	if s.frame > 0 {
-		if fr := &ev.frames[s.frame-1]; fr.file == s.file && fr.sym == s.sym {
-			if r, ok := fr.params[l.Name]; ok {
-				return r
-			}
-		}
-	}
-	r := openResult(ReasonUnknownBinding).withForm(formParameter, l.Name)
-	r.foreign = true
-	return r
 }
 
 // name evaluates a bare name at s: a local of the function, else (Python)
@@ -560,16 +555,19 @@ func (ev *evaluator) name(s at, e syntax.Expr) result {
 			if v.outside[langName{"python", n}] {
 				return openResult(ReasonUnknownBinding) // `m.n = v` from another module
 			}
-			return ev.scoped(at{s.file, -1, false, 0}, n, false)
+			return ev.scoped(at{file: s.file, sym: -1, hops: s.hops}, n, false)
 		}
 		return leafResult(e, false)
 	}
 	if n == "value" && ev.accessor(s) {
-		// The implicit parameter of a set, init, add or remove accessor.
-		return ev.parameter(s, syntax.Local{FromSymbol: s.sym, Name: n, Param: 0})
+		// The implicit parameter of a set, init, add or remove accessor: an
+		// assignment's value, not a call's argument.
+		r := openResult(ReasonUnknownBinding).withForm(formParameter, n)
+		r.foreign = true
+		return r
 	}
 	if k, ok := b.owner(s.file, s.sym); ok && ev.inHierarchy(k, n) {
-		return ev.member(k, n)
+		return ev.member(k, n, s.hops)
 	}
 	return leafResult(e, false)
 }
@@ -610,7 +608,7 @@ func (ev *evaluator) enclosingBinds(s at, n string) bool {
 // parameter (form parameter) or other local (form local), or a Python
 // module-level name (no form).
 func (ev *evaluator) scoped(s at, n string, local bool) result {
-	key := scopeName{s.file, s.sym, s.init, s.frame, n}
+	key := scopeName{s.file, s.sym, s.init, s.frame, s.hops, s.bind, n}
 	if r, ok := ev.memo[key]; ok {
 		return r
 	}
@@ -659,7 +657,7 @@ func (ev *evaluator) bindings(s at, n string) (r result, param bool) {
 	addLocals(s, own)
 	if len(own) == 0 && s.sym >= 0 {
 		for _, p := range b.primary(s.file, s.sym, n, s.init) {
-			addLocals(at{p.file, p.sym, false, 0}, b.locals[p.file][p.sym][n])
+			addLocals(at{file: p.file, sym: p.sym, hops: s.hops}, b.locals[p.file][p.sym][n])
 		}
 	}
 	if ev.v.written[s.file][s.sym][n] {
@@ -697,12 +695,12 @@ func (ev *evaluator) inHierarchy(k classKey, n string) bool {
 }
 
 // member evaluates member n of type k: a class constant's literal, else the
-// field rule.
-func (ev *evaluator) member(k classKey, n string) result {
+// field rule; hops are the hops so far.
+func (ev *evaluator) member(k classKey, n string, hops int) result {
 	if r, ok := ev.constant(k, n); ok {
 		return r
 	}
-	return ev.field(k, n)
+	return ev.field(k, n, hops)
 }
 
 // constant returns the literal of class-body constant n of k or its bases
@@ -762,8 +760,8 @@ func (ev *evaluator) declaration(fb fieldBinding) bool {
 // field evaluates field n of type k: every valued binding across k's
 // hierarchy, each in its binding symbol's scope. A binding through another
 // object, an augmented binding or no valued binding makes the set open.
-func (ev *evaluator) field(k classKey, n string) result {
-	key := fieldName{k, n}
+func (ev *evaluator) field(k classKey, n string, hops int) result {
+	key := fieldName{k, n, hops}
 	if r, ok := ev.memo[key]; ok {
 		return r
 	}
@@ -771,14 +769,14 @@ func (ev *evaluator) field(k classKey, n string) result {
 		return openResult(ReasonUnknownBinding) // a cycle
 	}
 	ev.stack[key] = true
-	r := ev.fieldBindings(k, n).withForm(formField, n)
+	r := ev.fieldBindings(k, n, hops).withForm(formField, n)
 	delete(ev.stack, key)
 	r.foreign = true
 	ev.memo[key] = r
 	return r
 }
 
-func (ev *evaluator) fieldBindings(k classKey, n string) result {
+func (ev *evaluator) fieldBindings(k classKey, n string, hops int) result {
 	v, b := ev.v, ev.v.b
 	if v.outside[langName{k.lang, n}] || ev.crossBinds(k, n) {
 		return openResult(ReasonUnknownBinding)
@@ -806,7 +804,7 @@ func (ev *evaluator) fieldBindings(k classKey, n string) result {
 				}
 				continue
 			}
-			s := at{fb.file, fb.at, fb.init || b.fieldDeclarator(fb.file, fb.at), 0}
+			s := at{file: fb.file, sym: fb.at, init: fb.init || b.fieldDeclarator(fb.file, fb.at), hops: hops}
 			rs = append(rs, ev.expr(s, *fb.value))
 		}
 	}

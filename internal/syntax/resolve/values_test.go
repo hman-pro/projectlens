@@ -442,7 +442,7 @@ func TestValueSetsPython(t *testing.T) {
 	runValues(t, fs, "app/client.py", valuesPy, map[string]string{
 		"field-two":         "closed field:url '/accounts' '/users'",
 		"field-base":        "closed field:root '/base' '/sub'",
-		"field-param":       "open unknown_binding field:from_param",
+		"field-param":       "open no_call_site field:from_param",
 		"field-outside":     "open unknown_binding field:ext",
 		"field-aug":         "open unknown_binding field:counter",
 		"field-decl":        "open unknown_binding field:decl",
@@ -454,7 +454,7 @@ func TestValueSetsPython(t *testing.T) {
 		"local-with":        "open unknown_binding local:url",
 		"local-tuple":       "open unknown_binding local:url",
 		"local-aug":         "open unknown_binding local:url",
-		"local-param":       "open unknown_binding parameter:url",
+		"local-param":       "open no_call_site parameter:url",
 		"cond":              "closed own '/a' '/b'",
 		"empty":             "closed local:url own ''",
 		"number":            "open unknown_binding local:url",
@@ -486,7 +486,7 @@ func TestValueSetsCSharp(t *testing.T) {
 		"local-out":      "open unknown_binding local:u",
 		"local-tuple":    "open unknown_binding local:u",
 		"local-aug":      "open unknown_binding local:u",
-		"local-param":    "open unknown_binding parameter:u",
+		"local-param":    "open no_call_site parameter:u",
 		"cond":           "closed own '/a' '/b'",
 		"empty":          "closed local:u own ''",
 		"interp":         "closed own '<Settings.Base>/users/*'",
@@ -1422,11 +1422,13 @@ func TestValueSetsCallResultPython(t *testing.T) {
 		{rel: "app/calls.py", module: "app.calls", project: "app", src: callsPy},
 	})
 	runValues(t, fs, "app/calls.py", callsPy, map[string]string{
-		"positional":     "closed call_result:users_url '/users/7'",
-		"keyword":        "closed call_result:users_url '/users/8'",
-		"default":        "closed call_result:items '/items/all'",
-		"override":       "closed call_result:report '/r/base' '/r/special'",
-		"one-open":       "open unknown_binding call_result:label",
+		"positional": "closed call_result:users_url '/users/7'",
+		"keyword":    "closed call_result:users_url '/users/8'",
+		"default":    "closed call_result:items '/items/all'",
+		"override":   "closed call_result:report '/r/base' '/r/special'",
+		// Special.label returns self.base, which Client.__init__'s parameter
+		// sets: its one call site gives '/b' (U8).
+		"one-open":       "closed call_result:label '/b' '/l/base'",
 		"static":         "closed call_result:static_url '/s/x'",
 		"ambiguous":      "closed call_result:pick '/p1' '/p2'",
 		"none-branch":    "closed call_result:maybe '/m'",
@@ -1449,11 +1451,13 @@ func TestValueSetsCallResultPython(t *testing.T) {
 func TestValueSetsCallResultCSharp(t *testing.T) {
 	fs := extractAll(t, []srcFile{{rel: "src/App/Client.cs", project: "src/App", src: callsCs}})
 	runValues(t, fs, "src/App/Client.cs", callsCs, map[string]string{
-		"positional":  "closed call_result:UsersUrl '/users/7'",
-		"named":       "closed call_result:UsersUrl '/users/8'",
-		"default":     "closed call_result:Items '/items/all'",
-		"override":    "closed call_result:Report '/r/base' '/r/special'",
-		"one-open":    "open unknown_binding call_result:Label",
+		"positional": "closed call_result:UsersUrl '/users/7'",
+		"named":      "closed call_result:UsersUrl '/users/8'",
+		"default":    "closed call_result:Items '/items/all'",
+		"override":   "closed call_result:Report '/r/base' '/r/special'",
+		// Special.Label returns lbl, set from a constructor parameter that no
+		// call site binds.
+		"one-open":    "open no_call_site call_result:Label",
 		"ambiguous":   "closed call_result:Over '/o/int' '/o/x'",
 		"none-branch": "closed call_result:Maybe '/m'",
 		"yield":       "open unknown_binding call_result:Gen",
@@ -2297,4 +2301,747 @@ func TestValueSetsCallResultCarryIns(t *testing.T) {
 		"guessed-base":  "open unknown_binding call_result:url",
 		"imported-base": "closed call_result:url '/other'",
 	})
+}
+
+// ---- U8: parameters take the arguments at their call sites (FR-004).
+
+const paramsPy = `import requests
+from lib.views import LibView
+from app.globals import pinger
+
+
+def fetch(url):
+    requests.get(url)  # q:two-sites
+
+
+def use_fetch():
+    fetch("/a")
+    fetch(url="/b")
+
+
+def with_default(url="/d"):
+    requests.get(url)  # q:default
+
+
+def use_default():
+    with_default()
+    with_default("/e")
+
+
+def leaf_call(path):
+    requests.get(path)  # q:two-hops
+
+
+def mid(p):
+    leaf_call(p)
+
+
+def top():
+    mid("/x")
+    mid("/y")
+
+
+def k1(p):
+    requests.get(p)  # q:third-hop
+
+
+def k2(p):
+    k1(p)
+
+
+def k3(p):
+    k2(p)
+
+
+def k4():
+    k3("/three")
+
+
+def h1(p):
+    requests.get(p)  # q:fourth-hop
+
+
+def h2(p):
+    h1(p)
+
+
+def h3(p):
+    h2(p)
+
+
+def h4(p):
+    h3(p)
+
+
+def h5():
+    h4("/far")
+
+
+def no_site(url):
+    requests.get(url)  # q:no-site
+
+
+def star(*urls):
+    requests.get(urls)  # q:star
+
+
+def use_star():
+    star("/s")
+
+
+def star_alone(*urls):
+    requests.get(urls)  # q:star-no-site
+
+
+def kw(**opts):
+    requests.get(opts)  # q:kwargs
+
+
+def use_kw():
+    kw(u="/k")
+
+
+def rec(url, n):
+    requests.get(url)  # q:recursion
+    rec(url + "/x", n)
+
+
+def use_rec():
+    rec("/r", 1)
+
+
+class Client:
+    def __init__(self, base):
+        self.base = base
+
+    def go(self):
+        requests.get(self.base)  # q:ctor-field
+
+
+def make():
+    Client("/c1")
+    Client(base="/c2")
+
+
+class Svc:
+    def call(self, path):
+        requests.get(path)  # q:method-self
+
+    def run(self):
+        self.call("/m1")
+        Svc.call(self, "/m2")
+
+
+def wrapper(u):
+    requests.get(u)  # q:bind
+
+
+def bind_caller(v):
+    wrapper(v)  # a:bind-site
+
+
+def bind_top():
+    bind_caller("/bound")
+    wrapper("/other")
+
+
+def cb(url):
+    requests.get(url)  # q:callback
+
+
+def use_cb(items):
+    cb("/direct")
+    return list(map(cb, items))
+
+
+@app.route("/x")
+def handler(url):
+    requests.get(url)  # q:decorated
+
+
+def use_handler():
+    handler("/h")
+
+
+class Base:
+    def url(self, p):
+        return p
+
+
+class Sub(Base):
+    def url(self, p):
+        requests.get(p)  # q:override-site
+
+
+def use_base(b: Base):
+    b.url("/via-base")
+
+
+def use_sub():
+    s = Sub()
+    s.url("/via-sub")
+
+
+class Conn:
+    def __init__(self, host):
+        self.host = host
+
+    def go(self):
+        requests.get(self.host)  # q:inherited-init
+
+
+class SubConn(Conn):
+    pass
+
+
+def mk_conn():
+    Conn("/h1")
+    SubConn("/h2")
+
+
+class Made:
+    def __init__(self, u):
+        self.u = u
+
+    @classmethod
+    def build(cls, x):
+        return cls(x)
+
+    def go(self):
+        requests.get(self.u)  # q:cls-new
+
+
+def mk_made():
+    Made("/m")
+    Made.build("/n")
+
+
+class View(LibView):
+    def show(self, p):
+        requests.get(p)  # q:lib-base
+
+
+def use_view():
+    View().show("/v")
+
+
+def remote(url):
+    requests.get(url)  # q:cross-project
+
+
+def use_remote():
+    remote("/a")
+
+
+def rebound(url):
+    requests.get(url)  # q:rebound
+
+
+def use_rebound():
+    rebound("/rb")
+
+
+if FLAG:
+    rebound = None
+
+
+class Hooks:
+    def on_url(self, url):
+        requests.get(url)  # q:attr-escape
+
+    def register(self):
+        self.on_url("/direct")
+        return [self.on_url]
+
+
+class Plugin:
+    def __init__(self, url):
+        self.url = url
+
+    def go(self):
+        requests.get(self.url)  # q:class-escape
+
+
+def load(factory):
+    return factory("/f")
+
+
+def use_plugin():
+    Plugin("/p")
+    load(Plugin)
+
+
+class lower_client:
+    def __init__(self, url):
+        self.url = url
+
+    def go(self):
+        requests.get(self.url)  # q:lower-class
+
+
+class LowerSub(lower_client):
+    def __init__(self):
+        super().__init__("/s")
+
+
+def use_lower():
+    lower_client("/l")
+
+
+def deco(fn):
+    requests.get(fn)  # q:decorator-param
+    return fn
+
+
+def use_deco():
+    deco("/dc")
+
+
+@deco
+def decorated_target():
+    pass
+
+
+class Dispatch:
+    def handle_a(self, u):
+        requests.get(u)  # q:getattr-self
+
+    def run(self, kind, u):
+        self.handle_a("/ha")
+        getattr(self, "handle_" + kind)(u)
+
+
+class Pinger:
+    def ping(self, path="/dflt"):
+        requests.get(path)  # q:imported-instance
+
+
+def use_pinger():
+    pinger.ping("/pi")
+
+
+class Sender:
+    def send(self, p):
+        requests.get(p)  # q:computed-recv
+
+
+def make_sender():
+    return Sender()
+
+
+def use_sender():
+    Sender().send("/s1")
+    make_sender().send("/s2")
+
+
+class Callable:
+    def __call__(self, u):
+        requests.get(u)  # q:dunder
+
+
+def use_callable():
+    c = Callable()
+    c.__call__("/cc")
+    c("/implicit")
+`
+
+const paramsOtherPy = `from app.p import remote
+
+
+def go():
+    remote("/o")
+`
+
+const paramsCs = `using System;
+using System.Net.Http;
+using static Acme.App.Statics;
+
+namespace Acme.App
+{
+    public class Api
+    {
+        private readonly HttpClient http;
+
+        public void Fetch(string url) { http.GetAsync(url); } // q:two-sites
+        public void UseFetch() { Fetch("/a"); Fetch(url: "/b"); }
+
+        public void WithDefault(string url = "/d") { http.GetAsync(url); } // q:default
+        public void UseDefault() { WithDefault(); WithDefault("/e"); }
+
+        public void Leaf(string path) { http.GetAsync(path); } // q:two-hops
+        public void Mid(string p) { Leaf(p); }
+        public void Top() { Mid("/x"); Mid("/y"); }
+
+        public void K1(string p) { http.GetAsync(p); } // q:third-hop
+        public void K2(string p) { K1(p); }
+        public void K3(string p) { K2(p); }
+        public void K4() { K3("/three"); }
+
+        public void H1(string p) { http.GetAsync(p); } // q:fourth-hop
+        public void H2(string p) { H1(p); }
+        public void H3(string p) { H2(p); }
+        public void H4(string p) { H3(p); }
+        public void H5() { H4("/far"); }
+
+        public void NoSite(string url) { http.GetAsync(url); } // q:no-site
+
+        public void Many(params string[] urls) { http.GetAsync(urls); } // q:params
+        public void UseMany() { Many("/s"); }
+
+        public void Rec(string url, int n) { http.GetAsync(url); Rec(url + "/x", n); } // q:recursion
+        public void UseRec() { Rec("/r", 1); }
+
+        public void Wrapper(string u) { http.GetAsync(u); } // q:bind
+        public void BindCaller(string v) { Wrapper(v); } // a:bind-site
+        public void BindTop() { BindCaller("/bound"); Wrapper("/other"); }
+
+        public void Cb(string url) { http.GetAsync(url); } // q:callback
+        public void UseCb() { Cb("/direct"); Action<string> f = Cb; }
+    }
+
+    public class Client
+    {
+        private readonly HttpClient http;
+        private readonly string baseUrl;
+        public Client(string b) { baseUrl = b; }
+        public void Go() { http.GetAsync(baseUrl); } // q:ctor-field
+    }
+
+    public class Maker
+    {
+        public void Make() { new Client("/c1"); new Client(b: "/c2"); }
+    }
+
+    public class Root
+    {
+        private readonly HttpClient http;
+        protected string url;
+        public Root(string u) { url = u; }
+        public void Go() { http.GetAsync(url); } // q:base-ctor
+    }
+
+    public class Branch : Root
+    {
+        public Branch() : base("/branch") { }
+    }
+
+    public class RootMaker
+    {
+        public void Make() { new Root("/root"); }
+    }
+
+    public class Chained
+    {
+        private readonly HttpClient http;
+        private readonly string url;
+        public Chained(string u) { url = u; }
+        public Chained() : this("/chained") { }
+        public void Go() { http.GetAsync(url); } // q:this-ctor
+        public static void Make() { new Chained("/c"); }
+    }
+
+    public class BaseSvc
+    {
+        public virtual void Url(string p) { }
+    }
+
+    public class SubSvc : BaseSvc
+    {
+        private readonly HttpClient http;
+        public override void Url(string p) { http.GetAsync(p); } // q:override-site
+    }
+
+    public class UseSvc
+    {
+        public void Go(BaseSvc b) { b.Url("/via-base"); }
+        public void Go2() { var s = new SubSvc(); s.Url("/via-sub"); }
+    }
+
+    public class Ctl : ControllerBase
+    {
+        private readonly HttpClient http;
+        public void Show(string id) { http.GetAsync(id); } // q:lib-base
+        public void Use() { Show("/v"); }
+    }
+
+    public class Sender
+    {
+        private readonly HttpClient http;
+        public void Send(string p) { http.GetAsync(p); } // q:computed-recv
+        public static Sender Get() => new Sender();
+    }
+
+    public class SenderUser
+    {
+        public void Send(string p) { }
+        public void M() { new Sender().Send("/r1"); Sender.Get().Send("/r2"); }
+    }
+
+    public class Injected
+    {
+        private readonly HttpClient http;
+        private readonly string url;
+        public Injected(string u = "/default") { url = u; }
+        public void Go() { http.GetAsync(url); } // q:di
+        public static void Make(IServiceCollection s) { new Injected("/i"); s.AddScoped<Injected>(); }
+    }
+
+    public static class Statics
+    {
+        private static readonly HttpClient http;
+        public static void Run(string url) { http.GetAsync(url); } // q:static-group
+        public static void Use() { Run("/run"); }
+    }
+
+    public class Grp
+    {
+        public void M() { var gs = new Action<string>[] { Run }; }
+    }
+
+    public class Implicit
+    {
+        private readonly HttpClient http;
+        private readonly string url;
+        public Implicit(string u = "/default") { url = u; }
+        public void Go() { http.GetAsync(url); } // q:implicit-base
+        public static void Make() { new Implicit("/i"); }
+    }
+
+    public class ImplicitSub : Implicit { }
+
+    public static class Ext
+    {
+        private static readonly HttpClient http;
+        public static void Hit(this string b, string p) { http.GetAsync($"{b}{p}"); } // q:extension
+        public static void Use() { var s = "/a"; s.Hit("/b"); Ext.Hit("/c", "/d"); }
+    }
+}
+`
+
+const paramsTargetNewCs = `namespace Acme.App
+{
+    public class Target
+    {
+        public void Make() { Client c = new("/t"); }
+    }
+}
+`
+
+const paramsUntypedNewCs = `namespace Acme.App
+{
+    public class Untyped
+    {
+        public void Make() { Take(new("/u")); }
+        public void Take(object o) { }
+    }
+}
+`
+
+const paramsOtherCs = `namespace Acme.Web
+{
+    public class Remote
+    {
+        public void Make() { new Acme.App.Client("/o"); }
+    }
+}
+`
+
+const paramsSubCs = `namespace Acme.Web
+{
+    public class Remote2 : Acme.App.Client
+    {
+        public Remote2() : base("/w") { }
+    }
+}
+`
+
+// markedArg returns the position of the first argument of the call named
+// callee on the line marked `a:<name>` of file rel's source.
+func markedArg(t *testing.T, fs []syntax.FileResult, rel, src, name, callee string) resolve.ArgRef {
+	t.Helper()
+	for i, l := range strings.Split(src, "\n") {
+		if !strings.Contains(l, "a:"+name) {
+			continue
+		}
+		for _, f := range fs {
+			if f.Path != rel {
+				continue
+			}
+			for _, c := range f.Calls {
+				if c.Line == i+1 && c.Expr.Text == callee && len(c.ArgPos) > 0 {
+					return resolve.ArgRef{File: rel, Pos: c.ArgPos[0]}
+				}
+			}
+		}
+	}
+	t.Fatalf("%s: no call %s on a line marked a:%s", rel, callee, name)
+	return resolve.ArgRef{}
+}
+
+// runBound runs one query with its Bind.
+func runBound(t *testing.T, fs []syntax.FileResult, rel, src, name string, bind map[string]resolve.ArgRef, want string) {
+	t.Helper()
+	q := valueQueries(t, fs, rel, src)[name]
+	q.Bind = bind
+	got := resolve.ResolveAll(fs, resolve.DefaultCap, false).Values.ValueSets([]resolve.ValueQuery{q})
+	if s := showSet(got[0]); s != want {
+		t.Errorf("%s q:%s bound\n got  %s\n want %s", rel, name, s, want)
+	}
+}
+
+func TestValueSetsParametersPython(t *testing.T) {
+	fs := extractAll(t, []srcFile{{rel: "app/p.py", module: "app.p", project: "app", src: paramsPy}})
+	runValues(t, fs, "app/p.py", paramsPy, map[string]string{
+		"two-sites":  "closed parameter:url '/a' '/b'",
+		"default":    "closed parameter:url '/d' '/e'",
+		"two-hops":   "closed parameter:path '/x' '/y'",
+		"third-hop":  "closed parameter:p '/three'",
+		"fourth-hop": "open unknown_binding parameter:p",
+		"no-site":    "open no_call_site parameter:url",
+		"star":       "open unknown_binding parameter:urls",
+		// Variadic comes before looking for call sites.
+		"star-no-site": "open unknown_binding parameter:urls",
+		"kwargs":       "open unknown_binding parameter:opts",
+		"recursion":    "open unknown_binding parameter:url",
+		"ctor-field":   "closed field:base '/c1' '/c2'",
+		"method-self":  "closed parameter:path '/m1' '/m2'",
+		"bind":         "closed parameter:u '/bound' '/other'",
+		// The function escapes as a value: whoever calls it is not seen.
+		"callback": "open unknown_binding parameter:url",
+		// A decorator may register or wrap the function.
+		"decorated": "open unknown_binding parameter:url",
+		// A call through the base type may run the override.
+		"override-site": "closed parameter:p '/via-base' '/via-sub'",
+		// A subclass without __init__ runs its base's.
+		"inherited-init": "closed field:host '/h1' '/h2'",
+		// cls(...) builds the type with arguments not followed.
+		"cls-new": "open unknown_binding field:u",
+		// A library base may call the method.
+		"lib-base":      "open unknown_binding parameter:p",
+		"cross-project": "closed parameter:url '/a'",
+		// The module rebinds the function's name.
+		"rebound": "open unknown_binding parameter:url",
+		// A bound method escapes inside a list display.
+		"attr-escape": "open unknown_binding parameter:url",
+		// The class escapes as a value: built where it is not seen.
+		"class-escape": "open unknown_binding field:url",
+		// A class called by a lowercase name is no constructor reference.
+		"lower-class": "open unknown_binding field:url",
+		// A decorator is called with the function it decorates.
+		"decorator-param": "open unknown_binding parameter:fn",
+		// getattr(self, name) may call any method of the type.
+		"getattr-self": "open unknown_binding parameter:u",
+		// The imported instance is outside the member: its call is not seen.
+		"imported-instance": "open no_call_site parameter:path",
+		// A call on a computed receiver may run any method so named.
+		"computed-recv": "closed parameter:p '/s1' '/s2'",
+		// Python syntax calls a dunder method implicitly.
+		"dunder": "open unknown_binding parameter:u",
+	})
+	site := markedArg(t, fs, "app/p.py", paramsPy, "bind-site", "wrapper")
+	runBound(t, fs, "app/p.py", paramsPy, "bind", map[string]resolve.ArgRef{"u": site}, "closed parameter:u '/bound'")
+	runBound(t, fs, "app/p.py", paramsPy, "bind", map[string]resolve.ArgRef{"u": {File: "app/p.py", Pos: syntax.Pos{Line: 1, Col: 0}}},
+		"open ambiguous_call parameter:u")
+	// A call in another project of the member.
+	two := extractAll(t, []srcFile{
+		{rel: "app/p.py", module: "app.p", project: "app", src: paramsPy},
+		{rel: "web/q.py", module: "web.q", project: "web", src: paramsOtherPy},
+	})
+	runValues(t, two, "app/p.py", paramsPy, map[string]string{
+		"cross-project": "open unknown_binding parameter:url",
+	})
+	// An object a project module binds and this one imports: its type is
+	// not followed, so the call may run any method so named.
+	for _, g := range []string{
+		"from app.p import Pinger\n\npinger = Pinger()\nPinger().ping(\"/x\")\n",
+		"from app.p import Pinger\n\n\ndef make():\n    return Pinger()\n\n\npinger = make()\nPinger().ping(\"/x\")\n",
+	} {
+		withGlobals := extractAll(t, []srcFile{
+			{rel: "app/p.py", module: "app.p", project: "app", src: paramsPy},
+			{rel: "app/globals.py", module: "app.globals", project: "app", src: g},
+		})
+		runValues(t, withGlobals, "app/p.py", paramsPy, map[string]string{
+			"imported-instance": "closed parameter:path '/pi' '/x'",
+		})
+	}
+	// getattr(obj, name) of any other object may call any function.
+	dyn := extractAll(t, []srcFile{
+		{rel: "app/p.py", module: "app.p", project: "app", src: paramsPy},
+		{rel: "app/dyn.py", module: "app.dyn", project: "app", src: "def plug(mod, kind, u):\n    return getattr(mod, kind)(u)\n"},
+	})
+	runValues(t, dyn, "app/p.py", paramsPy, map[string]string{
+		"two-sites": "open unknown_binding parameter:url",
+	})
+}
+
+func TestValueSetsParametersCSharp(t *testing.T) {
+	fs := extractAll(t, []srcFile{{rel: "src/App/Api.cs", project: "src/App", src: paramsCs}})
+	runValues(t, fs, "src/App/Api.cs", paramsCs, map[string]string{
+		"two-sites":  "closed parameter:url '/a' '/b'",
+		"default":    "closed parameter:url '/d' '/e'",
+		"two-hops":   "closed parameter:path '/x' '/y'",
+		"third-hop":  "closed parameter:p '/three'",
+		"fourth-hop": "open unknown_binding parameter:p",
+		"no-site":    "open no_call_site parameter:url",
+		"params":     "open unknown_binding parameter:urls",
+		"recursion":  "open unknown_binding parameter:url",
+		"bind":       "closed parameter:u '/bound' '/other'",
+		"ctor-field": "closed field:baseUrl '/c1' '/c2'",
+		// base(...) and this(...) initializers.
+		"base-ctor": "open unknown_binding field:url",
+		"this-ctor": "open unknown_binding field:url",
+		// A method group escapes the method.
+		"callback":      "open unknown_binding parameter:url",
+		"override-site": "closed parameter:p '/via-base' '/via-sub'",
+		"lib-base":      "open unknown_binding parameter:id",
+		// Dependency injection builds the type unseen (its default).
+		"di": "open unknown_binding field:url",
+		// A call on a computed receiver may run any method so named.
+		"computed-recv": "closed parameter:p '/r1' '/r2'",
+		// A static method group named bare through using static.
+		"static-group": "open unknown_binding parameter:url",
+		// A subtype runs the constructor through an implicit base().
+		"implicit-base": "open unknown_binding field:url",
+		// The extension method's receiver binds its this parameter.
+		// Each parameter takes every call site's argument.
+		"extension": "closed parameter:b '/a/b' '/a/d' '/c/b' '/c/d'",
+	})
+	site := markedArg(t, fs, "src/App/Api.cs", paramsCs, "bind-site", "Wrapper")
+	runBound(t, fs, "src/App/Api.cs", paramsCs, "bind", map[string]resolve.ArgRef{"u": site}, "closed parameter:u '/bound'")
+	// A target-typed new(...), a construction in another project and a
+	// subtype in another project.
+	for _, extra := range []srcFile{
+		{rel: "src/App/Target.cs", project: "src/App", src: paramsTargetNewCs},
+		{rel: "src/App/Untyped.cs", project: "src/App", src: paramsUntypedNewCs},
+		{rel: "src/Web/Remote.cs", project: "src/Web", src: paramsOtherCs},
+		{rel: "src/Web/Sub.cs", project: "src/Web", src: paramsSubCs},
+	} {
+		more := extractAll(t, []srcFile{{rel: "src/App/Api.cs", project: "src/App", src: paramsCs}, extra})
+		runValues(t, more, "src/App/Api.cs", paramsCs, map[string]string{
+			"ctor-field": "open unknown_binding field:baseUrl",
+		})
+	}
+}
+
+func TestValueSetsParametersFileOrder(t *testing.T) {
+	srcs := []srcFile{
+		{rel: "app/p.py", module: "app.p", project: "app", src: paramsPy},
+		{rel: "src/App/Api.cs", project: "src/App", src: paramsCs},
+		{rel: "src/App/Target.cs", project: "src/App", src: paramsTargetNewCs},
+	}
+	fs := extractAll(t, srcs)
+	var qs []resolve.ValueQuery
+	for _, f := range []struct{ rel, src string }{{"app/p.py", paramsPy}, {"src/App/Api.cs", paramsCs}} {
+		for _, q := range valueQueries(t, fs, f.rel, f.src) {
+			qs = append(qs, q)
+		}
+	}
+	a := resolve.ResolveAll(fs, resolve.DefaultCap, false).Values.ValueSets(qs)
+	rev := []syntax.FileResult{fs[2], fs[1], fs[0]}
+	b := resolve.ResolveAll(rev, resolve.DefaultCap, true).Values.ValueSets(qs)
+	for i := range qs {
+		if showSet(a[i]) != showSet(b[i]) {
+			t.Errorf("query %v: %s vs %s", qs[i], showSet(a[i]), showSet(b[i]))
+		}
+	}
 }
