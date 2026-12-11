@@ -1595,11 +1595,20 @@ def c():
     return inner
 def d():
     return lambda: 1
+def g():
+    yield "y"
+def h():
+    x = yield from g()
+    return x
 `
 	res := extractFacts(t, "svc/pkg/m.py", "pkg.m", src)
 	var got []string
 	for _, r := range res.Returns {
-		got = append(got, fmt.Sprintf("%d %s %s", r.Line, fromName(t, res, r.FromSymbol), r.Value))
+		v := r.Value.String()
+		if r.Yield {
+			v = "yield"
+		}
+		got = append(got, fmt.Sprintf("%d %s %s", r.Line, fromName(t, res, r.FromSymbol), v))
 	}
 	sort.Strings(got)
 	compareFacts(t, "returns", got, []string{
@@ -1609,6 +1618,9 @@ def d():
 		"9 inner concat(q)",
 		"10 c inner",
 		"12 d ?",
+		"14 g yield",
+		"16 h yield",
+		"17 h x",
 	})
 }
 

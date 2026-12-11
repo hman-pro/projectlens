@@ -276,6 +276,10 @@ type Return struct {
 	FromSymbol int // the enclosing symbol, as Assign.FromSymbol
 	Value      Expr
 	Line       int
+	// Yield marks a C# `yield return`/`yield break` or a Python
+	// `yield`/`yield from` instead: the function is an iterator or a
+	// generator, so a call returns no returned value. Value is unset.
+	Yield bool
 }
 
 // Field is a value or a union annotation a type gives one of its fields

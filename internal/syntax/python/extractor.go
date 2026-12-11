@@ -196,6 +196,10 @@ func (w *walker) walk(n *sitter.Node) {
 		w.augmentedFact(n)
 	case "return_statement":
 		w.returnFact(n)
+	case "yield": // yield v, yield from g: a generator function
+		if sym := w.fromSymbol(); n.IsNamed() && sym >= 0 && !w.top().isClass {
+			w.res.Returns = append(w.res.Returns, syntax.Return{FromSymbol: sym, Line: int(n.StartPosition().Row) + 1, Yield: true})
+		}
 	case "global_statement", "nonlocal_statement":
 		// x is written from another scope (a class body's included): a Ref
 		// Local (spec 011).

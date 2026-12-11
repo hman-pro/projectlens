@@ -110,8 +110,8 @@ type scope struct {
 	// tparams are the type parameter names of the enclosing types, method
 	// and local function: a declared type naming one is untyped.
 	tparams []string
-	// inLambda marks the body of a lambda or anonymous method: its return
-	// statements return from the lambda, not from sc.from.
+	// inLambda marks the body of a lambda, anonymous method or local
+	// function: its return and yield statements are its own, not sc.from's.
 	inLambda bool
 }
 
@@ -351,7 +351,16 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 		w.initializerCall(n, sc)
 		w.walkChildren(n, sc)
 	case "local_function_statement":
-		w.walkChildren(n, sc.withTypeParams(w, typeParams(n)))
+		// Its name is a local of the member: it hides a method of that name.
+		w.local(n.ChildByFieldName("name"), sc)
+		lsc := sc.withTypeParams(w, typeParams(n))
+		lsc.inLambda = true
+		w.walkChildren(n, lsc)
+	case "yield_statement":
+		if sc.from >= 0 && !sc.inLambda {
+			w.returns = append(w.returns, syntax.Return{FromSymbol: sc.from, Line: int(n.StartPosition().Row) + 1, Yield: true})
+		}
+		w.walkChildren(n, sc)
 	case "implicit_parameter": // y => ...
 		w.local(n, sc)
 	case "foreach_statement":
@@ -1109,8 +1118,8 @@ func (w *walker) returnFact(n *sitter.Node, sc scope) {
 	w.returns = append(w.returns, syntax.Return{FromSymbol: sc.from, Value: v, Line: int(n.StartPosition().Row) + 1})
 }
 
-// arrowReturn records the `=> v` body of a method, property, local function
-// or property getter as a Return of v.
+// arrowReturn records the `=> v` body of a method, property or property
+// getter as a Return of v.
 func (w *walker) arrowReturn(n *sitter.Node, sc scope) {
 	if sc.from < 0 || sc.inLambda || n.NamedChildCount() == 0 {
 		return
@@ -1120,7 +1129,7 @@ func (w *walker) arrowReturn(n *sitter.Node, sc scope) {
 		return
 	}
 	switch p.Kind() {
-	case "method_declaration", "property_declaration", "local_function_statement":
+	case "method_declaration", "property_declaration":
 	case "accessor_declaration":
 		if !getAccessor(p) {
 			return

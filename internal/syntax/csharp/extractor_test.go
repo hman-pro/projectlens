@@ -1207,6 +1207,7 @@ class C {
     var q = from qi in xs select qi;
     var set = 1;
     users = null;
+    string Loc(int z) => "";
   }
 }`
 	res := extractFacts(t, "C.cs", src)
@@ -1214,10 +1215,13 @@ class C {
 	for _, l := range res.Locals {
 		got = append(got, fmt.Sprintf("%d %s %s", l.Line, res.Symbols[l.FromSymbol].Name, l.Name))
 	}
+	// A local function's name is a local of the member (it hides a method
+	// of that name), as are its parameters.
 	want := []string{
 		"4 M users", "4 M n", "4 M d",
 		"5 M u", "6 M k", "6 M v", "7 M ex", "8 M s", "9 M r", "10 M decl",
 		"11 M g", "11 M y", "12 M f", "12 M x", "13 M a", "13 M b", "14 M q", "14 M qi", "15 M set",
+		"17 M Loc", "17 M z",
 	}
 	sort.Strings(got)
 	sort.Strings(want)
@@ -1776,7 +1780,7 @@ func TestFacts_ParameterPositions(t *testing.T) {
 	want := []row{
 		{"a", 0, "", false}, {"b", 1, `"x"`, false},
 		{"s", 0, "", false}, {"r", 1, "", false}, {"z", 2, `"d"`, false}, {"local", -1, "", false},
-		{"rest", 1, "", true}, {"p", 0, "", false}, {"g", -1, "", false}, {"i", -1, "", false},
+		{"rest", 1, "", true}, {"p", 0, "", false}, {"g", -1, "", false}, {"Inner", -1, "", false}, {"i", -1, "", false},
 		{"q", 0, "", false},
 	}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
@@ -1796,15 +1800,23 @@ func TestFacts_Returns(t *testing.T) {
   Func<string> L() => () => "inner";
   string M { protected get => "m"; set => _v = value; }
   string N { [Obsolete] get => "n"; protected set => _v = value; }
+  IEnumerable<string> G() { yield return "g"; yield break; }
+  string H() { string Inner() { return "in"; } return "h"; }
 }`
 	res := extractFacts(t, "C.cs", src)
 	var got []string
 	for _, r := range res.Returns {
-		got = append(got, fmt.Sprintf("%s %s", fromName(t, res, r.FromSymbol), r.Value))
+		v := r.Value.String()
+		if r.Yield {
+			v = "yield"
+		}
+		got = append(got, fmt.Sprintf("%s %s", fromName(t, res, r.FromSymbol), v))
 	}
 	sort.Strings(got)
+	// A local function's returns are its own, not the member's.
 	compareFacts(t, "returns", got, []string{
-		`A "a"`, `B null`, `P "p"`, `Q "q"`, `R "r"`, `D "loc"`, `D Loc()`, `E "e"`, `L ?`, `M "m"`, `N "n"`,
+		`A "a"`, `B null`, `P "p"`, `Q "q"`, `R "r"`, `D Loc()`, `E "e"`, `L ?`, `M "m"`, `N "n"`,
+		`G yield`, `G yield`, `H "h"`,
 	})
 	for _, r := range res.Returns {
 		if r.Line < 1 {
