@@ -372,7 +372,7 @@ func TestComputePathFacts(t *testing.T) {
 	for _, c := range set.Calls {
 		by[c.Line] = c
 	}
-	if c := by[3]; c.PathState != "resolved" || c.PathSource != "" || len(c.PathPatterns) != 1 || c.PathPatterns[0] != "" || c.PathValues != 0 {
+	if c := by[3]; c.PathState != "resolved" || c.PathSource != "" || len(c.PathPatterns) != 0 || c.PathValues != 0 {
 		t.Errorf("resolved call %+v", c)
 	}
 	if c := by[5]; c.PathState != "partial" || len(c.PathPatterns) != 1 || c.PathPatterns[0] != "/nowhere/*" {
@@ -486,6 +486,38 @@ func TestHasPathSources(t *testing.T) {
 	for version, want := range map[string]bool{"1.1": false, "2.1": true, "10.3": true, "": false, "x.1": false, "garbage": false} {
 		if got := hasPathSources(version); got != want {
 			t.Errorf("hasPathSources(%q) = %v, want %v", version, got, want)
+		}
+	}
+}
+
+// TestComputeResolvedByTextIsNotOpen: a call the text rules resolve while its
+// value set stayed open is not open: the summary counts no open reason for
+// it, its row stores no open reason, and no stored pattern is empty.
+func TestComputeResolvedByTextIsNotOpen(t *testing.T) {
+	ms := unitMembers()
+	ms[0].version = "4.1"
+	for i := range ms[0].facts.Calls {
+		ms[0].facts.Calls[i].Res.ValueSets = true
+	}
+	ms[0].facts.Calls[0].Res.State = httpeval.StateResolved
+	ms[0].facts.Calls[0].Res.OpenReason = httpeval.ReasonUnknownBinding
+	ms[0].facts.Calls[1].Res.State = httpeval.StatePartial
+	ms[0].facts.Calls[1].Res.Pattern = ""
+	ms[0].facts.Calls[1].Res.OpenReason = httpeval.ReasonLibraryCall
+	ms[0].facts.Calls[2].Res.State = httpeval.StateResolved
+	set, sum, err := compute(context.Background(), Input{Workspace: "w", Trigger: "index-links"}, ms, nil, nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := sum.Members["a"].OpenReasons; r == nil || *r != (OpenReasons{LibraryCall: 1}) {
+		t.Errorf("open reasons %+v, want only the partial call's", r)
+	}
+	for _, c := range set.Calls {
+		if slices.Contains(c.PathPatterns, "") {
+			t.Errorf("line %d stores an empty pattern: %q", c.Line, c.PathPatterns)
+		}
+		if c.PathState == httpeval.StateResolved && c.PathOpenReason != "" {
+			t.Errorf("resolved line %d stores open reason %q", c.Line, c.PathOpenReason)
 		}
 	}
 }

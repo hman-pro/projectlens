@@ -411,6 +411,11 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 		if p.call.Res != nil {
 			res = *p.call.Res
 		}
+		if res.State == httpeval.StateResolved || res.Closed {
+			// The text rules may resolve a call whose value set stayed open:
+			// only an open call carries an open reason.
+			res.OpenReason = ""
+		}
 		if mem := sum.Members[p.m.slug]; mem.PathStates != nil {
 			mem.PathStates.add(res.State)
 			mem.OpenReasons.add(res.OpenReason)
@@ -510,6 +515,9 @@ func decide(ctx context.Context, d httpeval.Decider, q httpeval.Question, timeou
 func pathPatterns(res httpeval.Resolution) []string {
 	if res.Closed {
 		return res.Patterns
+	}
+	if res.Pattern == "" {
+		return nil // a resolved call, or an open one whose pattern is all `*`
 	}
 	return []string{res.Pattern}
 }
