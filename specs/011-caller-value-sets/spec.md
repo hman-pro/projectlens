@@ -29,7 +29,7 @@ The unresolved paths come from a few forms, and their mix differs by codebase: o
 benchmark the first opaque part of a path is mostly a local variable, a call result or unknown; on
 the private set it is mostly a field. Today the extractor follows literals, member-wide path
 constants with a single value, config base URLs, a parameter one hop up to its call sites inside the
-member (one caller per call site), a local with a single assignment (for shortlist scoring only),
+member (one caller per calling symbol), a local with a single assignment (for shortlist scoring only),
 and literal router prefixes. It reads source by text pattern, so it cannot tell whether it has seen
 every value a name can take.
 
@@ -209,7 +209,9 @@ each path state and each open reason, summing to the member's call count.
   to 3 hops; a default value counts when a call site omits the argument. A function with no call site
   in the member, or a call site whose argument is open, MUST make the set open. Hop 1 MUST keep
   today's one-caller-per-call-site fan-out, and a call site that cannot be bound MUST make that
-  caller open instead of being dropped.
+  caller open instead of being dropped. (Correction, final review: today's fan-out is one caller per
+  calling symbol, not per call site; hop 1 keeps it unchanged, and per-call-site fan-out is a
+  `docs/tasks.md` follow-up.)
 - **FR-005**: A **call result** MUST take the union of every `return` of every candidate method
   (overrides and ambiguous names included) of a project type the receiver is typed to, or of a
   function of the member, with the method's parameters bound to the call's arguments. A call into a
