@@ -279,19 +279,56 @@ func TestHTTPFacts_ArgPosMatchesHTTPEval(t *testing.T) {
 			}
 			// argAt returns the calls of file with an argument starting at p,
 			// and that argument's index.
-			argAt := func(file string, p httpeval.Pos) (names []string, idx []int) {
+			argAt := func(file string, p httpeval.Pos) (names []string, idx []int, keys []string) {
 				f := byPath[file]
 				if f == nil {
-					return nil, nil
+					return nil, nil, nil
 				}
 				for _, c := range f.Calls {
 					for i, ap := range c.ArgPos {
 						if ap.Line == p.Line && ap.Col == p.Col {
-							names, idx = append(names, c.Expr.Text), append(idx, i)
+							key := ""
+							if i < len(c.Expr.Args) {
+								key = c.Expr.Args[i].Key
+							}
+							names, idx, keys = append(names, c.Expr.Text), append(idx, i), append(keys, key)
 						}
 					}
 				}
-				return names, idx
+				return names, idx, keys
+			}
+			// paramAt returns the positions of parameter param among the
+			// call-site arguments of the member's functions named fn (self or
+			// cls not counted).
+			paramAt := func(fn, param string) map[int]bool {
+				out := map[int]bool{}
+				for _, f := range files {
+					for si, s := range f.Symbols {
+						if s.Name != fn {
+							continue
+						}
+						first, pos := "", -1
+						for _, l := range f.Locals {
+							if l.FromSymbol != si || l.Param < 0 {
+								continue
+							}
+							if l.Param == 0 {
+								first = l.Name
+							}
+							if l.Name == param {
+								pos = l.Param
+							}
+						}
+						if pos < 0 {
+							continue
+						}
+						if s.Kind == "method" && (first == "self" || first == "cls") {
+							pos--
+						}
+						out[pos] = true
+					}
+				}
+				return out
 			}
 
 			calls := 0
@@ -305,15 +342,25 @@ func TestHTTPFacts_ArgPosMatchesHTTPEval(t *testing.T) {
 			}
 			binds := 0
 			for _, q := range rec.qs {
-				names, idx := argAt(q.File, q.Arg)
+				names, idx, _ := argAt(q.File, q.Arg)
 				if len(names) != 1 || !httpNames[names[0]] || idx[0] != 0 {
 					t.Errorf("query %s %+v: call arguments there %v (indexes %v), want the URL argument of one HTTP call", q.File, q.Arg, names, idx)
 				}
 				for param, ref := range q.Bind {
 					binds++
-					names, _ := argAt(ref.File, ref.Pos)
+					names, idx, keys := argAt(ref.File, ref.Pos)
 					if len(names) != 1 || !defined[names[0]] || httpNames[names[0]] {
 						t.Errorf("query %s %+v binds %s to %+v: call arguments there %v, want one argument of a wrapper call", q.File, q.Arg, param, ref, names)
+						continue
+					}
+					// The bound argument is the parameter's: by keyword, or
+					// at the parameter's position.
+					if keys[0] != "" {
+						if keys[0] != param {
+							t.Errorf("query %s %+v binds %s to keyword argument %s", q.File, q.Arg, param, keys[0])
+						}
+					} else if !paramAt(names[0], param)[idx[0]] {
+						t.Errorf("query %s %+v binds %s to argument %d of %s, not the parameter's position %v", q.File, q.Arg, param, idx[0], names[0], paramAt(names[0], param))
 					}
 				}
 			}
