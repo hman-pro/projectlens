@@ -24,9 +24,9 @@
       "unresolved": 15
     },
     "open_reasons": {
-      "ambiguous_call": 2,
-      "library_call": 10,
-      "unknown_binding": 8
+      "ambiguous_call": 11,
+      "library_call": 2,
+      "unknown_binding": 7
     },
     "not_fit_link_cases": 0,
     "wrong_rule_match_several": 0
@@ -253,7 +253,7 @@
           "not_ruled_out": 0,
           "wrong_rule_match_resolved": false,
           "path_values": [],
-          "path_open_reason": "library_call",
+          "path_open_reason": "ambiguous_call",
           "not_fit": false,
           "wrong_rule_match_several": false
         },
@@ -278,7 +278,7 @@
           "not_ruled_out": 0,
           "wrong_rule_match_resolved": false,
           "path_values": [],
-          "path_open_reason": "library_call",
+          "path_open_reason": "ambiguous_call",
           "not_fit": false,
           "wrong_rule_match_several": false
         },
@@ -303,7 +303,7 @@
           "not_ruled_out": 0,
           "wrong_rule_match_resolved": false,
           "path_values": [],
-          "path_open_reason": "library_call",
+          "path_open_reason": "ambiguous_call",
           "not_fit": false,
           "wrong_rule_match_several": false
         },
@@ -327,7 +327,7 @@
           "not_ruled_out": 0,
           "wrong_rule_match_resolved": false,
           "path_values": [],
-          "path_open_reason": "library_call",
+          "path_open_reason": "ambiguous_call",
           "not_fit": false,
           "wrong_rule_match_several": false
         },
@@ -351,7 +351,7 @@
           "not_ruled_out": 0,
           "wrong_rule_match_resolved": false,
           "path_values": [],
-          "path_open_reason": "library_call",
+          "path_open_reason": "ambiguous_call",
           "not_fit": false,
           "wrong_rule_match_several": false
         },
@@ -375,7 +375,7 @@
           "not_ruled_out": 0,
           "wrong_rule_match_resolved": false,
           "path_values": [],
-          "path_open_reason": "library_call",
+          "path_open_reason": "ambiguous_call",
           "not_fit": false,
           "wrong_rule_match_several": false
         },
@@ -425,7 +425,7 @@
           "not_ruled_out": 0,
           "wrong_rule_match_resolved": false,
           "path_values": [],
-          "path_open_reason": "library_call",
+          "path_open_reason": "ambiguous_call",
           "not_fit": false,
           "wrong_rule_match_several": false
         },
@@ -449,7 +449,7 @@
           "not_ruled_out": 0,
           "wrong_rule_match_resolved": false,
           "path_values": [],
-          "path_open_reason": "library_call",
+          "path_open_reason": "ambiguous_call",
           "not_fit": false,
           "wrong_rule_match_several": false
         },
@@ -491,7 +491,7 @@
           "not_ruled_out": 0,
           "wrong_rule_match_resolved": false,
           "path_values": [],
-          "path_open_reason": "unknown_binding",
+          "path_open_reason": "ambiguous_call",
           "not_fit": false,
           "wrong_rule_match_several": false
         },
@@ -516,7 +516,7 @@
           "not_ruled_out": 0,
           "wrong_rule_match_resolved": false,
           "path_values": [],
-          "path_open_reason": "unknown_binding",
+          "path_open_reason": "ambiguous_call",
           "not_fit": false,
           "wrong_rule_match_several": false
         },
@@ -537,7 +537,7 @@
           "not_ruled_out": 0,
           "wrong_rule_match_resolved": false,
           "path_values": [],
-          "path_open_reason": "unknown_binding",
+          "path_open_reason": "ambiguous_call",
           "not_fit": false,
           "wrong_rule_match_several": false
         },
@@ -576,15 +576,13 @@
             "not-http",
             "e016"
           ],
-          "path_state": "several",
-          "path_source": "parameter",
+          "path_state": "unresolved",
+          "path_source": "unknown",
           "covered": false,
           "not_ruled_out": 0,
           "wrong_rule_match_resolved": false,
-          "path_values": [
-            "*/user_token"
-          ],
-          "path_open_reason": "",
+          "path_values": [],
+          "path_open_reason": "ambiguous_call",
           "not_fit": false,
           "wrong_rule_match_several": false
         },
@@ -1213,7 +1211,7 @@
           "path_state": "resolved",
           "path_source": "",
           "covered": true,
-          "not_ruled_out": 26,
+          "not_ruled_out": 27,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "/api/webhooks"
@@ -1237,7 +1235,7 @@
           "path_state": "resolved",
           "path_source": "",
           "covered": true,
-          "not_ruled_out": 26,
+          "not_ruled_out": 27,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "/api/webhooks"

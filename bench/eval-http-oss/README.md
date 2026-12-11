@@ -65,6 +65,13 @@ done
 python3 analyze.py          # writes RESULTS.md
 ```
 
+The text-path comparison for spec 011 (the rules decider with `--reextract`, no value sets; reports go to
+`results/reextract/`, and `analyze.py` reads them for the before/after counts):
+
+```bash
+./run.sh rules-reextract
+```
+
 Model deciders (each target runs a normal and an `--oracle` run per workspace):
 
 ```bash
@@ -72,7 +79,7 @@ QWEN_ENDPOINT=http://<gpu-host>:11434 AUTOTRUST_ENDPOINT=http://<gpu-host>:11434
 MAC_ENDPOINT=http://localhost:11434 ./run.sh nimble-mac
 ```
 
-`run.sh` takes `candidates rules qwen3c30 nimble nimble-mac all-gpu all`; see its header for the environment
+`run.sh` takes `candidates rules rules-reextract qwen3c30 nimble nimble-mac all-gpu all`; see its header for the environment
 variables. It records the ProjectLens commit in `results/projectlens-commit.txt`.
 
 ## Check the numbers without a GPU

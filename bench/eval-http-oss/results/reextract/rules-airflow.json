@@ -13,7 +13,7 @@
     "oracle_placed": 0,
     "link_cases": 56,
     "covered": 55,
-    "not_ruled_out_median": 35,
+    "not_ruled_out_median": 30,
     "not_ruled_out_p90": 195,
     "wrong_rule_match_resolved": 0,
     "value_sets": false,
@@ -35,10 +35,10 @@
         "correct_none": 25,
         "error": 0,
         "false_link": 0,
-        "missed": 39,
-        "wrong_link": 3
+        "missed": 40,
+        "wrong_link": 2
       },
-      "precision": 0.8235294117647058,
+      "precision": 0.875,
       "recall": 0.25,
       "confidence_kind": "none",
       "calibration": [],
@@ -148,7 +148,7 @@
           "missed": 1
         },
         "a036": {
-          "wrong_link": 1
+          "missed": 1
         },
         "a037": {
           "correct_link": 1
@@ -294,8 +294,8 @@
         "config": {
           "correct_link": 14,
           "correct_none": 4,
-          "missed": 39,
-          "wrong_link": 3
+          "missed": 40,
+          "wrong_link": 2
         },
         "constants": {
           "correct_none": 1
@@ -308,8 +308,8 @@
         },
         "lookalike": {
           "correct_link": 8,
-          "missed": 25,
-          "wrong_link": 2
+          "missed": 26,
+          "wrong_link": 1
         },
         "multi-target": {
           "missed": 1
@@ -319,13 +319,13 @@
         },
         "prefix": {
           "correct_link": 14,
-          "missed": 39,
-          "wrong_link": 3
+          "missed": 40,
+          "wrong_link": 2
         },
         "same-member": {
           "correct_link": 14,
-          "missed": 39,
-          "wrong_link": 3
+          "missed": 40,
+          "wrong_link": 2
         },
         "test-client": {
           "correct_none": 1
@@ -414,7 +414,7 @@
           "path_state": "partial",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 176,
+          "not_ruled_out": 175,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "",
@@ -615,7 +615,7 @@
           "path_state": "partial",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 162,
+          "not_ruled_out": 161,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "",
@@ -661,7 +661,7 @@
           "path_state": "partial",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 6,
+          "not_ruled_out": 5,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "",
@@ -707,7 +707,7 @@
           "path_state": "partial",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 3,
+          "not_ruled_out": 2,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "",
@@ -752,7 +752,7 @@
           "path_state": "partial",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 216,
+          "not_ruled_out": 215,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "",
@@ -820,7 +820,7 @@
           "path_state": "partial",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 25,
+          "not_ruled_out": 24,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "",
@@ -914,7 +914,7 @@
           "path_state": "partial",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 22,
+          "not_ruled_out": 21,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "",
@@ -960,7 +960,7 @@
           "path_state": "partial",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 162,
+          "not_ruled_out": 161,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "",
@@ -1006,7 +1006,7 @@
           "path_state": "partial",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 25,
+          "not_ruled_out": 24,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "",
@@ -1029,7 +1029,7 @@
           "path_state": "partial",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 20,
+          "not_ruled_out": 19,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "",
@@ -1051,7 +1051,7 @@
           "path_state": "resolved",
           "path_source": "",
           "covered": true,
-          "not_ruled_out": 19,
+          "not_ruled_out": 18,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "",
@@ -1074,7 +1074,7 @@
           "path_state": "partial",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 25,
+          "not_ruled_out": 24,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "",
@@ -1097,7 +1097,7 @@
           "path_state": "partial",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 38,
+          "not_ruled_out": 30,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "",
@@ -1107,9 +1107,9 @@
         {
           "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:1112",
           "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/variables.py:56",
-          "choice": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/variables.py:163",
+          "choice": "none",
           "score": null,
-          "outcome": "wrong_link",
+          "outcome": "missed",
           "tags": [
             "same-member",
             "config",
@@ -1120,7 +1120,7 @@
           "path_state": "partial",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 25,
+          "not_ruled_out": 24,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "",
@@ -1497,7 +1497,7 @@
           "path_state": "unresolved",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 216,
+          "not_ruled_out": 215,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "",

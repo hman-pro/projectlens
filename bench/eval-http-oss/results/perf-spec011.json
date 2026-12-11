@@ -61,5 +61,6 @@
    4.5
   ]
  },
- "method": "lens reindex --full --repo sentry, Ollama endpoints pointed at a closed port so the embed step fails at once (times are the code stage, HTTP facts included, plus the failed embed start); main (3ede264) built into a scratch worktree and a scratch database; /usr/bin/time -l; get_http_links mode=callers over Streamable HTTP MCP against the airflow member, first call of each endpoint included"
+ "method": "lens reindex --full --repo sentry, Ollama endpoints pointed at a closed port so the embed step fails at once (times are the code stage, HTTP facts included, plus the failed embed start); main (3ede264) built into a scratch worktree and a scratch database; /usr/bin/time -l; get_http_links mode=callers over Streamable HTTP MCP against the airflow member, first call of each endpoint included",
+ "note": "Timing, memory and latency were taken at product commit 46f64b2; the later resolver fixes (b55dc33) do not touch the indexing hot path and were not re-timed."
 }

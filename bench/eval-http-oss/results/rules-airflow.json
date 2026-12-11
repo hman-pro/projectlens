@@ -13,38 +13,38 @@
     "oracle_placed": 0,
     "link_cases": 56,
     "covered": 55,
-    "not_ruled_out_median": 24,
-    "not_ruled_out_p90": 176,
+    "not_ruled_out_median": 23,
+    "not_ruled_out_p90": 173,
     "wrong_rule_match_resolved": 0,
     "value_sets": true,
     "path_states": {
-      "partial": 8,
+      "partial": 9,
       "resolved": 2,
-      "several": 33,
+      "several": 32,
       "unresolved": 13
     },
     "open_reasons": {
-      "library_call": 13,
-      "no_call_site": 1,
-      "unknown_binding": 7
+      "ambiguous_call": 9,
+      "library_call": 7,
+      "unknown_binding": 6
     },
-    "not_fit_link_cases": 1,
-    "wrong_rule_match_several": 3
+    "not_fit_link_cases": 0,
+    "wrong_rule_match_several": 0
   },
   "deciders": [
     {
       "name": "rules",
       "available": true,
       "counts": {
-        "correct_link": 8,
-        "correct_none": 24,
+        "correct_link": 4,
+        "correct_none": 25,
         "error": 0,
-        "false_link": 1,
-        "missed": 45,
-        "wrong_link": 3
+        "false_link": 0,
+        "missed": 51,
+        "wrong_link": 1
       },
-      "precision": 0.6666666666666666,
-      "recall": 0.14285714285714285,
+      "precision": 0.8,
+      "recall": 0.07142857142857142,
       "confidence_kind": "none",
       "calibration": [],
       "calibration_below": 0,
@@ -72,7 +72,7 @@
           "missed": 1
         },
         "a007": {
-          "correct_link": 1
+          "missed": 1
         },
         "a008": {
           "missed": 1
@@ -81,7 +81,7 @@
           "missed": 1
         },
         "a011": {
-          "correct_link": 1
+          "missed": 1
         },
         "a012": {
           "missed": 1
@@ -102,7 +102,7 @@
           "missed": 1
         },
         "a018": {
-          "wrong_link": 1
+          "missed": 1
         },
         "a019": {
           "missed": 1
@@ -132,7 +132,7 @@
           "missed": 1
         },
         "a028": {
-          "wrong_link": 1
+          "missed": 1
         },
         "a029": {
           "missed": 1
@@ -156,7 +156,7 @@
           "missed": 1
         },
         "a037": {
-          "correct_link": 1
+          "missed": 1
         },
         "a038": {
           "missed": 1
@@ -171,7 +171,7 @@
           "missed": 1
         },
         "a042": {
-          "false_link": 1
+          "correct_none": 1
         },
         "a043": {
           "missed": 1
@@ -204,7 +204,7 @@
           "missed": 1
         },
         "a053": {
-          "correct_link": 1
+          "missed": 1
         },
         "a054": {
           "missed": 1
@@ -297,24 +297,23 @@
           "correct_none": 1
         },
         "config": {
-          "correct_link": 8,
+          "correct_link": 4,
           "correct_none": 4,
-          "missed": 45,
-          "wrong_link": 3
+          "missed": 51,
+          "wrong_link": 1
         },
         "constants": {
           "correct_none": 1
         },
         "dev-tool": {
-          "correct_none": 3,
-          "false_link": 1
+          "correct_none": 4
         },
         "external": {
           "correct_none": 14
         },
         "lookalike": {
-          "correct_link": 6,
-          "missed": 28,
+          "correct_link": 4,
+          "missed": 30,
           "wrong_link": 1
         },
         "multi-target": {
@@ -324,26 +323,26 @@
           "correct_none": 11
         },
         "prefix": {
-          "correct_link": 8,
-          "missed": 45,
-          "wrong_link": 3
+          "correct_link": 4,
+          "missed": 51,
+          "wrong_link": 1
         },
         "same-member": {
-          "correct_link": 8,
-          "missed": 45,
-          "wrong_link": 3
+          "correct_link": 4,
+          "missed": 51,
+          "wrong_link": 1
         },
         "test-client": {
-          "false_link": 1
+          "correct_none": 1
         },
         "unextracted": {
           "missed": 4
         },
         "wrapper": {
-          "correct_link": 4,
+          "correct_link": 3,
           "correct_none": 5,
-          "missed": 21,
-          "wrong_link": 3
+          "missed": 24,
+          "wrong_link": 1
         }
       },
       "model": "",
@@ -376,7 +375,7 @@
           "not_ruled_out": 17,
           "wrong_rule_match_resolved": false,
           "path_values": [],
-          "path_open_reason": "no_call_site",
+          "path_open_reason": "ambiguous_call",
           "not_fit": false,
           "wrong_rule_match_several": false
         },
@@ -396,7 +395,7 @@
           "path_state": "partial",
           "path_source": "parameter",
           "covered": true,
-          "not_ruled_out": 175,
+          "not_ruled_out": 170,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "unknown_binding",
@@ -419,7 +418,7 @@
           "path_state": "several",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 163,
+          "not_ruled_out": 162,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/providers/*"
@@ -463,15 +462,13 @@
             "not-http",
             "a005"
           ],
-          "path_state": "several",
-          "path_source": "call_result",
+          "path_state": "unresolved",
+          "path_source": "unknown",
           "covered": false,
           "not_ruled_out": 0,
           "wrong_rule_match_resolved": false,
-          "path_values": [
-            "*/connections/*"
-          ],
-          "path_open_reason": "",
+          "path_values": [],
+          "path_open_reason": "ambiguous_call",
           "not_fit": false,
           "wrong_rule_match_several": false
         },
@@ -503,9 +500,9 @@
         {
           "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:438",
           "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/assets.py:531",
-          "choice": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/assets.py:531",
+          "choice": "none",
           "score": null,
-          "outcome": "correct_link",
+          "outcome": "missed",
           "tags": [
             "same-member",
             "config",
@@ -564,7 +561,7 @@
           "path_state": "several",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 176,
+          "not_ruled_out": 173,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/dags/*/tasks/*"
@@ -576,9 +573,9 @@
         {
           "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:649",
           "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/connections.py:298",
-          "choice": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/connections.py:298",
+          "choice": "none",
           "score": null,
-          "outcome": "correct_link",
+          "outcome": "missed",
           "tags": [
             "same-member",
             "config",
@@ -612,7 +609,7 @@
           "path_state": "several",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 165,
+          "not_ruled_out": 150,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "/config/section/*/option/*"
@@ -636,7 +633,7 @@
           "path_state": "several",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 143,
+          "not_ruled_out": 142,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/plugins/importErrors"
@@ -748,9 +745,9 @@
         {
           "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:833",
           "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/job.py:52",
-          "choice": "airflow:providers/edge3/src/airflow/providers/edge3/worker_api/routes/ui.py:103",
+          "choice": "none",
           "score": null,
-          "outcome": "wrong_link",
+          "outcome": "missed",
           "tags": [
             "same-member",
             "wrapper",
@@ -761,14 +758,14 @@
           "path_state": "several",
           "path_source": "parameter",
           "covered": true,
-          "not_ruled_out": 142,
+          "not_ruled_out": 141,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/jobs"
           ],
           "path_open_reason": "",
           "not_fit": false,
-          "wrong_rule_match_several": true
+          "wrong_rule_match_several": false
         },
         {
           "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:841",
@@ -785,7 +782,7 @@
           "path_state": "several",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 191,
+          "not_ruled_out": 179,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/pools/*"
@@ -998,9 +995,9 @@
         {
           "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:882",
           "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/providers.py:38",
-          "choice": "airflow:airflow-core/src/airflow/api_fastapi/auth/managers/simple/simple_auth_manager.py:466",
+          "choice": "none",
           "score": null,
-          "outcome": "wrong_link",
+          "outcome": "missed",
           "tags": [
             "same-member",
             "wrapper",
@@ -1011,14 +1008,14 @@
           "path_state": "several",
           "path_source": "parameter",
           "covered": true,
-          "not_ruled_out": 143,
+          "not_ruled_out": 142,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/providers"
           ],
           "path_open_reason": "",
           "not_fit": false,
-          "wrong_rule_match_several": true
+          "wrong_rule_match_several": false
         },
         {
           "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:464",
@@ -1156,7 +1153,7 @@
           "path_state": "several",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 28,
+          "not_ruled_out": 4,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/assets/*/state-store/*"
@@ -1193,9 +1190,9 @@
         {
           "caller": "airflow:task-sdk/src/airflow/sdk/api/client.py:504",
           "expect": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/task_instances.py:1739",
-          "choice": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/task_instances.py:1739",
+          "choice": "none",
           "score": null,
-          "outcome": "correct_link",
+          "outcome": "missed",
           "tags": [
             "same-member",
             "config",
@@ -1256,7 +1253,7 @@
           "path_state": "unresolved",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 49,
+          "not_ruled_out": 45,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "library_call",
@@ -1277,17 +1274,15 @@
             "lookalike",
             "a040"
           ],
-          "path_state": "several",
-          "path_source": "parameter",
+          "path_state": "partial",
+          "path_source": "call_result",
           "covered": false,
           "not_ruled_out": 17,
           "wrong_rule_match_resolved": false,
-          "path_values": [
-            "*/task-instances/*/state"
-          ],
-          "path_open_reason": "",
-          "not_fit": true,
-          "wrong_rule_match_several": true
+          "path_values": [],
+          "path_open_reason": "ambiguous_call",
+          "not_fit": false,
+          "wrong_rule_match_several": false
         },
         {
           "caller": "airflow:task-sdk/src/airflow/sdk/execution_time/request_handlers.py:140",
@@ -1309,16 +1304,16 @@
           "not_ruled_out": 83,
           "wrong_rule_match_resolved": false,
           "path_values": [],
-          "path_open_reason": "library_call",
+          "path_open_reason": "ambiguous_call",
           "not_fit": false,
           "wrong_rule_match_several": false
         },
         {
           "caller": "airflow:task-sdk/dev/generate_task_sdk_models.py:82",
           "expect": "none",
-          "choice": "airflow:airflow-core/src/airflow/api_fastapi/auth/managers/simple/simple_auth_manager.py:466",
+          "choice": "none",
           "score": null,
-          "outcome": "false_link",
+          "outcome": "correct_none",
           "tags": [
             "test-client",
             "dev-tool",
@@ -1379,7 +1374,7 @@
           "path_state": "unresolved",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 183,
+          "not_ruled_out": 174,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "library_call",
@@ -1406,7 +1401,7 @@
           "not_ruled_out": 17,
           "wrong_rule_match_resolved": false,
           "path_values": [],
-          "path_open_reason": "library_call",
+          "path_open_reason": "ambiguous_call",
           "not_fit": false,
           "wrong_rule_match_several": false
         },
@@ -1456,7 +1451,7 @@
           "not_ruled_out": 21,
           "wrong_rule_match_resolved": false,
           "path_values": [],
-          "path_open_reason": "library_call",
+          "path_open_reason": "ambiguous_call",
           "not_fit": false,
           "wrong_rule_match_several": false
         },
@@ -1480,7 +1475,7 @@
           "not_ruled_out": 83,
           "wrong_rule_match_resolved": false,
           "path_values": [],
-          "path_open_reason": "library_call",
+          "path_open_reason": "ambiguous_call",
           "not_fit": false,
           "wrong_rule_match_several": false
         },
@@ -1499,7 +1494,7 @@
           "path_state": "unresolved",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 158,
+          "not_ruled_out": 145,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "library_call",
@@ -1523,10 +1518,10 @@
           "path_state": "partial",
           "path_source": "field",
           "covered": true,
-          "not_ruled_out": 22,
+          "not_ruled_out": 23,
           "wrong_rule_match_resolved": false,
           "path_values": [],
-          "path_open_reason": "unknown_binding",
+          "path_open_reason": "ambiguous_call",
           "not_fit": false,
           "wrong_rule_match_several": false
         },
@@ -1550,7 +1545,7 @@
           "not_ruled_out": 21,
           "wrong_rule_match_resolved": false,
           "path_values": [],
-          "path_open_reason": "library_call",
+          "path_open_reason": "ambiguous_call",
           "not_fit": false,
           "wrong_rule_match_several": false
         },
@@ -1570,7 +1565,7 @@
           "path_state": "unresolved",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 193,
+          "not_ruled_out": 181,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "library_call",
@@ -1580,9 +1575,9 @@
         {
           "caller": "airflow:task-sdk/src/airflow/sdk/execution_time/supervisor.py:2300",
           "expect": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/task_instances.py:1883",
-          "choice": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/task_instances.py:1883",
+          "choice": "none",
           "score": null,
-          "outcome": "correct_link",
+          "outcome": "missed",
           "tags": [
             "same-member",
             "config",
@@ -1671,7 +1666,7 @@
           "path_state": "partial",
           "path_source": "field",
           "covered": true,
-          "not_ruled_out": 22,
+          "not_ruled_out": 23,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "unknown_binding",
@@ -1694,10 +1689,10 @@
           "path_state": "unresolved",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 185,
+          "not_ruled_out": 175,
           "wrong_rule_match_resolved": false,
           "path_values": [],
-          "path_open_reason": "library_call",
+          "path_open_reason": "ambiguous_call",
           "not_fit": false,
           "wrong_rule_match_several": false
         },
@@ -1717,7 +1712,7 @@
           "path_state": "unresolved",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 196,
+          "not_ruled_out": 186,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "library_call",
@@ -1741,7 +1736,7 @@
           "path_state": "partial",
           "path_source": "field",
           "covered": true,
-          "not_ruled_out": 22,
+          "not_ruled_out": 23,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "unknown_binding",
@@ -2139,7 +2134,7 @@
           "not_ruled_out": 0,
           "wrong_rule_match_resolved": false,
           "path_values": [],
-          "path_open_reason": "unknown_binding",
+          "path_open_reason": "ambiguous_call",
           "not_fit": false,
           "wrong_rule_match_several": false
         },

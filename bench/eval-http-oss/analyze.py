@@ -790,7 +790,7 @@ def section_success(runs, cases, depth, base):
                     f"{'yes' if worst < 200 else 'NO'} |")
         rows.append(f"| SC-005 peak memory of that reindex (no target) | | {mm:.0f} MB to {bm:.0f} MB "
                     f"({bm / mm:.1f}x), median | |")
-        lines = lines[:3] + rows + ["", f"Performance method: {p['method']}."] + [""]
+        lines = lines[:3] + rows + ["", f"Performance method: {p['method']}.", p.get("note", "")] + [""]
         return lines
     return lines[:3] + rows
 
