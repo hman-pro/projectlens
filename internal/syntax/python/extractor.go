@@ -197,8 +197,9 @@ func (w *walker) walk(n *sitter.Node) {
 	case "return_statement":
 		w.returnFact(n)
 	case "global_statement", "nonlocal_statement":
-		// x is written from another scope: a Ref Local (spec 011).
-		if sym := w.fromSymbol(); sym >= 0 && (w.top() == nil || !w.top().isClass) {
+		// x is written from another scope (a class body's included): a Ref
+		// Local (spec 011).
+		if sym := w.fromSymbol(); sym >= 0 {
 			for i := uint(0); i < n.NamedChildCount(); i++ {
 				if c := n.NamedChild(i); identText(c, w.src) != "" {
 					w.res.Locals = append(w.res.Locals, syntax.Local{FromSymbol: sym, Name: identText(c, w.src),

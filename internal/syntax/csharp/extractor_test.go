@@ -1848,6 +1848,7 @@ func TestFacts_RefWrites(t *testing.T) {
     d.TryGetValue("k", out var y);
     (x, _) = ("a", "b");
     (this.f, var z) = ("a", "b");
+    ref string r = ref x;
   }
 }`
 	res := extractFacts(t, "C.cs", src)
@@ -1869,6 +1870,7 @@ func TestFacts_RefWrites(t *testing.T) {
 		"field 7 f outside=true value=<nil>",
 		"local 10 _",
 		"local 10 x",
+		"local 12 x",
 		"local 5 x",
 	})
 }

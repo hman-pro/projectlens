@@ -1620,6 +1620,9 @@ func TestFactsGlobalAndSplat(t *testing.T) {
     def g():
         nonlocal c
     h(x, *a, **k)
+class K:
+    global D
+    D = "/d"
 `
 	res := extractFacts(t, "svc/pkg/m.py", "pkg.m", src)
 	var got []string
@@ -1643,5 +1646,6 @@ func TestFactsGlobalAndSplat(t *testing.T) {
 		"ref 2 A f",
 		"ref 2 B f",
 		"ref 4 c g",
+		"ref 7 D K",
 	})
 }

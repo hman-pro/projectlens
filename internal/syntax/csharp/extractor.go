@@ -301,6 +301,13 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 			w.refWrite(argValue(n), sc)
 		}
 		w.walkChildren(n, sc)
+	case "ref_expression":
+		// `ref x` outside an argument (a ref local's initializer, a ref
+		// return): x may be written through the reference.
+		if n.NamedChildCount() > 0 {
+			w.refWrite(n.NamedChild(0), sc)
+		}
+		w.walkChildren(n, sc)
 	case "with_initializer":
 		// `r with { X = v }` sets X of r's type, which is not written.
 		if id := n.NamedChild(0); id != nil && id.Kind() == "identifier" {
