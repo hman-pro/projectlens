@@ -121,7 +121,8 @@ type Expr struct {
 	// Text is the name (name), attribute or member name (attr), called simple
 	// name without generic arguments (call; "" when the callee is neither a
 	// name nor a member access, and Recv then holds the callee), or the
-	// literal value as written between the quotes (string).
+	// literal value as written between the quotes (string); for other, "*"
+	// or "**" marks a Python unpacked call argument (`*a`, `**k`).
 	Text string
 	Key  string // keyword-argument name (Python `k=v`, C# `k: v`); "" if positional
 	Recv *Expr  // attr: object; call: object the method is called on (nil for a bare name); subscript: object
@@ -261,6 +262,12 @@ type Local struct {
 	Default *Expr
 	// Variadic marks `*args`, `**kwargs` (Python) and `params` (C#).
 	Variadic bool
+	// Ref marks a write of no recorded value to a name the scope does not
+	// declare here (spec 011): a C# `out x` or `ref x` argument or a
+	// deconstruction target `(x, y) = v` (x a local or a field), and a
+	// Python `global x` or `nonlocal x` (x is then written from another
+	// scope). Receiver typing ignores it.
+	Ref bool
 }
 
 // Return is a return statement: Python `return v`, C# `return v;`. A bare
@@ -306,6 +313,10 @@ type Field struct {
 	// Aug marks an augmented assignment to the field (`self.x += v`); Value
 	// is v.
 	Aug bool
+	// Ref marks a write of no recorded value (spec 011): a C# `out this.x`
+	// or `ref this.x` argument or a deconstruction target `(this.x, y) = v`
+	// (Outside for another object's member). Receiver typing ignores it.
+	Ref bool
 }
 
 // Constant is a class-body string constant: Python `NAME = "v"` in a class

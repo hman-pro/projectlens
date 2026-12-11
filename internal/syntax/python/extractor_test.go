@@ -1611,3 +1611,37 @@ def d():
 		"12 d ?",
 	})
 }
+
+// Spec 011: `global x` and `nonlocal x` record a Ref Local in the function;
+// `*a` and `**k` call arguments are ExprOther marked "*" and "**".
+func TestFactsGlobalAndSplat(t *testing.T) {
+	src := `def f():
+    global A, B
+    def g():
+        nonlocal c
+    h(x, *a, **k)
+`
+	res := extractFacts(t, "svc/pkg/m.py", "pkg.m", src)
+	var got []string
+	for _, l := range res.Locals {
+		if l.Ref {
+			got = append(got, fmt.Sprintf("ref %d %s %s", l.Line, l.Name, res.Symbols[l.FromSymbol].Name))
+		}
+	}
+	for _, c := range res.Calls {
+		if c.Expr.Text == "h" {
+			for _, a := range c.Expr.Args {
+				got = append(got, fmt.Sprintf("arg %s %q", a.Kind, a.Text))
+			}
+		}
+	}
+	sort.Strings(got)
+	compareFacts(t, "global and splat", got, []string{
+		`arg name "x"`,
+		`arg other "*"`,
+		`arg other "**"`,
+		"ref 2 A f",
+		"ref 2 B f",
+		"ref 4 c g",
+	})
+}

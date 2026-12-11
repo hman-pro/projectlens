@@ -92,6 +92,9 @@ func newBinder(r *resolver, order []int) *binder {
 		}
 		b.locals[fi] = map[int]map[string][]syntax.Local{}
 		for _, v := range f.Locals {
+			if v.Ref {
+				continue // spec 011 fact; receiver typing ignores it
+			}
 			if b.locals[fi][v.FromSymbol] == nil {
 				b.locals[fi][v.FromSymbol] = map[string][]syntax.Local{}
 			}
@@ -107,7 +110,7 @@ func newBinder(r *resolver, order []int) *binder {
 			}
 		}
 		for _, fd := range f.Fields {
-			if fd.Aug {
+			if fd.Aug || fd.Ref {
 				continue // spec 011 fact; receiver typing ignores it
 			}
 			fb := fieldBinding{file: fi, sym: fd.FromSymbol, at: fd.FromSymbol, name: fd.Name, value: fd.Value, union: fd.Union, typ: fd.Type,

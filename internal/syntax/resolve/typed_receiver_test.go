@@ -1028,6 +1028,71 @@ class Other {
 	}
 }
 
+// Spec 011: out/ref arguments, deconstruction targets and Python
+// global/nonlocal are facts for value sets only (Local.Ref, Field.Ref);
+// they must not change receiver typing.
+func TestRefWritesKeepTyping(t *testing.T) {
+	cases := []struct {
+		name, lang, rel, module, tmpl, ref string
+	}{
+		{name: "csharp out", lang: "csharp", rel: "app/Svc.cs", ref: `d.TryGetValue("k", out s); d.TryGetValue("k", out this.x);`, tmpl: `
+class Foo { public void M() {} }
+class Other {
+    Foo x = new Foo();
+    void Run(System.Collections.Generic.Dictionary<string, Foo> d) {
+        var s = new Foo();
+        REF
+        s.M();
+        x.M();
+    }
+}
+`},
+		{name: "csharp deconstruction", lang: "csharp", rel: "app/Svc.cs", ref: `(s, this.x) = (null, null);`, tmpl: `
+class Foo { public void M() {} }
+class Other {
+    Foo x = new Foo();
+    void Run() {
+        var s = new Foo();
+        REF
+        s.M();
+        x.M();
+    }
+}
+`},
+		{name: "python global", lang: "python", rel: "app/svc.py", module: "app.svc", ref: "global s", tmpl: `
+class Foo:
+    def m(self): pass
+
+s = Foo()
+
+def run():
+    REF
+    s.m()
+`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			edgesFor := func(ref string) []resolve.Edge {
+				src := strings.ReplaceAll(tc.tmpl, "REF", ref)
+				fs := extractTyped(t, tc.lang, []typedSrc{{rel: tc.rel, module: tc.module, code: src}})
+				edges, _ := resolve.Resolve(fs, resolve.DefaultCap)
+				return edges
+			}
+			control := "pass"
+			if tc.lang == "csharp" {
+				control = ""
+			}
+			with, without := edgesFor(tc.ref), edgesFor(control)
+			if len(without) == 0 {
+				t.Fatal("control run has no edges")
+			}
+			if !reflect.DeepEqual(with, without) {
+				t.Errorf("edges with %q differ:\n with    %v\n without %v", tc.ref, with, without)
+			}
+		})
+	}
+}
+
 // A receiver bound to a string-building expression (syntax.ExprConcat)
 // holds no library type, exactly as one bound to a number does (spec 011
 // R4): the call resolves as it does for an untyped receiver, and a

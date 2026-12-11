@@ -196,6 +196,16 @@ func (w *walker) walk(n *sitter.Node) {
 		w.augmentedFact(n)
 	case "return_statement":
 		w.returnFact(n)
+	case "global_statement", "nonlocal_statement":
+		// x is written from another scope: a Ref Local (spec 011).
+		if sym := w.fromSymbol(); sym >= 0 && (w.top() == nil || !w.top().isClass) {
+			for i := uint(0); i < n.NamedChildCount(); i++ {
+				if c := n.NamedChild(i); identText(c, w.src) != "" {
+					w.res.Locals = append(w.res.Locals, syntax.Local{FromSymbol: sym, Name: identText(c, w.src),
+						Line: int(c.StartPosition().Row) + 1, Param: -1, Ref: true})
+				}
+			}
+		}
 	}
 	w.walkChildren(n, nil)
 }
@@ -702,7 +712,7 @@ type grammar struct {
 	// node kinds
 	kIdentifier, kAttribute, kCall, kSubscript, kString, kStringStart, kStringEnd, kInterpolation,
 	kAwait, kParenthesized, kArgumentList, kKeywordArgument, kComment, kConditional, kNone, kBinaryOperator,
-	kStringContent, kEscapeInterpolation uint16
+	kStringContent, kEscapeInterpolation, kListSplat, kDictionarySplat uint16
 	// literals: the kinds of a literal value (syntax.ExprLiteral) other
 	// than a string
 	literals map[uint16]bool
@@ -722,6 +732,7 @@ var grammarIDs = sync.OnceValue(func() grammar {
 		kArgumentList: k("argument_list"), kKeywordArgument: k("keyword_argument"), kComment: k("comment"),
 		kConditional: k("conditional_expression"), kNone: k("none"), kBinaryOperator: k("binary_operator"),
 		kStringContent: k("string_content"), kEscapeInterpolation: k("escape_interpolation"),
+		kListSplat: k("list_splat"), kDictionarySplat: k("dictionary_splat"),
 		literals: kindSet(k, "integer", "float", "true", "false", "concatenated_string",
 			"dictionary", "list", "set", "tuple",
 			"list_comprehension", "dictionary_comprehension", "set_comprehension", "generator_expression"),
@@ -1431,8 +1442,12 @@ func (w *walker) callExpr(n, fn *sitter.Node, depth int) (syntax.Expr, *sitter.N
 			a := w.expr(c.ChildByFieldId(w.g.value), depth+1)
 			a.Key = w.ident(c.ChildByFieldId(w.g.name))
 			e.Args = append(e.Args, a)
+		case w.g.kListSplat:
+			e.Args = append(e.Args, syntax.Expr{Kind: syntax.ExprOther, Text: "*"})
+		case w.g.kDictionarySplat:
+			e.Args = append(e.Args, syntax.Expr{Kind: syntax.ExprOther, Text: "**"})
 		default:
-			e.Args = append(e.Args, w.expr(c, depth+1)) // *args and **kw are other
+			e.Args = append(e.Args, w.expr(c, depth+1))
 		}
 	}
 	return e, name

@@ -296,6 +296,11 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 	case "assignment_expression":
 		w.assignFact(n, sc)
 		w.walkChildren(n, sc)
+	case "argument":
+		if refModifier(n) {
+			w.refWrite(argValue(n), sc)
+		}
+		w.walkChildren(n, sc)
 	case "with_initializer":
 		// `r with { X = v }` sets X of r's type, which is not written.
 		if id := n.NamedChild(0); id != nil && id.Kind() == "identifier" {
@@ -1251,6 +1256,56 @@ func (w *walker) local(n *sitter.Node, sc scope) {
 	}
 }
 
+// refModifier reports whether argument n is passed `out` or `ref`.
+func refModifier(n *sitter.Node) bool {
+	for i := uint(0); i < n.ChildCount(); i++ {
+		if c := n.Child(i); !c.IsNamed() && (c.Kind() == "out" || c.Kind() == "ref") {
+			return true
+		}
+	}
+	return false
+}
+
+// argValue is the value expression of argument n (after a `name:`).
+func argValue(n *sitter.Node) *sitter.Node {
+	if c := n.NamedChildCount(); c > 0 {
+		return n.NamedChild(c - 1)
+	}
+	return nil
+}
+
+// refWrite records a write of no recorded value (spec 011) to target n of
+// an out/ref argument or a deconstruction: a Ref Local for a simple name
+// (a local or a field), a Ref Field for `this.x`, an Outside Ref Field for
+// another object's member; tuple targets recursively. Declarations (`out
+// var x`, `(var x, y)`) are Locals already.
+func (w *walker) refWrite(n *sitter.Node, sc scope) {
+	if n == nil || n.IsMissing() {
+		return
+	}
+	line := int(n.StartPosition().Row) + 1
+	switch {
+	case n.KindId() == w.g.kIdentifier:
+		if sc.from >= 0 {
+			w.locals = append(w.locals, syntax.Local{FromSymbol: sc.from, Name: n.Utf8Text(w.src), Line: line, Param: -1, Ref: true})
+		}
+	case n.KindId() == w.g.kMemberAccess:
+		name := w.simpleName(n.ChildByFieldId(w.g.name))
+		if name == "" {
+			return
+		}
+		obj := n.ChildByFieldId(w.g.expression)
+		outside := sc.from < 0 || obj == nil || (obj.KindId() != w.g.kThis && obj.KindId() != w.g.kThisNamed)
+		w.fields = append(w.fields, syntax.Field{FromSymbol: sc.from, Name: name, Line: line, Outside: outside, Ref: true})
+	case n.Kind() == "tuple_expression":
+		for i := uint(0); i < n.NamedChildCount(); i++ {
+			if a := n.NamedChild(i); a.KindId() == w.g.kArgument {
+				w.refWrite(argValue(a), sc)
+			}
+		}
+	}
+}
+
 // thisFieldFact records `this.x = v` in a member as a Field (T027), and an
 // assignment through another object (`x.f = v`, `this.a.f = v`) as an
 // Outside field; aug marks a compound operator.
@@ -1335,6 +1390,10 @@ func (w *walker) assignFact(n *sitter.Node, sc scope) {
 		if !aug {
 			w.initializerFact(init, left, name, right, sc)
 		}
+		return
+	}
+	if name == "" && !aug && left != nil && left.Kind() == "tuple_expression" {
+		w.refWrite(left, sc) // (x, y) = v: the targets' values are not recorded
 		return
 	}
 	if name == "" {

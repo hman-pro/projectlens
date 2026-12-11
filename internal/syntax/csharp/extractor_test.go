@@ -1832,3 +1832,43 @@ func TestFacts_ConstructorInitializers(t *testing.T) {
 		}
 	}
 }
+
+// Spec 011: an out/ref argument or a deconstruction target writes a name
+// with no recorded value: a Ref Local for a simple name, a Ref Field for a
+// member access (Outside through another object). `in` and `out var` are not.
+func TestFacts_RefWrites(t *testing.T) {
+	src := `class C {
+  string f;
+  void M(C other, System.Collections.Generic.Dictionary<string, string> d) {
+    string x;
+    d.TryGetValue("k", out x);
+    d.TryGetValue("k", out this.f);
+    Foo(ref other.f);
+    Foo(in x);
+    d.TryGetValue("k", out var y);
+    (x, _) = ("a", "b");
+    (this.f, var z) = ("a", "b");
+  }
+}`
+	res := extractFacts(t, "C.cs", src)
+	var got []string
+	for _, l := range res.Locals {
+		if l.Ref {
+			got = append(got, fmt.Sprintf("local %d %s", l.Line, l.Name))
+		}
+	}
+	for _, f := range res.Fields {
+		if f.Ref {
+			got = append(got, fmt.Sprintf("field %d %s outside=%v value=%v", f.Line, f.Name, f.Outside, f.Value))
+		}
+	}
+	sort.Strings(got)
+	compareFacts(t, "ref writes", got, []string{
+		"field 11 f outside=false value=<nil>",
+		"field 6 f outside=false value=<nil>",
+		"field 7 f outside=true value=<nil>",
+		"local 10 _",
+		"local 10 x",
+		"local 5 x",
+	})
+}
