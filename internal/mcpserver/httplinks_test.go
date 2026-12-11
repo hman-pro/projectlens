@@ -177,3 +177,49 @@ func TestRenderSymbolHTTPNotRuledOut(t *testing.T) {
 		t.Errorf("text mentions not-ruled-out with none:\n%s", got)
 	}
 }
+
+// TestRenderHTTPCallersNotFit pins the "Visible values do not fit" block (spec
+// 011 contracts/mcp-tools.md): shown only with a count, listing only on request.
+func TestRenderHTTPCallersNotFit(t *testing.T) {
+	ep := HTTPEndpoint{Identity: "api|/items/{}|Get", Repo: "api", Methods: []string{"GET"}, Route: "/items/{id}", Handler: "Get", File: "h.go", Line: 7}
+	base := HTTPCallersPayload{Mode: "callers", Endpoint: &ep, NotRuledOutByMember: map[string]int{}, NotFit: []HTTPCaller{}, NotFitByMember: map[string]int{}}
+	t.Run("counts only", func(t *testing.T) {
+		p := base
+		p.NotFitTotal, p.NotFitByMember = 37, map[string]int{"storefront": 30, "billing-api": 7}
+		got := renderHTTPCallers(p)
+		want := `
+Visible values do not fit (37: storefront 30, billing-api 7):
+  These calls' values in their own member's code cannot reach this endpoint; they could still
+  reach it through a value set outside that code. Pass not_fit_repo=<member> to list them.
+`
+		if !strings.Contains(got, want) {
+			t.Errorf("text lacks the block:\n%s", got)
+		}
+	})
+	t.Run("listed", func(t *testing.T) {
+		p := base
+		p.NotFitTotal, p.NotFitByMember = 1, map[string]int{"web": 1}
+		p.NotFit = []HTTPCaller{{Repo: "web", File: "a.py", Line: 4, Symbol: "f", Method: "GET", URLExpr: "p", Label: "unresolved", PathState: "several"}}
+		got := renderHTTPCallers(p)
+		if !strings.Contains(got, "Visible values do not fit (1: web 1):\n") || !strings.Contains(got, "  - web/a.py:4 f GET p [several]\n") {
+			t.Errorf("text:\n%s", got)
+		}
+	})
+	t.Run("none has no block", func(t *testing.T) {
+		if got := renderHTTPCallers(base); strings.Contains(got, "do not fit") {
+			t.Errorf("empty part rendered:\n%s", got)
+		}
+	})
+}
+
+func TestRenderSymbolHTTPNotFit(t *testing.T) {
+	ep := HTTPEndpoint{Identity: "api|/items/{}|Get", Repo: "api", Methods: []string{"GET"}, Route: "/items/{id}", Handler: "Get", File: "h.go", Line: 7}
+	h := &SymbolHTTP{Serves: []HTTPServed{{Endpoint: ep, Counts: HTTPServedCounts{NotFit: 5}}}}
+	if got := renderSymbolHTTP(h); !strings.Contains(got, "5 visible values do not fit") {
+		t.Errorf("text lacks the not-fit count:\n%s", got)
+	}
+	h.Serves[0].Counts.NotFit = 0
+	if got := renderSymbolHTTP(h); strings.Contains(got, "do not fit") {
+		t.Errorf("text mentions not-fit with none:\n%s", got)
+	}
+}

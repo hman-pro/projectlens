@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 
@@ -64,7 +65,7 @@ func (w *Workspace) httpCallers(ctx context.Context, req mcp.CallToolRequest, ho
 	if w.catalog == nil {
 		return mcp.NewToolResultError("get_http_links: this server has no workspace catalog"), nil
 	}
-	method, unresolvedRepo := req.GetString("method", ""), req.GetString("unresolved_repo", "")
+	method, unresolvedRepo, notFitRepo := req.GetString("method", ""), req.GetString("unresolved_repo", ""), req.GetString("not_fit_repo", "")
 	// Any unresolved_repo, "*" included, lifts the cap; "*" then means every member.
 	limit := unresolvedCap
 	if unresolvedRepo != "" {
@@ -79,7 +80,14 @@ func (w *Workspace) httpCallers(ctx context.Context, req mcp.CallToolRequest, ho
 		}
 	}
 
-	payload := HTTPCallersPayload{Mode: "callers", Candidates: nil, Unresolved: []HTTPCaller{}, MembersWithoutFacts: []string{},
+	if notFitRepo != "" {
+		if _, err := w.resolve(ctx, "", notFitRepo); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+	}
+
+	payload := HTTPCallersPayload{NotFit: []HTTPCaller{}, NotFitByMember: map[string]int{}, MembersWithoutValueSets: []string{},
+		Mode: "callers", Candidates: nil, Unresolved: []HTTPCaller{}, MembersWithoutFacts: []string{},
 		NotRuledOut: []HTTPCaller{}, NotRuledOutByMember: map[string]int{}, MembersWithoutPathState: []string{},
 		Callers: HTTPCallersByLabel{Matched: []HTTPCaller{}, ModelLinked: []HTTPCaller{}, Possible: []HTTPCaller{}}}
 	err = w.catalog.HTTPLinkSnapshot(ctx, func(r *storage.HTTPLinkReader) error {
@@ -151,9 +159,19 @@ func (w *Workspace) httpCallers(ctx context.Context, req mcp.CallToolRequest, ho
 		payload.UnresolvedTotal = total
 		payload.UnresolvedCapped = total > len(rows)
 
-		kept, err := notRuledOut(ctx, r, matches[0], unresolvedRepo)
+		kept, notFit, err := classifyCalls(ctx, r, matches[0])
 		if err != nil {
 			return err
+		}
+		for _, c := range notFit {
+			payload.NotFitByMember[c.Repo]++
+			if notFitRepo == "*" || notFitRepo == c.Repo {
+				payload.NotFit = append(payload.NotFit, toHTTPCaller(c))
+			}
+		}
+		payload.NotFitTotal = len(notFit)
+		if unresolvedRepo != "" {
+			kept = slices.DeleteFunc(kept, func(c storage.HTTPLinkCallRow) bool { return c.Repo != unresolvedRepo })
 		}
 		payload.NotRuledOutTotal = len(kept)
 		for _, c := range kept {
@@ -178,14 +196,15 @@ func (w *Workspace) httpCallers(ctx context.Context, req mcp.CallToolRequest, ho
 	return mcp.NewToolResultStructured(payload, text), nil
 }
 
-// notRuledOut reads the calls that cannot be ruled out as callers of e (repo
-// "" is every member): the storage query pre-filters and httpeval.CannotRuleOut
-// decides. Ordered by literal segments shared with the route (most first),
+// classifyCalls reads the calls that are not linked to e but may concern it
+// and sorts them into the cannot-be-ruled-out part and the visible-values-do-
+// not-fit part: the storage query pre-filters and httpeval.Classify decides.
+// Both are ordered by literal segments shared with the route (most first),
 // then repo, file and line.
-func notRuledOut(ctx context.Context, r *storage.HTTPLinkReader, e storage.HTTPLinkEndpointRow, repo string) ([]storage.HTTPLinkCallRow, error) {
-	rows, err := r.NotRuledOutCandidates(ctx, e, repo)
+func classifyCalls(ctx context.Context, r *storage.HTTPLinkReader, e storage.HTTPLinkEndpointRow) (notRuledOut, notFit []storage.HTTPLinkCallRow, err error) {
+	rows, err := r.NotRuledOutCandidates(ctx, e, "")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ep := httpeval.NotRuledOutEndpoint{Identity: e.Identity, Member: e.Repo, Methods: e.Methods,
 		Template: e.Template, Norm: e.Norm, Language: e.Language}
@@ -193,31 +212,37 @@ func notRuledOut(ctx context.Context, r *storage.HTTPLinkReader, e storage.HTTPL
 		row   storage.HTTPLinkCallRow
 		score int
 	}
-	var kept []scored
+	var kept, fit []scored
 	for _, c := range rows {
 		call := httpeval.NotRuledOutCall{State: c.PathState, Patterns: c.PathPatterns, Closed: c.PathValues > 0, Method: c.Method, Outcome: c.Outcome,
 			Endpoint: c.EndpointIdentity, Listed: c.ListsEndpoint, Placed: c.PlacedRepo}
-		if httpeval.CannotRuleOut(call, ep) {
+		switch httpeval.Classify(call, ep) {
+		case httpeval.AnswerNotRuledOut:
 			kept = append(kept, scored{c, ep.SharedLiterals(call)})
+		case httpeval.AnswerNotFit:
+			fit = append(fit, scored{c, ep.SharedLiterals(call)})
 		}
 	}
-	sort.SliceStable(kept, func(i, j int) bool {
-		a, b := kept[i], kept[j]
-		switch {
-		case a.score != b.score:
-			return a.score > b.score
-		case a.row.Repo != b.row.Repo:
-			return a.row.Repo < b.row.Repo
-		case a.row.FilePath != b.row.FilePath:
-			return a.row.FilePath < b.row.FilePath
+	order := func(list []scored) []storage.HTTPLinkCallRow {
+		sort.SliceStable(list, func(i, j int) bool {
+			a, b := list[i], list[j]
+			switch {
+			case a.score != b.score:
+				return a.score > b.score
+			case a.row.Repo != b.row.Repo:
+				return a.row.Repo < b.row.Repo
+			case a.row.FilePath != b.row.FilePath:
+				return a.row.FilePath < b.row.FilePath
+			}
+			return a.row.Line < b.row.Line
+		})
+		out := make([]storage.HTTPLinkCallRow, len(list))
+		for i, k := range list {
+			out[i] = k.row
 		}
-		return a.row.Line < b.row.Line
-	})
-	out := make([]storage.HTTPLinkCallRow, len(kept))
-	for i, k := range kept {
-		out[i] = k.row
+		return out
 	}
-	return out, nil
+	return order(kept), order(fit), nil
 }
 
 // matchRoute picks the endpoints a route (a template or a concrete path)
@@ -312,11 +337,11 @@ func (w *Workspace) symbolHTTP(ctx context.Context, repo, scip string) *SymbolHT
 			if err != nil {
 				return err
 			}
-			kept, err := notRuledOut(ctx, r, e, "")
+			kept, notFit, err := classifyCalls(ctx, r, e)
 			if err != nil {
 				return err
 			}
-			s := HTTPServed{Endpoint: toHTTPEndpoint(e), Counts: HTTPServedCounts{Unresolved: unresolved, NotRuledOut: len(kept)}, Callers: []HTTPCaller{}}
+			s := HTTPServed{Endpoint: toHTTPEndpoint(e), Counts: HTTPServedCounts{Unresolved: unresolved, NotRuledOut: len(kept), NotFit: len(notFit)}, Callers: []HTTPCaller{}}
 			for _, c := range calls {
 				switch c.Outcome {
 				case "matched":
@@ -451,6 +476,9 @@ func renderHTTPCallers(p HTTPCallersPayload) string {
 	if p.NotRuledOutTotal > 0 {
 		b.WriteString(notRuledOutText(p))
 	}
+	if p.NotFitTotal > 0 {
+		b.WriteString(notFitText(p))
+	}
 	for _, m := range p.MembersWithoutPathState {
 		fmt.Fprintf(&b, "\n%s: re-index for path sources\n", m)
 	}
@@ -458,25 +486,48 @@ func renderHTTPCallers(p HTTPCallersPayload) string {
 	return b.String()
 }
 
-// notRuledOutText is the "Cannot be ruled out" block of a callers answer.
-func notRuledOutText(p HTTPCallersPayload) string {
+// notFitText is the "Visible values do not fit" block of a callers answer.
+func notFitText(p HTTPCallersPayload) string {
 	var b strings.Builder
-	members := make([]string, 0, len(p.NotRuledOutByMember))
-	for m := range p.NotRuledOutByMember {
+	fmt.Fprintf(&b, "\nVisible values do not fit (%d: %s):\n", p.NotFitTotal, memberCounts(p.NotFitByMember))
+	b.WriteString("  These calls' values in their own member's code cannot reach this endpoint; they could still\n")
+	b.WriteString("  reach it through a value set outside that code. Pass not_fit_repo=<member> to list them.\n")
+	for _, c := range p.NotFit {
+		endpoint := c.Endpoint
+		c.Endpoint = ""
+		line := callerText(c)
+		if endpoint != "" {
+			line += " -> " + c.Label + " " + endpoint
+		}
+		fmt.Fprintf(&b, "  - %s\n", line)
+	}
+	return b.String()
+}
+
+// memberCounts renders per-member counts, largest first, then by name.
+func memberCounts(by map[string]int) string {
+	members := make([]string, 0, len(by))
+	for m := range by {
 		members = append(members, m)
 	}
 	sort.Slice(members, func(i, j int) bool {
 		a, c := members[i], members[j]
-		if p.NotRuledOutByMember[a] != p.NotRuledOutByMember[c] {
-			return p.NotRuledOutByMember[a] > p.NotRuledOutByMember[c]
+		if by[a] != by[c] {
+			return by[a] > by[c]
 		}
 		return a < c
 	})
 	parts := make([]string, len(members))
 	for i, m := range members {
-		parts[i] = fmt.Sprintf("%s %d", m, p.NotRuledOutByMember[m])
+		parts[i] = fmt.Sprintf("%s %d", m, by[m])
 	}
-	head := fmt.Sprintf("%d: %s", p.NotRuledOutTotal, strings.Join(parts, ", "))
+	return strings.Join(parts, ", ")
+}
+
+// notRuledOutText is the "Cannot be ruled out" block of a callers answer.
+func notRuledOutText(p HTTPCallersPayload) string {
+	var b strings.Builder
+	head := fmt.Sprintf("%d: %s", p.NotRuledOutTotal, memberCounts(p.NotRuledOutByMember))
 	if p.NotRuledOutCapped {
 		head += fmt.Sprintf("; showing %d", len(p.NotRuledOut))
 	}
@@ -533,6 +584,9 @@ func renderSymbolHTTP(h *SymbolHTTP) string {
 			s.Counts.Matched, s.Counts.ModelLinked, s.Counts.Possible, s.Counts.Unresolved)
 		if s.Counts.NotRuledOut > 0 {
 			fmt.Fprintf(&b, "  %d cannot be ruled out (get_http_links mode=callers lists them)\n", s.Counts.NotRuledOut)
+		}
+		if s.Counts.NotFit > 0 {
+			fmt.Fprintf(&b, "  %d visible values do not fit (get_http_links mode=callers lists them with not_fit_repo)\n", s.Counts.NotFit)
 		}
 		for _, c := range s.Callers {
 			fmt.Fprintf(&b, "  - %s %s\n", c.Label, callerText(c))

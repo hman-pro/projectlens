@@ -644,12 +644,22 @@ type HTTPCallersPayload struct {
 	NotRuledOutTotal    int            `json:"not_ruled_out_total"`
 	NotRuledOutByMember map[string]int `json:"not_ruled_out_by_member"`
 	NotRuledOutCapped   bool           `json:"not_ruled_out_capped"`
+	// NotFit lists the calls whose closed value set cannot reach the endpoint
+	// (spec 011 FR-015), only for the member not_fit_repo names ("*": every
+	// member), uncapped; [] otherwise. NotFitTotal and NotFitByMember count
+	// every member.
+	NotFit         []HTTPCaller   `json:"not_fit"`
+	NotFitTotal    int            `json:"not_fit_total"`
+	NotFitByMember map[string]int `json:"not_fit_by_member"`
 	// HostMapDeclared is true when the latest link run used a declared host map
 	// (http_links.members).
 	HostMapDeclared bool `json:"host_map_declared"`
 	// MembersWithoutPathState are the members whose facts predate path
 	// states (extractor version 1): their calls cannot be narrowed.
 	MembersWithoutPathState []string `json:"members_without_path_state"`
+	// MembersWithoutValueSets are the members whose facts predate value sets
+	// (facts version 3): their calls are never classified as not fit.
+	MembersWithoutValueSets []string `json:"members_without_value_sets"`
 }
 
 // LinkRunView is the HTTP link step's state, shared by get_http_links and
@@ -777,6 +787,8 @@ type HTTPServedCounts struct {
 	Unresolved  int `json:"unresolved"`
 	// NotRuledOut is the total of calls that cannot be ruled out as callers.
 	NotRuledOut int `json:"not_ruled_out"`
+	// NotFit is the total of calls whose visible values do not fit.
+	NotFit int `json:"not_fit"`
 }
 
 // HTTPServed is one endpoint a symbol serves: counts per label and up to 10

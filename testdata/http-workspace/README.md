@@ -78,3 +78,26 @@ so the shortlists of the labelled cases above are unchanged (every answer stays 
 
 With these additions the link outcomes are 6 matched, 2 possible, 6 unresolved and 1 external (15
 calls); `storefront -> catalog-api` has 2 matched and 2 possible.
+
+## Caller value sets (spec 011)
+
+`storefront/shop/value_sets.py` (Python) and `billing-api/Clients/StockClient.cs` (C#) hold the
+shapes whose path is a closed set of two values, one reaching an endpoint of the fixture and one
+reaching none. The new endpoint is `GET api/reports/{id}` (`billing-api/Controllers/ReportsController.cs`);
+the other value is `/api/archive/...` (or, in C#, `/archive/...`), which no service serves.
+
+| Caller | Shape | Values | Reaches |
+|---|---|---|---|
+| `value_sets.py:10` | a local assigned two literal paths in if/else | `/api/archive/1`, `/api/reports/1` | `GET /api/reports/{id}` |
+| `value_sets.py:21` | a field assigned in the constructor and in one method | `/api/reports/2`, `/api/archive/2` | `GET /api/reports/{id}` |
+| `value_sets.py:29` | a constructor parameter passed by two call sites | `/api/reports/3`, `/api/archive/3` | `GET /api/reports/{id}` |
+| `value_sets.py:49`, `:53` | a function returning an f-string over its parameter, two call sites | `/api/reports/4`, `/api/archive/4` | `GET /api/reports/{id}` |
+| `value_sets.py:61` | a parameter passed through two hops | `/api/reports/5`, `/api/archive/5` | `GET /api/reports/{id}` |
+| `StockClient.cs:23` | a field assigned in the constructor and in one method | `/items/1`, `/archive/1` | `GET /items/{id}` |
+| `StockClient.cs:33`, `:38` | a method returning an interpolated string over its parameters, two call sites | `/items/2`, `/archive/2` | `GET /items/{id}` |
+
+Each call is expected under the endpoint it can reach (callers, unresolved or not_ruled_out) and
+counted as "visible values do not fit" under every other one (`not_fit_repo` lists them); the
+smoke test's "not fit" subtest checks that. `links-expect.yaml` lists the nine calls as `unresolved`
+while the indexer does not yet record value sets for the HTTP facts (spec 011 unit U11); the
+subtest skips until it does.

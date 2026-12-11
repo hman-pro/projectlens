@@ -50,3 +50,21 @@ calls:
     endpoint: catalog-api:main.go:11
   - caller: storefront:shop/dynamic_client.py:26    # parameter: the path is the parameter base
     outcome: unresolved
+  - caller: storefront:shop/value_sets.py:10    # local: two literal paths assigned in if/else
+    outcome: unresolved
+  - caller: storefront:shop/value_sets.py:21    # field: assigned in the constructor and in one method
+    outcome: unresolved
+  - caller: storefront:shop/value_sets.py:29    # ctor-param: a constructor parameter passed by two call sites
+    outcome: unresolved
+  - caller: storefront:shop/value_sets.py:49    # fstring-return: the section_path f-string over its parameter, two call sites
+    outcome: unresolved
+  - caller: storefront:shop/value_sets.py:53    # fstring-return: second call site
+    outcome: unresolved
+  - caller: storefront:shop/value_sets.py:61    # two-hops: a parameter passed through load_section and get_json
+    outcome: unresolved
+  - caller: billing-api:Clients/StockClient.cs:23    # field: assigned in the constructor and in one method
+    outcome: unresolved
+  - caller: billing-api:Clients/StockClient.cs:33    # interpolation-return: PathFor's interpolated string over its parameters, two call sites
+    outcome: unresolved
+  - caller: billing-api:Clients/StockClient.cs:38    # interpolation-return: second call site
+    outcome: unresolved
