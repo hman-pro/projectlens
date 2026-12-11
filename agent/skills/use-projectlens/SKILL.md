@@ -272,9 +272,9 @@ These are the recurring shapes. Follow them — don't reinvent.
      (the member is in `members_without_value_sets`) means its facts predate
      value sets: it needs a re-index, and its calls are never in `not_fit`.
    - **`not_fit_total` and `not_fit_by_member`** count calls whose visible
-     values cannot reach this endpoint. They are not callers, but they are
-     not proof of absence either: another value may reach them from outside
-     the member's code. When this endpoint's change could matter to a
+     values cannot reach this endpoint: by the member's own values they
+     cannot call it, so they are not shown as callers. That is not proof of
+     absence: another value may reach them from outside the member's code. When this endpoint's change could matter to a
      member's counted calls, call again with `not_fit_repo=<member>` (or
      `"*"`) and check the calls whose `path_patterns` look close. A call
      with a closed set can also appear in `unresolved` for an endpoint its
