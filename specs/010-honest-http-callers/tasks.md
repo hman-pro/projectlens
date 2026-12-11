@@ -98,7 +98,7 @@ Story 1, so its extraction half is in Phase 2 and its answer half in Phase 4.
 - [x] T033 [P] `--shortlist-size` on `lens eval-http candidates` and the path comment line in cmd/lens/evalhttp.go and internal/httpeval (candidates writer); test in cmd/lens/evalhttp_test.go
 - [x] T034 analyze.py sections (depth recall, miss causes by path state, coverage, not-ruled-out sizes) with tests in bench/eval-http-oss/test_analyze.py; bench/eval-http-oss/index-sentry.yaml with a host map for the sentry workspace and workspaces.template.yaml pointing at it; run.sh writes the depth file
 - [x] T035 Regenerate bench/eval-http-oss/results (candidates, rules) and RESULTS.md on the branch; confirm coverage is 100% of labelled link cases with an extracted endpoint
-- [ ] T036 Private check (maintainer machine only, nothing committed): run eval-http on ~/source/projectlens-private/acceptance-shortlist dev and held-out cases; record coverage and sizes in the kit's progress.md
+- [x] T036 Private check (maintainer machine only, nothing committed): run eval-http on ~/source/projectlens-private/acceptance-shortlist dev and held-out cases; record coverage and sizes in the kit's progress.md
 
 ---
 
@@ -108,8 +108,8 @@ Story 1, so its extraction half is in Phase 2 and its answer half in Phase 4.
 - [x] T038 [P] docs/internals.md: path facts in `Resolution`, catalog columns, the not-ruled-out rule and `MayReach`
 - [x] T039 [P] agent/skills/use-projectlens/SKILL.md: the answer is not closed while `not_ruled_out` is non-empty; follow path sources; how to narrow with `unresolved_repo`; what `measured` means
 - [x] T040 Key-set tests pinning `HTTPCaller`, `HTTPCallersPayload` and the run view in internal/mcpserver and internal/workspace
-- [ ] T041 Performance: index and link step on the private workspace, main vs branch (≤ +10%), and the callers answer for the largest `not_ruled_out_total` (< 200 ms); record in the PR
-- [ ] T042 `make build test vet`, `go vet -tags 'integration smoke' ./...`, `make smoke`; update docs/tasks.md (Active row → Recently Done) at the end
+- [x] T041 Performance: index and link step on the private workspace, main vs branch (≤ +10%), and the callers answer for the largest `not_ruled_out_total` (< 200 ms); record in the PR
+- [x] T042 `make build test vet`, `go vet -tags 'integration smoke' ./...`, `make smoke`; update docs/tasks.md (Active row → Recently Done) at the end
 
 ## Dependencies
 
