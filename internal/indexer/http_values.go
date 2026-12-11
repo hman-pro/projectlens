@@ -54,14 +54,15 @@ func fromResolveSet(s resolve.ValueSet) httpeval.ValueSet {
 	return out
 }
 
-// partKind maps a resolve part kind to httpeval's.
+// partKind maps a resolve part kind to httpeval's. A kind it does not know
+// is opaque (any text), which never narrows a match.
 func partKind(k resolve.PartKind) httpeval.PartKind {
 	switch k {
+	case resolve.PartLit:
+		return httpeval.PartLit
 	case resolve.PartLeaf:
 		return httpeval.PartLeaf
-	case resolve.PartOpaque:
-		return httpeval.PartOpaque
 	default:
-		return httpeval.PartLit
+		return httpeval.PartOpaque
 	}
 }

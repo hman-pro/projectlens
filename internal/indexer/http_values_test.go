@@ -59,6 +59,25 @@ func TestValueSourceConversion(t *testing.T) {
 	}
 }
 
+// TestPartKindEveryKind maps every resolve part kind, and an unknown one,
+// to httpeval's: an unknown kind is opaque, never a literal.
+func TestPartKindEveryKind(t *testing.T) {
+	want := map[resolve.PartKind]httpeval.PartKind{
+		resolve.PartLit:    httpeval.PartLit,
+		resolve.PartLeaf:   httpeval.PartLeaf,
+		resolve.PartOpaque: httpeval.PartOpaque,
+	}
+	for k := resolve.PartKind(0); k <= resolve.PartOpaque+1; k++ {
+		w, ok := want[k]
+		if !ok {
+			w = httpeval.PartOpaque
+		}
+		if got := partKind(k); got != w {
+			t.Errorf("partKind(%d) = %d, want %d", k, got, w)
+		}
+	}
+}
+
 // TestValueSourceAnswers: the adapter answers one set per query, in order,
 // from a real resolution pass; a nil index answers every query open.
 func TestValueSourceAnswers(t *testing.T) {
