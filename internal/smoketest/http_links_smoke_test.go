@@ -986,7 +986,7 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 
 		// Status and index-links show the map and the per-member path states.
 		stdout, _ := mustRun("status")
-		for _, want := range []string{"host map: declared, 2 entries", "storefront: paths 7 resolved, 0 several, 8 partial, 5 unresolved"} {
+		for _, want := range []string{"host map: declared, 2 entries", "storefront: paths 7 resolved, 0 several, 8 partial, 5 unresolved; no value sets, re-index\n"} {
 			if !strings.Contains(stdout, want) {
 				t.Errorf("lens status lacks %q:\n%s", want, stdout)
 			}
@@ -998,11 +998,11 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 			t.Errorf("status --json http_links.host_map = %v", hl["host_map"])
 		}
 		sf, _ := hl["members"].(map[string]any)["storefront"].(map[string]any)
-		if ps, _ := sf["path_states"].(map[string]any); ps["resolved"] != float64(7) || ps["partial"] != float64(8) || ps["unresolved"] != float64(5) || sf["path_sources"] != true || sf["value_sets"] != true {
+		if ps, _ := sf["path_states"].(map[string]any); ps["resolved"] != float64(7) || ps["partial"] != float64(8) || ps["unresolved"] != float64(5) || sf["path_sources"] != true || sf["value_sets"] != false { // flips to true when U11 wires value sets
 			t.Errorf("status --json storefront member = %v", sf)
 		}
 		text, _ := mustRun("index-links")
-		for _, want := range []string{"host map: declared, 2 entries\n", "storefront: paths 7 resolved, 0 several, 8 partial, 5 unresolved"} {
+		for _, want := range []string{"host map: declared, 2 entries\n", "storefront: paths 7 resolved, 0 several, 8 partial, 5 unresolved; no value sets, re-index\n"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("lens index-links lacks %q:\n%s", want, text)
 			}

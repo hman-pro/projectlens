@@ -260,7 +260,7 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 	for i := range members {
 		m := &members[i]
 		sum.Members[m.slug] = MemberSummary{FactsCommit: m.commit, PathStates: &PathStates{}, OpenReasons: &OpenReasons{},
-			PathSources: hasPathSources(m.version), ValueSets: hasValueSets(m.version)}
+			PathSources: hasPathSources(m.version), ValueSets: hasValueSets(m.version, m.facts.Calls)}
 		allCfg = append(allCfg, m.facts.Config...)
 		allEps = append(allEps, httpeval.ExpandEndpoints(m.slug, m.facts.Endpoints)...)
 		addMethods(methods, m.slug, m.facts.Endpoints)
@@ -474,12 +474,25 @@ func hasPathSources(version string) bool {
 	return err == nil && n >= 2 // an unreadable version counts as old: the member is named for a re-index
 }
 
-// hasValueSets reports whether facts of the extractor version carry value
-// sets: version 2 and older did not.
-func hasValueSets(version string) bool {
+// hasValueSets reports whether a member's facts carry value sets: the
+// extractor version is 3 or later and the member has no calls or at least one
+// call was extracted with a value source. Facts of version 3 from an indexer
+// without a value source have none.
+func hasValueSets(version string, calls []httpeval.Caller) bool {
 	major, _, _ := strings.Cut(version, ".")
 	n, err := strconv.Atoi(major)
-	return err == nil && n >= 3
+	if err != nil || n < 3 {
+		return false
+	}
+	if len(calls) == 0 {
+		return true
+	}
+	for _, c := range calls {
+		if c.Res != nil && c.Res.ValueSets {
+			return true
+		}
+	}
+	return false
 }
 
 // decide asks the decider one question within the per-decision timeout.

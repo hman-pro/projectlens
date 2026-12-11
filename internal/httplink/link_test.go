@@ -522,6 +522,9 @@ func TestComputeValueSetColumns(t *testing.T) {
 func TestComputeOpenReasonCounts(t *testing.T) {
 	ms := unitMembers()
 	ms[0].version = "3.1"
+	for i := range ms[0].facts.Calls {
+		ms[0].facts.Calls[i].Res.ValueSets = true
+	}
 	ms[0].facts.Calls[0].Res.State = httpeval.StateSeveral
 	ms[0].facts.Calls[0].Res.Closed = true
 	ms[0].facts.Calls[1].Res.State = httpeval.StateUnresolved
@@ -543,15 +546,32 @@ func TestComputeOpenReasonCounts(t *testing.T) {
 	if b.OpenReasons == nil || *b.OpenReasons != (OpenReasons{}) || b.ValueSets {
 		t.Errorf("version-2 member b %+v", b)
 	}
+	openCalls := 0
+	for _, c := range ms[0].facts.Calls {
+		if c.Res.OpenReason != "" {
+			openCalls++
+		}
+	}
+	if r := a.OpenReasons; r.UnknownBinding+r.LibraryCall+r.NoCallSite+r.TooManyValues+r.AmbiguousCall+r.Go != openCalls {
+		t.Errorf("reason counts %+v do not sum to %d open calls", r, openCalls)
+	}
 	raw, _ := json.Marshal(a)
 	if !strings.Contains(string(raw), `"open_reasons":{"unknown_binding":1,"library_call":1,"no_call_site":0,"too_many_values":0,"ambiguous_call":0,"go":0}`) ||
 		!strings.Contains(string(raw), `"value_sets":true`) {
 		t.Errorf("member JSON %s", raw)
 	}
-	if got := hasValueSets("2.1"); got {
-		t.Error("version 2 has value sets")
-	}
-	if !hasValueSets("3.1") || hasValueSets("x") {
-		t.Error("hasValueSets wrong")
+	withSets := []httpeval.Caller{{Res: &httpeval.Resolution{ValueSets: true}}}
+	without := []httpeval.Caller{{Res: &httpeval.Resolution{}}, {}}
+	for _, tc := range []struct {
+		version string
+		calls   []httpeval.Caller
+		want    bool
+	}{
+		{"2.1", withSets, false}, {"x", withSets, false}, {"3.1", withSets, true},
+		{"3.1", without, false}, {"3.1", nil, true}, {"2.1", nil, false},
+	} {
+		if got := hasValueSets(tc.version, tc.calls); got != tc.want {
+			t.Errorf("hasValueSets(%q, %d calls) = %v, want %v", tc.version, len(tc.calls), got, tc.want)
+		}
 	}
 }
