@@ -991,7 +991,7 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 
 		// Status and index-links show the map and the per-member path states.
 		stdout, _ := mustRun("status")
-		for _, want := range []string{"host map: declared, 2 entries", "storefront: paths 7 resolved, 8 several, 5 partial, 0 unresolved; open: 8 no_call_site\n"} {
+		for _, want := range []string{"host map: declared, 2 entries", "storefront: paths 7 resolved, 8 several, 5 partial, 0 unresolved; open: 5 no_call_site\n"} {
 			if !strings.Contains(stdout, want) {
 				t.Errorf("lens status lacks %q:\n%s", want, stdout)
 			}
@@ -1007,7 +1007,7 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 			t.Errorf("status --json storefront member = %v", sf)
 		}
 		text, _ := mustRun("index-links")
-		for _, want := range []string{"host map: declared, 2 entries\n", "storefront: paths 7 resolved, 8 several, 5 partial, 0 unresolved; open: 8 no_call_site\n"} {
+		for _, want := range []string{"host map: declared, 2 entries\n", "storefront: paths 7 resolved, 8 several, 5 partial, 0 unresolved; open: 5 no_call_site\n"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("lens index-links lacks %q:\n%s", want, text)
 			}

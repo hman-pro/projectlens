@@ -117,10 +117,10 @@ shortlists and `several` linking (US2), the shown keys (US3), operator counts (U
 - [x] T040 [P] docs/operations.md: `get_http_links` (`not_fit`, `not_fit_repo`, `several`, `path_patterns`, open reasons), status keys, `eval-http` stored facts and `--reextract`, reindex once note (FR-021)
 - [x] T041 [P] docs/internals.md: value sets (forms, building blocks, open triggers, hop and value limits, hand-off key), facts version 3, catalog `c004`, spec 003 SC-005 change
 - [x] T042 [P] agent/skills/use-projectlens/SKILL.md: reading `several`, patterns, open reasons and the `not_fit` part
-- [ ] T043 bench/eval-http-oss: re-index, run `./run.sh candidates rules`, extend analyze.py for state, open-reason and `not_fit` counts, and update RESULTS.md (SC-001, SC-002, SC-004 public numbers only), including the rules-matched link count before and after (research R9: fields resolved today by config key name become `several` and are no longer matched)
-- [ ] T044 Private acceptance in the kit (SC-003, SC-006, SC-004 private): run development and held-out sets, adjudicate the held-out labels, record results in the kit only
-- [ ] T045 Performance check (SC-005): reindex time of the largest public benchmark member and callers answer latency against the T001 baseline; record public numbers in RESULTS.md
-- [ ] T046 `make build`, `make test`, `make vet`, `go vet -tags integration ./...`, `go vet -tags smoke ./...`, integration tests and `make smoke`; update the `docs/tasks.md` row's status
+- [x] T043 bench/eval-http-oss: re-index, run `./run.sh candidates rules`, extend analyze.py for state, open-reason and `not_fit` counts, and update RESULTS.md (SC-001, SC-002, SC-004 public numbers only), including the rules-matched link count before and after (research R9: fields resolved today by config key name become `several` and are no longer matched)
+- [x] T044 Private acceptance in the kit (SC-003, SC-006, SC-004 private): run development and held-out sets, adjudicate the held-out labels, record results in the kit only
+- [x] T045 Performance check (SC-005): reindex time of the largest public benchmark member and callers answer latency against the T001 baseline; record public numbers in RESULTS.md
+- [x] T046 `make build`, `make test`, `make vet`, `go vet -tags integration ./...`, `go vet -tags smoke ./...`, integration tests and `make smoke`; update the `docs/tasks.md` row's status
 
 ---
 
