@@ -49,3 +49,29 @@ func TestHostMapPlace(t *testing.T) {
 		t.Errorf("hosts = %v", m.Hosts())
 	}
 }
+
+func TestHostMapPlaceSeveral(t *testing.T) {
+	m := testHostMap()
+	several := func(hosts ...string) httpeval.Resolution {
+		r := httpeval.Resolution{State: httpeval.StateSeveral, Closed: true}
+		for _, h := range hosts {
+			r.Values = append(r.Values, httpeval.ValueRes{Host: h})
+		}
+		return r
+	}
+	if mem, ok := m.Place(several("billing.internal", "Billing.Internal")); !ok || mem != "billing" {
+		t.Errorf("same host: %q %v", mem, ok)
+	}
+	if mem, ok := m.Place(several("billing.internal", "catalog-svc")); ok {
+		t.Errorf("mixed hosts placed in %q", mem)
+	}
+	if mem, ok := m.Place(several("billing.internal", "")); ok {
+		t.Errorf("a value without a host placed in %q", mem)
+	}
+	// text-rule base key still counts when the hosts agree
+	r := several("billing.internal", "billing.internal")
+	r.BaseKey = "CATALOG_URL"
+	if mem, ok := m.Place(r); ok {
+		t.Errorf("host and key of two members placed in %q", mem)
+	}
+}

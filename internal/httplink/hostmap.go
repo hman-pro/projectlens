@@ -51,10 +51,24 @@ func (m HostMap) Hosts() map[string]bool {
 // Place returns the member the call's resolved base names: its host
 // (case-insensitive) or the config key its base came from (exact) matches an
 // entry. A call matching entries of two members is placed nowhere, and
-// nothing is inferred without a match (FR-013).
+// nothing is inferred without a match (FR-013). A several call is placed only
+// when all its values share one host.
 func (m HostMap) Place(res httpeval.Resolution) (member string, ok bool) {
 	found := map[string]bool{}
-	for _, h := range []string{res.BaseHost, res.Host} {
+	host := res.Host
+	if res.State == httpeval.StateSeveral {
+		// Place only when every value names the same host (spec 011 FR-013).
+		for _, v := range res.Values {
+			if !strings.EqualFold(v.Host, res.Values[0].Host) {
+				return "", false
+			}
+		}
+		host = ""
+		if len(res.Values) > 0 {
+			host = res.Values[0].Host
+		}
+	}
+	for _, h := range []string{res.BaseHost, host} {
 		if mem, hit := m.hosts[strings.ToLower(h)]; hit && h != "" {
 			found[mem] = true
 		}

@@ -191,14 +191,34 @@ func TestShortlistClosedReachingFirst(t *testing.T) {
 	}
 }
 
+// TestShortlistNClosedCap: under a cap the reaching endpoint stays even though
+// it scores lower than the endpoints that do not reach.
 func TestShortlistNClosedCap(t *testing.T) {
 	var all []Endpoint
-	for i := 1; i <= 5; i++ {
-		all = append(all, ep("m", "a", i, "GET", fmt.Sprintf("/r%d/{id}", i)))
+	for i := 1; i <= 4; i++ {
+		all = append(all, ep("m", "a", i, "GET", fmt.Sprintf("/a/b/{id}/d%d", i)))
 	}
-	c := closedCaller("GET", ValueRes{Segments: []string{"r5"}, Pattern: "/r5/*"})
+	all = append(all, ep("m", "a", 9, "GET", "/{x}/{y}/{z}"))
+	c := closedCaller("GET", ValueRes{Segments: []string{"a", "b"}, Pattern: "/a/b/c"})
 	got := ShortlistN(c, nil, all, 2)
-	if len(got) != 2 || got[0].ID() != "m:a:5" {
+	if len(got) != 2 || got[0].ID() != "m:a:9" {
 		t.Errorf("got %v", ids(got))
+	}
+}
+
+// TestShortlistClosedCSharpFold: a C# endpoint whose casing differs from the
+// pattern is ranked as reaching.
+func TestShortlistClosedCSharpFold(t *testing.T) {
+	cs := ep("m", "a", 2, "GET", "/Items/{id}")
+	cs.Language = "csharp"
+	all := []Endpoint{ep("m", "a", 1, "GET", "/zzz/{id}"), cs}
+	c := closedCaller("GET", ValueRes{Pattern: "/items/*"})
+	if got := ids(Shortlist(c, nil, all)); got[0] != "m:a:2" {
+		t.Errorf("case-folded endpoint must lead: %v", got)
+	}
+	cs.Language = "python"
+	all[1] = cs
+	if got := ids(Shortlist(c, nil, all)); got[0] != "m:a:1" {
+		t.Errorf("exact-case endpoint is not reached: %v", got)
 	}
 }

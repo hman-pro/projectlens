@@ -311,3 +311,58 @@ func TestRulesIgnoreTestDoubleEndpoints(t *testing.T) {
 		t.Errorf("fake and real: %v", a.Choice)
 	}
 }
+
+func severalCall(own bool, vals ...ValueRes) Caller {
+	var pats []string
+	for _, v := range vals {
+		pats = append(pats, v.Pattern)
+	}
+	return Caller{Method: "GET", URLExpr: "url", Res: &Resolution{
+		// Full keeps the text rule's value; the decider must not match on it.
+		Full: "/items/7", State: StateSeveral, Closed: true, ValueSets: true, OwnLocal: own, Values: vals, Patterns: pats,
+	}}
+}
+
+func TestRulesSeveral(t *testing.T) {
+	r := NewRules(nil)
+	items := ep("m", "a", 1, "GET", "/items/{id}")
+	orders := ep("m", "a", 2, "GET", "/orders/{id}")
+	other := ep("m", "a", 3, "GET", "/items/{n}")
+	decide := func(c Caller, eps ...Endpoint) string {
+		return r.Decide(context.Background(), Question{Caller: c, Candidates: eps}).Choice
+	}
+	v := func(full string) ValueRes { return ValueRes{Full: full, Pattern: full} }
+	if got := decide(severalCall(true, v("/items/1"), v("/items/2")), items, orders); got != items.ID() {
+		t.Errorf("two own-local values, one endpoint: %q", got)
+	}
+	if got := decide(severalCall(true, v("/items/1"), v("/orders/2")), items, orders); got != "none" {
+		t.Errorf("two endpoints must not match: %q", got)
+	}
+	if got := decide(severalCall(false, v("/items/1"), v("/items/2")), items, orders); got != "none" {
+		t.Errorf("a field value must not match: %q", got)
+	}
+	if got := decide(severalCall(true, v("/items/1"), ValueRes{Pattern: "/items/*"}), items, orders); got != "none" {
+		t.Errorf("an unresolved value must not match: %q", got)
+	}
+	if got := decide(severalCall(true, v("/items/1"), v("/items/2")), items, other); got != "none" {
+		t.Errorf("a tie between lookalike endpoints must not match: %q", got)
+	}
+	mixed := severalCall(true,
+		ValueRes{Full: "http://a.example/items/1", Host: "a.example", Pattern: "/items/1"},
+		ValueRes{Full: "http://b.example/items/2", Host: "b.example", Pattern: "/items/2"})
+	r2 := &Rules{hosts: map[string]bool{"a.example": true, "b.example": true}}
+	if got := r2.Decide(context.Background(), Question{Caller: mixed, Candidates: []Endpoint{items}}).Choice; got != "none" {
+		t.Errorf("mixed hosts must not match: %q", got)
+	}
+	same := severalCall(true,
+		ValueRes{Full: "http://a.example/items/1", Host: "a.example", Pattern: "/items/1"},
+		ValueRes{Full: "http://a.example/items/2", Host: "a.example", Pattern: "/items/2"})
+	if got := r2.Decide(context.Background(), Question{Caller: same, Candidates: []Endpoint{items}}).Choice; got != items.ID() {
+		t.Errorf("same host: %q", got)
+	}
+	// Res.Full alone never matches a several call.
+	c := severalCall(true)
+	if got := decide(c, items); got != "none" {
+		t.Errorf("Full of a several call matched: %q", got)
+	}
+}
