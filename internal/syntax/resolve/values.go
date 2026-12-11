@@ -1,6 +1,7 @@
 package resolve
 
 import (
+	"regexp"
 	"sort"
 	"strings"
 
@@ -126,6 +127,10 @@ type ValueIndex struct {
 	unresolvedBases map[classKey][]string
 	typesBySimple   map[langName][]classKey
 	guessed         map[classKey]map[classKey]bool
+	// memberWrites: by C# type and name, the member scopes of the type that
+	// assign or write a name they do not declare (a field, or a captured
+	// primary-constructor parameter).
+	memberWrites map[classKey]map[string][]scope
 	// getters: C# properties with a getter body (a Return under them).
 	getters map[*parser.Symbol]bool
 	// calls: every call reference's final candidates, filled by the
@@ -330,6 +335,40 @@ func (v *ValueIndex) build() {
 			k := constKey{f.Language, proj, c.Class, c.Name}
 			if _, dup := v.consts[k]; !dup {
 				v.consts[k] = c.Value
+			}
+		}
+	}
+	v.buildMemberWrites()
+}
+
+// buildMemberWrites fills memberWrites from the assignments and the
+// writes of no recorded value of every C# member scope.
+func (v *ValueIndex) buildMemberWrites() {
+	v.memberWrites = map[classKey]map[string][]scope{}
+	add := func(fi, sym int, name string) {
+		if sym < 0 || v.b.declaredAt(fi, sym, name) {
+			return
+		}
+		k, ok := v.b.owner(fi, sym)
+		if !ok {
+			return
+		}
+		if v.memberWrites[k] == nil {
+			v.memberWrites[k] = map[string][]scope{}
+		}
+		v.memberWrites[k][name] = append(v.memberWrites[k][name], scope{fi, sym})
+	}
+	for fi := range v.r.files {
+		f := &v.r.files[fi]
+		if f.Language != "csharp" {
+			continue
+		}
+		for _, a := range f.Assigns {
+			add(fi, a.FromSymbol, a.Target)
+		}
+		for sym, names := range v.written[fi] {
+			for name := range names {
+				add(fi, sym, name)
 			}
 		}
 	}
@@ -593,7 +632,11 @@ func (ev *evaluator) name(s at, e syntax.Expr) result {
 		return r
 	}
 	if local {
-		return ev.scoped(s, n, true)
+		r := ev.scoped(s, n, true)
+		if py && ev.functionImports(s, n) {
+			r = union([]result{r, leafResult(e, false)})
+		}
+		return r
 	}
 	if py {
 		if ev.enclosingBinds(s, n) {
@@ -604,7 +647,7 @@ func (ev *evaluator) name(s at, e syntax.Expr) result {
 				return openResult(ReasonUnknownBinding) // `m.n = v` from another module
 			}
 			r := ev.scoped(at{file: s.file, sym: -1, hops: s.hops}, n, false)
-			if ev.moduleImports(s.file, n) {
+			if ev.moduleImports(s.file, n) || ev.functionImports(s, n) {
 				// Also bound by an import (`try: from m import n` / `except
 				// ImportError: n = v`, a star import): the imported name too.
 				r = union([]result{r, leafResult(e, false)})
@@ -629,6 +672,29 @@ func (ev *evaluator) name(s at, e syntax.Expr) result {
 		return ev.member(k, n, s.hops)
 	}
 	return leafResult(e, false)
+}
+
+// functionImports reports whether an import inside the Python function at
+// s, or inside a function enclosing it, binds n.
+func (ev *evaluator) functionImports(s at, n string) bool {
+	f := &ev.v.r.files[s.file]
+	if s.sym < 0 || s.sym >= len(f.Symbols) {
+		return false
+	}
+	in := &f.Symbols[s.sym]
+	for _, imp := range ev.v.r.imports[s.file] {
+		if !imp.Nested || imp.Name != n {
+			continue
+		}
+		for i := range f.Symbols {
+			o := &f.Symbols[i]
+			if (o.Kind == "func" || o.Kind == "method") && o.LineStart <= in.LineStart && o.LineEnd >= in.LineEnd &&
+				imp.Line >= o.LineStart && imp.Line <= o.LineEnd {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // accessor reports whether C# code at s may sit in an accessor with an
@@ -716,9 +782,10 @@ func (ev *evaluator) bindings(s at, n string) (r result, param bool) {
 	addLocals(s, own)
 	if len(own) == 0 && s.sym >= 0 {
 		for _, p := range b.primary(s.file, s.sym, n, s.init) {
-			if !s.init && ev.recordWritten(p, n) {
-				// A positional record's property, read in a member body:
-				// `with` or an object initializer may have changed it.
+			if !s.init && (ev.recordWritten(p, n) || ev.paramWritten(s, p, n)) {
+				// Read in a member body: another member may have assigned
+				// the captured parameter, or (a positional record's
+				// property) `with` or an object initializer changed it.
 				return openResult(ReasonUnknownBinding), true
 			}
 			addLocals(at{file: p.file, sym: p.sym, hops: s.hops}, b.locals[p.file][p.sym][n])
@@ -728,6 +795,20 @@ func (ev *evaluator) bindings(s at, n string) (r result, param bool) {
 		return openResult(ReasonUnknownBinding), param
 	}
 	return nonEmpty(union(rs)), param
+}
+
+// paramWritten reports whether a member scope of the type at p other than
+// s assigns or writes primary-constructor parameter n without declaring
+// it: the captured parameter then holds that value in every member.
+func (ev *evaluator) paramWritten(s at, p scope, n string) bool {
+	f := &ev.v.r.files[p.file]
+	k := typeKey(f.Language, &f.Symbols[p.sym])
+	for _, w := range ev.v.memberWrites[k][n] {
+		if w != (scope{s.file, s.sym}) {
+			return true
+		}
+	}
+	return false
 }
 
 // recordWritten reports whether primary-constructor parameter n of the
@@ -908,8 +989,10 @@ func (ev *evaluator) fieldBindings(k classKey, n string, hops int) result {
 // (a property included) named n, or n is bound in a class body of the
 // hierarchy while a type of it may get a constructor the member's code does
 // not show, which takes each class-body name as a keyword (a dataclass,
-// pydantic model, attrs class or NamedTuple): a class decorator, or a base
-// outside the project that is not inert.
+// pydantic model, attrs class, NamedTuple, or a metaclass's __call__): a
+// class decorator, a base outside the type's project that is not inert, a
+// class argument other than a base name (builtClassArgs), or an
+// __init_subclass__.
 func (ev *evaluator) pyShadowed(k classKey, n string) bool {
 	if k.lang != "python" {
 		return false
@@ -921,6 +1004,9 @@ func (ev *evaluator) pyShadowed(k classKey, n string) bool {
 			if e.sym.Name == n {
 				return true
 			}
+			if e.sym.Name == "__init_subclass__" {
+				synth = true // it may give every subclass a constructor
+			}
 		}
 		for _, base := range v.unresolvedBases[ck] {
 			if !inertBases[ck.lang][base] {
@@ -928,7 +1014,7 @@ func (ev *evaluator) pyShadowed(k classKey, n string) bool {
 			}
 		}
 		for _, te := range v.params().types[ck] {
-			if len(decorators(te.sym)) > 0 {
+			if len(decorators(te.sym)) > 0 || builtClassArgs(te.sym) {
 				synth = true
 			}
 			if len(v.b.locals[te.file][v.symIndex[te.sym]][n]) > 0 {
@@ -943,6 +1029,55 @@ func (ev *evaluator) pyShadowed(k classKey, n string) bool {
 	}
 	return synth && body
 }
+
+// builtClassArgs reports whether Python class s's argument list, read from
+// its signature (the base references keep only names), holds an argument
+// other than a base name (`B`, `m.B`, `B[T]`): a keyword such as
+// `metaclass=M` (but `metaclass=ABCMeta`), a call such as
+// `six.with_metaclass(M, B)`, or `*a` / `**kw`.
+func builtClassArgs(s *parser.Symbol) bool {
+	sig := s.Signature
+	i := strings.Index(sig, "class "+s.Name+"(")
+	if i < 0 {
+		return false
+	}
+	args := sig[i+len("class "+s.Name+"("):]
+	depth, start := 0, 0
+	var parts []string
+	for j, r := range args {
+		switch r {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth == 0 {
+				parts = append(parts, args[start:j])
+				args = ""
+			}
+			depth--
+		case ',':
+			if depth == 0 {
+				parts = append(parts, args[start:j])
+				start = j + 1
+			}
+		}
+		if args == "" {
+			break
+		}
+	}
+	for _, a := range parts {
+		a = strings.Join(strings.Fields(a), "")
+		switch {
+		case a == "", a == "metaclass=ABCMeta", a == "metaclass=abc.ABCMeta":
+		case !baseArg.MatchString(a):
+			return true
+		}
+	}
+	return false
+}
+
+// baseArg is a class argument naming a base: a dotted name, optionally
+// subscripted.
+var baseArg = regexp.MustCompile(`^[A-Za-z_][\w.]*(\[.*\])?$`)
 
 // uninitialized reports whether fb declares a C# field or auto-property
 // without an initializer: it holds null until assigned.

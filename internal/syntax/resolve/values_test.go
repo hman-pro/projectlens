@@ -4878,3 +4878,166 @@ func TestValueSetsFinalReview(t *testing.T) {
 		"primary-class":          "closed parameter:where '/prim'",
 	})
 }
+
+// Final review, residual: constructors built by a metaclass, a class
+// argument or __init_subclass__; a function-local import shadowing a
+// module-level name; a C# primary-constructor parameter assigned in
+// another member.
+
+const residualPy = `import abc
+import requests
+import six
+from abc import ABCMeta
+from typing import Generic, TypeVar
+from libmeta import LibMeta
+
+T = TypeVar("T")
+
+
+class Meta(type):
+    def __call__(cls, **kw):
+        obj = super().__call__()
+        for k, v in kw.items():
+            setattr(obj, k, v)
+        return obj
+
+
+class M1(metaclass=Meta):
+    path = "/m1"
+
+    def go(self):
+        requests.get(self.path)  # q:metaclass
+
+
+def mk1():
+    return M1(path="/m1-other")
+
+
+class LM(metaclass=LibMeta):
+    path = "/lm"
+
+    def go(self):
+        requests.get(self.path)  # q:lib-metaclass
+
+
+class WM(six.with_metaclass(LibMeta, object)):
+    path = "/wm"
+
+    def go(self):
+        requests.get(self.path)  # q:with-metaclass
+
+
+class AutoInit:
+    def __init_subclass__(cls, **kw):
+        def __init__(self, **values):
+            self.__dict__.update(values)
+        cls.__init__ = __init__
+
+
+class AI(AutoInit):
+    path = "/ai"
+
+    def go(self):
+        requests.get(self.path)  # q:init-subclass
+
+
+def mk3():
+    return AI(path="/ai-other")
+
+
+class AbcM(metaclass=ABCMeta):
+    path = "/abcm"
+
+    def go(self):
+        requests.get(self.path)  # q:abc-metaclass
+
+
+class Gen(Generic[T]):
+    path = "/gen"
+
+    def go(self):
+        requests.get(self.path)  # q:generic
+
+
+BASE2 = "/fallback2"
+
+
+def f9():
+    from app.settings import BASE2
+    requests.get(BASE2)  # q:local-import
+
+
+def f10():
+    try:
+        from app.settings import U
+    except ImportError:
+        U = "/u-fallback"
+    requests.get(U)  # q:local-try-import
+
+
+def f11():
+    requests.get(BASE2)  # q:no-local-import
+`
+
+const residualCs = `using System.Net.Http;
+
+namespace Acme.App
+{
+    public class Prim2(string where)
+    {
+        private static readonly HttpClient http = new HttpClient();
+        public void Go() { http.GetAsync(where); } // q:prim-assigned
+        public void Set() { where = "/p2-set"; }
+        public static Prim2 Make() => new Prim2("/p2");
+    }
+
+    public class Prim3(string where)
+    {
+        private static readonly HttpClient http = new HttpClient();
+        public void Go() { http.GetAsync(where); } // q:prim-augmented
+        public void Set() { where += "/more"; }
+        public static Prim3 Make() => new Prim3("/p3");
+    }
+
+    public class Prim4(string where)
+    {
+        private static readonly HttpClient http = new HttpClient();
+        public void Go() { http.GetAsync(where); } // q:prim-shadowed
+        public void Set() { var where = "/local"; where = "/local2"; }
+        public static Prim4 Make() => new Prim4("/p4");
+    }
+
+    public class Prim5(string where)
+    {
+        private static readonly HttpClient http = new HttpClient();
+        public void Go() { where = "/own"; http.GetAsync(where); } // q:prim-own
+        public static Prim5 Make() => new Prim5("/p5");
+    }
+}
+`
+
+func TestValueSetsFinalReviewResidual(t *testing.T) {
+	py := extractAll(t, []srcFile{{rel: "app/rs.py", module: "app.rs", project: "app", src: residualPy}})
+	runValues(t, py, "app/rs.py", residualPy, map[string]string{
+		// A keyword or computed class argument, or __init_subclass__ in the
+		// hierarchy, may build a constructor that sets class-body names.
+		"metaclass":      "open unknown_binding field:path",
+		"lib-metaclass":  "open unknown_binding field:path",
+		"with-metaclass": "open unknown_binding field:path",
+		"init-subclass":  "open unknown_binding field:path",
+		"abc-metaclass":  "closed own '/abcm'",
+		"generic":        "closed own '/gen'",
+		// A function-local import of the name: the imported name too.
+		"local-import":     "closed own '/fallback2' '<BASE2>'",
+		"local-try-import": "closed local:U own '/u-fallback' '<U>'",
+		"no-local-import":  "closed own '/fallback2'",
+	})
+	cs := extractAll(t, []srcFile{{rel: "src/App/P.cs", project: "src/App", src: residualCs}})
+	runValues(t, cs, "src/App/P.cs", residualCs, map[string]string{
+		// Another member of the type assigns the captured parameter.
+		"prim-assigned":  "open unknown_binding parameter:where",
+		"prim-augmented": "open unknown_binding parameter:where",
+		"prim-shadowed":  "closed parameter:where '/p4'",
+		"prim-own":       "closed parameter:where '/own' '/p5'",
+	})
+}
