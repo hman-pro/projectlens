@@ -571,6 +571,28 @@ type HTTPCaller struct {
 	// Endpoint is the identity of the endpoint a linked call reaches
 	// (matched, model_linked, possible); empty for unresolved and external.
 	Endpoint string `json:"endpoint,omitempty"`
+	// PathState is resolved, partial or unresolved; always present. PathSource
+	// (parameter, local, field, call_result, unknown) and PathSourceName
+	// (the variable or field the path came from) are left out for a resolved
+	// call, and the name when it is empty.
+	PathState      string `json:"path_state"`
+	PathSource     string `json:"path_source,omitempty"`
+	PathSourceName string `json:"path_source_name,omitempty"`
+	// Measured is the measured precision of the call's label for the decider
+	// that linked it (spec 010); only on linked callers.
+	Measured *HTTPMeasured `json:"measured,omitempty"`
+}
+
+// HTTPMeasured is a measured label precision with its 95% interval and
+// sample size, or Status "not_measured" when the label has no entry for the
+// decider or fewer than 10 measured cases.
+type HTTPMeasured struct {
+	Status    string   `json:"status,omitempty"`
+	Precision *float64 `json:"precision,omitempty"`
+	N         int      `json:"n,omitempty"`
+	Low       *float64 `json:"low,omitempty"`
+	High      *float64 `json:"high,omitempty"`
+	Source    string   `json:"source,omitempty"`
 }
 
 // HTTPEndpoint is one HTTP endpoint of a member; Route and Handler are the
@@ -612,6 +634,22 @@ type HTTPCallersPayload struct {
 	UnresolvedCapped    bool               `json:"unresolved_capped"`
 	MembersWithoutFacts []string           `json:"members_without_facts"`
 	LinkRun             *LinkRunView       `json:"link_run,omitempty"`
+	// NotRuledOut lists the calls that cannot be ruled out as callers of the
+	// endpoint (spec 010 FR-001, FR-002), most shared literal segments first,
+	// then member, file, line; each caller's Label is its current outcome and
+	// Endpoint its current link target. Capped at 50 unless unresolved_repo
+	// narrows it to one member; NotRuledOutTotal and NotRuledOutByMember count
+	// the whole (narrowed) set.
+	NotRuledOut         []HTTPCaller   `json:"not_ruled_out"`
+	NotRuledOutTotal    int            `json:"not_ruled_out_total"`
+	NotRuledOutByMember map[string]int `json:"not_ruled_out_by_member"`
+	NotRuledOutCapped   bool           `json:"not_ruled_out_capped"`
+	// HostMapDeclared is true when the latest link run used a declared host map
+	// (http_links.members).
+	HostMapDeclared bool `json:"host_map_declared"`
+	// MembersWithoutPathState are the members whose facts predate path
+	// states (extractor version 1): their calls cannot be narrowed.
+	MembersWithoutPathState []string `json:"members_without_path_state"`
 }
 
 // LinkRunView is the HTTP link step's state, shared by get_http_links and
@@ -737,6 +775,8 @@ type HTTPServedCounts struct {
 	ModelLinked int `json:"model_linked"`
 	Possible    int `json:"possible"`
 	Unresolved  int `json:"unresolved"`
+	// NotRuledOut is the total of calls that cannot be ruled out as callers.
+	NotRuledOut int `json:"not_ruled_out"`
 }
 
 // HTTPServed is one endpoint a symbol serves: counts per label and up to 10

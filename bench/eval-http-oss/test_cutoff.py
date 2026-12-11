@@ -1,3 +1,6 @@
+import json
+import os
+import re
 import unittest
 
 import cutoff
@@ -47,6 +50,80 @@ class CutoffTest(unittest.TestCase):
         lo, hi = cutoff.wilson(18, 20)
         self.assertAlmostEqual(lo, 0.699, places=3)
         self.assertAlmostEqual(hi, 0.972, places=3)
+
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PRECISION_GO = os.path.join(HERE, "..", "..", "internal", "httplink", "precision.go")
+CUTOFF_GO = os.path.join(HERE, "..", "..", "internal", "httplink", "cutoff.go")
+WORKSPACES = ("eshop", "airflow", "sentry")
+
+
+def outcomes(case_map):
+    return {"deciders": [{"name": "d", "by_tag": {k: {v: 1} for k, v in case_map.items()}}]}
+
+
+class PerLabelTest(unittest.TestCase):
+    def test_rules_link_wins_then_model_link(self):
+        rules = outcomes({"e001": "correct_link", "e002": "wrong_link", "e003": "missed", "e004": "missed",
+                          "config": "correct_link"})
+        model = outcomes({"e001": "wrong_link", "e002": "correct_link", "e003": "correct_link",
+                          "e004": "missed", "e005": "false_link", "constants": "correct_link"})
+        got = cutoff.per_label([rules], [model])
+        # matched: e001 ok, e002 wrong. possible: e003 ok, e005 false link (case absent from rules).
+        self.assertEqual(got, {"matched": (1, 2), "possible": (1, 2)})
+
+    def test_label_rows_empty_label_is_dash(self):
+        rows = cutoff.label_rows({"matched": (16, 19), "possible": (44, 57)})
+        self.assertEqual(rows[0], "| matched | 19 | 0.84 | [0.62-0.94] |")
+        self.assertEqual(rows[1], "| model_linked | 0 | - | - |")
+
+
+def parse_precision_go():
+    """Entries of builtinPrecision in precision.go: one struct literal per line."""
+    src = open(PRECISION_GO).read()
+    body = src[src.index("var builtinPrecision"):]
+    body = body[:body.index("\n}\n")]
+    entries = []
+    for line in body.splitlines()[1:]:
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        field = lambda name: re.search(name + r': ("([^"]*)"|[\w.]+)', line)
+        get = lambda name: (m.group(2) if m.group(2) is not None else m.group(1)) if (m := field(name)) else ""
+        entries.append({"decider": {"DeciderRules": "rules", "DeciderModel": "model"}[get("Decider")],
+                        "model": get("Model"), "digest": get("Digest"), "label": get("Label"), "n": int(get("N")),
+                        "precision": float(get("Precision")), "low": float(get("Low")), "high": float(get("High"))})
+    return entries
+
+
+class PrecisionTableTest(unittest.TestCase):
+    """SC-006: internal/httplink/precision.go equals what cutoff.py computes from the committed runs."""
+
+    def test_go_table_matches_committed_results(self):
+        def load(prefix):
+            out = []
+            for w in WORKSPACES:
+                with open(os.path.join(HERE, "results", f"{prefix}-{w}.json")) as f:
+                    out.append(json.load(f))
+            return out
+        counts = cutoff.per_label(load("rules"), load("nimble-mac"))
+        entries = parse_precision_go()
+        self.assertTrue(entries)
+        digest = re.search(r'Digest: "([0-9a-f]{64})"', open(CUTOFF_GO).read()).group(1)
+        seen = set()
+        for e in entries:
+            k, n = counts[e["label"]]
+            lo, hi = cutoff.wilson(k, n)
+            self.assertEqual(
+                (e["n"], f"{e['precision']:.2f}", f"{e['low']:.2f}", f"{e['high']:.2f}"),
+                (n, f"{k / n:.2f}", f"{lo:.2f}", f"{hi:.2f}"), e)
+            if e["decider"] == "model":
+                self.assertEqual((e["model"], e["digest"]), ("nimble:9b", digest))
+            else:
+                self.assertEqual((e["model"], e["digest"]), ("", ""))
+            seen.add(e["label"])
+        # Every measured label has an entry, and model_linked (no cases) none.
+        self.assertEqual(seen, {l for l, (_, n) in counts.items() if n >= 10})
 
 
 if __name__ == "__main__":

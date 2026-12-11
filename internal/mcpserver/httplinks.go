@@ -11,6 +11,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/hman-pro/projectlens/internal/httpeval"
+	"github.com/hman-pro/projectlens/internal/httplink"
 	"github.com/hman-pro/projectlens/internal/storage"
 	"github.com/hman-pro/projectlens/internal/workspace"
 )
@@ -64,6 +65,11 @@ func (w *Workspace) httpCallers(ctx context.Context, req mcp.CallToolRequest, ho
 		return mcp.NewToolResultError("get_http_links: this server has no workspace catalog"), nil
 	}
 	method, unresolvedRepo := req.GetString("method", ""), req.GetString("unresolved_repo", "")
+	// Any unresolved_repo, "*" included, lifts the cap; "*" then means every member.
+	limit := unresolvedCap
+	if unresolvedRepo != "" {
+		limit = 0
+	}
 	if unresolvedRepo != "" {
 		if _, err := w.resolve(ctx, "", unresolvedRepo); err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
@@ -74,17 +80,25 @@ func (w *Workspace) httpCallers(ctx context.Context, req mcp.CallToolRequest, ho
 	}
 
 	payload := HTTPCallersPayload{Mode: "callers", Candidates: nil, Unresolved: []HTTPCaller{}, MembersWithoutFacts: []string{},
+		NotRuledOut: []HTTPCaller{}, NotRuledOutByMember: map[string]int{}, MembersWithoutPathState: []string{},
 		Callers: HTTPCallersByLabel{Matched: []HTTPCaller{}, ModelLinked: []HTTPCaller{}, Possible: []HTTPCaller{}}}
 	err = w.catalog.HTTPLinkSnapshot(ctx, func(r *storage.HTTPLinkReader) error {
 		var err error
 		if payload.LinkRun, err = workspace.ReadHTTPLinkRunView(ctx, r); err != nil {
 			return err
 		}
+		payload.HostMapDeclared = payload.LinkRun != nil && payload.LinkRun.HostMap != nil && payload.LinkRun.HostMap.Declared
 		if payload.MembersWithoutFacts, err = r.HTTPLinkRunMembersWithoutFacts(ctx); err != nil {
 			return err
 		}
 		if payload.MembersWithoutFacts == nil {
 			payload.MembersWithoutFacts = []string{}
+		}
+		if payload.MembersWithoutPathState, err = r.HTTPLinkRunMembersWithoutPathState(ctx); err != nil {
+			return err
+		}
+		if payload.MembersWithoutPathState == nil {
+			payload.MembersWithoutPathState = []string{}
 		}
 		var matches []storage.HTTPLinkEndpointRow
 		if symbol != "" {
@@ -127,10 +141,6 @@ func (w *Workspace) httpCallers(ctx context.Context, req mcp.CallToolRequest, ho
 				payload.Callers.Possible = append(payload.Callers.Possible, hc)
 			}
 		}
-		limit := unresolvedCap
-		if unresolvedRepo != "" {
-			limit = 0
-		}
 		rows, total, err := r.HTTPUnresolvedForEndpoint(ctx, ep.Identity, unresolvedRepo, limit)
 		if err != nil {
 			return err
@@ -140,6 +150,22 @@ func (w *Workspace) httpCallers(ctx context.Context, req mcp.CallToolRequest, ho
 		}
 		payload.UnresolvedTotal = total
 		payload.UnresolvedCapped = total > len(rows)
+
+		kept, err := notRuledOut(ctx, r, matches[0], unresolvedRepo)
+		if err != nil {
+			return err
+		}
+		payload.NotRuledOutTotal = len(kept)
+		for _, c := range kept {
+			payload.NotRuledOutByMember[c.Repo]++
+		}
+		if limit > 0 && len(kept) > limit {
+			kept = kept[:limit]
+			payload.NotRuledOutCapped = true
+		}
+		for _, c := range kept {
+			payload.NotRuledOut = append(payload.NotRuledOut, toHTTPCaller(c))
+		}
 		return nil
 	})
 	if err != nil {
@@ -150,6 +176,48 @@ func (w *Workspace) httpCallers(ctx context.Context, req mcp.CallToolRequest, ho
 		text += "\nA handler lookup without repo searches only the home member; pass repo=\"*\" to search every member.\n"
 	}
 	return mcp.NewToolResultStructured(payload, text), nil
+}
+
+// notRuledOut reads the calls that cannot be ruled out as callers of e (repo
+// "" is every member): the storage query pre-filters and httpeval.CannotRuleOut
+// decides. Ordered by literal segments shared with the route (most first),
+// then repo, file and line.
+func notRuledOut(ctx context.Context, r *storage.HTTPLinkReader, e storage.HTTPLinkEndpointRow, repo string) ([]storage.HTTPLinkCallRow, error) {
+	rows, err := r.NotRuledOutCandidates(ctx, e, repo)
+	if err != nil {
+		return nil, err
+	}
+	ep := httpeval.NotRuledOutEndpoint{Identity: e.Identity, Member: e.Repo, Methods: e.Methods,
+		Template: e.Template, Norm: e.Norm, Language: e.Language}
+	type scored struct {
+		row   storage.HTTPLinkCallRow
+		score int
+	}
+	var kept []scored
+	for _, c := range rows {
+		call := httpeval.NotRuledOutCall{State: c.PathState, Pattern: c.PathPattern, Method: c.Method, Outcome: c.Outcome,
+			Endpoint: c.EndpointIdentity, Listed: c.ListsEndpoint, Placed: c.PlacedRepo}
+		if httpeval.CannotRuleOut(call, ep) {
+			kept = append(kept, scored{c, ep.SharedLiterals(call)})
+		}
+	}
+	sort.SliceStable(kept, func(i, j int) bool {
+		a, b := kept[i], kept[j]
+		switch {
+		case a.score != b.score:
+			return a.score > b.score
+		case a.row.Repo != b.row.Repo:
+			return a.row.Repo < b.row.Repo
+		case a.row.FilePath != b.row.FilePath:
+			return a.row.FilePath < b.row.FilePath
+		}
+		return a.row.Line < b.row.Line
+	})
+	out := make([]storage.HTTPLinkCallRow, len(kept))
+	for i, k := range kept {
+		out[i] = k.row
+	}
+	return out, nil
 }
 
 // matchRoute picks the endpoints a route (a template or a concrete path)
@@ -189,10 +257,34 @@ func toHTTPEndpoint(e storage.HTTPLinkEndpointRow) HTTPEndpoint {
 }
 
 func toHTTPCaller(c storage.HTTPLinkCallRow) HTTPCaller {
-	return HTTPCaller{Repo: c.Repo, File: c.FilePath, Line: c.Line, Symbol: c.SymbolName, ScipSymbol: c.SymbolScip,
+	state := c.PathState
+	if state == "" {
+		state = "unresolved"
+	}
+	out := HTTPCaller{PathState: state, Repo: c.Repo, File: c.FilePath, Line: c.Line, Symbol: c.SymbolName, ScipSymbol: c.SymbolScip,
 		Method: c.Method, URLExpr: c.URLExpr, Label: c.Outcome, Provenance: c.Provenance, ConfidenceClass: c.ConfidenceClass,
 		Confidence: c.Confidence, Model: c.Model, ModelDigest: c.ModelDigest, Evidence: c.Evidence, ModelNote: c.ModelNote,
 		Rank: c.Rank, ExternalHost: c.ExternalHost, FactsCommit: c.FactsCommit, Endpoint: c.EndpointIdentity}
+	if state != "resolved" {
+		out.PathSource, out.PathSourceName = c.PathSource, c.PathSourceName
+	}
+	switch c.Outcome {
+	case "matched", "model_linked", "possible":
+		out.Measured = measuredFor(c)
+	}
+	return out
+}
+
+// measuredFor is the measured precision of a linked call's label for the
+// decider that produced it: http_rule is the rules decider, http_model the
+// call's model and digest.
+func measuredFor(c storage.HTTPLinkCallRow) *HTTPMeasured {
+	e, ok := httplink.Precision(c.Provenance, c.Model, c.ModelDigest, c.Outcome)
+	if !ok {
+		return &HTTPMeasured{Status: "not_measured"}
+	}
+	p, lo, hi := e.Precision, e.Low, e.High
+	return &HTTPMeasured{Precision: &p, N: e.N, Low: &lo, High: &hi, Source: e.Source}
 }
 
 // symbolHTTP reads the http block of get_symbol_context for the symbol with
@@ -220,7 +312,11 @@ func (w *Workspace) symbolHTTP(ctx context.Context, repo, scip string) *SymbolHT
 			if err != nil {
 				return err
 			}
-			s := HTTPServed{Endpoint: toHTTPEndpoint(e), Counts: HTTPServedCounts{Unresolved: unresolved}, Callers: []HTTPCaller{}}
+			kept, err := notRuledOut(ctx, r, e, "")
+			if err != nil {
+				return err
+			}
+			s := HTTPServed{Endpoint: toHTTPEndpoint(e), Counts: HTTPServedCounts{Unresolved: unresolved, NotRuledOut: len(kept)}, Callers: []HTTPCaller{}}
 			for _, c := range calls {
 				switch c.Outcome {
 				case "matched":
@@ -285,6 +381,16 @@ func endpointText(e HTTPEndpoint) string {
 
 func callerText(c HTTPCaller) string {
 	s := fmt.Sprintf("%s/%s:%d %s %s %s", c.Repo, c.File, c.Line, c.Symbol, c.Method, c.URLExpr)
+	if c.PathState != "" {
+		s += " [" + c.PathState
+		if c.PathSource != "" {
+			s += "; " + c.PathSource
+			if c.PathSourceName != "" {
+				s += " " + c.PathSourceName
+			}
+		}
+		s += "]"
+	}
 	if c.ConfidenceClass != "" {
 		s += " [" + c.ConfidenceClass
 		if c.Confidence != nil {
@@ -294,6 +400,13 @@ func callerText(c HTTPCaller) string {
 	}
 	if c.Endpoint != "" {
 		s += " -> " + c.Endpoint
+	}
+	if c.Measured != nil {
+		if c.Measured.Precision == nil {
+			s += " not measured"
+		} else {
+			s += fmt.Sprintf(" measured %.2f [%.2f-%.2f] n=%d", *c.Measured.Precision, *c.Measured.Low, *c.Measured.High, c.Measured.N)
+		}
 	}
 	if c.Rank > 0 {
 		s += fmt.Sprintf(" (candidate rank %d)", c.Rank)
@@ -335,7 +448,53 @@ func renderHTTPCallers(p HTTPCallersPayload) string {
 			}
 		}
 	}
+	if p.NotRuledOutTotal > 0 {
+		b.WriteString(notRuledOutText(p))
+	}
+	for _, m := range p.MembersWithoutPathState {
+		fmt.Fprintf(&b, "\n%s: re-index for path sources\n", m)
+	}
 	b.WriteString(linkRunNote(p.LinkRun, p.MembersWithoutFacts))
+	return b.String()
+}
+
+// notRuledOutText is the "Cannot be ruled out" block of a callers answer.
+func notRuledOutText(p HTTPCallersPayload) string {
+	var b strings.Builder
+	members := make([]string, 0, len(p.NotRuledOutByMember))
+	for m := range p.NotRuledOutByMember {
+		members = append(members, m)
+	}
+	sort.Slice(members, func(i, j int) bool {
+		a, c := members[i], members[j]
+		if p.NotRuledOutByMember[a] != p.NotRuledOutByMember[c] {
+			return p.NotRuledOutByMember[a] > p.NotRuledOutByMember[c]
+		}
+		return a < c
+	})
+	parts := make([]string, len(members))
+	for i, m := range members {
+		parts[i] = fmt.Sprintf("%s %d", m, p.NotRuledOutByMember[m])
+	}
+	head := fmt.Sprintf("%d: %s", p.NotRuledOutTotal, strings.Join(parts, ", "))
+	if p.NotRuledOutCapped {
+		head += fmt.Sprintf("; showing %d", len(p.NotRuledOut))
+	}
+	fmt.Fprintf(&b, "\nCannot be ruled out (%s):\n", head)
+	for _, c := range p.NotRuledOut {
+		endpoint := c.Endpoint
+		c.Endpoint = ""
+		line := callerText(c)
+		if endpoint != "" {
+			line += " -> " + c.Label + " " + endpoint
+		}
+		fmt.Fprintf(&b, "  - %s\n", line)
+	}
+	fmt.Fprintf(&b, "This answer is not closed: %d calls may reach this endpoint and are not linked to it.\n", p.NotRuledOutTotal)
+	b.WriteString("Follow each path source in the code, or pass unresolved_repo=<member> to list one member in full.\n")
+	if !p.HostMapDeclared {
+		b.WriteString("No host map is declared; declaring http_links.members narrows this list (docs/operations.md).\n")
+	}
 	return b.String()
 }
 
@@ -372,6 +531,9 @@ func renderSymbolHTTP(h *SymbolHTTP) string {
 		fmt.Fprintf(&b, "\nHTTP endpoint served: %s\n", endpointText(s.Endpoint))
 		fmt.Fprintf(&b, "  callers: %d matched, %d model_linked, %d possible, %d unresolved candidates\n",
 			s.Counts.Matched, s.Counts.ModelLinked, s.Counts.Possible, s.Counts.Unresolved)
+		if s.Counts.NotRuledOut > 0 {
+			fmt.Fprintf(&b, "  %d cannot be ruled out (get_http_links mode=callers lists them)\n", s.Counts.NotRuledOut)
+		}
 		for _, c := range s.Callers {
 			fmt.Fprintf(&b, "  - %s %s\n", c.Label, callerText(c))
 		}

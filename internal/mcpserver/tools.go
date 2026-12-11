@@ -141,7 +141,7 @@ func getHTTPLinksTool() mcp.Tool {
 			mcp.Description("callers: the endpoint's route, as a template (/invoices/{id}) or a concrete path (/invoices/42); needs repo"),
 		),
 		mcp.WithString("unresolved_repo",
-			mcp.Description("callers: list the unresolved callers from this member only, without the cap of 50"),
+			mcp.Description("callers: list the unresolved and not_ruled_out callers from this member only, without the cap of 50"),
 		),
 	)
 }

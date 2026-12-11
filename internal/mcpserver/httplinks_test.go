@@ -1,0 +1,179 @@
+package mcpserver
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/hman-pro/projectlens/internal/storage"
+)
+
+// TestRenderHTTPCallersNotRuledOut pins the text form of the "Cannot be ruled
+// out" block (spec 010 contracts/mcp-tools.md).
+func TestRenderHTTPCallersNotRuledOut(t *testing.T) {
+	ep := HTTPEndpoint{Identity: "api|/items/{}|Get", Repo: "api", Methods: []string{"GET"}, Route: "/items/{id}", Handler: "Get", File: "h.go", Line: 7}
+	base := HTTPCallersPayload{Mode: "callers", Endpoint: &ep, NotRuledOutByMember: map[string]int{}}
+	caller := func(repo, file string, line int, label, endpoint string) HTTPCaller {
+		return HTTPCaller{Repo: repo, File: file, Line: line, Symbol: "fetch", Method: "GET", URLExpr: "url", Label: label, Endpoint: endpoint, PathState: "unresolved", PathSource: "parameter", PathSourceName: "base"}
+	}
+	t.Run("capped", func(t *testing.T) {
+		p := base
+		p.NotRuledOut = []HTTPCaller{caller("storefront", "a.py", 42, "unresolved", ""), caller("billing", "b.py", 3, "possible", "billing|/x|X")}
+		p.NotRuledOutTotal = 143
+		p.NotRuledOutByMember = map[string]int{"storefront": 120, "billing": 23}
+		p.NotRuledOutCapped = true
+		want := `Endpoint: GET /items/{id} -> Get [api] h.go:7 (api|/items/{}|Get)
+
+Callers, matched (0):
+
+Callers, model_linked (0):
+
+Callers, possible (0):
+
+Cannot be ruled out (143: storefront 120, billing 23; showing 2):
+  - storefront/a.py:42 fetch GET url [unresolved; parameter base]
+  - billing/b.py:3 fetch GET url [unresolved; parameter base] -> possible billing|/x|X
+This answer is not closed: 143 calls may reach this endpoint and are not linked to it.
+Follow each path source in the code, or pass unresolved_repo=<member> to list one member in full.
+No host map is declared; declaring http_links.members narrows this list (docs/operations.md).
+
+` + noLinkRunText + "\n"
+		if got := renderHTTPCallers(p); got != want {
+			t.Errorf("text:\n%s\nwant:\n%s", got, want)
+		}
+	})
+	t.Run("uncapped with a host map", func(t *testing.T) {
+		p := base
+		p.NotRuledOut = []HTTPCaller{caller("web", "a.py", 1, "unresolved", "")}
+		p.NotRuledOutTotal, p.NotRuledOutByMember, p.HostMapDeclared = 1, map[string]int{"web": 1}, true
+		got := renderHTTPCallers(p)
+		for _, want := range []string{"Cannot be ruled out (1: web 1):\n", "This answer is not closed: 1 calls may reach"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("text lacks %q:\n%s", want, got)
+			}
+		}
+		if strings.Contains(got, "No host map") || strings.Contains(got, "showing") {
+			t.Errorf("text has a host-map hint or showing with a map and no cap:\n%s", got)
+		}
+	})
+	t.Run("empty part has no block", func(t *testing.T) {
+		got := renderHTTPCallers(base)
+		if strings.Contains(got, "Cannot be ruled out") || strings.Contains(got, "not closed") || strings.Contains(got, "No host map") {
+			t.Errorf("empty part rendered:\n%s", got)
+		}
+	})
+}
+
+// TestToHTTPCallerPathState pins the path fields every caller list shares
+// (callers, dependencies, dependents, the symbol context): path_state always,
+// path_source and path_source_name only when the state is not resolved.
+func TestToHTTPCallerPathState(t *testing.T) {
+	row := func(state, source, name string) storage.HTTPLinkCallRow {
+		return storage.HTTPLinkCallRow{Repo: "web", FilePath: "a.py", Line: 3, SymbolName: "f", Method: "GET", URLExpr: "u",
+			Outcome: "unresolved", PathState: state, PathSource: source, PathSourceName: name}
+	}
+	cases := []struct {
+		name                  string
+		row                   storage.HTTPLinkCallRow
+		state, source, srcNam string
+		text                  string
+	}{
+		{"parameter", row("unresolved", "parameter", "base"), "unresolved", "parameter", "base", "web/a.py:3 f GET u [unresolved; parameter base]"},
+		{"no name", row("partial", "call_result", ""), "partial", "call_result", "", "web/a.py:3 f GET u [partial; call_result]"},
+		{"resolved reads back unknown", row("resolved", "unknown", ""), "resolved", "", "", "web/a.py:3 f GET u [resolved]"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := toHTTPCaller(c.row)
+			if got.PathState != c.state || got.PathSource != c.source || got.PathSourceName != c.srcNam {
+				t.Errorf("caller path fields = %q %q %q, want %q %q %q", got.PathState, got.PathSource, got.PathSourceName, c.state, c.source, c.srcNam)
+			}
+			if text := callerText(got); text != c.text {
+				t.Errorf("text %q, want %q", text, c.text)
+			}
+			raw, err := json.Marshal(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var m map[string]any
+			_ = json.Unmarshal(raw, &m)
+			if m["path_state"] != c.state {
+				t.Errorf("json path_state = %v, want %q", m["path_state"], c.state)
+			}
+			if _, ok := m["path_source"]; ok != (c.source != "") {
+				t.Errorf("json path_source present = %v, want %v", ok, c.source != "")
+			}
+			if _, ok := m["path_source_name"]; ok != (c.srcNam != "") {
+				t.Errorf("json path_source_name present = %v, want %v", ok, c.srcNam != "")
+			}
+		})
+	}
+}
+
+// TestToHTTPCallerMeasured pins the measured precision of a linked caller's
+// label for its decider: present on matched, model_linked and possible, absent
+// on unresolved and external calls.
+func TestToHTTPCallerMeasured(t *testing.T) {
+	const nimble = "13ae0a50610239c7cc52589608fc86f8405c5cf1daddd98798771a159e549792"
+	row := func(label, prov, model, digest string) storage.HTTPLinkCallRow {
+		return storage.HTTPLinkCallRow{Repo: "web", FilePath: "a.py", Line: 3, SymbolName: "f", Method: "GET", URLExpr: "u",
+			Outcome: label, Provenance: prov, Model: model, ModelDigest: digest, PathState: "resolved"}
+	}
+	t.Run("rules matched", func(t *testing.T) {
+		got := toHTTPCaller(row("matched", "http_rule", "", ""))
+		m := got.Measured
+		if m == nil || m.Precision == nil || *m.Precision != 0.84 || m.N != 19 || *m.Low != 0.62 || *m.High != 0.94 ||
+			m.Source != "bench/eval-http-oss CUTOFF.md, 2026-12-10" {
+			t.Fatalf("measured = %+v", m)
+		}
+		if text := callerText(got); !strings.HasSuffix(text, " measured 0.84 [0.62-0.94] n=19") {
+			t.Errorf("text %q", text)
+		}
+	})
+	t.Run("model possible", func(t *testing.T) {
+		m := toHTTPCaller(row("possible", "http_model", "nimble:9b", nimble)).Measured
+		if m == nil || m.Precision == nil || *m.Precision != 0.77 || m.N != 57 {
+			t.Fatalf("measured = %+v", m)
+		}
+	})
+	t.Run("model_linked has no entry", func(t *testing.T) {
+		got := toHTTPCaller(row("model_linked", "http_model", "nimble:9b", nimble))
+		if got.Measured == nil || got.Measured.Status != "not_measured" || got.Measured.Precision != nil {
+			t.Fatalf("measured = %+v", got.Measured)
+		}
+		if text := callerText(got); !strings.HasSuffix(text, " not measured") {
+			t.Errorf("text %q", text)
+		}
+		raw, _ := json.Marshal(got.Measured)
+		if string(raw) != `{"status":"not_measured"}` {
+			t.Errorf("json %s", raw)
+		}
+	})
+	t.Run("other digest is not measured", func(t *testing.T) {
+		got := toHTTPCaller(row("possible", "http_model", "nimble:9b", "other"))
+		if got.Measured == nil || got.Measured.Status != "not_measured" {
+			t.Fatalf("measured = %+v", got.Measured)
+		}
+	})
+	t.Run("unlinked calls carry none", func(t *testing.T) {
+		for _, l := range []string{"unresolved", "external"} {
+			if got := toHTTPCaller(row(l, "http_rule", "", "")); got.Measured != nil {
+				t.Errorf("%s: measured = %+v", l, got.Measured)
+			}
+		}
+	})
+}
+
+// TestRenderSymbolHTTPNotRuledOut: the symbol context text says how many calls
+// cannot be ruled out, so a reader does not take the linked counts as the whole.
+func TestRenderSymbolHTTPNotRuledOut(t *testing.T) {
+	ep := HTTPEndpoint{Identity: "api|/items/{}|Get", Repo: "api", Methods: []string{"GET"}, Route: "/items/{id}", Handler: "Get", File: "h.go", Line: 7}
+	h := &SymbolHTTP{Serves: []HTTPServed{{Endpoint: ep, Counts: HTTPServedCounts{Matched: 1, NotRuledOut: 4}}}}
+	if got := renderSymbolHTTP(h); !strings.Contains(got, "4 cannot be ruled out (get_http_links mode=callers lists them)") {
+		t.Errorf("text lacks the not-ruled-out count:\n%s", got)
+	}
+	h.Serves[0].Counts.NotRuledOut = 0
+	if got := renderSymbolHTTP(h); strings.Contains(got, "cannot be ruled out") {
+		t.Errorf("text mentions not-ruled-out with none:\n%s", got)
+	}
+}

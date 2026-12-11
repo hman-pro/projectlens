@@ -206,6 +206,9 @@ func renderStatusReport(out io.Writer, r statusReport) {
 	}
 	if l := r.HTTPLinks; l != nil {
 		fmt.Fprintf(out, "\nhttp links: %s\n", l.Line())
+		for _, line := range l.DetailLines() {
+			fmt.Fprintf(out, "  %s\n", line)
+		}
 	}
 	if run := r.WorkspaceRun; run != nil {
 		fmt.Fprintf(out, "\nworkspace run %d: %s %s (started %s)\n", run.ID, run.Command, run.Status, run.StartedAt)

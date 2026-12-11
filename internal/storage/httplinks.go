@@ -23,6 +23,9 @@ type HTTPLinkEndpointRow struct {
 	HandlerScip, FilePath             string
 	Line                              int
 	FactsCommit                       string
+	// Template is the raw route template (matching only); "" is stored NULL
+	// and read back "", for rows written before c003.
+	Template string
 }
 
 // HTTPLinkCallRow is one http_link_calls row. Empty strings in the nullable
@@ -41,10 +44,18 @@ type HTTPLinkCallRow struct {
 	FactsCommit                             string
 	DecidedAt                               time.Time
 	Candidates                              []string
+	// PathState (resolved, partial, unresolved), PathSource (parameter, local,
+	// field, call_result, unknown), PathSourceName, PathPattern and PlacedRepo
+	// are the path facts of c003. "" is stored NULL; on read a NULL state is
+	// "unresolved" and a NULL source "unknown" (rows from before c003).
+	PathState, PathSource, PathSourceName, PathPattern, PlacedRepo string
 	// Rank is the 1-based candidate rank, set only by HTTPUnresolvedForEndpoint.
 	Rank int
 	// ID is the row id, set only by HTTPLinkCallsByRepo (read-side only).
 	ID int64
+	// ListsEndpoint is whether the call's candidates include the endpoint
+	// asked about; set only by NotRuledOutCandidates (read-side only).
+	ListsEndpoint bool
 }
 
 // HTTPDecisionRow is one http_link_decisions cache row. UsedAt is set by the
@@ -99,10 +110,10 @@ func (db *DB) ReplaceHTTPLinks(ctx context.Context, set HTTPLinkSet, run HTTPLin
 	erows := make([][]any, 0, len(set.Endpoints))
 	for _, e := range set.Endpoints {
 		erows = append(erows, []any{e.Identity, e.Repo, e.Language, nonNilStrings(e.Methods), e.Norm,
-			e.ShownTemplate, e.ShownHandler, nullIfEmpty(e.HandlerScip), e.FilePath, e.Line, e.FactsCommit})
+			e.ShownTemplate, e.ShownHandler, nullIfEmpty(e.HandlerScip), e.FilePath, e.Line, e.FactsCommit, nullIfEmpty(e.Template)})
 	}
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"http_link_endpoints"},
-		[]string{"identity", "repo", "language", "methods", "norm", "shown_template", "shown_handler", "handler_scip", "file_path", "line", "facts_commit"},
+		[]string{"identity", "repo", "language", "methods", "norm", "shown_template", "shown_handler", "handler_scip", "file_path", "line", "facts_commit", "template"},
 		pgx.CopyFromRows(erows)); err != nil {
 		return 0, fmt.Errorf("storage: replace http links: copy endpoints: %w", err)
 	}
@@ -135,7 +146,8 @@ func (db *DB) ReplaceHTTPLinks(ctx context.Context, set HTTPLinkSet, run HTTPLin
 		crows = append(crows, []any{ids[i], c.Repo, c.FilePath, c.Line, c.SymbolName, nullIfEmpty(c.SymbolScip),
 			c.Language, c.Method, c.URLExpr, c.Outcome, nullIfEmpty(c.EndpointIdentity), nullIfEmpty(c.ExternalHost),
 			nullIfEmpty(c.Provenance), nullIfEmpty(c.ConfidenceClass), c.Confidence, nullIfEmpty(c.Model),
-			nullIfEmpty(c.ModelDigest), nullIfEmpty(c.ModelNote), nullIfEmpty(c.Evidence), c.FactsCommit, c.DecidedAt})
+			nullIfEmpty(c.ModelDigest), nullIfEmpty(c.ModelNote), nullIfEmpty(c.Evidence), c.FactsCommit, c.DecidedAt,
+			nullIfEmpty(c.PathState), nullIfEmpty(c.PathSource), nullIfEmpty(c.PathSourceName), nullIfEmpty(c.PathPattern), nullIfEmpty(c.PlacedRepo)})
 		for r, ep := range c.Candidates {
 			candRows = append(candRows, []any{ids[i], int16(r + 1), ep})
 		}
@@ -143,7 +155,8 @@ func (db *DB) ReplaceHTTPLinks(ctx context.Context, set HTTPLinkSet, run HTTPLin
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"http_link_calls"},
 		[]string{"id", "repo", "file_path", "line", "symbol_name", "symbol_scip", "language", "method", "url_expr", "outcome",
 			"endpoint_identity", "external_host", "provenance", "confidence_class", "confidence", "model", "model_digest",
-			"model_note", "evidence", "facts_commit", "decided_at"},
+			"model_note", "evidence", "facts_commit", "decided_at",
+			"path_state", "path_source", "path_source_name", "path_pattern", "placed_repo"},
 		pgx.CopyFromRows(crows)); err != nil {
 		return 0, fmt.Errorf("storage: replace http links: copy calls: %w", err)
 	}

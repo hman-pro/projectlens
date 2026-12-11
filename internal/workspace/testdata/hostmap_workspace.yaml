@@ -1,0 +1,5 @@
+http_links:
+  members:
+    - member: m
+      hosts: [m.internal]
+      config_keys: [services.m.url]

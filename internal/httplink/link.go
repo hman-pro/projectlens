@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/hman-pro/projectlens/internal/httpeval"
@@ -38,6 +40,9 @@ type Input struct {
 	Members            []Member
 	Catalog            *storage.DB
 	Decider            DeciderSettings
+	// HostMap is the workspace's declared host map (zero when none): its hosts
+	// count as workspace hosts and it places calls in members (spec 010 US4).
+	HostMap HostMap
 	// Seams (nil → real implementations): the model decider, the digest
 	// lookup, the cutoff lookup.
 	NewDecider func(DeciderSettings) httpeval.Decider
@@ -144,6 +149,7 @@ func recordFailure(catalog *storage.DB, sum Summary, start time.Time, cause erro
 // loaded is one member's stored facts.
 type loaded struct {
 	slug, commit string
+	version      string // extractor version of the stored facts, e.g. "2.1"
 	facts        httpeval.MemberFacts
 }
 
@@ -173,42 +179,13 @@ func loadMembers(ctx context.Context, ms []Member) ([]loaded, []string, error) {
 			return nil, nil, fmt.Errorf("httplink: %s facts: %w", m.Slug, err)
 		}
 		sort.SliceStable(f.Calls, func(i, j int) bool { return f.Calls[i].ID() < f.Calls[j].ID() })
-		out = append(out, loaded{slug: m.Slug, commit: rows.Meta.CommitSHA, facts: f})
+		out = append(out, loaded{slug: m.Slug, commit: rows.Meta.CommitSHA, version: rows.Meta.ExtractorVersion, facts: f})
 	}
 	return out, noFacts, nil
 }
 
 // lookupFunc reads cached decisions by key.
 type lookupFunc func(ctx context.Context, keys []string) (map[string]storage.HTTPDecisionRow, error)
-
-// dedupeByIdentity keeps the first (best-ranked) endpoint of each identity
-// in a shortlist (Ruling R-b) and returns the identities in rank order.
-func dedupeByIdentity(short []httpeval.Endpoint) ([]httpeval.Endpoint, []string) {
-	seen := make(map[string]bool, len(short))
-	var eps []httpeval.Endpoint
-	var ids []string
-	for _, e := range short {
-		id := httpeval.EndpointIdentity(e.Member, httpeval.EndpointKey(e))
-		if seen[id] {
-			continue
-		}
-		seen[id] = true
-		eps = append(eps, e)
-		ids = append(ids, id)
-	}
-	return eps, ids
-}
-
-// identityOf maps a decider's choice (a candidate id member:file:line) to the
-// identity of the first candidate with that id; "" when none has it.
-func identityOf(choice string, cands []httpeval.Endpoint, ids []string) string {
-	for i, e := range cands {
-		if e.ID() == choice {
-			return ids[i]
-		}
-	}
-	return ""
-}
 
 // modelState is the model step's availability during a run.
 type modelState struct {
@@ -261,14 +238,15 @@ func defaultDecider(s DeciderSettings) httpeval.Decider {
 
 // pending is one call between the rule pass and the model pass.
 type pending struct {
-	m     *loaded
-	call  httpeval.Caller
-	q     httpeval.Question
-	cands []httpeval.Endpoint
-	ids   []string
-	ext   string
-	rule  string
-	key   string // cache key; "" when the call does not reach the model
+	m      *loaded
+	placed string // member the host map places the call in, "" when none
+	call   httpeval.Caller
+	q      httpeval.Question
+	cands  []httpeval.Endpoint
+	ids    []string
+	ext    string
+	rule   string
+	key    string // cache key; "" when the call does not reach the model
 }
 
 // compute settles every call and builds the link set and summary; it writes
@@ -281,7 +259,7 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 	methods := map[string][]string{}
 	for i := range members {
 		m := &members[i]
-		sum.Members[m.slug] = MemberSummary{FactsCommit: m.commit}
+		sum.Members[m.slug] = MemberSummary{FactsCommit: m.commit, PathStates: &PathStates{}, PathSources: hasPathSources(m.version)}
 		allCfg = append(allCfg, m.facts.Config...)
 		allEps = append(allEps, httpeval.ExpandEndpoints(m.slug, m.facts.Endpoints)...)
 		addMethods(methods, m.slug, m.facts.Endpoints)
@@ -293,6 +271,14 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 		sum.Members[s] = MemberSummary{NoFacts: true}
 	}
 	hosts := httpeval.ConfigHosts(allCfg)
+	for h := range in.HostMap.Hosts() {
+		hosts[h] = true
+	}
+	sum.HostMap = HostMapSummary{Declared: in.HostMap.Declared(), Entries: in.HostMap.Entries()}
+	epsByMember := map[string][]httpeval.Endpoint{}
+	for _, e := range allEps {
+		epsByMember[e.Member] = append(epsByMember[e.Member], e)
+	}
 	rules := httpeval.NewRules(allCfg)
 	red := httpeval.NewRedactor()
 	version := httpeval.FactsVersion()
@@ -307,12 +293,18 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 		m := &members[i]
 		for _, cl := range m.facts.Calls {
 			p := pending{m: m, call: cl, ext: ExternalHost(cl, hosts)}
+			eps := allEps
+			if cl.Res != nil {
+				if mem, ok := in.HostMap.Place(*cl.Res); ok {
+					p.placed, eps = mem, epsByMember[mem]
+				}
+			}
 			if p.ext == "" {
 				cfg := m.facts.Config
-				p.cands, p.ids = dedupeByIdentity(httpeval.Shortlist(cl, cfg, allEps))
+				p.cands, p.ids = httpeval.DedupeByIdentity(httpeval.Shortlist(cl, cfg, eps))
 				p.q = httpeval.BuildQuestion(cl, cfg, p.cands, hosts, red)
 				if a := rules.Decide(ctx, p.q); a.Choice != httpeval.NoneChoice {
-					p.rule = identityOf(a.Choice, p.cands, p.ids)
+					p.rule = httpeval.IdentityOf(a.Choice, p.cands, p.ids)
 				}
 				if p.rule == "" && ms.available && len(p.cands) > 0 {
 					p.key = CacheKey(KeyInput{
@@ -385,7 +377,7 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 					breaker.Record(nil)
 					choice := httpeval.NoneChoice
 					if ans.Choice != httpeval.NoneChoice {
-						choice = identityOf(ans.Choice, p.cands, p.ids)
+						choice = httpeval.IdentityOf(ans.Choice, p.cands, p.ids)
 					}
 					if choice == "" {
 						// Autotrust refuses a choice outside the options, so
@@ -414,12 +406,21 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 			o = Outcome{Label: Unresolved}
 		}
 		sum.Counts.add(o.Label)
+		var res httpeval.Resolution
+		if p.call.Res != nil {
+			res = *p.call.Res
+		}
+		if mem := sum.Members[p.m.slug]; mem.PathStates != nil {
+			mem.PathStates.add(res.State)
+		}
 		row := storage.HTTPLinkCallRow{
 			Repo: p.m.slug, FilePath: p.call.File, Line: p.call.Line, SymbolName: p.call.Symbol, SymbolScip: p.call.SymbolScip,
 			Language: p.call.Language, Method: p.call.Method, URLExpr: p.call.URLExpr,
 			Outcome: string(o.Label), EndpointIdentity: o.EndpointIdentity, ExternalHost: o.ExternalHost,
 			Provenance: o.Provenance, ConfidenceClass: o.Class, Confidence: o.Confidence, ModelNote: o.Note,
 			FactsCommit: p.m.commit, DecidedAt: decidedAt, Candidates: p.ids,
+			PathState: res.State, PathSource: res.Source, PathSourceName: res.SourceName, PathPattern: res.Pattern,
+			PlacedRepo: p.placed,
 		}
 		if dec != nil {
 			row.Model, row.ModelDigest, row.Evidence = dec.Model, dec.ModelDigest, dec.Material
@@ -447,7 +448,7 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 			set.Endpoints = append(set.Endpoints, storage.HTTPLinkEndpointRow{
 				Identity: httpeval.EndpointIdentity(m.slug, fe.Key), Repo: m.slug, Language: fe.Language, Methods: fe.Methods,
 				Norm: norm, ShownTemplate: fe.ShownTemplate, ShownHandler: fe.ShownHandler, HandlerScip: fe.HandlerScip,
-				FilePath: fe.File, Line: fe.Line, FactsCommit: m.commit,
+				FilePath: fe.File, Line: fe.Line, FactsCommit: m.commit, Template: fe.Template,
 			})
 		}
 	}
@@ -461,6 +462,14 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 		sum.Model.Cutoff = &c
 	}
 	return set, sum, nil
+}
+
+// hasPathSources reports whether facts of the extractor version (the stored
+// "<extractor>.<redactor>" string) record a path source: version 1 did not.
+func hasPathSources(version string) bool {
+	major, _, _ := strings.Cut(version, ".")
+	n, err := strconv.Atoi(major)
+	return err == nil && n >= 2 // an unreadable version counts as old: the member is named for a re-index
 }
 
 // decide asks the decider one question within the per-decision timeout.

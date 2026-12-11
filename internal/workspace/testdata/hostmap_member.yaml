@@ -1,0 +1,4 @@
+http_links:
+  members:
+    - member: m
+      hosts: [m.internal]

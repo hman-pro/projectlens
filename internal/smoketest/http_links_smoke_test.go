@@ -64,6 +64,10 @@ type cliLinkSummary struct {
 		Reason    string   `json:"reason"`
 		Cutoff    *float64 `json:"cutoff"`
 	} `json:"model"`
+	HostMap struct {
+		Declared bool `json:"declared"`
+		Entries  int  `json:"entries"`
+	} `json:"host_map"`
 	Redaction struct {
 		ConfigDropped int `json:"config_dropped"`
 		Stripped      int `json:"stripped"`
@@ -135,8 +139,8 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 	if err := yaml.Unmarshal(rawExpect, &expect); err != nil {
 		t.Fatalf("parse links-expect.yaml: %v", err)
 	}
-	if len(expect.Calls) != 10 || len(expect.Model) == 0 {
-		t.Fatalf("links-expect.yaml: %d calls and %d model rules, want 10 and at least 1", len(expect.Calls), len(expect.Model))
+	if len(expect.Calls) != 15 || len(expect.Model) == 0 {
+		t.Fatalf("links-expect.yaml: %d calls and %d model rules, want 15 and at least 1", len(expect.Calls), len(expect.Model))
 	}
 	for _, m := range expect.Model {
 		ollama.SetChoice(m.Match, m.Choose, m.Prob)
@@ -380,6 +384,108 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 		}
 	})
 
+	// Spec 010 US1: the cannot-be-ruled-out part of GET /items/{id}. The field
+	// and local callers have opaque paths and their shortlists (filled by the
+	// bulk routes) do not hold it; the contradict caller's literal path cannot
+	// reach it; the item-reviews call is linked possible to the reviews route
+	// and lists it among its candidates.
+	t.Run("not ruled out", func(t *testing.T) {
+		p := callers(map[string]any{"repo": "catalog-api", "method": "GET", "route": "/items/42"})
+		const dyn = "storefront:shop/dynamic_client.py:"
+		want := []string{dyn + "18", dyn + "22", dyn + "26", dyn + "9"}
+		if got := callIDs(p.NotRuledOut); !slices.Equal(got, want) {
+			t.Fatalf("not_ruled_out = %v, want the field, local, parameter and item-reviews calls %v", got, want)
+		}
+		if p.NotRuledOutTotal != 4 || p.NotRuledOutCapped || !reflect.DeepEqual(p.NotRuledOutByMember, map[string]int{"storefront": 4}) || p.HostMapDeclared {
+			t.Errorf("total %d capped %v by member %v host map %v", p.NotRuledOutTotal, p.NotRuledOutCapped, p.NotRuledOutByMember, p.HostMapDeclared)
+		}
+		for _, c := range p.NotRuledOut {
+			switch callID(c) {
+			case dyn + "22":
+				if c.PathState != "partial" {
+					t.Errorf("item-reviews path state = %q, want partial", c.PathState)
+				}
+				if c.Label != "possible" || c.Endpoint == getItem.Identity || c.Endpoint == "" || c.Symbol != "item_reviews" || c.Line != 22 {
+					t.Errorf("item-reviews = %+v, want its current link (possible, reviews route)", c)
+				}
+			default:
+				if c.Label != "unresolved" || c.Endpoint != "" {
+					t.Errorf("%s = label %q endpoint %q, want unresolved and unlinked", callID(c), c.Label, c.Endpoint)
+				}
+			}
+		}
+		for _, c := range p.NotRuledOut {
+			if callID(c) == dyn+"26" && (c.Label != "unresolved" || c.Endpoint != "") {
+				t.Errorf("parameter caller = %+v, want unresolved and unlinked", c)
+			}
+		}
+		// Spec 010 US2: each caller says why its path is open.
+		wantPath := map[string][3]string{
+			dyn + "9":  {"partial", "field", "url"},
+			dyn + "18": {"partial", "local", "url"},
+			dyn + "26": {"partial", "parameter", "base"},
+		}
+		for _, c := range p.NotRuledOut {
+			if w, ok := wantPath[callID(c)]; ok {
+				if got := [3]string{c.PathState, c.PathSource, c.PathSourceName}; got != w {
+					t.Errorf("%s path = %v, want %v", callID(c), got, w)
+				}
+				delete(wantPath, callID(c))
+			}
+		}
+		if len(wantPath) != 0 {
+			t.Errorf("callers without a path-source check: %v", wantPath)
+		}
+		if len(p.Callers.Matched) == 0 {
+			t.Error("no matched caller to check for a resolved path")
+		}
+		for _, c := range p.Callers.Matched {
+			if c.PathState != "resolved" || c.PathSource != "" || c.PathSourceName != "" {
+				t.Errorf("matched caller %s path = %q %q %q, want resolved with no source", callID(c), c.PathState, c.PathSource, c.PathSourceName)
+			}
+		}
+		// The wrapper-chain call (a parameter its callers pass) is linked possible
+		// to this endpoint: it is in callers.possible only.
+		const wrapper = "storefront:shop/catalog_client.py:9"
+		inPart := map[string]int{}
+		for part, cs := range map[string][]mcpserver.HTTPCaller{"matched": p.Callers.Matched, "model_linked": p.Callers.ModelLinked,
+			"possible": p.Callers.Possible, "unresolved": p.Unresolved, "not_ruled_out": p.NotRuledOut} {
+			for _, c := range cs {
+				if callID(c) == wrapper {
+					inPart[part]++
+				}
+			}
+		}
+		if !reflect.DeepEqual(inPart, map[string]int{"possible": 1}) {
+			t.Errorf("wrapper-chain call parts = %v, want once in possible", inPart)
+		}
+		for _, c := range p.Unresolved {
+			if strings.Contains(callID(c), "dynamic_client.py:13") {
+				t.Errorf("the contradict call is in the unresolved part")
+			}
+		}
+		if len(p.MembersWithoutPathState) != 0 {
+			t.Errorf("members_without_path_state = %v, want none", p.MembersWithoutPathState)
+		}
+		// The contradict call (a literal /orders/bulk/refunds tail) cannot reach
+		// GET /items/{id}, but the bulk routes it can reach list it: its path is
+		// partial there.
+		bulk := callers(map[string]any{"repo": "catalog-api", "method": "GET", "route": "/bulk/1/n01"})
+		var contradict *mcpserver.HTTPCaller
+		for i, c := range bulk.Unresolved {
+			if callID(c) == dyn+"13" {
+				contradict = &bulk.Unresolved[i]
+			}
+		}
+		if contradict == nil || contradict.PathState != "partial" {
+			t.Errorf("contradict call in the bulk route answer = %+v, want it listed with path state partial", contradict)
+		}
+		out := callTool[mcpserver.HTTPCallersPayload](t, ws, "get_http_links", map[string]any{"mode": "callers", "repo": "catalog-api", "method": "GET", "route": "/items/42", "unresolved_repo": "storefront"})
+		if out.NotRuledOutTotal != 4 || len(out.NotRuledOut) != 4 {
+			t.Errorf("unresolved_repo storefront: total %d listed %d", out.NotRuledOutTotal, len(out.NotRuledOut))
+		}
+	})
+
 	t.Run("symbol context", func(t *testing.T) {
 		// A real handler and a real calling function, found through the member's
 		// symbols table: the SCIP ids the facts step stored must be the ids the
@@ -408,8 +514,8 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 			t.Fatalf("getItem serves %d endpoints, want 1", len(h.HTTP.Serves))
 		}
 		sv := h.HTTP.Serves[0]
-		if sv.Endpoint.Identity != getItem.Identity || sv.Counts.Matched != 2 || sv.Counts.Possible != 1 || sv.Counts.ModelLinked != 0 {
-			t.Errorf("getItem serves %s counts %+v, want %s with 2 matched, 1 possible", sv.Endpoint.Identity, sv.Counts, getItem.Identity)
+		if sv.Endpoint.Identity != getItem.Identity || sv.Counts.Matched != 2 || sv.Counts.Possible != 1 || sv.Counts.ModelLinked != 0 || sv.Counts.NotRuledOut != 4 {
+			t.Errorf("getItem serves %s counts %+v, want %s with 2 matched, 1 possible, 4 not ruled out", sv.Endpoint.Identity, sv.Counts, getItem.Identity)
 		}
 		if len(sv.Callers) != 3 || sv.Callers[0].Label != "matched" || sv.Callers[2].Label != "possible" {
 			t.Errorf("getItem callers = %v, want 2 matched then 1 possible", callIDs(sv.Callers))
@@ -442,8 +548,8 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 		for _, e := range p.Edges {
 			edges[e.From+"->"+e.To] = e.Counts
 		}
-		if got := edges["storefront->catalog-api"]; got != (mcpserver.HTTPLinkedCounts{Matched: 2, Possible: 1}) {
-			t.Errorf("storefront->catalog-api = %+v, want 2 matched, 1 possible", got)
+		if got := edges["storefront->catalog-api"]; got != (mcpserver.HTTPLinkedCounts{Matched: 2, Possible: 2}) {
+			t.Errorf("storefront->catalog-api = %+v, want 2 matched, 2 possible", got)
 		}
 		if got := edges["storefront->billing-api"]; got != (mcpserver.HTTPLinkedCounts{Matched: 3}) {
 			t.Errorf("storefront->billing-api = %+v, want 3 matched", got)
@@ -480,7 +586,7 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 		var pending []string
 		for _, l := range strings.Split(string(body), "\n") {
 			switch {
-			case strings.HasPrefix(l, "  # call:"):
+			case strings.HasPrefix(l, "  # call:"), strings.HasPrefix(l, "  # path:"):
 				pending = nil
 			case strings.HasPrefix(l, "  # "):
 				pending = append(pending, strings.Fields(strings.TrimPrefix(l, "  # "))[0])
@@ -689,7 +795,8 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 			return out
 		}
 		want := map[string][]string{
-			"":          {"counts", "decisions", "duration_ms", "members", "model", "redaction", "run_id", "trigger", "workspace"},
+			"":          {"counts", "decisions", "duration_ms", "host_map", "members", "model", "redaction", "run_id", "trigger", "workspace"},
+			"host_map":  {"declared", "entries"},
 			"counts":    {"external", "matched", "model_linked", "possible", "unresolved"},
 			"decisions": {"errors", "reused", "sent"},
 			"model":     {"available", "cutoff", "digest", "enabled", "name", "reason"},
@@ -711,8 +818,8 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 			t.Fatal(err)
 		}
 		for slug, m := range members {
-			if got := keys(m); !reflect.DeepEqual(got, []string{"facts_commit"}) && !reflect.DeepEqual(got, []string{"no_facts"}) {
-				t.Errorf("member %s keys = %v, want facts_commit or no_facts", slug, got)
+			if got := keys(m); !reflect.DeepEqual(got, []string{"facts_commit", "path_sources", "path_states"}) && !reflect.DeepEqual(got, []string{"no_facts"}) {
+				t.Errorf("member %s keys = %v, want facts_commit, path_sources and path_states, or no_facts", slug, got)
 			}
 		}
 	})
@@ -738,6 +845,88 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 		p := callers(map[string]any{"repo": "billing-api", "method": "GET", "route": "/api/invoices/42"})
 		if !p.Ambiguous || p.Endpoint != nil || len(p.Candidates) != 2 || len(p.Callers.Matched)+len(p.Callers.ModelLinked)+len(p.Callers.Possible) != 0 {
 			t.Errorf("callers on a doubly served route = %+v, want ambiguous with 2 candidates and no callers", p)
+		}
+	})
+
+	t.Run("US4 host map", func(t *testing.T) {
+		// The open calls billing-api's GET /healthz cannot rule out, without a
+		// map: the catalog-host wrapper call is among them.
+		open := func(route, repo string) []string {
+			t.Helper()
+			p := callers(map[string]any{"repo": repo, "method": "GET", "route": route})
+			return append(callIDs(p.Unresolved), callIDs(p.NotRuledOut)...)
+		}
+		const wrapper = "storefront:shop/catalog_client.py:9"
+		before := open("/healthz", "billing-api")
+		if !slices.Contains(before, wrapper) {
+			t.Fatalf("without a host map the open calls of GET /healthz = %v, want %s among them", before, wrapper)
+		}
+		if p := callers(map[string]any{"repo": "billing-api", "method": "GET", "route": "/healthz"}); p.HostMapDeclared {
+			t.Error("host_map_declared = true without a host map")
+		}
+
+		// The fixture's declared map is merged into the workspace config.
+		writeHostMap(t, cfg, filepath.Join(src, "index-hostmap.yaml"))
+		s := linksJSON()
+		if !s.HostMap.Declared || s.HostMap.Entries != 2 {
+			t.Errorf("index-links host_map = %+v, want declared with 2 entries", s.HostMap)
+		}
+		if got := lastSummary().HostMap; got != s.HostMap {
+			t.Errorf("stored summary host_map = %+v, printed %+v", got, s.HostMap)
+		}
+		placedRows := queryStrings(t, db, "SELECT repo||':'||file_path||':'||line||'='||placed_repo FROM "+table(catalog, "http_link_calls")+
+			" WHERE placed_repo IS NOT NULL ORDER BY 1")
+		wantPlaced := []string{
+			"catalog-api:selfcheck.go:7=catalog-api", "storefront:shop/billing_client.py:11=billing-api", "storefront:shop/billing_client.py:15=billing-api",
+			"storefront:shop/billing_client.py:23=billing-api", "storefront:shop/catalog_client.py:13=catalog-api",
+			"storefront:shop/catalog_client.py:17=catalog-api", "storefront:shop/catalog_client.py:21=catalog-api",
+			"storefront:shop/catalog_client.py:9=catalog-api",
+		}
+		if !slices.Equal(placedRows, wantPlaced) {
+			t.Errorf("placed calls = %v, want %v (the calls whose host or key the map names; billing_client.py:19 names none, :27 is external)", placedRows, wantPlaced)
+		}
+
+		// Placed in catalog-api, the wrapper call is ruled out for billing-api's
+		// endpoint (it no longer lists it as a candidate) and stays for catalog-api's.
+		after := open("/healthz", "billing-api")
+		for _, id := range after {
+			if strings.Contains(id, "catalog_client.py") {
+				t.Errorf("GET /healthz still lists the placed call %s: %v", id, after)
+			}
+		}
+		if len(after) >= len(before) {
+			t.Errorf("open calls of GET /healthz = %v, want fewer than the %v without a map", after, before)
+		}
+		if got := open("/items/42", "catalog-api"); !slices.Contains(got, wrapper) {
+			t.Errorf("open calls of GET /items/42 = %v, want the call placed in catalog-api still among them", got)
+		}
+		p := callers(map[string]any{"repo": "billing-api", "method": "GET", "route": "/healthz"})
+		if !p.HostMapDeclared {
+			t.Error("host_map_declared = false after the map was linked")
+		}
+
+		// Status and index-links show the map and the per-member path states.
+		stdout, _ := mustRun("status")
+		for _, want := range []string{"host map: declared, 2 entries", "storefront: paths 7 resolved, 6 partial, 1 unresolved"} {
+			if !strings.Contains(stdout, want) {
+				t.Errorf("lens status lacks %q:\n%s", want, stdout)
+			}
+		}
+		st := lensJSON[map[string]any](t, env, lens("status", "--json")...)
+		hl, _ := st["http_links"].(map[string]any)
+		hm, _ := hl["host_map"].(map[string]any)
+		if hm["declared"] != true || hm["entries"] != float64(2) {
+			t.Errorf("status --json http_links.host_map = %v", hl["host_map"])
+		}
+		sf, _ := hl["members"].(map[string]any)["storefront"].(map[string]any)
+		if ps, _ := sf["path_states"].(map[string]any); ps["resolved"] != float64(7) || ps["partial"] != float64(6) || ps["unresolved"] != float64(1) || sf["path_sources"] != true {
+			t.Errorf("status --json storefront member = %v", sf)
+		}
+		text, _ := mustRun("index-links")
+		for _, want := range []string{"host map: declared, 2 entries\n", "storefront: paths 7 resolved, 6 partial, 1 unresolved\n"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("lens index-links lacks %q:\n%s", want, text)
+			}
 		}
 	})
 
@@ -808,4 +997,35 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 			t.Errorf("dumped %d http_* tables, want %d", tables, want)
 		}
 	})
+}
+
+// writeHostMap merges the http_links.members block of the fixture file into
+// the workspace config at path.
+func writeHostMap(t *testing.T, path, fixture string) {
+	t.Helper()
+	read := func(p string) map[string]any {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := yaml.Unmarshal(raw, &m); err != nil {
+			t.Fatalf("parse %s: %v", p, err)
+		}
+		return m
+	}
+	cfg, fx := read(path), read(fixture)
+	links, _ := cfg["http_links"].(map[string]any)
+	fxLinks, _ := fx["http_links"].(map[string]any)
+	if links == nil || fxLinks["members"] == nil {
+		t.Fatalf("config http_links %v, fixture members %v", links, fxLinks)
+	}
+	links["members"] = fxLinks["members"]
+	out, err := yaml.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, out, 0o644); err != nil {
+		t.Fatal(err)
+	}
 }

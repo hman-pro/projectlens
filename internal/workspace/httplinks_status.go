@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/hman-pro/projectlens/internal/httplink"
 	"github.com/hman-pro/projectlens/internal/storage"
 )
 
@@ -27,7 +29,16 @@ type HTTPLinkRunView struct {
 	Counts      *HTTPLinkCounts           `json:"counts,omitempty"`
 	Model       *HTTPLinkModel            `json:"model,omitempty"`
 	Members     map[string]HTTPLinkMember `json:"members,omitempty"`
+	// HostMap says whether the run used a declared host map; absent without a
+	// completed run or for a run from before the host map.
+	HostMap *HTTPLinkHostMap `json:"host_map,omitempty"`
 }
+
+// HTTPLinkHostMap is the host map a link run used (spec 010 FR-015).
+type HTTPLinkHostMap = httplink.HostMapSummary
+
+// HTTPLinkPathStates counts a member's calls by path state.
+type HTTPLinkPathStates = httplink.PathStates
 
 // HTTPLinkCounts are the calls per outcome.
 type HTTPLinkCounts struct {
@@ -48,10 +59,32 @@ type HTTPLinkModel struct {
 	Cutoff    *float64 `json:"cutoff"`
 }
 
-// HTTPLinkMember is a member's facts commit in the run, or NoFacts.
+// HTTPLinkMember is a member's facts commit in the run, or NoFacts. PathStates
+// counts its calls by path state (nil in a run from before spec 010);
+// PathSources is false when its facts predate path sources.
 type HTTPLinkMember struct {
-	FactsCommit string `json:"facts_commit,omitempty"`
-	NoFacts     bool   `json:"no_facts,omitempty"`
+	FactsCommit string              `json:"facts_commit,omitempty"`
+	NoFacts     bool                `json:"no_facts,omitempty"`
+	PathStates  *HTTPLinkPathStates `json:"path_states,omitempty"`
+	PathSources bool                `json:"path_sources,omitempty"`
+}
+
+// MarshalJSON writes path_sources whenever path_states is present, false
+// included (contracts/cli.md); a member without path states writes neither.
+func (m HTTPLinkMember) MarshalJSON() ([]byte, error) {
+	if m.NoFacts {
+		return []byte(`{"no_facts":true}`), nil
+	}
+	if m.PathStates == nil {
+		return json.Marshal(struct {
+			FactsCommit string `json:"facts_commit,omitempty"`
+		}{m.FactsCommit})
+	}
+	return json.Marshal(struct {
+		FactsCommit string             `json:"facts_commit,omitempty"`
+		PathStates  HTTPLinkPathStates `json:"path_states"`
+		PathSources bool               `json:"path_sources"`
+	}{m.FactsCommit, *m.PathStates, m.PathSources})
 }
 
 // NewHTTPLinkRunView combines the latest run row with the latest completed
@@ -73,12 +106,13 @@ func NewHTTPLinkRunView(latest, done storage.HTTPLinkRun, hasDone bool) *HTTPLin
 		Counts  *HTTPLinkCounts           `json:"counts"`
 		Model   *HTTPLinkModel            `json:"model"`
 		Members map[string]HTTPLinkMember `json:"members"`
+		HostMap *HTTPLinkHostMap          `json:"host_map"`
 	}
 	if err := json.Unmarshal(done.Summary, &ds); err != nil {
 		slog.Warn("http link run summary unreadable", "run", done.ID, "error", err)
 		return v
 	}
-	v.Counts, v.Model, v.Members = ds.Counts, ds.Model, ds.Members
+	v.Counts, v.Model, v.Members, v.HostMap = ds.Counts, ds.Model, ds.Members, ds.HostMap
 	return v
 }
 
@@ -144,4 +178,26 @@ func (v *HTTPLinkRunView) Line() string {
 		fmt.Fprintf(&b, "; model %s %s", m.Name, state)
 	}
 	return b.String()
+}
+
+// DetailLines are the host map line and one path-state line per counted
+// member (slug order), for lens status and index_status text; empty when the
+// run summary predates them.
+func (v *HTTPLinkRunView) DetailLines() []string {
+	var out []string
+	if v.HostMap != nil {
+		out = append(out, v.HostMap.HostMapText())
+	}
+	slugs := make([]string, 0, len(v.Members))
+	for slug, m := range v.Members {
+		if !m.NoFacts && m.PathStates != nil {
+			slugs = append(slugs, slug)
+		}
+	}
+	sort.Strings(slugs)
+	for _, slug := range slugs {
+		m := v.Members[slug]
+		out = append(out, httplink.PathStatesLine(slug, *m.PathStates, m.PathSources))
+	}
+	return out
 }

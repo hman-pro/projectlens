@@ -53,7 +53,8 @@ func TestReportJSONKeys(t *testing.T) {
 	}
 	want(m, "workspace", "totals", "deciders")
 	want(m["totals"].(map[string]any), "cases", "stale", "shortlist_recall", "files_skipped_changed",
-		"files_skipped_missing", "config_dropped", "urls_stripped", "excerpt_redactions", "oracle", "oracle_placed")
+		"files_skipped_missing", "config_dropped", "urls_stripped", "excerpt_redactions", "oracle", "oracle_placed",
+		"link_cases", "covered", "not_ruled_out_median", "not_ruled_out_p90", "wrong_rule_match_resolved")
 	for k, v := range map[string]float64{"cases": 2, "stale": 3, "shortlist_recall": 0.5, "files_skipped_changed": 4,
 		"files_skipped_missing": 5, "config_dropped": 6, "urls_stripped": 7, "excerpt_redactions": 8, "oracle_placed": 0} {
 		if got := m["totals"].(map[string]any)[k]; got != v {
@@ -261,10 +262,10 @@ func TestReportJSONCases(t *testing.T) {
 		t.Fatalf("cases = %v", cs)
 	}
 	for _, c := range cs {
-		if len(c) != 6 {
+		if len(c) != 11 {
 			t.Errorf("keys %v", keys(c))
 		}
-		for _, k := range []string{"caller", "expect", "choice", "score", "outcome", "tags"} {
+		for _, k := range []string{"caller", "expect", "choice", "score", "outcome", "tags", "path_state", "path_source", "covered", "not_ruled_out", "wrong_rule_match_resolved"} {
 			if _, ok := c[k]; !ok {
 				t.Errorf("missing %q", k)
 			}

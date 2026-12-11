@@ -3,6 +3,8 @@ package httpeval
 import (
 	"reflect"
 	"testing"
+
+	"github.com/hman-pro/projectlens/internal/storage"
 )
 
 func sampleMemberFacts() MemberFacts {
@@ -17,7 +19,7 @@ func sampleMemberFacts() MemberFacts {
 		Calls: []Caller{{
 			Ref: Ref{File: "c.go", Line: 4}, Language: "go", Method: "GET", URLExpr: "/users/1",
 			Symbol: "Fetch", SymbolScip: "scip f", Snippet: "x", SnippetStart: 3,
-			Res:     &Resolution{Full: "/users/1", Segments: []string{"users"}},
+			Res:     &Resolution{Full: "/users/1", Segments: []string{"users"}, State: StateResolved},
 			Wrapper: &WrapperSite{Ref: Ref{File: "w.go", Line: 8}, Symbol: "Wrap", URLExpr: "u", SymbolScip: "scip w"},
 		}, {
 			Ref: Ref{File: "d.go", Line: 1}, Language: "go", Method: "POST", URLExpr: "/x", Symbol: "<top-level>",
@@ -54,6 +56,7 @@ func TestFactsRowsRoundTrip(t *testing.T) {
 			want.Calls[i].Wrapper.Member = "svc"
 		}
 	}
+	want.Calls[1].Res = &Resolution{State: StateUnresolved, Source: SourceUnknown} // no stored resolution (version 1)
 	want.Config[0].Member = "svc"
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("round trip:\n got %+v\nwant %+v", got, want)
@@ -90,6 +93,33 @@ func TestExpandEndpoints(t *testing.T) {
 		}
 		if e.Template != fe.Template || e.Handler != fe.Handler || e.ShownTemplate != fe.ShownTemplate || e.Language != fe.Language {
 			t.Errorf("endpoint %d fields %+v", i, e)
+		}
+	}
+}
+
+// TestFactsFromRowsVersion1Fallback: version-1 callers get the derived state
+// and source "unknown" when not resolved; one without a stored resolution is
+// unresolved (research R9).
+func TestFactsFromRowsVersion1Fallback(t *testing.T) {
+	rows := storage.HTTPFacts{Calls: []storage.HTTPCallRow{
+		{Caller: []byte(`{"File":"a.py","Line":1}`)},
+		{Caller: []byte(`{"File":"a.py","Line":2,"res":{"segments":["x"]}}`)},
+		{Caller: []byte(`{"File":"a.py","Line":3,"res":{"full":"/x/1","segments":["x"]}}`)},
+		{Caller: []byte(`{"File":"a.py","Line":4,"res":{"full":"pools/{}","segments":["pools"]}}`)},
+	}}
+	f, err := FactsFromRows("m", rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Resolution{
+		{State: StateUnresolved, Source: SourceUnknown},
+		{Segments: []string{"x"}, State: StatePartial, Source: SourceUnknown},
+		{Full: "/x/1", Segments: []string{"x"}, State: StateResolved},
+		{Full: "pools/{}", Segments: []string{"pools"}, State: StatePartial, Pattern: "*/pools/*", Source: SourceUnknown},
+	}
+	for i, c := range f.Calls {
+		if c.Res == nil || !reflect.DeepEqual(*c.Res, want[i]) {
+			t.Errorf("call %d: Res = %+v, want %+v", i, c.Res, want[i])
 		}
 	}
 }

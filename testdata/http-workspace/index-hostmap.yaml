@@ -1,0 +1,14 @@
+# index.yaml plus a declared HTTP host map (spec 010 US4). The smoke test merges
+# the http_links.members block into the workspace config and re-runs the link step.
+# Declaring which host names which member lets the link step place a call in a
+# member, so it is ruled out for every other member's endpoints; nothing is guessed.
+resolution:
+  ambiguity_cap: 5
+
+http_links:
+  members:
+    - member: catalog-api
+      hosts: [catalog-api, "http://catalog-api:8080"]
+    - member: billing-api
+      hosts: [billing-api]
+      config_keys: [services.billing.base_url]

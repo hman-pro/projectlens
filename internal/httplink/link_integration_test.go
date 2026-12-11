@@ -306,9 +306,18 @@ func TestLinkOutcomes(t *testing.T) {
 	if s.Redaction.ConfigDropped != 1 {
 		t.Errorf("redaction %+v", s.Redaction)
 	}
-	if !reflect.DeepEqual(s.Members, map[string]httplink.MemberSummary{
-		"storefront": {FactsCommit: "sf1"}, "catalog-api": {FactsCommit: "cat1"}, "billing-api": {FactsCommit: "bill1"}}) {
+	wantCommits := map[string]string{"storefront": "sf1", "catalog-api": "cat1", "billing-api": "bill1"}
+	if len(s.Members) != len(wantCommits) {
 		t.Errorf("members %+v", s.Members)
+	}
+	for slug, commit := range wantCommits {
+		m := s.Members[slug]
+		if m.FactsCommit != commit || m.NoFacts || m.PathStates == nil || !m.PathSources {
+			t.Errorf("member %s: %+v", slug, m)
+		}
+	}
+	if n := count(t, catalog, `SELECT count(*) FROM http_link_calls WHERE path_state IS NULL`); n != 0 {
+		t.Errorf("%d stored calls have no path state", n)
 	}
 
 	calls := storedCalls(t, catalog)

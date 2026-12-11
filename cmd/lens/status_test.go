@@ -66,6 +66,20 @@ func TestStatusReportJSONKeys(t *testing.T) {
 	if !strings.Contains(out.String(), "http links: run 2 completed at T: matched 5, model_linked 0, possible 0, unresolved 0, external 0; model m available") {
 		t.Errorf("text output lacks the http links line:\n%s", out.String())
 	}
+	out.Reset()
+	renderStatusReport(&out, statusReport{Workspace: "w", HTTPLinks: &workspace.HTTPLinkRunView{RunID: 2, Status: "completed",
+		HostMap: &workspace.HTTPLinkHostMap{Declared: true, Entries: 2},
+		Members: map[string]workspace.HTTPLinkMember{"web": {FactsCommit: "a", PathSources: true, PathStates: &workspace.HTTPLinkPathStates{Resolved: 4, Partial: 1, Unresolved: 2}}}}})
+	for _, line := range []string{"  host map: declared, 2 entries\n", "  web: paths 4 resolved, 1 partial, 2 unresolved\n"} {
+		if !strings.Contains(out.String(), line) {
+			t.Errorf("status text lacks %q:\n%s", line, out.String())
+		}
+	}
+	withMap, _ := json.Marshal(workspace.HTTPLinkRunView{RunID: 2, HostMap: &workspace.HTTPLinkHostMap{Declared: true, Entries: 2},
+		Members: map[string]workspace.HTTPLinkMember{"web": {FactsCommit: "a", PathStates: &workspace.HTTPLinkPathStates{}}}})
+	if got, want := keysOf(t, withMap), "completed_at,host_map,members,run_id,started_at,status,trigger"; got != want {
+		t.Errorf("http_links keys with a host map = %s, want %s", got, want)
+	}
 	raw, _ = json.Marshal(statusReport{Workspace: "w", Members: []workspace.MemberStatus{}})
 	if got, want := keysOf(t, raw), "members,workspace"; got != want {
 		t.Errorf("report without a run keys = %s, want %s", got, want)

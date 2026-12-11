@@ -402,3 +402,24 @@ func TestLoadMemberConfigTakesDataFromWorkspace(t *testing.T) {
 		t.Fatalf("Data = %+v, err = %v", cfg.Datastore.Data, err)
 	}
 }
+
+func TestHostMapMembersMustBeWorkspaceMembers(t *testing.T) {
+	base := resolved(t, t.TempDir())
+	r := mkRepo(t, filepath.Join(base, "r"))
+	// A map naming a workspace member loads.
+	if _, err := loadYAML(t, t.TempDir(), dbLine+"workspaces:\n  - slug: w\n    config_path: "+absTestdata(t, "hostmap_workspace.yaml")+
+		"\n    repos: [{path: "+r+", slug: m}]\n"); err != nil {
+		t.Fatalf("valid host map: %v", err)
+	}
+	_, err := loadYAML(t, t.TempDir(), dbLine+"workspaces:\n  - slug: w\n    config_path: "+absTestdata(t, "hostmap_unknown_member.yaml")+
+		"\n    repos: [{path: "+r+", slug: m}]\n")
+	mustContain(t, err, `http_links.members[0].member "x" is not a member of workspace w`)
+}
+
+func TestMemberConfigMustNotCarryHostMap(t *testing.T) {
+	base := resolved(t, t.TempDir())
+	r := mkRepo(t, filepath.Join(base, "r"))
+	_, err := loadYAML(t, t.TempDir(), dbLine+"workspaces:\n  - slug: w\n    config_path: "+absTestdata(t, "hostmap_workspace.yaml")+
+		"\n    repos: [{path: "+r+", slug: m, config_path: "+absTestdata(t, "hostmap_member.yaml")+"}]\n")
+	mustContain(t, err, "member m of workspace w: http_links.members belongs in the workspace config_path")
+}

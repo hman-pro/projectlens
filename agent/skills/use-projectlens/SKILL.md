@@ -231,6 +231,40 @@ These are the recurring shapes. Follow them — don't reinvent.
 
 4. `unresolved_capped: true` means only 50 of `unresolved_total` are shown;
    pass `unresolved_repo` (a member, or `"*"`) for that member's full list.
+   **The answer is not closed while `not_ruled_out` is non-empty.** That part
+   lists calls whose URL path is not fully known (`path_state` `partial` or
+   `unresolved`) and that the known part of the path does not rule out, plus
+   model links elsewhere that list this endpoint as a candidate. Any of them
+   may be a caller. Do not say a change is safe, or that an endpoint has no
+   callers, before you have dealt with them:
+   - Read `not_ruled_out_total` and `not_ruled_out_by_member`. If
+     `not_ruled_out_capped` is true, only the first 50 are shown (most shared
+     literal segments first).
+   - Narrow with `unresolved_repo=<member>`: it lifts the cap for that member
+     in both `unresolved` and `not_ruled_out`. Work through the members with
+     the most plausible callers first.
+   - For each call, open its `file` and `line` and follow `path_source` in the
+     code: `parameter` (a parameter of the calling function, so look at its
+     callers), `local` (a local variable), `field` (an attribute or property),
+     `call_result` (the result of another call), `unknown` (no help).
+     `path_source_name` names the variable or field. Rule the call in or out
+     by what the path really is, then say which you ruled in, which out, and
+     how many you did not check.
+   - `host_map_declared: false` means the workspace has not told ProjectLens
+     which host belongs to which member, so the list is longer than it needs
+     to be; the user can narrow it by declaring `http_links.members`
+     (`docs/operations.md`). `members_without_path_state` lists members whose
+     facts predate path sources; their calls cannot be narrowed until they
+     are re-indexed.
+   - Every caller has `path_state`; `resolved` means the path text is known
+     from the code, starting at `/` or a host. A link on a resolved call can
+     still be wrong (a lookalike route), so weigh `measured`.
+   - `measured` on a linked caller is the label's **measured precision** on
+     the public benchmark, with its 95% interval (`low`, `high`) and sample
+     size `n`. `{"status": "not_measured"}` means fewer than 10 links were
+     measured. It is not `confidence`: `confidence` is the decider's own score
+     for this call and is unchanged. Use `measured` to decide how much
+     checking a link needs, not to skip it.
 5. **`members_without_facts` means unknown, not "no callers".** Those members
    have no stored HTTP facts (or are not ready to read); tell the user they
    need a re-index (`lens reindex`, which re-runs the link step itself; `lens
@@ -430,7 +464,7 @@ payload — text is for humans, fields are for you.
 | `get_package_summary` | `PackageSummaryListPayload` | `packages[]` (each: `repo`, `generated_at`, `age_minutes`, `stale`, `exported_symbols[]`), home first; `scope` |
 | `get_data_context` | `DataContextPayload` | `name`, `kind`, `database`, `not_found`, `ambiguous` + `candidates[]` (`kind`, `database`, `repo` for SQL tables), `columns[]` (SQL tables), `repos[]` (`repo`, `readers`, `writers`, `references` (full counts), `lines[]`, `reference_lines[]`: `direction` ∈ `read\|write\|both\|reference`, `symbol`, `kind`, `scip_symbol`, `file_path`, `line`, `confidence_class`, `provenance` ∈ `data_access\|sql_scanner`, `via`, `via_scip`, `calls`, `via_repo`, `hops`, `candidate_databases`), `unresolved[]` + `unresolved_count`, `unresolved_calls[]` (`repo`, `symbol`, `file_path`, `line`, `name`, `candidates`) + `unresolved_call_count`, `truncated` (lines capped at 200), `trust.worst_class`, `scope` |
 | `list_data_containers` | `DataListPayload` | `databases[]` (`kind`, `database`, `containers[]`: `name`, `repo` (SQL tables only), `readers`, `writers`, `references`, `repos[]`), `unresolved_count`, `unresolved_call_count`, `scope` |
-| `get_http_links` | `HTTPCallersPayload` (callers), `HTTPDependenciesPayload`, `HTTPDependentsPayload`, `HTTPMapPayload` | `mode`, `endpoint{identity,repo,methods,route,handler,scip_symbol}`, `callers{matched,model_linked,possible}[]`, `unresolved[]`, `unresolved_total`, `unresolved_capped`, `ambiguous`, `candidates[]`, `not_found`; callers carry `label`, `provenance`, `confidence_class`, `confidence`, `endpoint`, `evidence`, `rank`, `external_host`; `members_without_facts[]`, `link_run` |
+| `get_http_links` | `HTTPCallersPayload` (callers), `HTTPDependenciesPayload`, `HTTPDependentsPayload`, `HTTPMapPayload` | `mode`, `endpoint{identity,repo,methods,route,handler,scip_symbol}`, `callers{matched,model_linked,possible}[]`, `unresolved[]`, `unresolved_total`, `unresolved_capped`, `ambiguous`, `candidates[]`, `not_found`; `not_ruled_out[]`, `not_ruled_out_total`, `not_ruled_out_by_member`, `not_ruled_out_capped`, `host_map_declared`, `members_without_path_state[]`; callers carry `label`, `provenance`, `confidence_class`, `confidence`, `endpoint`, `evidence`, `rank`, `external_host`, `path_state`, `path_source`, `path_source_name`, `measured`; `members_without_facts[]`, `link_run` |
 | `get_change_history` | `ChangeHistoryPayload` | `repo`, `target_kind` ∈ `file\|symbol`, `evidence` (set when symbol), `records[]`; or `ambiguous`, `candidates[]`, `candidate_count` |
 | `get_coupling` | `CouplingPayload` | `repo`, `coupled[].strength`, `min_strength` |
 | `index_status` | `IndexStatusPayload` | `workspace`, `home?`, `members[]` (`repo`, `state` ∈ `ready\|missing\|not_indexed\|not_ready`, `indexed_commit`, `head`, `dirty`, `stale` (ready only), `last_run`, `stages`, `languages`, `data?` (when the workspace declares data: `accesses`, `extracted`, `inferred`, `ambiguous`, `references`, `unresolved`; stage `metrics.data` also has `outbound_calls`, `reexports`)), `data_declarations_unmatched?` (declared entries no member matched, judged over every member whatever the scope; `[]` when all match, absent when it cannot be judged), `workspace_run?`, `providers[].state` ∈ `reachable\|configured\|not_configured\|error`, `scope`; `repo: "*"` or no home lists every member |

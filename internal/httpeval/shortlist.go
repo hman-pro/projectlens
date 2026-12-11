@@ -67,6 +67,12 @@ func methodsCompatible(a, b string) bool {
 // segments compare case-insensitively (foldsCase). all is not modified. A
 // prepared caller (Res set) is ranked from Res and cfg is not read.
 func Shortlist(c Caller, cfg []ConfigValue, all []Endpoint) []Endpoint {
+	return ShortlistN(c, cfg, all, ShortlistSize)
+}
+
+// ShortlistN is Shortlist with the size given: at most n endpoints, every
+// ranked endpoint when n is 0 (the depth curve of the benchmark).
+func ShortlistN(c Caller, cfg []ConfigValue, all []Endpoint, n int) []Endpoint {
 	// The shortlist only ranks: the external-host rule is Rules' job, and the
 	// other members' hosts are not known here, so the host check is off.
 	resolved, resolvedOK := resolvePath(c, cfg, nil)
@@ -122,10 +128,10 @@ func Shortlist(c Caller, cfg []ConfigValue, all []Endpoint) []Endpoint {
 	}
 	sort.SliceStable(ok, less(ok))
 	sort.SliceStable(filler, less(filler))
-	out := make([]Endpoint, 0, ShortlistSize)
+	out := make([]Endpoint, 0, min(max(n, 0), len(all)))
 	for _, l := range [][]scored{ok, filler} {
 		for _, s := range l {
-			if len(out) == ShortlistSize {
+			if n > 0 && len(out) == n {
 				return out
 			}
 			out = append(out, s.e)

@@ -10,7 +10,12 @@
     "urls_stripped": 7,
     "excerpt_redactions": 11,
     "oracle": false,
-    "oracle_placed": 0
+    "oracle_placed": 0,
+    "link_cases": 1,
+    "covered": 1,
+    "not_ruled_out_median": 50,
+    "not_ruled_out_p90": 50,
+    "wrong_rule_match_resolved": 0
   },
   "deciders": [
     {
@@ -130,7 +135,330 @@
       "fitted": 0,
       "refitted": 0,
       "too_large": 0,
-      "capped": 0
+      "capped": 0,
+      "cases": [
+        {
+          "caller": "launchpad:src/launchpad/artifact_processor.py:358",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "external",
+            "cross-language",
+            "config",
+            "s011"
+          ],
+          "path_state": "unresolved",
+          "path_source": "local",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "sentry:src/sentry/replays/lib/eap/write.py:84",
+          "expect": "snuba:snuba/web/views.py:614",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "cross-member",
+            "config",
+            "constants",
+            "dev-tool",
+            "lookalike",
+            "s014"
+          ],
+          "path_state": "partial",
+          "path_source": "unknown",
+          "covered": true,
+          "not_ruled_out": 50,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "sentry:src/sentry/preprod/snapshots/tasks.py:133",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "external",
+            "cross-language",
+            "s015"
+          ],
+          "path_state": "unresolved",
+          "path_source": "local",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "sentry:src/sentry/auth/staff.py:148",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "s016"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "sentry:src/sentry/conduit/tasks.py:152",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "external",
+            "cross-language",
+            "config",
+            "s017"
+          ],
+          "path_state": "partial",
+          "path_source": "parameter",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "sentry:src/sentry/http.py:180",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "external",
+            "param",
+            "s018"
+          ],
+          "path_state": "unresolved",
+          "path_source": "parameter",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "sentry:src/sentry/web/frontend/signup_email_verification.py:52",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "s019"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "sentry:src/social_auth/backends/__init__.py:718",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "external",
+            "constants",
+            "s020"
+          ],
+          "path_state": "unresolved",
+          "path_source": "field",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "sentry:src/sentry/debug_files/objectstore_migration/utils.py:217",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "external",
+            "cross-language",
+            "s021"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "sentry:src/sentry/attachments/base.py:111",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "external",
+            "cross-language",
+            "s022"
+          ],
+          "path_state": "unresolved",
+          "path_source": "field",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "sentry:src/sentry/monitors/consumers/incident_occurrences_consumer.py:41",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "s023"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "sentry:src/sentry/charts/chartcuterie.py:73",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "external",
+            "cross-language",
+            "config",
+            "s024"
+          ],
+          "path_state": "unresolved",
+          "path_source": "call_result",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "sentry:src/sentry/dynamic_sampling/per_org/cache.py:252",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "s025"
+          ],
+          "path_state": "unresolved",
+          "path_source": "local",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "sentry:bin/extension_language_map.py:8",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "external",
+            "s026"
+          ],
+          "path_state": "resolved",
+          "path_source": "",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "snuba:scripts/load_uptime_checks.py:49",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "external",
+            "cross-language",
+            "dev-tool",
+            "s027"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "snuba:snuba/replacer.py:530",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "s028"
+          ],
+          "path_state": "unresolved",
+          "path_source": "local",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "snuba:snuba/state/cache/redis/backend.py:93",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "s029"
+          ],
+          "path_state": "unresolved",
+          "path_source": "local",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "snuba:snuba/cli/jobs.py:65",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "s030"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "snuba:snuba/clickhouse/connect.py:411",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "s031"
+          ],
+          "path_state": "unresolved",
+          "path_source": "local",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        }
+      ]
     }
   ]
 }

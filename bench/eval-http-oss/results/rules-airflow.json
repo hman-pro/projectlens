@@ -10,7 +10,12 @@
     "urls_stripped": 22,
     "excerpt_redactions": 9,
     "oracle": false,
-    "oracle_placed": 0
+    "oracle_placed": 0,
+    "link_cases": 56,
+    "covered": 55,
+    "not_ruled_out_median": 35,
+    "not_ruled_out_p90": 194,
+    "wrong_rule_match_resolved": 0
   },
   "deciders": [
     {
@@ -335,7 +340,1500 @@
       "fitted": 0,
       "refitted": 0,
       "too_large": 0,
-      "capped": 0
+      "capped": 0,
+      "cases": [
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/ctl/commands/dag_command.py:57",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/dags.py:317",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "wrapper",
+            "config",
+            "prefix",
+            "lookalike",
+            "a001"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": true,
+          "not_ruled_out": 17,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/ctl/commands/task_command.py:170",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/log.py:80",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "wrapper",
+            "config",
+            "prefix",
+            "a002"
+          ],
+          "path_state": "partial",
+          "path_source": "parameter",
+          "covered": true,
+          "not_ruled_out": 193,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:877",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/providers.py:57",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "lookalike",
+            "a003"
+          ],
+          "path_state": "partial",
+          "path_source": "call_result",
+          "covered": true,
+          "not_ruled_out": 175,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/ctl/commands/auth_command.py:63",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/auth.py:64",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "wrapper",
+            "config",
+            "prefix",
+            "a004"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": true,
+          "not_ruled_out": 160,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/ctl/commands/version_command.py:32",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "a005"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/ctl/commands/dag_command.py:289",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/task_instances.py:1035",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "wrapper",
+            "config",
+            "prefix",
+            "a006"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": true,
+          "not_ruled_out": 50,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:438",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/assets.py:531",
+          "choice": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/assets.py:531",
+          "score": null,
+          "outcome": "correct_link",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "lookalike",
+            "a007"
+          ],
+          "path_state": "partial",
+          "path_source": "unknown",
+          "covered": true,
+          "not_ruled_out": 17,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/ctl/commands/auth_command.py:79",
+          "expect": "airflow:providers/keycloak/src/airflow/providers/keycloak/auth_manager/routes/token.py:54",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "wrapper",
+            "config",
+            "lookalike",
+            "prefix",
+            "a008"
+          ],
+          "path_state": "unresolved",
+          "path_source": "local",
+          "covered": true,
+          "not_ruled_out": 2,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:1059",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/tasks.py:97",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "a009"
+          ],
+          "path_state": "partial",
+          "path_source": "call_result",
+          "covered": true,
+          "not_ruled_out": 192,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:649",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/connections.py:298",
+          "choice": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/connections.py:298",
+          "score": null,
+          "outcome": "correct_link",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "a011"
+          ],
+          "path_state": "partial",
+          "path_source": "unknown",
+          "covered": true,
+          "not_ruled_out": 17,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:571",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/config.py:126",
+          "choice": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/config.py:126",
+          "score": null,
+          "outcome": "correct_link",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "a012"
+          ],
+          "path_state": "resolved",
+          "path_source": "",
+          "covered": true,
+          "not_ruled_out": 194,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:1246",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/plugins.py:88",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "a013"
+          ],
+          "path_state": "partial",
+          "path_source": "unknown",
+          "covered": true,
+          "not_ruled_out": 161,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:715",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/dag_run.py:772",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "a014"
+          ],
+          "path_state": "partial",
+          "path_source": "call_result",
+          "covered": true,
+          "not_ruled_out": 15,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:488",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/asset_state_store.py:61",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "wrapper",
+            "config",
+            "prefix",
+            "lookalike",
+            "a015"
+          ],
+          "path_state": "partial",
+          "path_source": "call_result",
+          "covered": true,
+          "not_ruled_out": 6,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:557",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/backfills.py:204",
+          "choice": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/backfills.py:204",
+          "score": null,
+          "outcome": "correct_link",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "unextracted",
+            "a016"
+          ],
+          "path_state": "partial",
+          "path_source": "call_result",
+          "covered": true,
+          "not_ruled_out": 17,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:516",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/asset_state_store.py:216",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "lookalike",
+            "a017"
+          ],
+          "path_state": "partial",
+          "path_source": "call_result",
+          "covered": true,
+          "not_ruled_out": 3,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:833",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/job.py:52",
+          "choice": "airflow:providers/edge3/src/airflow/providers/edge3/worker_api/routes/ui.py:103",
+          "score": null,
+          "outcome": "wrong_link",
+          "tags": [
+            "same-member",
+            "wrapper",
+            "config",
+            "prefix",
+            "a018"
+          ],
+          "path_state": "partial",
+          "path_source": "unknown",
+          "covered": true,
+          "not_ruled_out": 160,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:841",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/pools.py:102",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "a019"
+          ],
+          "path_state": "partial",
+          "path_source": "call_result",
+          "covered": true,
+          "not_ruled_out": 215,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:702",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/dag_versions.py:175",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "wrapper",
+            "config",
+            "prefix",
+            "a020"
+          ],
+          "path_state": "partial",
+          "path_source": "call_result",
+          "covered": true,
+          "not_ruled_out": 169,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:578",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/config.py:78",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "lookalike",
+            "a021"
+          ],
+          "path_state": "resolved",
+          "path_source": "",
+          "covered": true,
+          "not_ruled_out": 160,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:860",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/pools.py:77",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "a022"
+          ],
+          "path_state": "partial",
+          "path_source": "call_result",
+          "covered": true,
+          "not_ruled_out": 25,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:562",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/backfills.py:230",
+          "choice": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/backfills.py:230",
+          "score": null,
+          "outcome": "correct_link",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "unextracted",
+            "a023"
+          ],
+          "path_state": "partial",
+          "path_source": "call_result",
+          "covered": true,
+          "not_ruled_out": 17,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:371",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/auth/managers/simple/routes/login.py:110",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "lookalike",
+            "multi-target",
+            "a024"
+          ],
+          "path_state": "resolved",
+          "path_source": "",
+          "covered": true,
+          "not_ruled_out": 2,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:548",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/backfills.py:92",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "wrapper",
+            "config",
+            "prefix",
+            "unextracted",
+            "a025"
+          ],
+          "path_state": "partial",
+          "path_source": "unknown",
+          "covered": true,
+          "not_ruled_out": 160,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:481",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/assets.py:922",
+          "choice": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/assets.py:922",
+          "score": null,
+          "outcome": "correct_link",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "lookalike",
+            "a026"
+          ],
+          "path_state": "partial",
+          "path_source": "call_result",
+          "covered": true,
+          "not_ruled_out": 22,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:552",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/backfills.py:178",
+          "choice": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/backfills.py:178",
+          "score": null,
+          "outcome": "correct_link",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "unextracted",
+            "a027"
+          ],
+          "path_state": "partial",
+          "path_source": "call_result",
+          "covered": true,
+          "not_ruled_out": 17,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:882",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/providers.py:38",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "wrapper",
+            "config",
+            "prefix",
+            "a028"
+          ],
+          "path_state": "partial",
+          "path_source": "unknown",
+          "covered": true,
+          "not_ruled_out": 161,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:464",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/assets.py:804",
+          "choice": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/assets.py:804",
+          "score": null,
+          "outcome": "correct_link",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "lookalike",
+            "a029"
+          ],
+          "path_state": "partial",
+          "path_source": "call_result",
+          "covered": true,
+          "not_ruled_out": 35,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:450",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/assets.py:680",
+          "choice": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/assets.py:680",
+          "score": null,
+          "outcome": "correct_link",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "lookalike",
+            "a030"
+          ],
+          "path_state": "partial",
+          "path_source": "call_result",
+          "covered": true,
+          "not_ruled_out": 25,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:1045",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/task_state_store.py:370",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "lookalike",
+            "a032"
+          ],
+          "path_state": "partial",
+          "path_source": "call_result",
+          "covered": true,
+          "not_ruled_out": 20,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:799",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/dag_run.py:160",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "a033"
+          ],
+          "path_state": "resolved",
+          "path_source": "",
+          "covered": true,
+          "not_ruled_out": 19,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:1230",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/xcom.py:518",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "lookalike",
+            "a034"
+          ],
+          "path_state": "partial",
+          "path_source": "call_result",
+          "covered": true,
+          "not_ruled_out": 25,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:495",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/asset_state_store.py:124",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "lookalike",
+            "a035"
+          ],
+          "path_state": "partial",
+          "path_source": "call_result",
+          "covered": true,
+          "not_ruled_out": 38,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:1112",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/variables.py:56",
+          "choice": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/variables.py:163",
+          "score": null,
+          "outcome": "wrong_link",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "lookalike",
+            "a036"
+          ],
+          "path_state": "partial",
+          "path_source": "call_result",
+          "covered": true,
+          "not_ruled_out": 25,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:task-sdk/src/airflow/sdk/api/client.py:504",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/task_instances.py:1739",
+          "choice": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/task_instances.py:1739",
+          "score": null,
+          "outcome": "correct_link",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "lookalike",
+            "a037"
+          ],
+          "path_state": "partial",
+          "path_source": "unknown",
+          "covered": true,
+          "not_ruled_out": 160,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:task-sdk/src/airflow/sdk/execution_time/connection_test_supervisor.py:99",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/connection_tests.py:96",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "wrapper",
+            "lookalike",
+            "a038"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": true,
+          "not_ruled_out": 17,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:task-sdk/src/airflow/sdk/execution_time/supervisor.py:2266",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/dag_runs.py:91",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "wrapper",
+            "lookalike",
+            "a039"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": true,
+          "not_ruled_out": 58,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:task-sdk/src/airflow/sdk/execution_time/callback_supervisor.py:546",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/callbacks.py:92",
+          "choice": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/task_instances.py:450",
+          "score": null,
+          "outcome": "wrong_link",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "wrapper",
+            "lookalike",
+            "a040"
+          ],
+          "path_state": "partial",
+          "path_source": "call_result",
+          "covered": false,
+          "not_ruled_out": 17,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:task-sdk/src/airflow/sdk/execution_time/request_handlers.py:140",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/variables.py:163",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "wrapper",
+            "lookalike",
+            "a041"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": true,
+          "not_ruled_out": 87,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:task-sdk/dev/generate_task_sdk_models.py:82",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "test-client",
+            "dev-tool",
+            "a042"
+          ],
+          "path_state": "resolved",
+          "path_source": "",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:task-sdk/src/airflow/sdk/execution_time/connection_test_supervisor.py:58",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/connection_tests.py:46",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "wrapper",
+            "lookalike",
+            "a043"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": true,
+          "not_ruled_out": 171,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:task-sdk/src/airflow/sdk/execution_time/supervisor.py:2277",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/dag_runs.py:73",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "wrapper",
+            "lookalike",
+            "a044"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": true,
+          "not_ruled_out": 196,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:task-sdk/src/airflow/sdk/execution_time/request_handlers.py:389",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/asset_state_store.py:197",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "wrapper",
+            "lookalike",
+            "a045"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": true,
+          "not_ruled_out": 17,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:task-sdk/src/airflow/sdk/api/client.py:1107",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/dag_runs.py:182",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "wrapper",
+            "lookalike",
+            "a046"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": true,
+          "not_ruled_out": 50,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:task-sdk/src/airflow/sdk/execution_time/supervisor.py:2350",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/task_state_store.py:88",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "wrapper",
+            "lookalike",
+            "a047"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": true,
+          "not_ruled_out": 24,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:task-sdk/src/airflow/sdk/execution_time/request_handlers.py:210",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/xcoms.py:880",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "wrapper",
+            "lookalike",
+            "a048"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": true,
+          "not_ruled_out": 88,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:task-sdk/src/airflow/sdk/api/client.py:531",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/connections.py:66",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "a049"
+          ],
+          "path_state": "unresolved",
+          "path_source": "call_result",
+          "covered": true,
+          "not_ruled_out": 175,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:task-sdk/src/airflow/sdk/execution_time/supervisor.py:1836",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/task_instances.py:450",
+          "choice": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/task_instances.py:450",
+          "score": null,
+          "outcome": "correct_link",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "wrapper",
+            "lookalike",
+            "a050"
+          ],
+          "path_state": "partial",
+          "path_source": "field",
+          "covered": true,
+          "not_ruled_out": 23,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:task-sdk/src/airflow/sdk/execution_time/request_handlers.py:134",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/variables.py:142",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "wrapper",
+            "lookalike",
+            "a051"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": true,
+          "not_ruled_out": 24,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:task-sdk/src/airflow/sdk/api/client.py:569",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/variables.py:113",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "lookalike",
+            "a052"
+          ],
+          "path_state": "unresolved",
+          "path_source": "call_result",
+          "covered": true,
+          "not_ruled_out": 215,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:task-sdk/src/airflow/sdk/execution_time/supervisor.py:2300",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/task_instances.py:1883",
+          "choice": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/task_instances.py:1883",
+          "score": null,
+          "outcome": "correct_link",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "wrapper",
+            "a053"
+          ],
+          "path_state": "partial",
+          "path_source": "parameter",
+          "covered": true,
+          "not_ruled_out": 171,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:task-sdk/src/airflow/sdk/execution_time/request_handlers.py:301",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/xcoms.py:421",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "wrapper",
+            "lookalike",
+            "a054"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": true,
+          "not_ruled_out": 177,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:task-sdk/src/airflow/sdk/api/client.py:760",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/xcoms.py:421",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "wrapper",
+            "lookalike",
+            "a055"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": true,
+          "not_ruled_out": 177,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:task-sdk/src/airflow/sdk/execution_time/supervisor.py:1902",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/task_instances.py:450",
+          "choice": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/task_instances.py:450",
+          "score": null,
+          "outcome": "correct_link",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "wrapper",
+            "lookalike",
+            "a056"
+          ],
+          "path_state": "partial",
+          "path_source": "field",
+          "covered": true,
+          "not_ruled_out": 23,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:task-sdk/src/airflow/sdk/execution_time/request_handlers.py:183",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/task_instances.py:1622",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "wrapper",
+            "a057"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": true,
+          "not_ruled_out": 198,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:task-sdk/src/airflow/sdk/api/client.py:699",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/xcoms.py:618",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "lookalike",
+            "a058"
+          ],
+          "path_state": "unresolved",
+          "path_source": "call_result",
+          "covered": true,
+          "not_ruled_out": 216,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:task-sdk/src/airflow/sdk/execution_time/supervisor.py:1906",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/task_instances.py:450",
+          "choice": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/task_instances.py:450",
+          "score": null,
+          "outcome": "correct_link",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "wrapper",
+            "lookalike",
+            "a059"
+          ],
+          "path_state": "partial",
+          "path_source": "field",
+          "covered": true,
+          "not_ruled_out": 23,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-core/src/airflow/api_fastapi/core_api/services/public/dag_run.py:543",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "a060"
+          ],
+          "path_state": "unresolved",
+          "path_source": "local",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-core/src/airflow/api_fastapi/execution_api/routes/task_instances.py:1680",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "a061"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-core/src/airflow/models/dagrun.py:2988",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "a062"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/ui/partitioned_dag_runs.py:425",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "a063"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-core/src/airflow/api_fastapi/core_api/routes/public/dags.py:499",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "a064"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:airflow-core/src/airflow/cli/commands/connection_command.py:405",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "a065"
+          ],
+          "path_state": "unresolved",
+          "path_source": "local",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:providers/keycloak/src/airflow/providers/keycloak/auth_manager/keycloak_auth_manager.py:878",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "external",
+            "config",
+            "a066"
+          ],
+          "path_state": "partial",
+          "path_source": "local",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:providers/openfaas/src/airflow/providers/openfaas/hooks/openfaas.py:74",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "external",
+            "config",
+            "a067"
+          ],
+          "path_state": "partial",
+          "path_source": "local",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:providers/opensearch/src/airflow/providers/opensearch/hooks/opensearch.py:153",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "external",
+            "a068"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:providers/common/ai/src/airflow/providers/common/ai/hooks/lmstudio.py:124",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "external",
+            "config",
+            "constants",
+            "a069"
+          ],
+          "path_state": "partial",
+          "path_source": "field",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:providers/dbt/cloud/src/airflow/providers/dbt/cloud/hooks/dbt.py:352",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "external",
+            "a070"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:providers/databricks/src/airflow/providers/databricks/hooks/databricks_base.py:1240",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "external",
+            "wrapper",
+            "a071"
+          ],
+          "path_state": "unresolved",
+          "path_source": "call_result",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:providers/modal/src/airflow/providers/modal/hooks/modal.py:264",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "a072"
+          ],
+          "path_state": "unresolved",
+          "path_source": "local",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:providers/fab/src/airflow/providers/fab/auth_manager/security_manager/override.py:1519",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "a073"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:providers/google/src/airflow/providers/google/cloud/operators/compute.py:604",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "external",
+            "wrapper",
+            "a074"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:providers/amazon/src/airflow/providers/amazon/aws/hooks/mwaa.py:176",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "external",
+            "a075"
+          ],
+          "path_state": "unresolved",
+          "path_source": "local",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:providers/apache/druid/src/airflow/providers/apache/druid/hooks/druid.py:174",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "external",
+            "config",
+            "a076"
+          ],
+          "path_state": "partial",
+          "path_source": "local",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:providers/cncf/kubernetes/src/airflow/providers/cncf/kubernetes/executors/kubernetes_executor.py:209",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "external",
+            "a077"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:providers/snowflake/src/airflow/providers/snowflake/hooks/cortex_agent.py:551",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "external",
+            "wrapper",
+            "a078"
+          ],
+          "path_state": "unresolved",
+          "path_source": "local",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:providers/edge3/src/airflow/providers/edge3/executors/edge_executor.py:427",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "wrapper",
+            "a079"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:devel-common/src/sphinx_exts/extra_provider_files_with_substitutions.py:60",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "external",
+            "wrapper",
+            "dev-tool",
+            "a080"
+          ],
+          "path_state": "resolved",
+          "path_source": "",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:devel-common/src/tests_common/test_utils/api_client_helpers.py:52",
+          "expect": "airflow:airflow-core/src/airflow/api_fastapi/auth/managers/simple/routes/login.py:38",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "lookalike",
+            "a081"
+          ],
+          "path_state": "partial",
+          "path_source": "local",
+          "covered": true,
+          "not_ruled_out": 2,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:dev/breeze/src/airflow_breeze/utils/cdxgen.py:658",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "external",
+            "dev-tool",
+            "a082"
+          ],
+          "path_state": "partial",
+          "path_source": "local",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        },
+        {
+          "caller": "airflow:dev/validate_version_added_fields_in_config.py:49",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "external",
+            "dev-tool",
+            "a083"
+          ],
+          "path_state": "resolved",
+          "path_source": "",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false
+        }
+      ]
     }
   ]
 }

@@ -26,9 +26,10 @@ func isUndefinedTable(err error) bool {
 type callExtra int
 
 const (
-	callNoExtra  callExtra = iota
-	callWithRank           // k.rank, into Rank
-	callWithID             // c.id, into ID
+	callNoExtra    callExtra = iota
+	callWithRank             // k.rank, into Rank
+	callWithID               // c.id, into ID
+	callWithListed           // the call lists endpoint $1 among its candidates, into ListsEndpoint
 )
 
 // HTTPLinkReader reads the workspace catalog's link tables inside one
@@ -82,7 +83,7 @@ func (r *HTTPLinkReader) run(ctx context.Context, where string) (HTTPLinkRun, bo
 	return run, true, nil
 }
 
-const httpLinkEndpointCols = `identity, repo, language, methods, norm, shown_template, shown_handler, handler_scip, file_path, line, facts_commit`
+const httpLinkEndpointCols = `identity, repo, language, methods, norm, shown_template, shown_handler, handler_scip, file_path, line, facts_commit, template`
 
 func (r *HTTPLinkReader) endpoints(ctx context.Context, where string, args ...any) ([]HTTPLinkEndpointRow, error) {
 	rows, err := r.tx.Query(ctx, `SELECT `+httpLinkEndpointCols+` FROM http_link_endpoints WHERE `+where+` ORDER BY repo, norm, identity`, args...)
@@ -93,12 +94,12 @@ func (r *HTTPLinkReader) endpoints(ctx context.Context, where string, args ...an
 	var out []HTTPLinkEndpointRow
 	for rows.Next() {
 		var e HTTPLinkEndpointRow
-		var scip *string
+		var scip, template *string
 		if err := rows.Scan(&e.Identity, &e.Repo, &e.Language, &e.Methods, &e.Norm, &e.ShownTemplate,
-			&e.ShownHandler, &scip, &e.FilePath, &e.Line, &e.FactsCommit); err != nil {
+			&e.ShownHandler, &scip, &e.FilePath, &e.Line, &e.FactsCommit, &template); err != nil {
 			return nil, fmt.Errorf("storage: scan http link endpoint: %w", err)
 		}
-		e.HandlerScip = derefString(scip)
+		e.HandlerScip, e.Template = derefString(scip), derefString(template)
 		out = append(out, e)
 	}
 	if err := rows.Err(); err != nil {
@@ -129,7 +130,8 @@ const anonMethodSuffix = `:(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|TRACE|CONNECT
 
 const httpLinkCallCols = `c.repo, c.file_path, c.line, c.symbol_name, c.symbol_scip, c.language, c.method, c.url_expr, c.outcome,
 	c.endpoint_identity, c.external_host, c.provenance, c.confidence_class, c.confidence, c.model, c.model_digest,
-	c.model_note, c.evidence, c.facts_commit, c.decided_at`
+	c.model_note, c.evidence, c.facts_commit, c.decided_at,
+	c.path_state, c.path_source, c.path_source_name, c.path_pattern, c.placed_repo`
 
 func (r *HTTPLinkReader) calls(ctx context.Context, query string, extra callExtra, args ...any) ([]HTTPLinkCallRow, error) {
 	rows, err := r.tx.Query(ctx, query, args...)
@@ -141,13 +143,17 @@ func (r *HTTPLinkReader) calls(ctx context.Context, query string, extra callExtr
 	for rows.Next() {
 		var c HTTPLinkCallRow
 		var scip, ident, host, prov, class, model, digest, note, evidence *string
+		var pstate, psource, pname, ppattern, placed *string
 		dest := []any{&c.Repo, &c.FilePath, &c.Line, &c.SymbolName, &scip, &c.Language, &c.Method, &c.URLExpr, &c.Outcome,
-			&ident, &host, &prov, &class, &c.Confidence, &model, &digest, &note, &evidence, &c.FactsCommit, &c.DecidedAt}
+			&ident, &host, &prov, &class, &c.Confidence, &model, &digest, &note, &evidence, &c.FactsCommit, &c.DecidedAt,
+			&pstate, &psource, &pname, &ppattern, &placed}
 		switch extra {
 		case callWithRank:
 			dest = append(dest, &c.Rank)
 		case callWithID:
 			dest = append(dest, &c.ID)
+		case callWithListed:
+			dest = append(dest, &c.ListsEndpoint)
 		}
 		if err := rows.Scan(dest...); err != nil {
 			return nil, fmt.Errorf("storage: scan http link call: %w", err)
@@ -155,6 +161,14 @@ func (r *HTTPLinkReader) calls(ctx context.Context, query string, extra callExtr
 		c.SymbolScip, c.EndpointIdentity, c.ExternalHost = derefString(scip), derefString(ident), derefString(host)
 		c.Provenance, c.ConfidenceClass = derefString(prov), derefString(class)
 		c.Model, c.ModelDigest, c.ModelNote, c.Evidence = derefString(model), derefString(digest), derefString(note), derefString(evidence)
+		c.PathState, c.PathSource = derefString(pstate), derefString(psource)
+		if pstate == nil {
+			c.PathState = "unresolved"
+		}
+		if psource == nil {
+			c.PathSource = "unknown"
+		}
+		c.PathSourceName, c.PathPattern, c.PlacedRepo = derefString(pname), derefString(ppattern), derefString(placed)
 		out = append(out, c)
 	}
 	if err := rows.Err(); err != nil {
@@ -416,4 +430,66 @@ func (r *HTTPLinkReader) HTTPServiceMap(ctx context.Context) (HTTPServiceMapRows
 		return m, fmt.Errorf("storage: http link unresolved counts: %w", err)
 	}
 	return m, nil
+}
+
+// NotRuledOutCandidates pre-filters the calls that cannot be ruled out as
+// callers of endpoint (spec 010 FR-001, FR-002): calls with a path state not
+// resolved, outcome not external, placed_repo null or the endpoint's member, a
+// compatible method (unknown, the endpoint lists none, or listed), not linked
+// to the endpoint and not an unresolved call listing it; plus every call
+// linked possible or model_linked elsewhere that lists it among its
+// candidates, whatever its path state or method. The caller applies
+// httpeval.CannotRuleOut to the rows, which carry ListsEndpoint (the candidates
+// themselves are not loaded).
+// repo "" is every member. Ordered by repo, file and line.
+func (r *HTTPLinkReader) NotRuledOutCandidates(ctx context.Context, endpoint HTTPLinkEndpointRow, repo string) ([]HTTPLinkCallRow, error) {
+	methods := endpoint.Methods
+	if methods == nil {
+		methods = []string{}
+	}
+	return r.calls(ctx, `SELECT `+httpLinkCallCols+`,
+		EXISTS (SELECT 1 FROM http_link_candidates k WHERE k.call_id = c.id AND k.endpoint_identity = $1)
+		FROM http_link_calls c
+		WHERE ($4 = '' OR c.repo = $4)
+		  AND c.endpoint_identity IS DISTINCT FROM $1
+		  AND (
+		    (c.outcome IN ('possible', 'model_linked') AND EXISTS (
+		      SELECT 1 FROM http_link_candidates k WHERE k.call_id = c.id AND k.endpoint_identity = $1))
+		    OR (
+		      c.path_state IS DISTINCT FROM 'resolved'
+		      AND c.outcome <> 'external'
+		      AND (c.placed_repo IS NULL OR c.placed_repo = $2)
+		      AND (c.method IN ('?', '') OR cardinality($3::text[]) = 0 OR c.method = ANY($3::text[]))
+		      AND NOT (c.outcome = 'unresolved' AND EXISTS (
+		        SELECT 1 FROM http_link_candidates k WHERE k.call_id = c.id AND k.endpoint_identity = $1))))
+		ORDER BY c.repo, c.file_path, c.line, c.id`, callWithListed, endpoint.Identity, endpoint.Repo, methods, repo)
+}
+
+// HTTPLinkRunMembersWithoutPathState returns, sorted, the members of the
+// latest completed run whose facts carry no path source (extractor version 1,
+// or a run from before spec 010): summary members.<slug>.path_sources is false
+// or absent. A member with no facts is not listed (it is in
+// HTTPLinkRunMembersWithoutFacts).
+func (r *HTTPLinkReader) HTTPLinkRunMembersWithoutPathState(ctx context.Context) ([]string, error) {
+	run, ok, err := r.LatestCompletedRun(ctx)
+	if err != nil || !ok {
+		return nil, err
+	}
+	var s struct {
+		Members map[string]struct {
+			NoFacts     bool `json:"no_facts"`
+			PathSources bool `json:"path_sources"`
+		} `json:"members"`
+	}
+	if err := json.Unmarshal(run.Summary, &s); err != nil {
+		return nil, fmt.Errorf("storage: http link run summary: %w", err)
+	}
+	var out []string
+	for slug, m := range s.Members {
+		if !m.NoFacts && !m.PathSources {
+			out = append(out, slug)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
 }

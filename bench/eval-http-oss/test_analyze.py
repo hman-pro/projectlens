@@ -156,5 +156,127 @@ class Data(unittest.TestCase):
         self.assertIn("0.0703", analyze.fmt_p(analyze.sign_p(7, 1)))
 
 
+def case_entry(caller, expect, state, source, covered, size, outcome="missed"):
+    return {"caller": caller, "expect": expect, "choice": "none", "score": None, "outcome": outcome, "tags": [],
+            "path_state": state, "path_source": source, "covered": covered, "not_ruled_out": size}
+
+
+class Spec010(unittest.TestCase):
+    """Coverage, not-ruled-out sizes, depth recall and miss causes by path state."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = self.tmp.name
+        os.makedirs(os.path.join(self.base, "cases"))
+        os.makedirs(os.path.join(self.base, "results", "logs"))
+        with open(os.path.join(self.base, "cases", "eshop.yaml"), "w") as f:
+            f.write(CASES["eshop"])
+        # e001 resolved + linked; e002 unresolved/parameter covered; e004 partial, not covered; e003 is a none case
+        rep = report({"e001": {"correct_link": 1}, "e002": {"missed": 1}, "e003": {"correct_none": 1},
+                      "e004": {"missed": 1}})
+        rep["deciders"][0]["cases"] = [
+            case_entry("m:a.cs:1", "m:r.cs:10", "resolved", "", True, 0, "correct_link"),
+            case_entry("m:a.cs:2", "m:r.cs:20", "unresolved", "parameter", True, 4),
+            case_entry("m:a.cs:3", "none", "unresolved", "local", False, 0, "correct_none"),
+            case_entry("m:a.cs:4", "m:r.cs:30", "partial", "", False, 9),
+        ]
+        write(self.base, "rules-eshop.json", rep)
+        with open(os.path.join(self.base, "results", "logs", "depth-eshop.yaml"), "w") as f:
+            f.write("cases:\n  # m:r.cs:1 GET /a A\n  # m:r.cs:10 GET /b B\n  - caller: m:a.cs:1\n"
+                    "  # path: partial\n  # m:r.cs:20 GET /c C\n  - caller: m:a.cs:2\n  - caller: m:a.cs:4\n")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def sections(self):
+        cases = analyze.load_cases(self.base)
+        return cases, analyze.load_runs(self.base)
+
+    def test_percentile_is_nearest_rank(self):
+        self.assertEqual(analyze.percentile([], 0.5), 0)
+        self.assertEqual(analyze.percentile([1, 0], 0.5), 0)
+        self.assertEqual(analyze.percentile([1, 0], 0.9), 1)
+        self.assertEqual(analyze.percentile(list(range(10)), 0.9), 8)
+
+    def test_coverage_counts_scored_link_cases_and_lists_unscored(self):
+        cases, runs = self.sections()
+        lines = analyze.section_coverage(runs, cases)
+        self.assertIn("| eshop | 3 | 0 | 3 | 2 | 1 | 0 |", lines)   # none case e003 is not a link case
+        self.assertIn("| all | 3 | 0 | 3 | 2 | 1 | |", lines)
+        self.assertEqual(lines[-1], "Covered: 2 of 3 measured link cases (67%). Not covered: e004. "
+                         "Excluded (wrongly matched on a resolved path): none.")
+
+    def test_wrong_match_on_resolved_path_is_excluded_not_a_miss(self):
+        cases, runs = self.sections()
+        rep = runs[("rules", False)]["eshop"]
+        rep["deciders"][0]["cases"][0]["covered"] = False
+        rep["deciders"][0]["cases"][0]["wrong_rule_match_resolved"] = True
+        lines = analyze.section_coverage(runs, cases)
+        self.assertIn("| eshop | 3 | 1 | 2 | 1 | 1 | 0 |", lines)
+        self.assertTrue(lines[-1].endswith("Excluded (wrongly matched on a resolved path): e001."))
+
+    def test_unscored_link_case_is_reported_apart(self):
+        cases, runs = self.sections()
+        rep = runs[("rules", False)]["eshop"]
+        rep["deciders"][0]["cases"] = [e for e in rep["deciders"][0]["cases"] if e["caller"] != "m:a.cs:4"]
+        lines = analyze.section_coverage(runs, cases)
+        self.assertIn("| eshop | 2 | 0 | 2 | 2 | 0 | 1 (e004) |", lines)
+
+    def test_not_ruled_out_median_and_p90(self):
+        cases, runs = self.sections()
+        lines = analyze.section_not_ruled_out(runs, cases)
+        self.assertIn("| eshop | 3 | 4 | 9 |", lines)       # sizes 0, 4, 9
+        self.assertNotIn("host map", "\n".join(lines).split("\n\n")[-1])
+
+    def test_not_ruled_out_with_host_map(self):
+        cases, runs = self.sections()
+        mapped = {"eshop": json.loads(json.dumps(runs[("rules", False)]["eshop"]))}
+        for e in mapped["eshop"]["deciders"][0]["cases"]:
+            e["not_ruled_out"] = 1
+        lines = analyze.section_not_ruled_out(runs, cases, mapped)
+        self.assertIn("| eshop | 3 | 4 | 9 | 1 | 1 |", lines)
+
+    def test_depth_from_every_endpoint_candidates(self):
+        analyze.write_ranks(self.base)
+        cases, runs = self.sections()
+        depth = analyze.read_ranks(self.base, "depth.tsv")
+        self.assertEqual(depth["e001"], "1")
+        lines = analyze.section_depth(runs, cases, depth)
+        self.assertIn("| eshop | 3 | 1 | 2 | 2 | 2 | 2 | 2 | 2 | 1 |", lines)
+        # e002 heads its own block (rank 0); e004 has no block entry for its endpoint (absent)
+        self.assertEqual((depth["e002"], depth["e004"]), ("0", "-"))
+
+    def test_depth_missing_skips(self):
+        cases, runs = self.sections()
+        self.assertIn("results/depth.tsv is missing", "\n".join(analyze.section_depth(runs, cases, None)))
+
+    def test_path_state_causes(self):
+        cases, runs = self.sections()
+        lines = analyze.section_path_states(runs, cases, {"e001": "0", "e002": "30", "e004": "-"})
+        self.assertIn("| resolved | 1 | 1 | 1 | 1 | 0 |", lines)
+        self.assertIn("| unresolved / parameter | 1 | 0 | 0 | 1 | 0 |", lines)
+        self.assertIn("| partial | 1 | 0 | 0 | 0 | 1 |", lines)
+
+    def test_stale_note_when_runs_disagree(self):
+        cases, runs = self.sections()
+        other = json.loads(json.dumps(runs[("rules", False)]["eshop"]))
+        other["totals"]["stale"] = 1
+        runs[("nimble", False)] = {"eshop": other}
+        self.assertTrue(analyze.section_stale_note(runs)[1].startswith("Note: stale counts differ between runs of eshop"))
+        self.assertEqual(analyze.section_stale_note({("rules", False): runs[("rules", False)]}), [])
+
+    def test_old_reports_without_keys_skip_sections(self):
+        write(self.base, "rules-eshop.json", report({"e001": {"correct_link": 1}}))
+        cases, runs = self.sections()
+        self.assertIn("No rules report carries coverage keys", "\n".join(analyze.section_coverage(runs, cases)))
+
+    def test_results_include_spec010(self):
+        analyze.write_ranks(self.base)
+        with open(analyze.write_results(self.base)) as f:
+            text = f.read()
+        self.assertIn("## Spec 010: honest callers", text)
+        self.assertIn("### Recall by shortlist depth", text)
+
+
 if __name__ == "__main__":
     unittest.main()

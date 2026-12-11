@@ -23,6 +23,13 @@ type jsonCase struct {
 	Score   *float64 `json:"score"`
 	Outcome Outcome  `json:"outcome"`
 	Tags    []string `json:"tags"`
+
+	PathState   string `json:"path_state"`
+	PathSource  string `json:"path_source"`
+	Covered     bool   `json:"covered"`
+	NotRuledOut int    `json:"not_ruled_out"`
+	// WrongRuleMatch: rules linked the call to another endpoint on a resolved path.
+	WrongRuleMatch bool `json:"wrong_rule_match_resolved"`
 }
 
 type jsonDecider struct {
@@ -62,6 +69,11 @@ type jsonTotals struct {
 	ExcerptRedactions   int     `json:"excerpt_redactions"`
 	Oracle              bool    `json:"oracle"`
 	OraclePlaced        int     `json:"oracle_placed"`
+	LinkCases           int     `json:"link_cases"`
+	Covered             int     `json:"covered"`
+	NotRuledOutMedian   int     `json:"not_ruled_out_median"`
+	NotRuledOutP90      int     `json:"not_ruled_out_p90"`
+	WrongRuleMatches    int     `json:"wrong_rule_match_resolved"`
 }
 
 type jsonReport struct {
@@ -79,6 +91,7 @@ func (r Report) toJSON() jsonReport {
 			FilesSkippedChanged: t.FilesSkippedChanged, FilesSkippedMissing: t.FilesSkippedMissing,
 			ConfigDropped: t.ConfigDropped, URLsStripped: t.URLsStripped, ExcerptRedactions: t.ExcerptRedactions,
 			Oracle: t.Oracle, OraclePlaced: t.OraclePlaced,
+			LinkCases: t.LinkCases, Covered: t.Covered, NotRuledOutMedian: t.NotRuledOutMedian, NotRuledOutP90: t.NotRuledOutP90, WrongRuleMatches: t.WrongRuleMatches,
 		},
 		Deciders: []jsonDecider{},
 	}
@@ -101,7 +114,8 @@ func (r Report) toJSON() jsonReport {
 			if tags == nil {
 				tags = []string{}
 			}
-			cases = append(cases, jsonCase{Caller: c.Caller, Expect: c.Expect, Choice: c.Choice, Score: c.Score, Outcome: c.Outcome, Tags: tags})
+			cases = append(cases, jsonCase{Caller: c.Caller, Expect: c.Expect, Choice: c.Choice, Score: c.Score, Outcome: c.Outcome, Tags: tags,
+				PathState: c.PathState, PathSource: c.PathSource, Covered: c.Covered, NotRuledOut: c.NotRuledOut, WrongRuleMatch: c.WrongRuleMatch})
 		}
 		out.Deciders = append(out.Deciders, jsonDecider{
 			Name: d.Name, Available: d.Available, Counts: counts,
@@ -142,6 +156,10 @@ func (r Report) WriteText(w io.Writer) error {
 	pf("Cases: %d (stale: %d)  shortlist recall: %.2f\n", t.Cases, t.Stale, t.ShortlistRecall)
 	if t.Oracle {
 		pf("Oracle shortlist: %d answers placed in the first %d candidates (shortlist recall is retrieval's own)\n", t.OraclePlaced, OracleSlots)
+	}
+	if t.LinkCases > 0 {
+		pf("Covered: %d of %d link cases  cannot be ruled out per endpoint: median %d, p90 %d\n",
+			t.Covered, t.LinkCases, t.NotRuledOutMedian, t.NotRuledOutP90)
 	}
 	pf("Files skipped: %d changed, %d missing  config dropped: %d  URLs stripped: %d  excerpt redactions: %d\n",
 		t.FilesSkippedChanged, t.FilesSkippedMissing, t.ConfigDropped, t.URLsStripped, t.ExcerptRedactions)
