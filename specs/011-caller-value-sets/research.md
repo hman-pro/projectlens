@@ -110,7 +110,9 @@ Tracking). `Return` and `Assign.Aug` are collected in every run too.
 - Form: the first form followed from the URL expression (`local`, `field`, `parameter`,
   `call_result`) and its name, as today's `path_source`.
 - `own_local`: true when every value comes only from literals, leaves and assignments to locals of
-  the call's own function (no field, parameter or call result followed).
+  the call's own function (no field, parameter or call result followed). A wrapper caller is its call
+  site (R8), so the argument the query binds at hop 1 counts as the caller's own expression; hops 2
+  and 3 are parameters.
 
 ## R7. Call sites for parameters and candidates for call results
 
