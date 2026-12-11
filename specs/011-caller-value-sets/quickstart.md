@@ -29,7 +29,7 @@ the other states to the member's call count, and `value_sets: true`.
 
 ```bash
 cd bench/eval-http-oss
-# re-index each benchmark workspace first (facts version 3; see the bench README), then:
+# re-index each benchmark workspace first (facts version 4; see the bench README), then:
 ./run.sh candidates rules         # scores from stored facts
 python3 analyze.py
 ```
