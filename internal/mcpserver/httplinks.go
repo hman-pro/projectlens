@@ -206,7 +206,10 @@ func (w *Workspace) httpCallers(ctx context.Context, req mcp.CallToolRequest, ho
 // and sorts them into the cannot-be-ruled-out part and the visible-values-do-
 // not-fit part: the storage query pre-filters and httpeval.Classify decides.
 // Both are ordered by literal segments shared with the route (most first),
-// then repo, file and line.
+// then repo, file and line. It reads every member's candidates even when the
+// request names one member (unresolved_repo): not_fit_total and
+// not_fit_by_member count every member, which only classifying each call
+// can decide, so the SQL cannot narrow by repo.
 func classifyCalls(ctx context.Context, r *storage.HTTPLinkReader, e storage.HTTPLinkEndpointRow) (notRuledOut, notFit []storage.HTTPLinkCallRow, err error) {
 	rows, err := r.NotRuledOutCandidates(ctx, e, "")
 	if err != nil {

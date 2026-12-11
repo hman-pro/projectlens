@@ -104,6 +104,11 @@ func TestIntegration_CallersNotFit(t *testing.T) {
 			t.Errorf("%s is in not_ruled_out and not_fit", c.File)
 		}
 	}
+	// unresolved_repo narrows not_ruled_out, never the not-fit counts.
+	nw, _ := wsCall[HTTPCallersPayload](t, w, "", "get_http_links", args(map[string]any{"unresolved_repo": "web"}))
+	if nw.NotFitTotal != 2 || !reflect.DeepEqual(nw.NotFitByMember, map[string]int{"web": 1, "zed": 1}) {
+		t.Errorf("unresolved_repo=web: not_fit_total %d by member %v, want every member counted", nw.NotFitTotal, nw.NotFitByMember)
+	}
 	if res := wsRaw(t, w, "", "get_http_links", args(map[string]any{"not_fit_repo": "nope"})); !res.IsError {
 		t.Error("unknown not_fit_repo: want a tool error")
 	}
