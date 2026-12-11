@@ -45,6 +45,9 @@ type RunInput struct {
 	// LoadStoredFacts): the run scores their prepared callers (value sets
 	// included), endpoints and config instead of re-extracting from text.
 	Facts map[string]MemberFacts
+	// Aliased, when set, is called once with the number of cases whose
+	// expected endpoint was moved to its stored fold representative.
+	Aliased func(n int)
 	// Reextract is set by the command for the text path; it only selects
 	// whether Evaluate loads Facts.
 	Reextract bool
@@ -78,13 +81,23 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 	valueSets := false
 	redaction := func() RedactionCounts { return c.Redactor.Counts() }
 	if in.Facts != nil {
-		c, eps, epSpans, firstEP, callers = extractStored(c, in.Facts)
+		// The corpus load redacted this run's config again; the stored facts
+		// carry the index-time counts, so add only what happens from here.
+		snap := c.Redactor.Counts()
+		var cc *Corpus
+		cc, eps, epSpans, firstEP, callers = extractStored(c, in.Facts)
+		var aliased int
+		in.Cases, aliased = aliasCases(c, in.Cases, firstEP)
+		if in.Aliased != nil && aliased > 0 {
+			in.Aliased(aliased)
+		}
+		c = cc
 		valueSets = anyValueSets(callers)
 		base := storedRedaction(in.Facts)
 		redaction = func() RedactionCounts {
 			r := c.Redactor.Counts()
-			return RedactionCounts{URLsStripped: base.URLsStripped + r.URLsStripped,
-				ExcerptRedactions: base.ExcerptRedactions + r.ExcerptRedactions}
+			return RedactionCounts{URLsStripped: base.URLsStripped + r.URLsStripped - snap.URLsStripped,
+				ExcerptRedactions: base.ExcerptRedactions + r.ExcerptRedactions - snap.ExcerptRedactions}
 		}
 	} else {
 		eps, epSpans, firstEP, callers = extractAll(c, nil)
@@ -211,8 +224,9 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 
 	rep := Score(ScoreInput{
 		Workspace: in.Workspace, Cases: in.Cases.Cases, Callers: infos, Endpoints: epSpans,
-		Stats: c.Stats, Redaction: redaction(), Deciders: inputs, ValueSets: valueSets,
-		Coverage: measureCoverage(ctx, c, callers, eps, firstEP, in.Cases.Cases, in.Placement),
+		Stats: c.Stats, Redaction: redaction(), Deciders: inputs,
+		Coverage:  measureCoverage(ctx, c, callers, eps, firstEP, in.Cases.Cases, in.Placement),
+		ValueSets: valueSets,
 	})
 	rep.Totals.Oracle = in.Oracle
 	rep.Totals.OraclePlaced = placed

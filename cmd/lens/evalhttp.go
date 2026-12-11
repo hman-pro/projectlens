@@ -106,7 +106,7 @@ func newEvalHTTPCmd() *cobra.Command {
 			in := httpeval.RunInput{Workspace: rt.Workspace.Slug, Cases: cf, Timeout: mf.timeout, Oracle: oracle, Reextract: reextract,
 				Placement: placementFor(wcfg.HTTPLinks.Members),
 				UseRules:  useRules, Extra: extra, Unavailable: reportUnavailable(cmd.ErrOrStderr()),
-				Errors: reportErrors(cmd.ErrOrStderr()), Capped: reportCap(cmd.ErrOrStderr()), Fitted: reportFit(cmd.ErrOrStderr())}
+				Errors: reportErrors(cmd.ErrOrStderr()), Capped: reportCap(cmd.ErrOrStderr()), Fitted: reportFit(cmd.ErrOrStderr()), Aliased: reportAliased(cmd.ErrOrStderr())}
 			rep, warnings, err := httpeval.Evaluate(ctx, members, in)
 			if err != nil {
 				return err
@@ -551,5 +551,13 @@ func reportFit(w io.Writer) func(name string, s httpeval.DeciderSettings) {
 		}
 		fmt.Fprintf(w, "%s: fitted %d of %d questions to the input limit (%s); refitted %d; too large %d\n",
 			name, s.Fitted, s.Asked, limit, s.Refitted, s.TooLarge)
+	}
+}
+
+// reportAliased returns the RunInput.Aliased callback: one stderr line with
+// the number of cases moved to their stored fold representative.
+func reportAliased(w io.Writer) func(n int) {
+	return func(n int) {
+		fmt.Fprintf(w, "%d cases aliased to the stored endpoint of their fold group\n", n)
 	}
 }

@@ -150,7 +150,9 @@ func measureCoverage(ctx context.Context, c *Corpus, callers []Caller, eps []End
 		cv.Covered = f.target == id ||
 			(f.call.Outcome == "unresolved" && listed) ||
 			part == AnswerNotRuledOut
-		cv.WrongRuleMatch = f.target != "" && f.target != id && f.call.State == StateResolved
+		other := f.target != "" && f.target != id
+		cv.WrongRuleMatch = other && f.call.State == StateResolved
+		cv.WrongRuleMatchSeveral = other && f.call.State == StateSeveral
 		out[cs.Caller] = cv
 	}
 	return out

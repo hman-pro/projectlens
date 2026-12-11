@@ -83,6 +83,8 @@ type CaseCoverage struct {
 	PathValues []string
 	OpenReason string
 	NotFit     bool
+	// WrongRuleMatchSeveral: rules linked another endpoint on a several path.
+	WrongRuleMatchSeveral bool
 }
 
 // Bucket is one calibration band on the chosen option's probability.
@@ -115,6 +117,8 @@ type CaseAnswer struct {
 	PathValues []string
 	OpenReason string
 	NotFit     bool
+	// WrongRuleMatchSeveral is CaseCoverage's.
+	WrongRuleMatchSeveral bool
 }
 
 // DeciderScore is one decider's scores.
@@ -156,6 +160,9 @@ type Totals struct {
 	// endpoint's not-fit part.
 	PathStates, OpenReasons map[string]int
 	NotFitLinkCases         int
+	// WrongRuleMatchesSeveral counts link cases where rules linked another
+	// endpoint on a several path (SC-004); WrongRuleMatches keeps resolved only.
+	WrongRuleMatchesSeveral int
 }
 
 // Report is the full result of a run.
@@ -219,6 +226,9 @@ func Score(in ScoreInput) Report {
 		}
 		if cv.WrongRuleMatch {
 			t.WrongRuleMatches++
+		}
+		if cv.WrongRuleMatchSeveral {
+			t.WrongRuleMatchesSeveral++
 		}
 		state := cv.PathState
 		if state == "" {
@@ -299,7 +309,8 @@ func scoreDecider(in ScoreInput, live []Case, d DeciderInput) DeciderScore {
 		}
 		ca := CaseAnswer{Caller: c.Caller, Expect: c.Expect, Outcome: o, Tags: c.Tags,
 			PathState: cv.PathState, PathSource: cv.PathSource, Covered: cv.Covered, NotRuledOut: cv.NotRuledOut, WrongRuleMatch: cv.WrongRuleMatch,
-			PathValues: cv.PathValues, OpenReason: cv.OpenReason, NotFit: cv.NotFit}
+			PathValues: cv.PathValues, OpenReason: cv.OpenReason, NotFit: cv.NotFit,
+			WrongRuleMatchSeveral: cv.WrongRuleMatchSeveral}
 		if answered && a.Err == nil {
 			ca.Choice = a.Choice
 			if withConf {

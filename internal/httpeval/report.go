@@ -35,6 +35,8 @@ type jsonCase struct {
 	PathValues     []string `json:"path_values"`
 	PathOpenReason string   `json:"path_open_reason"`
 	NotFit         bool     `json:"not_fit"`
+	// WrongRuleMatchSeveral: rules linked another endpoint on a several path.
+	WrongRuleMatchSeveral bool `json:"wrong_rule_match_several"`
 }
 
 type jsonDecider struct {
@@ -83,6 +85,7 @@ type jsonTotals struct {
 	PathStates          map[string]int `json:"path_states"`
 	OpenReasons         map[string]int `json:"open_reasons"`
 	NotFitLinkCases     int            `json:"not_fit_link_cases"`
+	WrongRuleSeveral    int            `json:"wrong_rule_match_several"`
 }
 
 type jsonReport struct {
@@ -101,7 +104,7 @@ func (r Report) toJSON() jsonReport {
 			ConfigDropped: t.ConfigDropped, URLsStripped: t.URLsStripped, ExcerptRedactions: t.ExcerptRedactions,
 			Oracle: t.Oracle, OraclePlaced: t.OraclePlaced,
 			LinkCases: t.LinkCases, Covered: t.Covered, NotRuledOutMedian: t.NotRuledOutMedian, NotRuledOutP90: t.NotRuledOutP90, WrongRuleMatches: t.WrongRuleMatches,
-			ValueSets: t.ValueSets, PathStates: nonNil(t.PathStates), OpenReasons: nonNil(t.OpenReasons), NotFitLinkCases: t.NotFitLinkCases,
+			ValueSets: t.ValueSets, PathStates: nonNil(t.PathStates), OpenReasons: nonNil(t.OpenReasons), NotFitLinkCases: t.NotFitLinkCases, WrongRuleSeveral: t.WrongRuleMatchesSeveral,
 		},
 		Deciders: []jsonDecider{},
 	}
@@ -128,7 +131,7 @@ func (r Report) toJSON() jsonReport {
 			if vals == nil {
 				vals = []string{}
 			}
-			cases = append(cases, jsonCase{PathValues: vals, PathOpenReason: c.OpenReason, NotFit: c.NotFit, Caller: c.Caller, Expect: c.Expect, Choice: c.Choice, Score: c.Score, Outcome: c.Outcome, Tags: tags,
+			cases = append(cases, jsonCase{PathValues: vals, PathOpenReason: c.OpenReason, NotFit: c.NotFit, WrongRuleMatchSeveral: c.WrongRuleMatchSeveral, Caller: c.Caller, Expect: c.Expect, Choice: c.Choice, Score: c.Score, Outcome: c.Outcome, Tags: tags,
 				PathState: c.PathState, PathSource: c.PathSource, Covered: c.Covered, NotRuledOut: c.NotRuledOut, WrongRuleMatch: c.WrongRuleMatch})
 		}
 		out.Deciders = append(out.Deciders, jsonDecider{
@@ -181,10 +184,8 @@ func (r Report) WriteText(w io.Writer) error {
 	if t.LinkCases > 0 {
 		pf("Covered: %d of %d link cases  cannot be ruled out per endpoint: median %d, p90 %d\n",
 			t.Covered, t.LinkCases, t.NotRuledOutMedian, t.NotRuledOutP90)
-	}
-	if t.LinkCases > 0 {
-		pf("Value sets: %v  path states: %s  open reasons: %s  not fit link cases: %d\n",
-			t.ValueSets, countList(t.PathStates), countList(t.OpenReasons), t.NotFitLinkCases)
+		pf("Value sets: %v  path states: %s  open reasons: %s  not fit link cases: %d  wrong rule matches on several: %d\n",
+			t.ValueSets, countList(t.PathStates), countList(t.OpenReasons), t.NotFitLinkCases, t.WrongRuleMatchesSeveral)
 	}
 	pf("Files skipped: %d changed, %d missing  config dropped: %d  URLs stripped: %d  excerpt redactions: %d\n",
 		t.FilesSkippedChanged, t.FilesSkippedMissing, t.ConfigDropped, t.URLsStripped, t.ExcerptRedactions)

@@ -67,8 +67,11 @@ func extractStored(c *Corpus, facts map[string]MemberFacts) (*Corpus, []Endpoint
 		callers = append(callers, f.Calls...)
 		for _, e := range ExpandEndpoints(m, f.Endpoints) {
 			eps = append(eps, e)
-			file, _ := c.file(e.Member, e.File)
-			spans[e.ID()] = spanOf(file, e.Line)
+			if file, ok := c.file(e.Member, e.File); ok {
+				spans[e.ID()] = spanOf(file, e.Line)
+			} else { // the checkout file changed or is gone: the indexed line is all we know
+				spans[e.ID()] = Span{File: e.File, Start: e.Line, End: e.Line}
+			}
 			if _, seen := first[e.ID()]; !seen {
 				first[e.ID()] = e
 			}
@@ -77,7 +80,44 @@ func extractStored(c *Corpus, facts map[string]MemberFacts) (*Corpus, []Endpoint
 	return &cc, eps, spans, first, callers
 }
 
-// anyValueSets reports whether any call was extracted with value sets.
+// aliasCases moves each case whose expected endpoint is a later line of a
+// stored fold group (several records, one identity) to the group's stored
+// representative, the only line stored mode knows. Identities come from the
+// text extraction of the corpus files, as the indexer folds them. It returns
+// the cases and how many were moved.
+func aliasCases(c *Corpus, cf CaseFile, first map[string]Endpoint) (CaseFile, int) {
+	repOf := map[string]string{} // identity to the stored representative's id
+	for id, e := range first {
+		repOf[EndpointIdentity(e.Member, EndpointKey(e))] = id
+	}
+	var raw []Endpoint
+	for _, f := range c.Files {
+		raw = append(raw, ExtractEndpoints(f)...)
+	}
+	alias := map[string]string{}
+	for _, e := range composePrefixes(c.Files, raw) {
+		id := e.ID()
+		if _, stored := first[id]; stored {
+			continue
+		}
+		if rep, ok := repOf[EndpointIdentity(e.Member, EndpointKey(e))]; ok {
+			alias[id] = rep
+		}
+	}
+	out := cf
+	out.Cases = append([]Case(nil), cf.Cases...)
+	n := 0
+	for i, cs := range out.Cases {
+		if rep, ok := alias[cs.Expect]; ok && cs.Expect != NoneChoice {
+			out.Cases[i].Expect = rep
+			n++
+		}
+	}
+	return out, n
+}
+
+// anyValueSets reports whether any call was extracted with value sets. Over
+// every member, so one member with value sets makes the report say true.
 func anyValueSets(calls []Caller) bool {
 	for _, c := range calls {
 		if c.Res != nil && c.Res.ValueSets {

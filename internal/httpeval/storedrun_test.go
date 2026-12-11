@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -142,19 +143,117 @@ func TestAssembleTextPathHasNoValueSets(t *testing.T) {
 	}
 }
 
-// TestAssembleStoredMatchesTextScores: facts built from the same corpus score
-// the same as the text path.
-func TestAssembleStoredMatchesTextScores(t *testing.T) {
+// foldedCorpus has one Python route registered on two lines (GET, POST: one
+// identity, folded to the first line in stored facts) and the storefront caller.
+func foldedCorpus() *Corpus {
 	c := twoMemberCorpus()
-	cf := CaseFile{Cases: []Case{{Caller: "storefront:shop/c.py:5", Expect: "catalog-api:main.go:4"}}}
-	text := mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, UseRules: true})
-	stored := mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, UseRules: true, Facts: storedFacts(t, c)})
-	if text.Deciders[0].Counts[CorrectLink] != 1 || stored.Deciders[0].Counts[CorrectLink] != 1 {
-		t.Fatalf("text %v, stored %v, want a correct link each", text.Deciders[0].Counts, stored.Deciders[0].Counts)
+	src := "from fastapi import FastAPI\napp = FastAPI()\n" +
+		"app.add_api_route(\"/items/{id}\", h, methods=[\"GET\"])\n" + // 3
+		"app.add_api_route(\"/items/{id}\", h, methods=[\"POST\"])\n" + // 4
+		"def h(id): ...\n" // 5
+	c.Files[0] = memFile("catalog-api", "app.py", "python", src, SymbolSpan{ID: 1, Name: "h", Start: 5, End: 5})
+	return c
+}
+
+// TestAssembleStoredMatchesTextScores: facts built from the same corpus score
+// the same as the text path, including a case labelled on a later line of a
+// fold group, which is aliased to the stored representative.
+func TestAssembleStoredMatchesTextScores(t *testing.T) {
+	c := foldedCorpus()
+	ctx := context.Background()
+	run := func(cf CaseFile, facts map[string]MemberFacts, aliased *int) Report {
+		in := RunInput{Workspace: "w", Cases: cf, UseRules: true, Facts: facts}
+		if aliased != nil {
+			in.Aliased = func(n int) { *aliased = n }
+		}
+		return mustAssemble(t, ctx, c, in)
+	}
+	// Labelled on the representative line: everything agrees.
+	cf := CaseFile{Cases: []Case{
+		{Caller: "storefront:shop/c.py:5", Expect: "catalog-api:app.py:3"},
+		{Caller: "storefront:shop/c.py:5", Expect: "none"},
+	}}
+	text, stored := run(cf, nil, nil), run(cf, storedFacts(t, c), nil)
+	if text.Totals.Stale != 0 || stored.Totals.Stale != 0 {
+		t.Fatalf("stale: text %d, stored %d, want 0", text.Totals.Stale, stored.Totals.Stale)
 	}
 	if text.Totals.Covered != stored.Totals.Covered || text.Totals.NotRuledOutMedian != stored.Totals.NotRuledOutMedian ||
-		text.Totals.Stale != stored.Totals.Stale {
+		text.Totals.ShortlistRecall != stored.Totals.ShortlistRecall || text.Totals.LinkCases != stored.Totals.LinkCases {
 		t.Errorf("totals differ: text %+v, stored %+v", text.Totals, stored.Totals)
+	}
+	td, sd := text.Deciders[0], stored.Deciders[0]
+	if !reflect.DeepEqual(td.Counts, sd.Counts) || len(td.Cases) != len(sd.Cases) || td.Counts[CorrectLink] != 1 {
+		t.Fatalf("counts: text %v, stored %v, want equal with one correct link", td.Counts, sd.Counts)
+	}
+	for i := range td.Cases {
+		if td.Cases[i].Outcome != sd.Cases[i].Outcome || td.Cases[i].Covered != sd.Cases[i].Covered {
+			t.Errorf("case %d: text %+v, stored %+v", i, td.Cases[i], sd.Cases[i])
+		}
+	}
+	// Labelled on the later line of the fold group: not stale in either mode;
+	// stored mode moves the label to the representative and says so.
+	later := CaseFile{Cases: []Case{{Caller: "storefront:shop/c.py:5", Expect: "catalog-api:app.py:4"}}}
+	aliased := 0
+	text, stored = run(later, nil, nil), run(later, storedFacts(t, c), &aliased)
+	if aliased != 1 {
+		t.Errorf("aliased = %d, want 1", aliased)
+	}
+	if text.Totals.Stale != 0 || stored.Totals.Stale != 0 || text.Totals.ShortlistRecall != stored.Totals.ShortlistRecall {
+		t.Errorf("stale/recall: text %+v, stored %+v", text.Totals, stored.Totals)
+	}
+	if got := stored.Deciders[0].Counts[CorrectLink]; got != 1 {
+		t.Errorf("stored counts %v, want a correct link for the aliased case", stored.Deciders[0].Counts)
+	}
+}
+
+// TestAssembleStoredRedactionCountsNotDoubled: the corpus load's own
+// redactions (config read again this run) are not added on top of the stored
+// index-time counts; redactions made during the run are.
+func TestAssembleStoredRedactionCountsNotDoubled(t *testing.T) {
+	c := twoMemberCorpus()
+	c.Redactor.Excerpt("see http://user:pw@host/x") // as the corpus load's config read would
+	pre := c.Redactor.Counts()
+	if pre.URLsStripped == 0 {
+		t.Fatal("setup: the redactor counted nothing")
+	}
+	facts := storedFacts(t, c)
+	sf := facts["storefront"]
+	sf.Metrics.Redaction = RedactionCounts{URLsStripped: 3, ExcerptRedactions: 2}
+	facts["storefront"] = sf
+	cf := CaseFile{Cases: []Case{{Caller: "storefront:shop/c.py:5", Expect: "none"}}}
+	rep := mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, UseRules: true, Facts: facts})
+	run := c.Redactor.Counts()
+	wantURLs := 3 + run.URLsStripped - pre.URLsStripped
+	wantEx := 2 + run.ExcerptRedactions - pre.ExcerptRedactions
+	if rep.Totals.URLsStripped != wantURLs || rep.Totals.ExcerptRedactions != wantEx {
+		t.Errorf("urls %d excerpts %d, want %d and %d", rep.Totals.URLsStripped, rep.Totals.ExcerptRedactions, wantURLs, wantEx)
+	}
+}
+
+// TestAssembleWrongRuleMatchSeveral: rules link another endpoint on a several
+// path; the resolved-only count keeps its meaning and the new one counts it.
+func TestAssembleWrongRuleMatchSeveral(t *testing.T) {
+	c := twoMemberCorpus()
+	cf := CaseFile{Cases: []Case{{Caller: "storefront:shop/c.py:5"}}}
+	// Label a different endpoint as the answer so any rules link is wrong.
+	c.Files[0] = memFile("catalog-api", "main.go", "go",
+		"package main\n\nfunc main() {\n\tmux.HandleFunc(\"GET /items/{id}\", getItem)\n\tmux.HandleFunc(\"GET /other\", getOther)\n}\n",
+		SymbolSpan{ID: 1, Name: "main", Start: 3, End: 6})
+	facts := storedFacts(t, c)
+	facts["storefront"].Calls[0].Res = &Resolution{State: StateSeveral, Closed: true, ValueSets: true, OwnLocal: true,
+		Full: "http://catalog-api:8080/items/7", BaseHost: "catalog-api", Patterns: []string{"/items/*"},
+		Values: []ValueRes{{Full: "http://catalog-api:8080/items/7", Host: "catalog-api", Segments: []string{"items"}, Pattern: "/items/*"}}}
+	cf.Cases[0].Expect = "catalog-api:main.go:5"
+	rep := mustAssemble(t, context.Background(), c, RunInput{Workspace: "w", Cases: cf, UseRules: true, Facts: facts})
+	if rep.Totals.WrongRuleMatchesSeveral != 1 || rep.Totals.WrongRuleMatches != 0 {
+		t.Errorf("several %d resolved %d, want 1 and 0; case %+v", rep.Totals.WrongRuleMatchesSeveral, rep.Totals.WrongRuleMatches, rep.Deciders[0].Cases)
+	}
+	m := jsonOf(t, rep)
+	if m["totals"].(map[string]any)["wrong_rule_match_several"] != float64(1) {
+		t.Errorf("totals = %v", m["totals"])
+	}
+	if m["deciders"].([]any)[0].(map[string]any)["cases"].([]any)[0].(map[string]any)["wrong_rule_match_several"] != true {
+		t.Errorf("case = %v", m["deciders"])
 	}
 }
 
