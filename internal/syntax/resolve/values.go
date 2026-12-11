@@ -118,10 +118,14 @@ type ValueIndex struct {
 	// resolver's hierarchy does not link.
 	crossSubs map[langName][]classKey
 	// unresolvedBases: by type, the simple names of its bases its project
-	// does not have; typesBySimple: every declared type by language and
-	// simple name. Together they link a type to a base in another project.
+	// does not have, or has only by a project-wide name match (a guess);
+	// typesBySimple: every declared type by language and simple name.
+	// Together they link a type to a base in another project. guessed: by
+	// type, the bases found only by that project-wide match, which may not
+	// be the base at all.
 	unresolvedBases map[classKey][]string
 	typesBySimple   map[langName][]classKey
+	guessed         map[classKey]map[classKey]bool
 	// getters: C# properties with a getter body (a Return under them).
 	getters map[*parser.Symbol]bool
 	// calls: every call reference's final candidates, filled by the
@@ -204,6 +208,7 @@ func (v *ValueIndex) build() {
 	v.crossSubs = map[langName][]classKey{}
 	v.unresolvedBases = map[classKey][]string{}
 	v.typesBySimple = map[langName][]classKey{}
+	v.guessed = map[classKey]map[classKey]bool{}
 	v.getters = map[*parser.Symbol]bool{}
 	v.buildCalls()
 	for k := range v.r.classes {
@@ -261,12 +266,25 @@ func (v *ValueIndex) build() {
 			if ref.Kind != syntax.RefBase {
 				continue
 			}
-			if c, ok := v.r.ctx(fi, ref); ok {
-				if cands, _ := v.r.candidates(c, ref); len(cands) == 0 {
-					k, t := langName{c.lang, ref.Name}, typeKey(c.lang, c.src)
-					v.crossSubs[k] = appendKey(v.crossSubs[k], t)
-					v.unresolvedBases[t] = append(v.unresolvedBases[t], ref.Name)
+			c, ok := v.r.ctx(fi, ref)
+			if !ok {
+				continue
+			}
+			// A base found only by a project-wide name match (no file,
+			// module, import or namespace match) may be outside the project,
+			// as an unresolved one is (value sets only; edges keep it).
+			cands, step := v.r.candidates(c, ref)
+			if len(cands) > 0 && step != StepProject {
+				continue
+			}
+			k, t := langName{c.lang, ref.Name}, typeKey(c.lang, c.src)
+			v.crossSubs[k] = appendKey(v.crossSubs[k], t)
+			v.unresolvedBases[t] = append(v.unresolvedBases[t], ref.Name)
+			for _, e := range cands {
+				if v.guessed[t] == nil {
+					v.guessed[t] = map[classKey]bool{}
 				}
+				v.guessed[t][typeKey(e.lang, e.sym)] = true
 			}
 		}
 		for _, ret := range f.Returns {

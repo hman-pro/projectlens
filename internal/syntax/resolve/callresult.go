@@ -525,15 +525,16 @@ func (ev *evaluator) dispatch(starts []classKey, n string, virtual, baseUnresolv
 }
 
 // classBaseOutside reports whether C# class or record k may derive from a
-// class outside the project: it has a base its project does not have and
-// no base that is a class or record of the project (a class has one class
-// base; any other base is an interface).
+// class outside the project: it has a base its project does not have (or
+// has only by a guess) and no base that is a class or record of the project
+// found by more than a guess (a class has one class base; any other base is
+// an interface).
 func (v *ValueIndex) classBaseOutside(k classKey) bool {
 	if kind := v.typeKinds[k]; (kind != "class" && kind != "record") || len(v.unresolvedBases[k]) == 0 {
 		return false
 	}
 	for _, bk := range v.r.bases[k] {
-		if kind := v.typeKinds[bk]; kind == "class" || kind == "record" {
+		if kind := v.typeKinds[bk]; (kind == "class" || kind == "record") && !v.guessed[k][bk] {
 			return false
 		}
 	}
@@ -757,7 +758,8 @@ func (ev *evaluator) defaultScope(fi, sym int) at {
 // defaultValue is parameter default d of symbol sym of file fi,
 // evaluated in defaultScope. A Python method's default reads a name the
 // class body binds before the def from the class body, and from the
-// module too (a class-body binding may sit under an `if`): a string or
+// module too when the module may bind it (a class-body binding may sit
+// under an `if`): a string or
 // None there is its value. Anything else is open: another class-body
 // value, the name inside a larger expression, or a class-body binding
 // that records no value (an import, a loop or other local target, a def
@@ -790,8 +792,58 @@ func (ev *evaluator) defaultValue(fi, sym int, d syntax.Expr) result {
 			return openResult(ReasonUnknownBinding)
 		}
 	}
+	if len(rs) > 0 && !ev.moduleBinds(fi, d.Text) {
+		return union(rs) // no module value to fall back to
+	}
 	return union(append(rs, ev.expr(s, d))) // the module level's value
 }
+
+// moduleBinds reports whether Python file fi's module level may bind n:
+// an assignment, declaration or other local binding, a write, a `global n`,
+// a binding from another module, an import of n or a star import, a
+// top-level def or class, or a builtin or module dunder.
+func (ev *evaluator) moduleBinds(fi int, n string) bool {
+	v := ev.v
+	if ev.moduleRebinds(fi, n) || pyBuiltinNames[n] || strings.HasPrefix(n, "__") && strings.HasSuffix(n, "__") {
+		return true
+	}
+	for _, imp := range v.r.imports[fi] {
+		if imp.Name == n || imp.Name == "*" {
+			return true
+		}
+	}
+	f := &v.r.files[fi]
+	for i := range f.Symbols {
+		if s := &f.Symbols[i]; s.Name == n && s.Receiver == "" {
+			return true
+		}
+	}
+	return false
+}
+
+// pyBuiltinNames are the names Python's builtins module defines.
+var pyBuiltinNames = set("ArithmeticError", "AssertionError", "AttributeError", "BaseException",
+	"BaseExceptionGroup", "BlockingIOError", "BrokenPipeError", "BufferError", "BytesWarning",
+	"ChildProcessError", "ConnectionAbortedError", "ConnectionError", "ConnectionRefusedError",
+	"ConnectionResetError", "DeprecationWarning", "EOFError", "Ellipsis", "EncodingWarning",
+	"EnvironmentError", "Exception", "ExceptionGroup", "False", "FileExistsError", "FileNotFoundError",
+	"FloatingPointError", "FutureWarning", "GeneratorExit", "IOError", "ImportCycleError", "ImportError",
+	"ImportWarning", "IndentationError", "IndexError", "InterruptedError", "IsADirectoryError", "KeyError",
+	"KeyboardInterrupt", "LookupError", "MemoryError", "ModuleNotFoundError", "NameError", "None",
+	"NotADirectoryError", "NotImplemented", "NotImplementedError", "OSError", "OverflowError",
+	"PendingDeprecationWarning", "PermissionError", "ProcessLookupError", "PythonFinalizationError",
+	"RecursionError", "ReferenceError", "ResourceWarning", "RuntimeError", "RuntimeWarning",
+	"StopAsyncIteration", "StopIteration", "SyntaxError", "SyntaxWarning", "SystemError", "SystemExit",
+	"TabError", "TimeoutError", "True", "TypeError", "UnboundLocalError", "UnicodeDecodeError",
+	"UnicodeEncodeError", "UnicodeError", "UnicodeTranslateError", "UnicodeWarning", "UserWarning",
+	"ValueError", "Warning", "ZeroDivisionError", "abs", "aiter", "all", "anext", "any", "ascii", "bin",
+	"bool", "breakpoint", "bytearray", "bytes", "callable", "chr", "classmethod", "compile", "complex",
+	"copyright", "credits", "delattr", "dict", "dir", "divmod", "enumerate", "eval", "exec", "exit",
+	"filter", "float", "format", "frozendict", "frozenset", "getattr", "globals", "hasattr", "hash", "help",
+	"hex", "id", "input", "int", "isinstance", "issubclass", "iter", "len", "license", "list", "locals",
+	"map", "max", "memoryview", "min", "next", "object", "oct", "open", "ord", "pow", "print", "property",
+	"quit", "range", "repr", "reversed", "round", "sentinel", "set", "setattr", "slice", "sorted",
+	"staticmethod", "str", "sum", "super", "tuple", "type", "vars", "zip")
 
 // classBodyBinds reports whether the body of Python class cls of file fi
 // binds one of names before line def other than by a Field: a local

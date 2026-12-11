@@ -2111,3 +2111,190 @@ func TestValueSetsCallResultReview2(t *testing.T) {
 		"implementer-lib-base": "open unknown_binding call_result:N",
 	})
 }
+
+// ---- U7 carry-ins: a default's name the module does not bind, and a base
+// found only by a project-wide name match.
+
+const carryDefaultPy = `import requests
+from app.consts import IMPORTED
+
+
+class Only:
+    ONLY = "c"
+
+    def kind(self, k=ONLY):
+        return "/kind/" + k
+
+    def go(self):
+        requests.get(self.kind())  # q:class-only
+
+
+class Imported:
+    IMPORTED = "c"
+
+    def kind(self, k=IMPORTED):
+        return "/kind/" + k
+
+    def go(self):
+        requests.get(self.kind())  # q:class-imported
+
+
+class Builtin:
+    type = "c"
+
+    def kind(self, k=type):
+        return f"/kind/{k}"
+
+    def go(self):
+        requests.get(self.kind())  # q:class-builtin
+
+
+def DEFINED():
+    pass
+
+
+class Defined:
+    DEFINED = "c"
+
+    def kind(self, k=DEFINED):
+        return "/kind/" + k
+
+    def go(self):
+        requests.get(self.kind())  # q:class-def
+`
+
+const carryStarPy = `import requests
+from app.star import *
+
+
+class Starred:
+    STARRED = "c"
+
+    def kind(self, k=STARRED):
+        return "/kind/" + k
+
+    def go(self):
+        requests.get(self.kind())  # q:class-star
+`
+
+const carryGuessCs = `using System.Net.Http;
+using Lib;
+
+namespace Acme.App
+{
+    public interface IThing { }
+
+    public class D : Controller, IThing
+    {
+        private readonly HttpClient http;
+        public void Go() { http.GetAsync(Url()); } // q:guessed-base
+    }
+
+    public class F : Controller
+    {
+        private readonly HttpClient http;
+        public void Go() { http.GetAsync(Path); } // q:guessed-field
+    }
+}
+`
+
+const carryImportedCs = `using System.Net.Http;
+using Acme.Other;
+
+namespace Acme.App
+{
+    public class E : Controller
+    {
+        private readonly HttpClient http;
+        public void Go() { http.GetAsync(Url()); } // q:imported-base
+    }
+}
+`
+
+const carryOtherCs = `namespace Acme.Other
+{
+    public class Controller
+    {
+        public string Path = "/other";
+        public string Url() => "/other";
+    }
+}
+`
+
+const carryLibCs = `namespace Lib
+{
+    public class Controller
+    {
+        public string Path = "/lib";
+        public string Url() => "/lib";
+    }
+}
+`
+
+const carryGuessPy = `import requests
+from lib.web import *
+from app.other import Controller as Imported
+
+
+class D(Controller):
+    def go(self):
+        requests.get(self.url())  # q:guessed-base
+
+
+class E(Imported):
+    def go(self):
+        requests.get(self.url())  # q:imported-base
+`
+
+const carryOtherPy = `class Controller:
+    def url(self):
+        return "/other"
+`
+
+const carryLibPy = `class Controller:
+    def url(self):
+        return "/lib"
+`
+
+func TestValueSetsCallResultCarryIns(t *testing.T) {
+	py := extractAll(t, []srcFile{
+		{rel: "app/d.py", module: "app.d", project: "app", src: carryDefaultPy},
+		{rel: "app/s.py", module: "app.s", project: "app", src: carryStarPy},
+	})
+	runValues(t, py, "app/d.py", carryDefaultPy, map[string]string{
+		// No module binding: the class body's value only.
+		"class-only": "closed call_result:kind '/kind/c'",
+		// The module binds the name (an import, a def, a builtin): its value
+		// too.
+		"class-imported": "closed call_result:kind '/kind/<IMPORTED>' '/kind/c'",
+		"class-builtin":  "closed call_result:kind '/kind/<type>' '/kind/c'",
+		"class-def":      "closed call_result:kind '/kind/<DEFINED>' '/kind/c'",
+	})
+	runValues(t, py, "app/s.py", carryStarPy, map[string]string{
+		"class-star": "closed call_result:kind '/kind/<STARRED>' '/kind/c'",
+	})
+	cs := extractAll(t, []srcFile{
+		{rel: "src/App/D.cs", project: "src/App", src: carryGuessCs},
+		{rel: "src/App/E.cs", project: "src/App", src: carryImportedCs},
+		{rel: "src/App/Other.cs", project: "src/App", src: carryOtherCs},
+		{rel: "src/Lib/Controller.cs", project: "src/Lib", src: carryLibCs},
+	})
+	// Controller is found only by a project-wide name match: Lib.Controller
+	// (another project, or a library) may be the base.
+	runValues(t, cs, "src/App/D.cs", carryGuessCs, map[string]string{
+		"guessed-base":  "open unknown_binding call_result:Url",
+		"guessed-field": "open unknown_binding field:Path",
+	})
+	runValues(t, cs, "src/App/E.cs", carryImportedCs, map[string]string{
+		"imported-base": "closed call_result:Url '/other'",
+	})
+	pyg := extractAll(t, []srcFile{
+		{rel: "app/d.py", module: "app.d", project: "app", src: carryGuessPy},
+		{rel: "app/other.py", module: "app.other", project: "app", src: carryOtherPy},
+		{rel: "lib/web.py", module: "lib.web", project: "lib", src: carryLibPy},
+	})
+	runValues(t, pyg, "app/d.py", carryGuessPy, map[string]string{
+		"guessed-base":  "open unknown_binding call_result:url",
+		"imported-base": "closed call_result:url '/other'",
+	})
+}
