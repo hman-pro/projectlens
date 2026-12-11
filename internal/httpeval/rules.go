@@ -52,7 +52,8 @@ func (r *Rules) Decide(_ context.Context, q Question) Answer {
 
 // decideSeveral links a call with a closed set of several values (spec 011
 // FR-010) only when its values are own-local, share one host, every one
-// resolves to a path and every path reaches the same one endpoint. Res.Full
+// resolves to a path known from the root (no value relative to an unknown
+// base) and every path reaches the same one endpoint. Res.Full
 // holds the text rule's value and is never matched.
 func decideSeveral(q Question, res *Resolution, hosts map[string]bool) Answer {
 	none := Answer{Choice: "none"}
@@ -62,6 +63,11 @@ func decideSeveral(q Question, res *Resolution, hosts map[string]bool) Answer {
 	var chosen Endpoint
 	for i, v := range res.Values {
 		if !strings.EqualFold(v.Host, res.Values[0].Host) {
+			return none
+		}
+		if relativeFull(v.Full) || strings.HasPrefix(v.Pattern, "*") {
+			// Relative to a base the rules do not know (`jobs` may be
+			// /api/v2/jobs): its path from the root is unknown.
 			return none
 		}
 		path, ok := finishPath(v.Full, hosts)
@@ -77,13 +83,25 @@ func decideSeveral(q Question, res *Resolution, hosts map[string]bool) Answer {
 	return Answer{Choice: chosen.ID()}
 }
 
+// catchAllRoute reports whether a raw route template has a catch-all
+// segment ({x:path}, {*x}, {**x}, {x...}, <path:x>).
+func catchAllRoute(tmpl string) bool {
+	for _, s := range strings.Split(tmpl, "/") {
+		if isCatchAll(s) {
+			return true
+		}
+	}
+	return false
+}
+
 // matchEndpoint returns the one method-compatible candidate a resolved path
-// matches (an outright equal one wins a tie); false for none or a tie.
+// matches (an outright equal one wins a tie); false for none or a tie. A
+// catch-all route is never a match.
 func matchEndpoint(q Question, path string) (Endpoint, bool) {
 	var matches, exact []Endpoint
 	for _, e := range q.Candidates {
-		if IsTestDouble(e.File) {
-			continue
+		if IsTestDouble(e.File) || catchAllRoute(e.Template) {
+			continue // a catch-all fits any path, so it never decides
 		}
 		if !methodsCompatible(q.Caller.Method, e.Method) {
 			continue

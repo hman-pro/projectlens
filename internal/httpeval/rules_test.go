@@ -367,9 +367,46 @@ func TestRulesSeveral(t *testing.T) {
 	if got := r2.Decide(context.Background(), Question{Caller: cased, Candidates: []Endpoint{items}}).Choice; got != items.ID() {
 		t.Errorf("same host in another case: %q", got)
 	}
+	// A value relative to an unknown base (pattern "*/...") does not
+	// decide a several match: `jobs` may be /api/v2/jobs as well as /jobs.
+	jobsAPI := ep("m", "api/job.py", 52, "GET", "/api/v2/jobs")
+	jobsUI := ep("m", "edge3/ui.py", 103, "GET", "/jobs")
+	rel := severalCall(true, ValueRes{Full: "jobs", Pattern: "*/jobs"})
+	if got := decide(rel, jobsAPI, jobsUI); got != "none" {
+		t.Errorf("a relative value matched %q", got)
+	}
+	if got := decide(severalCall(true, ValueRes{Full: "jobs", Pattern: "*/jobs"}, v("/jobs")), jobsUI); got != "none" {
+		t.Errorf("a relative value among rooted ones matched %q", got)
+	}
 	// Res.Full alone never matches a several call.
 	c := severalCall(true, v("/orders/1"))
 	if got := decide(c, items); got != "none" {
 		t.Errorf("Full of a several call matched: %q", got)
+	}
+}
+
+// TestRulesCatchAllNeverDecides: a catch-all route (`/{rest_of_path:path}`,
+// normalised to `/{}`) never decides a rule match, on the several path or
+// the resolved/text path; the model and the shortlist still see it.
+func TestRulesCatchAllNeverDecides(t *testing.T) {
+	r := NewRules(nil)
+	webapp := ep("m", "auth/simple_auth_manager.py", 466, "GET", "/{rest_of_path:path}")
+	providers := ep("m", "api/providers.py", 38, "GET", "/api/v2/providers")
+	decide := func(c Caller, eps ...Endpoint) string {
+		return r.Decide(context.Background(), Question{Caller: c, Candidates: eps}).Choice
+	}
+	if got := decide(severalCall(true, ValueRes{Full: "/providers", Pattern: "/providers"}), webapp, providers); got != "none" {
+		t.Errorf("several: a catch-all matched %q", got)
+	}
+	if got := decide(Caller{Method: "GET", URLExpr: `"/openapi.json"`}, webapp); got != "none" {
+		t.Errorf("text path: a catch-all matched %q", got)
+	}
+	if got := decide(Caller{Method: "GET", URLExpr: `"/api/v2/providers"`}, webapp, providers); got != providers.ID() {
+		t.Errorf("text path with a catch-all beside: %q, want providers", got)
+	}
+	for _, tmpl := range []string{"/{*rest}", "/{**rest}", "/<path:rest>", "/{rest...}"} {
+		if got := decide(Caller{Method: "GET", URLExpr: `"/x"`}, ep("m", "a", 1, "GET", tmpl)); got != "none" {
+			t.Errorf("%s matched %q", tmpl, got)
+		}
 	}
 }
