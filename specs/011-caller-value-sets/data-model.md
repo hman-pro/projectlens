@@ -15,7 +15,8 @@
 ## Value set (`internal/syntax/resolve`, in memory)
 
 ```text
-ValueQuery { File string; Arg Pos; Bind map[string]Pos }   // Bind: wrapper parameter -> call-site argument
+ValueQuery { File string; Arg Pos; Bind map[string]ArgRef }   // Bind: wrapper parameter -> call-site argument
+ArgRef     { File string; Pos Pos }
 ValueSet   { Closed bool; Reason string; Values []Value; Form, FormName string; OwnLocal bool }
 Value      { Parts []Part }
 Part       { Lit string | Leaf string | Opaque }
