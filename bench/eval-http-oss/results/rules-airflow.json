@@ -12,9 +12,9 @@
     "oracle": false,
     "oracle_placed": 0,
     "link_cases": 56,
-    "covered": 55,
-    "not_ruled_out_median": 23,
-    "not_ruled_out_p90": 173,
+    "covered": 56,
+    "not_ruled_out_median": 30,
+    "not_ruled_out_p90": 191,
     "wrong_rule_match_resolved": 0,
     "value_sets": true,
     "path_states": {
@@ -372,7 +372,7 @@
           "path_state": "partial",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 17,
+          "not_ruled_out": 30,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "ambiguous_call",
@@ -395,7 +395,7 @@
           "path_state": "partial",
           "path_source": "parameter",
           "covered": true,
-          "not_ruled_out": 170,
+          "not_ruled_out": 179,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "unknown_binding",
@@ -418,7 +418,7 @@
           "path_state": "several",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 162,
+          "not_ruled_out": 191,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/providers/*"
@@ -443,7 +443,7 @@
           "path_state": "several",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 142,
+          "not_ruled_out": 161,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/api/v2/auth/cli/metadata"
@@ -488,7 +488,7 @@
           "path_state": "several",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 43,
+          "not_ruled_out": 46,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/dags/*/clearTaskInstances"
@@ -513,7 +513,7 @@
           "path_state": "several",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 17,
+          "not_ruled_out": 18,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/assets/events"
@@ -539,7 +539,7 @@
           "path_state": "unresolved",
           "path_source": "local",
           "covered": true,
-          "not_ruled_out": 2,
+          "not_ruled_out": 3,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "library_call",
@@ -561,7 +561,7 @@
           "path_state": "several",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 173,
+          "not_ruled_out": 183,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/dags/*/tasks/*"
@@ -585,7 +585,7 @@
           "path_state": "several",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 17,
+          "not_ruled_out": 18,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/connections/test"
@@ -609,7 +609,7 @@
           "path_state": "several",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 150,
+          "not_ruled_out": 165,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "/config/section/*/option/*"
@@ -633,7 +633,7 @@
           "path_state": "several",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 142,
+          "not_ruled_out": 160,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/plugins/importErrors"
@@ -683,7 +683,7 @@
           "path_state": "several",
           "path_source": "parameter",
           "covered": true,
-          "not_ruled_out": 1,
+          "not_ruled_out": 4,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/assets/*/state-store"
@@ -708,7 +708,7 @@
           "path_state": "several",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 17,
+          "not_ruled_out": 18,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/backfills/*/unpause"
@@ -758,7 +758,7 @@
           "path_state": "several",
           "path_source": "parameter",
           "covered": true,
-          "not_ruled_out": 141,
+          "not_ruled_out": 160,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/jobs"
@@ -782,7 +782,7 @@
           "path_state": "several",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 179,
+          "not_ruled_out": 193,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/pools/*"
@@ -807,7 +807,7 @@
           "path_state": "several",
           "path_source": "parameter",
           "covered": true,
-          "not_ruled_out": 146,
+          "not_ruled_out": 156,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/dags/*/dagVersions"
@@ -832,7 +832,7 @@
           "path_state": "resolved",
           "path_source": "",
           "covered": true,
-          "not_ruled_out": 142,
+          "not_ruled_out": 160,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "/config"
@@ -881,7 +881,7 @@
           "path_state": "several",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 17,
+          "not_ruled_out": 18,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/backfills/*/cancel"
@@ -907,7 +907,7 @@
           "path_state": "resolved",
           "path_source": "",
           "covered": true,
-          "not_ruled_out": 2,
+          "not_ruled_out": 3,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "/token/cli"
@@ -933,7 +933,7 @@
           "path_state": "several",
           "path_source": "parameter",
           "covered": true,
-          "not_ruled_out": 142,
+          "not_ruled_out": 160,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/backfills"
@@ -958,7 +958,7 @@
           "path_state": "several",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 17,
+          "not_ruled_out": 18,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/dags/*/assets/*/queuedEvents"
@@ -983,7 +983,7 @@
           "path_state": "several",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 17,
+          "not_ruled_out": 18,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/backfills/*/pause"
@@ -1008,7 +1008,7 @@
           "path_state": "several",
           "path_source": "parameter",
           "covered": true,
-          "not_ruled_out": 142,
+          "not_ruled_out": 160,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/providers"
@@ -1033,7 +1033,7 @@
           "path_state": "several",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 24,
+          "not_ruled_out": 32,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/dags/*/assets/*/queuedEvents"
@@ -1058,7 +1058,7 @@
           "path_state": "several",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 20,
+          "not_ruled_out": 24,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/assets/*/queuedEvents"
@@ -1083,7 +1083,7 @@
           "path_state": "partial",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 17,
+          "not_ruled_out": 18,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "unknown_binding",
@@ -1153,7 +1153,7 @@
           "path_state": "several",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 4,
+          "not_ruled_out": 5,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/assets/*/state-store/*"
@@ -1203,7 +1203,7 @@
           "path_state": "several",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 142,
+          "not_ruled_out": 161,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/task-instances/states"
@@ -1229,7 +1229,7 @@
           "path_state": "unresolved",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 17,
+          "not_ruled_out": 30,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "library_call",
@@ -1253,7 +1253,7 @@
           "path_state": "unresolved",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 45,
+          "not_ruled_out": 54,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "library_call",
@@ -1276,8 +1276,8 @@
           ],
           "path_state": "partial",
           "path_source": "call_result",
-          "covered": false,
-          "not_ruled_out": 17,
+          "covered": true,
+          "not_ruled_out": 27,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "ambiguous_call",
@@ -1301,7 +1301,7 @@
           "path_state": "unresolved",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 83,
+          "not_ruled_out": 88,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "ambiguous_call",
@@ -1348,7 +1348,7 @@
           "path_state": "several",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 152,
+          "not_ruled_out": 160,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/connection"
@@ -1374,7 +1374,7 @@
           "path_state": "unresolved",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 174,
+          "not_ruled_out": 193,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "library_call",
@@ -1398,7 +1398,7 @@
           "path_state": "unresolved",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 17,
+          "not_ruled_out": 18,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "ambiguous_call",
@@ -1422,7 +1422,7 @@
           "path_state": "several",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 43,
+          "not_ruled_out": 46,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/clear"
@@ -1472,7 +1472,7 @@
           "path_state": "unresolved",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 83,
+          "not_ruled_out": 89,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "ambiguous_call",
@@ -1494,7 +1494,7 @@
           "path_state": "unresolved",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 145,
+          "not_ruled_out": 165,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "library_call",
@@ -1518,7 +1518,7 @@
           "path_state": "partial",
           "path_source": "field",
           "covered": true,
-          "not_ruled_out": 23,
+          "not_ruled_out": 24,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "ambiguous_call",
@@ -1565,7 +1565,7 @@
           "path_state": "unresolved",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 181,
+          "not_ruled_out": 194,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "library_call",
@@ -1588,7 +1588,7 @@
           "path_state": "several",
           "path_source": "parameter",
           "covered": true,
-          "not_ruled_out": 153,
+          "not_ruled_out": 161,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/task-instances/*/validate-inlets-and-outlets"
@@ -1614,7 +1614,7 @@
           "path_state": "several",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 158,
+          "not_ruled_out": 161,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/slice"
@@ -1640,7 +1640,7 @@
           "path_state": "several",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 158,
+          "not_ruled_out": 161,
           "wrong_rule_match_resolved": false,
           "path_values": [
             "*/slice"
@@ -1666,7 +1666,7 @@
           "path_state": "partial",
           "path_source": "field",
           "covered": true,
-          "not_ruled_out": 23,
+          "not_ruled_out": 24,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "unknown_binding",
@@ -1689,7 +1689,7 @@
           "path_state": "unresolved",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 175,
+          "not_ruled_out": 192,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "ambiguous_call",
@@ -1712,7 +1712,7 @@
           "path_state": "unresolved",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 186,
+          "not_ruled_out": 197,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "library_call",
@@ -1736,7 +1736,7 @@
           "path_state": "partial",
           "path_source": "field",
           "covered": true,
-          "not_ruled_out": 23,
+          "not_ruled_out": 24,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "unknown_binding",
@@ -2200,7 +2200,7 @@
           "path_state": "partial",
           "path_source": "local",
           "covered": true,
-          "not_ruled_out": 2,
+          "not_ruled_out": 3,
           "wrong_rule_match_resolved": false,
           "path_values": [],
           "path_open_reason": "unknown_binding",

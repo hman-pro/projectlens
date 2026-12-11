@@ -730,7 +730,8 @@ def section_value_sets(runs, cases, reextract):
               "Rules matched = cases the rules decider linked to an endpoint. Endpoint aliasing already "
               "matches between the two paths, so the difference is the value-set effect (research R9: a field "
               "resolved by config key name becomes `several` when its set is not own-local, and is no longer "
-              "matched).", "",
+              "matched), plus two rule changes that only the stored path feels: a `several` value relative to an unknown "
+              "base, or a catch-all route, never decides a match.", "",
               "| workspace | matched before | matched after | covered before | covered after | median before "
               "| median after | p90 before | p90 after | shortlist recall before | shortlist recall after |",
               "|---|---|---|---|---|---|---|---|---|---|---|"]

@@ -204,11 +204,11 @@ A labelled link case is covered when its endpoint is the call's link target, is 
 | workspace | scored link cases | wrongly matched, resolved (excluded) | measured | covered | not covered | unscored link cases |
 |---|---|---|---|---|---|---|
 | eshop | 29 | 0 | 29 | 29 | 0 | 0 |
-| airflow | 56 | 0 | 56 | 55 | 1 | 2 (a010, a031) |
+| airflow | 56 | 0 | 56 | 56 | 0 | 2 (a010, a031) |
 | sentry | 1 | 0 | 1 | 1 | 0 | 12 (s001, s002, s003, s004, s005, s006, s007, s008, s009, s010, s012, s013) |
-| all | 86 | 0 | 86 | 85 | 1 | |
+| all | 86 | 0 | 86 | 86 | 0 | |
 
-Covered: 85 of 86 measured link cases (99%). Not covered: a040. Excluded (wrongly matched on a resolved path): none.
+Covered: 86 of 86 measured link cases (100%). Not covered: none. Excluded (wrongly matched on a resolved path): none.
 
 ### Cannot be ruled out, size per labelled endpoint (spec 010 SC-002)
 
@@ -217,9 +217,9 @@ For each labelled link case's endpoint, how many calls of the workspace cannot b
 | workspace | link cases | median | p90 |
 |---|---|---|---|
 | eshop | 29 | 0 | 0 |
-| airflow | 56 | 23 | 173 |
-| sentry | 1 | 35 | 35 |
-| all | 86 | 17 | 158 |
+| airflow | 56 | 30 | 191 |
+| sentry | 1 | 36 | 36 |
+| all | 86 | 18 | 165 |
 
 ### Recall by shortlist depth
 
@@ -228,9 +228,9 @@ Link cases scored by the rules run whose endpoint ranks within the first k of ev
 | workspace | link cases | k=1 | k=5 | k=10 | k=20 | k=50 | k=100 | any rank | absent |
 |---|---|---|---|---|---|---|---|---|---|
 | eshop | 29 | 14 | 21 | 25 | 29 | 29 | 29 | 29 | 0 |
-| airflow | 56 | 31 | 42 | 43 | 48 | 52 | 52 | 56 | 0 |
+| airflow | 56 | 31 | 43 | 44 | 48 | 52 | 52 | 56 | 0 |
 | sentry | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 0 |
-| all | 86 | 46 | 64 | 69 | 78 | 82 | 82 | 86 | 0 |
+| all | 86 | 46 | 65 | 70 | 78 | 82 | 82 | 86 | 0 |
 
 ### Miss causes by path state
 
@@ -238,7 +238,7 @@ Scored link cases by the call's path state (and source, for a path not resolved)
 
 | path state / source | link cases | linked by rules | in shortlist | covered | not covered |
 |---|---|---|---|---|---|
-| partial / call_result | 3 | 0 | 3 | 2 | 1 |
+| partial / call_result | 3 | 0 | 3 | 3 | 0 |
 | partial / field | 3 | 3 | 3 | 3 | 0 |
 | partial / local | 6 | 0 | 6 | 6 | 0 |
 | partial / parameter | 1 | 0 | 1 | 1 | 0 |
@@ -276,13 +276,13 @@ Open reasons (cases whose set is open), by workspace:
 
 ### Rules matched, before and after
 
-Before = the text path (`--reextract`, no value sets); after = stored facts with value sets. Rules matched = cases the rules decider linked to an endpoint. Endpoint aliasing already matches between the two paths, so the difference is the value-set effect (research R9: a field resolved by config key name becomes `several` when its set is not own-local, and is no longer matched).
+Before = the text path (`--reextract`, no value sets); after = stored facts with value sets. Rules matched = cases the rules decider linked to an endpoint. Endpoint aliasing already matches between the two paths, so the difference is the value-set effect (research R9: a field resolved by config key name becomes `several` when its set is not own-local, and is no longer matched), plus two rule changes that only the stored path feels: a `several` value relative to an unknown base, or a catch-all route, never decides a match.
 
 | workspace | matched before | matched after | covered before | covered after | median before | median after | p90 before | p90 after | shortlist recall before | shortlist recall after |
 |---|---|---|---|---|---|---|---|---|---|---|
 | eshop | 2 | 2 | 29/29 | 29/29 | 0 | 0 | 0 | 0 | 0.90 | 1.00 |
-| airflow | 16 | 5 | 55/56 | 55/56 | 30 | 23 | 195 | 173 | 0.73 | 0.86 |
-| sentry | 0 | 0 | 1/1 | 1/1 | 51 | 35 | 51 | 35 | 1.00 | 1.00 |
+| airflow | 16 | 5 | 56/56 | 56/56 | 32 | 30 | 203 | 191 | 0.73 | 0.86 |
+| sentry | 0 | 0 | 1/1 | 1/1 | 52 | 36 | 52 | 36 | 1.00 | 1.00 |
 | all | 18 | 7 | | | | | | | | |
 
 ### Spec 011 success criteria (public set)
@@ -290,14 +290,14 @@ Before = the text path (`--reextract`, no value sets); after = stored facts with
 | criterion | target | measured | met |
 |---|---|---|---|
 | SC-001 shortlist recall at 20 | 0.79 (68/86) to at least 0.85 | 78/86 = 0.91 | yes |
-| SC-002 Airflow cannot-be-ruled-out median | 35 to at most 17 | 23 | NO |
-| SC-002 Airflow p90 | 194 to below 194 | 173 | yes |
-| SC-004 coverage | 85/86 does not drop | 85/86 | yes |
+| SC-002 Airflow cannot-be-ruled-out median | 35 to at most 17 | 30 | NO |
+| SC-002 Airflow p90 | 194 to below 194 | 191 | yes |
+| SC-004 coverage | 85/86 does not drop | 86/86 | yes |
 | SC-004 wrong rule matches, resolved + several | 0 | 0 + 0 | yes |
 | SC-005 reindex time, sentry (largest public member) | at most +10% | 28.9 s to 31.1 s (+7.5%), median of 3 | yes |
 | SC-005 callers answer | under 200 ms | worst 15.6 ms of 18 calls on 3 endpoints | yes |
 | SC-005 peak memory of that reindex (no target) | | 727 MB to 1988 MB (2.7x), median | |
 
 Performance method: lens reindex --full --repo sentry, Ollama endpoints pointed at a closed port so the embed step fails at once (times are the code stage, HTTP facts included, plus the failed embed start); main (3ede264) built into a scratch worktree and a scratch database; /usr/bin/time -l; get_http_links mode=callers over Streamable HTTP MCP against the airflow member, first call of each endpoint included.
-Timing, memory and latency were taken at product commit 46f64b2; the later resolver fixes (b55dc33) do not touch the indexing hot path and were not re-timed.
+Timing, memory and latency were taken at product commit 46f64b2; the later fixes (b55dc33..af5fec6: ambiguous wrapper edges, rule matching, may-reach) do not touch the indexing hot path and were not re-timed.
 

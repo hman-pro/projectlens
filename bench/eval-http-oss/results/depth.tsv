@@ -1,12 +1,12 @@
 a001	airflow	7
 a002	airflow	0
-a003	airflow	0
-a004	airflow	13
+a003	airflow	1
+a004	airflow	0
 a005	airflow	n/a
 a006	airflow	0
 a007	airflow	0
 a008	airflow	0
-a009	airflow	0
+a009	airflow	1
 a010	airflow	-
 a011	airflow	0
 a012	airflow	0
@@ -30,7 +30,7 @@ a029	airflow	0
 a030	airflow	0
 a031	airflow	-
 a032	airflow	3
-a033	airflow	1
+a033	airflow	0
 a034	airflow	0
 a035	airflow	0
 a036	airflow	1
