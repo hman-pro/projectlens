@@ -13,18 +13,18 @@ Story 1, so its extraction half is in Phase 2 and its answer half in Phase 4.
 
 ## Phase 1: Setup
 
-- [ ] T001 Bump `ExtractorVersion` to `"2"` in internal/httpeval/facts.go and add a version-1 facts fixture (a stored `Caller` JSON without the new fields) under internal/httpeval/testdata/ for the fallback tests (research R9)
+- [x] T001 Bump `ExtractorVersion` to `"2"` in internal/httpeval/facts.go and add a version-1 facts fixture (a stored `Caller` JSON without the new fields) under internal/httpeval/testdata/ for the fallback tests (research R9)
 
 ---
 
 ## Phase 2: Foundational (blocks every story)
 
-- [ ] T002 [P] Write table tests for `MayReach(pattern, norm string, fold bool) bool` in internal/httpeval/mayreach_test.go covering research R2: `*` spanning segments, anchored and unanchored patterns, a template parameter taking one segment, catch-all parameters (`{x:path}`, `{*x}`, `<path:x>`), mixed segments (`dag-*`), C# case folding, an empty pattern, and the measured miss shapes (`*/xcoms/*` vs `/xcoms/{dag_id}/{run_id}/{task_id}/{key:path}`, `*/orders/*` vs `/xcoms/{id}` ruled out)
-- [ ] T003 Implement `MayReach` in internal/httpeval/mayreach.go (segment tokens, DP over pattern × template tokens) until T002 passes
-- [ ] T004 [P] Write tests for pattern and source classification in internal/httpeval/pathsource_test.go: Python and C# calls whose path is a parameter, a local assigned before the call, a field (`self.x`, `this._x`), a call result (`self._path("xcoms", ...)`), top-level code (`unknown`), a wrapper caller classified at its bound argument, and a resolved call (no source); patterns drop scheme, host, query and fragment and use the config base value when it resolves
-- [ ] T005 Implement pattern building and source classification in internal/httpeval/pathsource.go, reusing `callerParts`, `configBase` and the parameter parsing in internal/httpeval/wrappers.go, until T004 passes
-- [ ] T006 Add `State`, `Pattern`, `Source`, `SourceName`, `BaseKey`, `BaseHost` to `Resolution` in internal/httpeval/types.go (data-model.md `Resolution.State`, `Resolution.Pattern`, `Resolution.Source`, `Resolution.SourceName`, `Resolution.BaseKey`, `Resolution.BaseHost`) and fill them in `prepare` in internal/httpeval/prepare.go; extend internal/httpeval/prepare_test.go (or add it) so each field is asserted on the fixture shapes
-- [ ] T007 Version-1 fallback in internal/httpeval/facts.go (`FactsFromRows`): derive `State` from `Full`/`Segments`, leave the other new fields empty; test with the T001 fixture in internal/httpeval/facts_test.go
+- [x] T002 [P] Write table tests for `MayReach(pattern, norm string, fold bool) bool` in internal/httpeval/mayreach_test.go covering research R2: `*` spanning segments, anchored and unanchored patterns, a template parameter taking one segment, catch-all parameters (`{x:path}`, `{*x}`, `<path:x>`), mixed segments (`dag-*`), C# case folding, an empty pattern, and the measured miss shapes (`*/xcoms/*` vs `/xcoms/{dag_id}/{run_id}/{task_id}/{key:path}`, `*/orders/*` vs `/xcoms/{id}` ruled out)
+- [x] T003 Implement `MayReach` in internal/httpeval/mayreach.go (segment tokens, DP over pattern × template tokens) until T002 passes
+- [x] T004 [P] Write tests for pattern and source classification in internal/httpeval/pathsource_test.go: Python and C# calls whose path is a parameter, a local assigned before the call, a field (`self.x`, `this._x`), a call result (`self._path("xcoms", ...)`), top-level code (`unknown`), a wrapper caller classified at its bound argument, and a resolved call (no source); patterns drop scheme, host, query and fragment and use the config base value when it resolves
+- [x] T005 Implement pattern building and source classification in internal/httpeval/pathsource.go, reusing `callerParts`, `configBase` and the parameter parsing in internal/httpeval/wrappers.go, until T004 passes
+- [x] T006 Add `State`, `Pattern`, `Source`, `SourceName`, `BaseKey`, `BaseHost` to `Resolution` in internal/httpeval/types.go (data-model.md `Resolution.State`, `Resolution.Pattern`, `Resolution.Source`, `Resolution.SourceName`, `Resolution.BaseKey`, `Resolution.BaseHost`) and fill them in `prepare` in internal/httpeval/prepare.go; extend internal/httpeval/prepare_test.go (or add it) so each field is asserted on the fixture shapes
+- [x] T007 Version-1 fallback in internal/httpeval/facts.go (`FactsFromRows`): derive `State` from `Full`/`Segments`, leave the other new fields empty; test with the T001 fixture in internal/httpeval/facts_test.go
 - [x] T008 Catalog migration migrations/catalog/c003_http_path_state.up.sql and .down.sql adding the columns, CHECKs and partial index of data-model.md (`http_link_calls.path_state`, `http_link_calls.path_source`, `http_link_calls.path_source_name`, `http_link_calls.path_pattern`, `http_link_calls.placed_repo`)
 - [x] T009 Extend `HTTPLinkCallRow` and its insert and select columns in internal/storage/httplinks.go and internal/storage/httplinks_read.go with the five fields (NULL state reads as `unresolved`, NULL source as `unknown`); integration test in internal/storage/httplinks_integration_test.go round-trips them
 - [x] T010 Link step copies path state, pattern and source into each row and counts per member `path_states` and `path_sources` (false for version-1 facts) in internal/httplink/link.go and internal/httplink/summary.go; test in internal/httplink/link_test.go
@@ -57,9 +57,9 @@ Story 1, so its extraction half is in Phase 2 and its answer half in Phase 4.
 
 **Independent Test**: the fixture's parameter, local, field and literal callers show the matching state and source in `get_http_links` and `get_symbol_context`.
 
-- [ ] T018 [US2] Failing tests in internal/mcpserver/httplinks_test.go: `HTTPCaller` carries `path_state` always and `path_source`/`path_source_name` when not resolved, in callers, dependencies, dependents and the symbol context's `calls[]`; text lines show `[state; source name]`
-- [ ] T019 [US2] Map the row fields in `toHTTPCaller` and `callerText` (internal/mcpserver/httplinks.go) and add the fields to `HTTPCaller` in internal/mcpserver/types.go until T018 passes
-- [ ] T020 [US2] Smoke assertions for the four fixture shapes in internal/smoketest/http_links_smoke_test.go
+- [x] T018 [US2] Failing tests in internal/mcpserver/httplinks_test.go: `HTTPCaller` carries `path_state` always and `path_source`/`path_source_name` when not resolved, in callers, dependencies, dependents and the symbol context's `calls[]`; text lines show `[state; source name]`
+- [x] T019 [US2] Map the row fields in `toHTTPCaller` and `callerText` (internal/mcpserver/httplinks.go) and add the fields to `HTTPCaller` in internal/mcpserver/types.go until T018 passes
+- [x] T020 [US2] Smoke assertions for the four fixture shapes in internal/smoketest/http_links_smoke_test.go
 
 ---
 
@@ -69,10 +69,10 @@ Story 1, so its extraction half is in Phase 2 and its answer half in Phase 4.
 
 **Independent Test**: a `matched` fixture caller shows 0.84 / n=19 / [0.62, 0.94]; a `possible` caller from the stand-in model shows `not_measured`.
 
-- [ ] T021 [P] [US3] Tests in internal/httplink/precision_test.go: lookup by rules + label and by model + digest + label; no entry and `N < 10` give not measured (data-model.md `PrecisionEntry.N`)
-- [ ] T022 [US3] `builtinPrecision` and `Precision(provenance, model, digest, label)` in internal/httplink/precision.go with the public values of research R6
-- [ ] T023 [US3] `measured` on linked callers in internal/mcpserver/httplinks.go and internal/mcpserver/types.go (contracts/mcp-tools.md); tests in internal/mcpserver/httplinks_test.go
-- [ ] T024 [P] [US3] Cross-check in bench/eval-http-oss/test_cutoff.py: parse internal/httplink/precision.go and compare with `cutoff.py`'s per-label table computed from the committed results (SC-006); add the precision-table note to bench/eval-http-oss/CUTOFF.md
+- [x] T021 [P] [US3] Tests in internal/httplink/precision_test.go: lookup by rules + label and by model + digest + label; no entry and `N < 10` give not measured (data-model.md `PrecisionEntry.N`)
+- [x] T022 [US3] `builtinPrecision` and `Precision(provenance, model, digest, label)` in internal/httplink/precision.go with the public values of research R6
+- [x] T023 [US3] `measured` on linked callers in internal/mcpserver/httplinks.go and internal/mcpserver/types.go (contracts/mcp-tools.md); tests in internal/mcpserver/httplinks_test.go
+- [x] T024 [P] [US3] Cross-check in bench/eval-http-oss/test_cutoff.py: parse internal/httplink/precision.go and compare with `cutoff.py`'s per-label table computed from the committed results (SC-006); add the precision-table note to bench/eval-http-oss/CUTOFF.md
 
 ---
 
@@ -82,22 +82,22 @@ Story 1, so its extraction half is in Phase 2 and its answer half in Phase 4.
 
 **Independent Test**: with testdata/http-workspace/index-hostmap.yaml, calls built on `services.billing.base_url` are absent from `catalog-api` endpoints' `not_ruled_out`; status shows the map.
 
-- [ ] T025 [P] [US4] Config tests in internal/config/config_test.go: parse `http_links.members` (data-model.md `HTTPMemberHosts.Member`, `HTTPMemberHosts.Hosts`, `HTTPMemberHosts.ConfigKeys`), reduce URLs to hosts, reject empty entries and a host or key in two entries (contracts/config.md)
-- [ ] T026 [US4] `HTTPLinksConfig.Members` and validation in internal/config/config.go until T025 passes
-- [ ] T027 [US4] Registry checks in internal/workspace/registry.go: entry members must be workspace members; a member's own config carrying `http_links.members` fails load; tests in internal/workspace/registry_test.go
-- [ ] T028 [P] [US4] `HostMap` with `Place(res Resolution) (member string, ok bool)` in internal/httplink/hostmap.go: host (case-insensitive) or config key (exact) match, two members place nowhere; tests in internal/httplink/hostmap_test.go
-- [ ] T029 [US4] Link step: declared hosts join the workspace hosts for `ExternalHost`; a placed call's shortlist and rules use only its member's endpoints; rows carry `placed_repo`; summary records `host_map` (internal/httplink/link.go, internal/httplink/summary.go); tests in internal/httplink/link_test.go
-- [ ] T030 [US4] Run view and status: `host_map`, per-member `path_states`, `path_sources` in internal/workspace/httplinks_status.go, the `lens status` and `lens index-links` text forms in cmd/lens, and `host_map_declared` in the callers payload; tests in internal/workspace/httplinks_status_test.go and cmd/lens/status_test.go
-- [ ] T031 [US4] Fixture testdata/http-workspace/index-hostmap.yaml and the host-map smoke scenario in internal/smoketest/http_links_smoke_test.go
+- [x] T025 [P] [US4] Config tests in internal/config/config_test.go: parse `http_links.members` (data-model.md `HTTPMemberHosts.Member`, `HTTPMemberHosts.Hosts`, `HTTPMemberHosts.ConfigKeys`), reduce URLs to hosts, reject empty entries and a host or key in two entries (contracts/config.md)
+- [x] T026 [US4] `HTTPLinksConfig.Members` and validation in internal/config/config.go until T025 passes
+- [x] T027 [US4] Registry checks in internal/workspace/registry.go: entry members must be workspace members; a member's own config carrying `http_links.members` fails load; tests in internal/workspace/registry_test.go
+- [x] T028 [P] [US4] `HostMap` with `Place(res Resolution) (member string, ok bool)` in internal/httplink/hostmap.go: host (case-insensitive) or config key (exact) match, two members place nowhere; tests in internal/httplink/hostmap_test.go
+- [x] T029 [US4] Link step: declared hosts join the workspace hosts for `ExternalHost`; a placed call's shortlist and rules use only its member's endpoints; rows carry `placed_repo`; summary records `host_map` (internal/httplink/link.go, internal/httplink/summary.go); tests in internal/httplink/link_test.go
+- [x] T030 [US4] Run view and status: `host_map`, per-member `path_states`, `path_sources` in internal/workspace/httplinks_status.go, the `lens status` and `lens index-links` text forms in cmd/lens, and `host_map_declared` in the callers payload; tests in internal/workspace/httplinks_status_test.go and cmd/lens/status_test.go
+- [x] T031 [US4] Fixture testdata/http-workspace/index-hostmap.yaml and the host-map smoke scenario in internal/smoketest/http_links_smoke_test.go
 
 ---
 
 ## Phase 7: Measurement (SC-001, SC-002)
 
-- [ ] T032 [P] eval-http per-case `path_state`, `path_source`, `covered`, `not_ruled_out` and totals `covered`, `not_ruled_out_median`, `not_ruled_out_p90` in internal/httpeval/run.go and internal/httpeval/report.go, using `MayReach` and the host map exactly as the answer does (research R7); tests in internal/httpeval/run_test.go
-- [ ] T033 [P] `--shortlist-size` on `lens eval-http candidates` and the path comment line in cmd/lens/evalhttp.go and internal/httpeval (candidates writer); test in cmd/lens/evalhttp_test.go
-- [ ] T034 analyze.py sections (depth recall, miss causes by path state, coverage, not-ruled-out sizes) with tests in bench/eval-http-oss/test_analyze.py; bench/eval-http-oss/index-sentry.yaml with a host map for the sentry workspace and workspaces.template.yaml pointing at it; run.sh writes the depth file
-- [ ] T035 Regenerate bench/eval-http-oss/results (candidates, rules) and RESULTS.md on the branch; confirm coverage is 100% of labelled link cases with an extracted endpoint
+- [x] T032 [P] eval-http per-case `path_state`, `path_source`, `covered`, `not_ruled_out` and totals `covered`, `not_ruled_out_median`, `not_ruled_out_p90` in internal/httpeval/run.go and internal/httpeval/report.go, using `MayReach` and the host map exactly as the answer does (research R7); tests in internal/httpeval/run_test.go
+- [x] T033 [P] `--shortlist-size` on `lens eval-http candidates` and the path comment line in cmd/lens/evalhttp.go and internal/httpeval (candidates writer); test in cmd/lens/evalhttp_test.go
+- [x] T034 analyze.py sections (depth recall, miss causes by path state, coverage, not-ruled-out sizes) with tests in bench/eval-http-oss/test_analyze.py; bench/eval-http-oss/index-sentry.yaml with a host map for the sentry workspace and workspaces.template.yaml pointing at it; run.sh writes the depth file
+- [x] T035 Regenerate bench/eval-http-oss/results (candidates, rules) and RESULTS.md on the branch; confirm coverage is 100% of labelled link cases with an extracted endpoint
 - [ ] T036 Private check (maintainer machine only, nothing committed): run eval-http on ~/source/projectlens-private/acceptance-shortlist dev and held-out cases; record coverage and sizes in the kit's progress.md
 
 ---
