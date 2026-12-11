@@ -159,6 +159,16 @@ func reach(p, t []tok, fold bool) bool {
 				if i < len(p) {
 					reach[i+1][j] = true // the run takes pattern token i
 				}
+				if i < len(p) && p[i].kind == tokMix {
+					// A mixed segment may start inside the run (its prefix is
+					// there) and end in a later template segment.
+					_, suf := mixAffixes(p[i].text)
+					for k := j + 1; k < len(t); k++ {
+						if edgeFits(t[k], suf, fold, false) {
+							reach[i+1][k+1] = true
+						}
+					}
+				}
 				continue
 			}
 			if i < len(p) && j < len(t) && segFits(p[i], t[j], fold) {
