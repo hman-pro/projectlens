@@ -621,8 +621,8 @@ func (ev *evaluator) byType(cr callRef, ref syntax.Reference) bool {
 	if q == "" || q == "self" || q == "this" || q == "base" || q == "super()" {
 		return false
 	}
-	if types, others := ev.heldTypes(cr, ref); types {
-		return !others
+	if types, others := ev.heldTypes(cr, ref); types || others {
+		return types && !others
 	}
 	first, _, _ := strings.Cut(q, ".")
 	sym := ref.FromSymbol
@@ -635,7 +635,8 @@ func (ev *evaluator) byType(cr callRef, ref syntax.Reference) bool {
 // heldTypes reports, for a Python qualifier that is one name bound in the
 // reference's scope (a local, else a module-level name), whether an
 // assignment gives it a type (types) and whether another binding gives it
-// anything else (others: another value, a parameter or other local).
+// anything else (others: another value, a parameter or other local, and
+// when types holds, a binding the evaluator does not follow).
 func (ev *evaluator) heldTypes(cr callRef, ref syntax.Reference) (types, others bool) {
 	v := ev.v
 	q := ref.Qualifier
@@ -674,7 +675,7 @@ func (ev *evaluator) heldTypes(cr callRef, ref syntax.Reference) (types, others 
 			others = true
 		}
 	}
-	if ev.unseenBinding(fi, sym, q) {
+	if types && ev.unseenBinding(fi, sym, q) {
 		others = true
 	}
 	return types, others

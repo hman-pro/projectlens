@@ -4203,7 +4203,20 @@ def S():
     pass
 
 
+class Both:
+    def mb(self, p, q="/q"):
+        requests.get(p)  # q:class-and-value
+
+
+B = Both()
+
+
+class B:
+    pass
+
+
 def run(k, xs):
+    B.mb("/i", "/j")
     k.m("/a", "/b")
     S.ml("/c", "/d")
     K.mt("/e", "/f")
@@ -4219,6 +4232,8 @@ func TestValueSetsBothBindings(t *testing.T) {
 		"inst-rebound": "closed parameter:p '/c' '/d'",
 		"type-rebound": "closed parameter:p '/e' '/f'",
 		"proven-inst":  "closed parameter:p '/g'",
+		// B names a class and is assigned an instance: both bindings.
+		"class-and-value": "closed parameter:p '/i' '/j'",
 	})
 	// globals(), vars() and a module's __dict__ read a namespace by name.
 	for _, g := range []string{"    globals().get(name)(\"/dyn\")\n", "    vars(mod)[name](\"/dyn\")\n", "    mod.__dict__[name](\"/dyn\")\n"} {
