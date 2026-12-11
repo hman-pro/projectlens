@@ -267,15 +267,25 @@ func run(files []syntax.FileResult, cap int, withLinks bool) Resolution {
 		lk = newLinker(r, b, order)
 	}
 
-	// Phase 2: calls.
+	// Phase 2: calls. Every call reference's final candidates are kept for
+	// the value index (research R7), those of code with no edge included.
+	vi := &ValueIndex{r: r, b: b, calls: map[refKey][]callRef{}}
 	for _, fi := range order {
 		f := &files[fi]
-		for _, ref := range f.Refs {
+		for ri, ref := range f.Refs {
+			if ref.Kind != syntax.RefCall {
+				continue
+			}
 			c, ok := r.ctx(fi, ref)
+			linked := ok
 			if !ok && lk != nil {
 				c, ok = lk.moduleCtx(fi, ref) // module-level code: outbound only, no edge
+				linked = ok
 			}
-			if !ok || ref.Kind != syntax.RefCall {
+			if !ok {
+				c, ok = valueCtx(b, fi, ref) // value sets only
+			}
+			if !ok {
 				continue
 			}
 			cands, step := r.candidates(c, ref)
@@ -286,14 +296,15 @@ func run(files []syntax.FileResult, cap int, withLinks bool) Resolution {
 					step = ""
 				}
 			}
-			if lk != nil {
+			if linked && lk != nil {
 				lk.call(c, ref, cands, step)
-			}
-			if c.src.Scip == "" {
-				continue
 			}
 			if ref.IsConstructor {
 				cands = r.toConstructors(cands)
+			}
+			vi.record(c, ri, ref, cands, step, outcome)
+			if c.src.Scip == "" {
+				continue
 			}
 			edge := r.emit(&out, seen, c, ref, cands, step)
 			r.count(c, outcome, edge)
@@ -313,7 +324,7 @@ func run(files []syntax.FileResult, cap int, withLinks bool) Resolution {
 		}
 		return a.TargetScip < b.TargetScip
 	})
-	res := Resolution{Edges: out, Stats: r.statsList(), Values: &ValueIndex{r: r, b: b}}
+	res := Resolution{Edges: out, Stats: r.statsList(), Values: vi}
 	if lk != nil {
 		res.Outbound, res.Reexports = lk.outbound(), lk.reexports()
 	}

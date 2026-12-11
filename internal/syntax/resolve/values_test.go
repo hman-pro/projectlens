@@ -1193,3 +1193,622 @@ func TestValueSetsCrossProjectMixin(t *testing.T) {
 	runValues(t, fs, "lib/api.py", mixinApiPy, map[string]string{"mixin": "open unknown_binding field:url"})
 	runValues(t, []syntax.FileResult{fs[0], fs[2]}, "lib/api.py", mixinApiPy, map[string]string{"mixin": "closed field:url '/a'"})
 }
+
+const callHelpersPy = `def build(path):
+    return "/h" + path
+
+
+def first(*parts):
+    return parts
+`
+
+const callsPy = `import os
+
+import requests
+
+from app.helpers import build, first
+
+
+class Client:
+    def __init__(self, base):
+        self.base = base
+
+    def users_url(self, uid):
+        return f"/users/{uid}"
+
+    def items(self, kind="all"):
+        return "/items/" + kind
+
+    def report(self):
+        return "/r/base"
+
+    def label(self):
+        return "/l/base"
+
+    @staticmethod
+    def static_url(name):
+        return "/s/" + name
+
+    def positional(self):
+        requests.get(self.users_url("7"))  # q:positional
+
+    def keyword(self):
+        requests.get(self.users_url(uid="8"))  # q:keyword
+
+    def default(self):
+        requests.get(self.items())  # q:default
+
+    def override(self):
+        requests.get(self.report())  # q:override
+
+    def one_open(self):
+        requests.get(self.label())  # q:one-open
+
+    def static(self):
+        requests.get(Client.static_url("x"))  # q:static
+
+
+class Special(Client):
+    def report(self):
+        return "/r/special"
+
+    def label(self):
+        return self.base
+
+
+if os.environ.get("X"):
+    def pick():
+        return "/p1"
+else:
+    def pick():
+        return "/p2"
+
+
+def maybe(flag):
+    if flag:
+        return "/m"
+    return None
+
+
+def gen():
+    yield "/y"
+
+
+def rec(n):
+    if n:
+        return "/x"
+    return rec(n) + "/y"
+
+
+def deco(f):
+    return f
+
+
+@deco
+def wrapped():
+    return "/w"
+
+
+def no_return():
+    pass
+
+
+def ambiguous():
+    requests.get(pick())  # q:ambiguous
+
+
+def none_branch():
+    requests.get(maybe(True))  # q:none-branch
+
+
+def library():
+    requests.get(os.getenv("U"))  # q:library
+
+
+def imported():
+    requests.get(build("/b"))  # q:imported
+
+
+def from_local():
+    p = "/q"
+    requests.get(build(p))  # q:from-local
+
+
+def variadic():
+    requests.get(first("a"))  # q:variadic
+
+
+def generator():
+    requests.get(gen())  # q:yield
+
+
+def recursion():
+    requests.get(rec(1))  # q:recursion
+
+
+def decorated():
+    requests.get(wrapped())  # q:decorated
+
+
+def missing_return():
+    requests.get(no_return())  # q:no-return
+
+
+def local_callable(fn):
+    requests.get(fn())  # q:local-callable
+
+
+def untyped(c):
+    requests.get(c.users_url("1"))  # q:untyped
+
+
+def typed():
+    c = Client("/b")
+    requests.get(c.users_url("1"))  # q:typed
+
+
+def splat(args):
+    requests.get(build(*args))  # q:splat
+
+
+def part():
+    requests.get(f"/api{build('/p')}")  # q:part
+`
+
+const callsCs = `using System;
+using System.Collections.Generic;
+using System.Net.Http;
+
+namespace Acme.App
+{
+    public class Client
+    {
+        private readonly HttpClient http;
+        private string baseUrl;
+
+        public Client(string b) { baseUrl = b; }
+
+        public string UsersUrl(string id) { return $"/users/{id}"; }
+        public string Items(string kind = "all") => "/items/" + kind;
+        public virtual string Report() => "/r/base";
+        public virtual string Label() => "/l/base";
+        public string Over(int n) => "/o/int";
+        public string Over(string s) => "/o/" + s;
+        public IEnumerable<string> Gen() { yield return "/y"; }
+        public string Maybe(bool f) { if (f) { return "/m"; } return null; }
+        public string Rec(int n) => Rec(n);
+        public string Many(params string[] parts) { return "/m" + parts; }
+        public static string Static(string name) => "/s/" + name;
+        public string Local() { string Inner() => "/inner"; return "/outer"; }
+        public string Shadow() { string Report() => "/shadow"; return Report(); }
+        public ref string RefRet() { return ref baseUrl; }
+
+        public void Positional() { http.GetAsync(UsersUrl("7")); } // q:positional
+        public void Named() { http.GetAsync(this.UsersUrl(id: "8")); } // q:named
+        public void Default() { http.GetAsync(Items()); } // q:default
+        public void Override() { http.GetAsync(Report()); } // q:override
+        public void OneOpen() { http.GetAsync(Label()); } // q:one-open
+        public void Ambiguous() { http.GetAsync(Over("x")); } // q:ambiguous
+        public void NoneBranch() { http.GetAsync(Maybe(true)); } // q:none-branch
+        public void Yield() { http.GetAsync(Gen()); } // q:yield
+        public void Recursion() { http.GetAsync(Rec(1)); } // q:recursion
+        public void Variadic() { http.GetAsync(Many("a")); } // q:variadic
+        public void StaticCall() { http.GetAsync(Client.Static("x")); } // q:static
+        public void Library() { http.GetAsync(Environment.GetEnvironmentVariable("U")); } // q:library
+        public void LocalFn() { http.GetAsync(Local()); } // q:local-fn
+        public void Shadowed() { http.GetAsync(Shadow()); } // q:shadow
+        public void RefReturn() { http.GetAsync(RefRet()); } // q:ref-return
+        public void Typed() { var c = new Client("/b"); http.GetAsync(c.UsersUrl("1")); } // q:typed
+        public void Untyped(dynamic c) { http.GetAsync(c.UsersUrl("1")); } // q:untyped
+        public void Part() { http.GetAsync($"/api{UsersUrl("p")}"); } // q:part
+    }
+
+    public class Special : Client
+    {
+        private string lbl;
+
+        public Special(string l) : base("/s") { lbl = l; }
+        public override string Report() => "/r/special";
+        public override string Label() => lbl;
+    }
+}
+`
+
+// Call results (spec 011 FR-005, research R6): the union of every return of
+// every candidate, parameters bound to the call's arguments.
+func TestValueSetsCallResultPython(t *testing.T) {
+	fs := extractAll(t, []srcFile{
+		{rel: "app/helpers.py", module: "app.helpers", project: "app", src: callHelpersPy},
+		{rel: "app/calls.py", module: "app.calls", project: "app", src: callsPy},
+	})
+	runValues(t, fs, "app/calls.py", callsPy, map[string]string{
+		"positional":     "closed call_result:users_url '/users/7'",
+		"keyword":        "closed call_result:users_url '/users/8'",
+		"default":        "closed call_result:items '/items/all'",
+		"override":       "closed call_result:report '/r/base' '/r/special'",
+		"one-open":       "open unknown_binding call_result:label",
+		"static":         "closed call_result:static_url '/s/x'",
+		"ambiguous":      "closed call_result:pick '/p1' '/p2'",
+		"none-branch":    "closed call_result:maybe '/m'",
+		"library":        `closed own '<os.getenv("U")>!'`,
+		"imported":       "closed call_result:build '/h/b'",
+		"from-local":     "closed call_result:build '/h/q'",
+		"variadic":       "open unknown_binding call_result:first",
+		"yield":          "open unknown_binding call_result:gen",
+		"recursion":      "open unknown_binding call_result:rec",
+		"decorated":      "open unknown_binding call_result:wrapped",
+		"no-return":      "open unknown_binding call_result:no_return",
+		"local-callable": "closed own '<fn()>!'",
+		"untyped":        `closed own '<c.users_url("1")>!'`,
+		"typed":          "closed call_result:users_url '/users/1'",
+		"splat":          "open unknown_binding call_result:build",
+		"part":           "closed call_result:build '/api/h/p'",
+	})
+}
+
+func TestValueSetsCallResultCSharp(t *testing.T) {
+	fs := extractAll(t, []srcFile{{rel: "src/App/Client.cs", project: "src/App", src: callsCs}})
+	runValues(t, fs, "src/App/Client.cs", callsCs, map[string]string{
+		"positional":  "closed call_result:UsersUrl '/users/7'",
+		"named":       "closed call_result:UsersUrl '/users/8'",
+		"default":     "closed call_result:Items '/items/all'",
+		"override":    "closed call_result:Report '/r/base' '/r/special'",
+		"one-open":    "open unknown_binding call_result:Label",
+		"ambiguous":   "closed call_result:Over '/o/int' '/o/x'",
+		"none-branch": "closed call_result:Maybe '/m'",
+		"yield":       "open unknown_binding call_result:Gen",
+		"recursion":   "open unknown_binding call_result:Rec",
+		"variadic":    "open unknown_binding call_result:Many",
+		"static":      "closed call_result:Static '/s/x'",
+		"library":     `closed own '<Environment.GetEnvironmentVariable("U")>!'`,
+		"local-fn":    "closed call_result:Local '/outer'",
+		"shadow":      "closed call_result:Shadow '<Report()>!'",
+		"ref-return":  "open unknown_binding call_result:RefRet",
+		"typed":       "closed call_result:UsersUrl '/users/1'",
+		"untyped":     `closed own '<c.UsersUrl("1")>!'`,
+		"part":        "closed call_result:UsersUrl '/api/users/p'",
+	})
+}
+
+const callProbesPy = `import requests
+
+from lib.base import LibMixin
+
+from app.other import remote
+
+KIND = "k"
+
+
+def build(path):
+    return "/h" + path
+
+
+def wrap(f):
+    return f
+
+
+def rebound():
+    return "/r"
+
+
+rebound = wrap(rebound)
+
+
+def outer(x):
+    return build(x)
+
+
+def ping():
+    return pong()
+
+
+def pong():
+    return ping()
+
+
+def maybe_none(flag):
+    if flag:
+        return "/a"
+
+
+class Api:
+    def __init__(self):
+        self.url = self.make("/f")
+
+    def make(self, p):
+        return "/api" + p
+
+    def report(self):
+        return "/r/api"
+
+    def kind(self, k=KIND):
+        return "/kind/" + k
+
+    def attr(self):
+        return "/attr"
+
+    def field(self):
+        requests.get(self.url)  # q:field-call
+
+    def defaults(self):
+        requests.get(self.kind())  # q:default-module
+
+    def shadowed(self):
+        self.attr = lambda: "/x"
+        requests.get(self.attr())  # q:attr-shadow
+
+
+class Plain:
+    def report(self):
+        return "/r/plain"
+
+    def go(self):
+        requests.get(self.report())  # q:mixin-sub
+
+
+class Mixed(LibMixin, Plain):
+    pass
+
+
+class Child(Api):
+    def report(self):
+        return super().report() + "/child"
+
+    def via_super(self):
+        requests.get(super().report())  # q:super
+
+
+def nested():
+    requests.get(outer("/z"))  # q:nested
+
+
+def twice():
+    requests.get(f"{build('/a')}{build('/b')}")  # q:twice
+
+
+def rebinding():
+    requests.get(rebound())  # q:rebound
+
+
+def project_name():
+    requests.get(helper_elsewhere())  # q:project-step
+
+
+def mutual():
+    requests.get(ping())  # q:mutual
+
+
+def fall_through():
+    requests.get(maybe_none(True))  # q:fall-through
+
+
+def imported_rebound():
+    requests.get(remote())  # q:imported-rebound
+
+
+def Factory(p):
+    return "/f" + p
+
+
+def factory():
+    requests.get(Factory("/x"))  # q:factory
+
+
+def construct():
+    requests.get(Plain())  # q:construct
+`
+
+const callProbesOtherPy = `def helper_elsewhere():
+    return "/e"
+
+
+def deco(f):
+    return f
+
+
+def remote():
+    return "/remote"
+
+
+remote = deco(remote)
+`
+
+// Python call-result shapes where a closed set could miss a value.
+func TestValueSetsCallResultProbesPython(t *testing.T) {
+	fs := extractAll(t, []srcFile{
+		{rel: "app/probes.py", module: "app.probes", project: "app", src: callProbesPy},
+		{rel: "app/other.py", module: "app.other", project: "app", src: callProbesOtherPy},
+	})
+	runValues(t, fs, "app/probes.py", callProbesPy, map[string]string{
+		// Mixed's MRO puts a library mixin before Api: it may define report.
+		"mixin-sub":      "open unknown_binding call_result:report",
+		"field-call":     "closed field:url '/api/f'",
+		"default-module": "closed call_result:kind '/kind/k'",
+		"attr-shadow":    "open unknown_binding call_result:attr",
+		"super":          "closed call_result:report '/r/api'",
+		"nested":         "closed call_result:outer '/h/z'",
+		"twice":          "closed call_result:build '/h/a/h/b'",
+		"rebound":        "open unknown_binding call_result:rebound",
+		"project-step":   "closed own '<helper_elsewhere()>!'",
+		"mutual":         "open unknown_binding call_result:ping",
+		"fall-through":   "closed call_result:maybe_none '/a'",
+		// remote's own module rebinds it.
+		"imported-rebound": "open unknown_binding call_result:remote",
+		// A capitalised call of a function is a factory; of a class, an object.
+		"factory":   "closed call_result:Factory '/f/x'",
+		"construct": "closed own '<Plain()>!'",
+	})
+}
+
+const callProbesLibCs = `namespace Acme.Lib
+{
+    public class Client
+    {
+        public virtual string Report() => "/r/lib";
+    }
+}
+`
+
+const callProbesCs = `using System.Net.Http;
+
+namespace Acme.App
+{
+    public interface IUrls
+    {
+        string Url(string id);
+    }
+
+    public class UrlsA : IUrls
+    {
+        public string Url(string id) => "/a/" + id;
+    }
+
+    public class UrlsB : IUrls
+    {
+        public string Url(string id) => "/b/" + id;
+    }
+
+    public abstract class Shape
+    {
+        private readonly HttpClient http;
+        protected abstract string Path();
+        public void Go() { http.GetAsync(Path()); } // q:abstract
+    }
+
+    public class Square : Shape
+    {
+        protected override string Path() => "/square";
+    }
+
+    public interface INamed
+    {
+        string Name() => "/default";
+    }
+
+    public class N1 : INamed
+    {
+    }
+
+    public class N2 : INamed
+    {
+        public string Name() => "/n2";
+    }
+
+    public class Caller
+    {
+        private readonly HttpClient http;
+        private readonly IUrls urls;
+        private readonly INamed named;
+
+        public Caller(IUrls u, INamed n) { urls = u; named = n; }
+
+        public void Iface() { http.GetAsync(urls.Url("1")); } // q:interface
+        public void DefaultIface() { http.GetAsync(named.Name()); } // q:default-iface
+        public void Construct() { http.GetAsync(new UrlsA()); } // q:construct
+    }
+}
+`
+
+const callProbesLibBaseCs = `using System.Net.Http;
+using Microsoft.AspNetCore.Mvc;
+
+namespace Acme.Ctl
+{
+    public class Ctl : ControllerBase
+    {
+        private readonly HttpClient http;
+        public void Go() { http.GetAsync(Link()); } // q:library-base
+    }
+
+    public class SubCtl : Ctl
+    {
+        public override string Link() => "/sub";
+    }
+
+    public class Plain
+    {
+        private readonly HttpClient http;
+        public void Go() { http.GetAsync(Link()); } // q:no-definition
+    }
+
+    public class SubPlain : Plain
+    {
+        public string Link() => "/sub";
+    }
+}
+`
+
+const callProbesWebCs = `using System.Net.Http;
+
+namespace Acme.Web
+{
+    public class Base
+    {
+        private readonly HttpClient http;
+        public virtual string Report() => "/r/base";
+        public void Go() { http.GetAsync(Report()); } // q:cross-override
+    }
+}
+`
+
+const callProbesWebSubCs = `namespace Acme.Other
+{
+    public class Sub : Acme.Web.Base
+    {
+        public override string Report() => "/r/other";
+    }
+}
+`
+
+// C# call-result shapes: interface and abstract dispatch, and an override
+// in another project of the member.
+func TestValueSetsCallResultProbesCSharp(t *testing.T) {
+	fs := extractAll(t, []srcFile{
+		{rel: "src/Lib/Client.cs", project: "src/Lib", src: callProbesLibCs},
+		{rel: "src/App/Probes.cs", project: "src/App", src: callProbesCs},
+	})
+	runValues(t, fs, "src/App/Probes.cs", callProbesCs, map[string]string{
+		"abstract":  "closed call_result:Path '/square'",
+		"interface": "closed call_result:Url '/a/1' '/b/1'",
+		// A default interface method runs for N1.
+		"default-iface": "closed call_result:Name '/default' '/n2'",
+		"construct":     "closed own '<UrlsA()>!'",
+	})
+	// Link may be a virtual method of the library base SubCtl overrides; in
+	// Plain it is no method of the hierarchy (a using static brings it).
+	lb := extractAll(t, []srcFile{{rel: "src/Ctl/Ctl.cs", project: "src/Ctl", src: callProbesLibBaseCs}})
+	runValues(t, lb, "src/Ctl/Ctl.cs", callProbesLibBaseCs, map[string]string{
+		"library-base":  "open unknown_binding call_result:Link",
+		"no-definition": "closed own '<Link()>!'",
+	})
+	web := extractAll(t, []srcFile{
+		{rel: "src/Web/Base.cs", project: "src/Web", src: callProbesWebCs},
+		{rel: "src/Other/Sub.cs", project: "src/Other", src: callProbesWebSubCs},
+	})
+	runValues(t, web, "src/Web/Base.cs", callProbesWebCs, map[string]string{"cross-override": "open unknown_binding call_result:Report"})
+	runValues(t, web[:1], "src/Web/Base.cs", callProbesWebCs, map[string]string{"cross-override": "closed call_result:Report '/r/base'"})
+}
+
+// Call results do not depend on the order of the files or on withLinks.
+func TestValueSetsCallResultFileOrder(t *testing.T) {
+	srcs := []srcFile{
+		{rel: "app/helpers.py", module: "app.helpers", project: "app", src: callHelpersPy},
+		{rel: "app/calls.py", module: "app.calls", project: "app", src: callsPy},
+		{rel: "src/App/Client.cs", project: "src/App", src: callsCs},
+	}
+	fs := extractAll(t, srcs)
+	var qs []resolve.ValueQuery
+	for _, f := range []struct{ rel, src string }{{"app/calls.py", callsPy}, {"src/App/Client.cs", callsCs}} {
+		for _, q := range valueQueries(t, fs, f.rel, f.src) {
+			qs = append(qs, q)
+		}
+	}
+	a := resolve.ResolveAll(fs, resolve.DefaultCap, false).Values.ValueSets(qs)
+	rev := []syntax.FileResult{fs[2], fs[1], fs[0]}
+	b := resolve.ResolveAll(rev, resolve.DefaultCap, true).Values.ValueSets(qs)
+	for i := range qs {
+		if showSet(a[i]) != showSet(b[i]) {
+			t.Errorf("query %v: %s vs %s", qs[i], showSet(a[i]), showSet(b[i]))
+		}
+	}
+}

@@ -87,7 +87,9 @@ const (
 )
 
 // ValueIndex answers value-set queries over the facts of one resolution
-// pass. It is not safe for concurrent use.
+// pass. It is not safe for concurrent use: it builds its indexes lazily,
+// and the resolver it reads fills its level cache lazily; keep it on one
+// goroutine.
 type ValueIndex struct {
 	r *resolver
 	b *binder
@@ -122,6 +124,55 @@ type ValueIndex struct {
 	typesBySimple   map[langName][]classKey
 	// getters: C# properties with a getter body (a Return under them).
 	getters map[*parser.Symbol]bool
+	// calls: every call reference's final candidates, filled by the
+	// resolution run (research R7).
+	calls map[refKey][]callRef
+	// scopeCalls: by file and FromSymbol, the indexes of its calls;
+	// returns: each symbol's Returns; symIndex: each symbol's index in its
+	// file (call results).
+	scopeCalls []map[int][]int
+	returns    map[*parser.Symbol][]syntax.Return
+	symIndex   map[*parser.Symbol]int
+}
+
+// refKey finds the references of a syntax.Call: same file, enclosing
+// symbol, line and called name.
+type refKey struct {
+	file, from, line int
+	name             string
+}
+
+// callRef is one call reference and its final candidates: after
+// typed-receiver narrowing, and mapped to the constructors for a
+// constructor reference (the call's edges' targets, before the cap).
+type callRef struct {
+	c       refCtx
+	ref     int // index into the file's Refs
+	cands   []*entry
+	step    string
+	outcome callOutcome
+}
+
+// valueCtx is the context of a call reference that has no edge context:
+// module-level code, or a source symbol without a SCIP id.
+func valueCtx(b *binder, fi int, ref syntax.Reference) (refCtx, bool) {
+	if ref.Name == "" || ref.FromSymbol < -1 || ref.FromSymbol >= len(b.r.files[fi].Symbols) {
+		return refCtx{}, false
+	}
+	return b.fileCtx(fi, ref.FromSymbol), true
+}
+
+// record keeps reference ri of file fi with its final candidates.
+func (v *ValueIndex) record(c refCtx, ri int, ref syntax.Reference, cands []*entry, step string, outcome callOutcome) {
+	k := refKey{c.file, ref.FromSymbol, ref.Line, ref.Name}
+	v.calls[k] = append(v.calls[k], callRef{c: c, ref: ri, cands: cands, step: step, outcome: outcome})
+}
+
+// callRefs returns the references of call c of file fi: nil when none
+// matches (the call has no project candidate). Several references on one
+// line with the call's name all match.
+func (v *ValueIndex) callRefs(fi int, c syntax.Call) []callRef {
+	return v.calls[refKey{fi, c.FromSymbol, c.Line, c.Expr.Text}]
 }
 
 // langName names a field by language and name, member-wide.
@@ -152,6 +203,7 @@ func (v *ValueIndex) build() {
 	v.unresolvedBases = map[classKey][]string{}
 	v.typesBySimple = map[langName][]classKey{}
 	v.getters = map[*parser.Symbol]bool{}
+	v.buildCalls()
 	for k := range v.r.classes {
 		simple, _ := splitLast(k.chain)
 		v.typesBySimple[langName{k.lang, simple}] = append(v.typesBySimple[langName{k.lang, simple}], k)
@@ -262,7 +314,7 @@ func (v *ValueIndex) ValueSets(qs []ValueQuery) []ValueSet {
 		return out
 	}
 	v.build()
-	ev := &evaluator{v: v, memo: map[any]result{}, stack: map[any]bool{}}
+	ev := &evaluator{v: v, memo: map[any]result{}, stack: map[any]bool{}, frameIDs: map[frameKey]int{}, targets: map[targetsKey]targetsOf{}}
 	for i, q := range qs {
 		out[i] = ev.query(q)
 	}
@@ -270,11 +322,18 @@ func (v *ValueIndex) ValueSets(qs []ValueQuery) []ValueSet {
 }
 
 // evaluator evaluates the queries of one ValueSets call; results are
-// memoised per name scope and per field.
+// memoised per name scope (and frame), per field and per call-result
+// candidate and bound arguments.
 type evaluator struct {
 	v     *ValueIndex
 	memo  map[any]result
 	stack map[any]bool
+	// frames holds the parameter bindings of call-result evaluations; frame
+	// id i is frames[i-1]. frameIDs finds a frame by candidate and
+	// bindings.
+	frames   []frame
+	frameIDs map[frameKey]int
+	targets  map[targetsKey]targetsOf
 }
 
 // scopeName and fieldName are the memo and cycle keys.
@@ -282,6 +341,7 @@ type (
 	scopeName struct {
 		file, sym int
 		init      bool
+		frame     int
 		name      string
 	}
 	fieldName struct {
@@ -292,10 +352,12 @@ type (
 
 // at is where an expression is evaluated: symbol sym of file file (-1:
 // module level); init says the code is a C# declarator's initializer (see
-// binder.primary).
+// binder.primary); frame, when not 0, is the evaluator frame binding the
+// parameters of sym (a call result's candidate).
 type at struct {
 	file, sym int
 	init      bool
+	frame     int
 }
 
 // val is one value under evaluation. bare marks a literal or other
@@ -349,7 +411,7 @@ func (ev *evaluator) query(q ValueQuery) ValueSet {
 	}
 	hit := v.args[fi][q.Arg][0]
 	c := v.r.files[fi].Calls[hit.call]
-	s := at{fi, c.FromSymbol, v.b.fieldDeclarator(fi, c.FromSymbol)}
+	s := at{fi, c.FromSymbol, v.b.fieldDeclarator(fi, c.FromSymbol), 0}
 	r := ev.expr(s, c.Expr.Args[hit.arg])
 	if !r.open {
 		// A null whole value adds no value.
@@ -433,16 +495,17 @@ func selfName(lang string) string {
 	return "this"
 }
 
-// callResult is the call-result hook (U7): a call that is no
-// `.format`/`string.Format`. Until call results are followed it is a leaf
-// marked as a call.
-func (ev *evaluator) callResult(_ at, e syntax.Expr) result {
-	return leafResult(e, true)
-}
-
-// parameter is the parameter hook (U8): a parameter l of scope s. Until
-// call sites are followed it is open.
-func (ev *evaluator) parameter(_ at, l syntax.Local) result {
+// parameter is the parameter hook (U8): a parameter l of scope s. A frame
+// of s binds it to a call's argument (a call result's candidate); else,
+// until call sites are followed, it is open.
+func (ev *evaluator) parameter(s at, l syntax.Local) result {
+	if s.frame > 0 {
+		if fr := &ev.frames[s.frame-1]; fr.file == s.file && fr.sym == s.sym {
+			if r, ok := fr.params[l.Name]; ok {
+				return r
+			}
+		}
+	}
 	r := openResult(ReasonUnknownBinding).withForm(formParameter, l.Name)
 	r.foreign = true
 	return r
@@ -477,7 +540,7 @@ func (ev *evaluator) name(s at, e syntax.Expr) result {
 			if v.outside[langName{"python", n}] {
 				return openResult(ReasonUnknownBinding) // `m.n = v` from another module
 			}
-			return ev.scoped(at{s.file, -1, false}, n, false)
+			return ev.scoped(at{s.file, -1, false, 0}, n, false)
 		}
 		return leafResult(e, false)
 	}
@@ -527,7 +590,7 @@ func (ev *evaluator) enclosingBinds(s at, n string) bool {
 // parameter (form parameter) or other local (form local), or a Python
 // module-level name (no form).
 func (ev *evaluator) scoped(s at, n string, local bool) result {
-	key := scopeName{s.file, s.sym, s.init, n}
+	key := scopeName{s.file, s.sym, s.init, s.frame, n}
 	if r, ok := ev.memo[key]; ok {
 		return r
 	}
@@ -576,7 +639,7 @@ func (ev *evaluator) bindings(s at, n string) (r result, param bool) {
 	addLocals(s, own)
 	if len(own) == 0 && s.sym >= 0 {
 		for _, p := range b.primary(s.file, s.sym, n, s.init) {
-			addLocals(at{p.file, p.sym, false}, b.locals[p.file][p.sym][n])
+			addLocals(at{p.file, p.sym, false, 0}, b.locals[p.file][p.sym][n])
 		}
 	}
 	if ev.v.written[s.file][s.sym][n] {
@@ -723,7 +786,7 @@ func (ev *evaluator) fieldBindings(k classKey, n string) result {
 				}
 				continue
 			}
-			s := at{fb.file, fb.at, fb.init || b.fieldDeclarator(fb.file, fb.at)}
+			s := at{fb.file, fb.at, fb.init || b.fieldDeclarator(fb.file, fb.at), 0}
 			rs = append(rs, ev.expr(s, *fb.value))
 		}
 	}
