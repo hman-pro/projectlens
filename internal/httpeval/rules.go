@@ -61,7 +61,7 @@ func decideSeveral(q Question, res *Resolution, hosts map[string]bool) Answer {
 	}
 	var chosen Endpoint
 	for i, v := range res.Values {
-		if v.Host != res.Values[0].Host {
+		if !strings.EqualFold(v.Host, res.Values[0].Host) {
 			return none
 		}
 		path, ok := finishPath(v.Full, hosts)

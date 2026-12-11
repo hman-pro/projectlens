@@ -360,6 +360,13 @@ func TestRulesSeveral(t *testing.T) {
 	if got := r2.Decide(context.Background(), Question{Caller: same, Candidates: []Endpoint{items}}).Choice; got != items.ID() {
 		t.Errorf("same host: %q", got)
 	}
+	// Hosts compare case-insensitively, as the host map's Place does.
+	cased := severalCall(true,
+		ValueRes{Full: "http://A.example/items/1", Host: "A.example", Pattern: "/items/1"},
+		ValueRes{Full: "http://a.example/items/2", Host: "a.example", Pattern: "/items/2"})
+	if got := r2.Decide(context.Background(), Question{Caller: cased, Candidates: []Endpoint{items}}).Choice; got != items.ID() {
+		t.Errorf("same host in another case: %q", got)
+	}
 	// Res.Full alone never matches a several call.
 	c := severalCall(true, v("/orders/1"))
 	if got := decide(c, items); got != "none" {

@@ -4,7 +4,11 @@
 // keys.
 package httplink
 
-import "github.com/hman-pro/projectlens/internal/httpeval"
+import (
+	"strings"
+
+	"github.com/hman-pro/projectlens/internal/httpeval"
+)
 
 // Label is a call's link outcome.
 type Label string
@@ -101,22 +105,23 @@ func Classify(in Inputs) Outcome {
 	return Outcome{Label: Unresolved, Note: NoteOff}
 }
 
-// ExternalHost is the call's absolute host when its resolved URL names a host
-// that no member's config names (FR-007); "" otherwise, including when the
-// base does not resolve.
+// ExternalHost is the call's absolute host, lower-cased, when its resolved
+// URL names a host that no member's config names (FR-007); "" otherwise,
+// including when the base does not resolve. Hosts compare
+// case-insensitively, as HostMap.Place does; workspaceHosts are lower-cased.
 func ExternalHost(c httpeval.Caller, workspaceHosts map[string]bool) string {
 	if c.Res == nil {
 		return ""
 	}
-	host := c.Res.Host
+	host := strings.ToLower(c.Res.Host)
 	if c.Res.State == httpeval.StateSeveral {
 		// A value set is external only when every value names one host.
 		host = ""
 		for i, v := range c.Res.Values {
-			if v.Host == "" || i > 0 && v.Host != host {
+			if v.Host == "" || i > 0 && !strings.EqualFold(v.Host, host) {
 				return ""
 			}
-			host = v.Host
+			host = strings.ToLower(v.Host)
 		}
 		if host == "" || workspaceHosts[host] {
 			return ""
