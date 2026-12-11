@@ -1,0 +1,596 @@
+package resolve_test
+
+// Spec 011 value sets (research R6): fields, locals and string building
+// blocks, over sources read by the real extractors. Each query is the first
+// argument of the call on the line marked `# q:<name>` (Python) or
+// `// q:<name>` (C#).
+
+import (
+	"fmt"
+	"reflect"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/hman-pro/projectlens/internal/syntax"
+	"github.com/hman-pro/projectlens/internal/syntax/resolve"
+)
+
+const valuesPy = `import requests
+from app import settings
+
+BASE = "/api"
+
+
+class Base:
+    def __init__(self):
+        self.root = "/base"
+
+
+class Client(Base):
+    PREFIX = "/v1"
+
+    def __init__(self, base):
+        self.url = "/users"
+        self.from_param = base
+        self.ext = "/e"
+        self.counter = "/c"
+        self.counter += "/d"
+        self.decl: str
+        self.total = "/t"
+
+    def reset(self):
+        self.url = "/accounts"
+
+    def field_two(self):
+        requests.get(self.url)  # q:field-two
+
+    def field_base(self):
+        requests.get(self.root)  # q:field-base
+
+    def field_param(self):
+        requests.get(self.from_param)  # q:field-param
+
+    def field_outside(self):
+        requests.get(self.ext)  # q:field-outside
+
+    def field_aug(self):
+        requests.get(self.counter)  # q:field-aug
+
+    def field_decl(self):
+        requests.get(self.decl)  # q:field-decl
+
+    def field_outside_aug(self):
+        requests.get(self.total)  # q:field-outside-aug
+
+    def class_const(self):
+        requests.get(self.PREFIX + "/items")  # q:class-const
+
+
+class Sub(Client):
+    def m(self):
+        self.root = "/sub"
+
+
+def elsewhere(c):
+    c.ext = "/x"
+    c.total += "/z"
+
+
+def local_branches(c):
+    if c:
+        url = "/a"
+    else:
+        url = "/b"
+    requests.get(url)  # q:local-branches
+
+
+def local_after():
+    url = "/a"
+    requests.get(url)  # q:local-after
+    url = "/b"
+
+
+def local_loop(items):
+    for url in items:
+        requests.get(url)  # q:local-loop
+
+
+def local_with():
+    with open("f") as url:
+        requests.get(url)  # q:local-with
+
+
+def local_tuple(p):
+    url, other = p
+    requests.get(url)  # q:local-tuple
+
+
+def local_aug():
+    url = "/a"
+    url += "/b"
+    requests.get(url)  # q:local-aug
+
+
+def local_param(url):
+    requests.get(url)  # q:local-param
+
+
+def local_cond(c):
+    requests.get("/a" if c else "/b")  # q:cond
+
+
+def local_empty():
+    url = ""
+    requests.get(url)  # q:empty
+
+
+def local_number():
+    url = 5
+    requests.get(url)  # q:number
+
+
+def local_fstring(x):
+    requests.get(f"{settings.BASE}/users/{str(x)}")  # q:fstring
+
+
+def local_product(a, b):
+    if a:
+        host = "/x"
+    else:
+        host = "/y"
+    if b:
+        tail = "/1"
+    else:
+        tail = "/2"
+    requests.get(host + "/mid" + tail)  # q:product
+
+
+def local_number_part():
+    n = 5
+    requests.get(f"/items/{n}")  # q:number-part
+
+
+def module_const():
+    requests.get(BASE + "/users")  # q:module-const
+
+
+def local_call():
+    requests.get(make_url())  # q:call
+
+
+def local_cycle():
+    a = b
+    b = a
+    requests.get(a)  # q:cycle
+
+
+def local_format(item_id):
+    requests.get("{}/users/{id}".format(BASE, id="7"))  # q:format
+
+
+def local_format_missing():
+    requests.get("{}/{}/{{x}}".format(BASE))  # q:format-missing
+`
+
+const valuesCs = `using System.Collections.Generic;
+using System.Net.Http;
+
+namespace Acme.App
+{
+    public class BaseApi
+    {
+        protected string root;
+
+        public BaseApi() { root = "/base"; }
+    }
+
+    public class Client : BaseApi
+    {
+        private const string Prefix = "/v1";
+        private string url;
+        private string fromParam;
+        private string ext = "/e";
+        private string counter = "/c";
+        private string decl;
+        private readonly HttpClient http;
+
+        public Client(string b)
+        {
+            url = "/users";
+            fromParam = b;
+            counter += "/d";
+        }
+
+        public void Reset() { this.url = "/accounts"; }
+
+        public void FieldTwo()
+        {
+            http.GetAsync(url); // q:field-two
+        }
+
+        public void FieldThis()
+        {
+            http.GetAsync(this.url); // q:field-this
+        }
+
+        public void FieldBase()
+        {
+            http.GetAsync(root); // q:field-base
+        }
+
+        public void FieldParam()
+        {
+            http.GetAsync(fromParam); // q:field-param
+        }
+
+        public void FieldOutside()
+        {
+            http.GetAsync(ext); // q:field-outside
+        }
+
+        public void FieldAug()
+        {
+            http.GetAsync(counter); // q:field-aug
+        }
+
+        public void FieldDecl()
+        {
+            http.GetAsync(decl); // q:field-decl
+        }
+
+        public void ClassConst()
+        {
+            http.GetAsync(Prefix + "/items"); // q:class-const
+        }
+
+        public void LocalBranches(bool c)
+        {
+            string u;
+            if (c) { u = "/a"; } else { u = "/b"; }
+            http.GetAsync(u); // q:local-branches
+        }
+
+        public void LocalAfter()
+        {
+            var u = "/a";
+            http.GetAsync(u); // q:local-after
+            u = "/b";
+        }
+
+        public void LocalLoop(string[] items)
+        {
+            foreach (var u in items)
+            {
+                http.GetAsync(u); // q:local-loop
+            }
+        }
+
+        public void LocalOut(Dictionary<string, string> d)
+        {
+            d.TryGetValue("k", out var u);
+            http.GetAsync(u); // q:local-out
+        }
+
+        public void LocalTuple((string, string) p)
+        {
+            var (u, v) = p;
+            http.GetAsync(u); // q:local-tuple
+        }
+
+        public void LocalAug()
+        {
+            var u = "/a";
+            u += "/b";
+            http.GetAsync(u); // q:local-aug
+        }
+
+        public void LocalParam(string u)
+        {
+            http.GetAsync(u); // q:local-param
+        }
+
+        public void Cond(bool c)
+        {
+            http.GetAsync(c ? "/a" : "/b"); // q:cond
+        }
+
+        public void Empty()
+        {
+            var u = "";
+            http.GetAsync(u); // q:empty
+        }
+
+        public void Interp(int[] ids)
+        {
+            http.GetAsync($"{Settings.Base}/users/{ids[0]}"); // q:interp
+        }
+
+        public void Product(bool a, bool b)
+        {
+            var host = a ? "/x" : "/y";
+            var tail = b ? "/1" : "/2";
+            http.GetAsync(host + "/mid" + tail); // q:product
+        }
+
+        public void Format()
+        {
+            http.GetAsync(string.Format("{0}/users/{1}", Prefix, "7")); // q:format
+        }
+
+        public void FormatMissing()
+        {
+            http.GetAsync(string.Format("{0}/{1}", Prefix)); // q:format-missing
+        }
+    }
+
+    public class Sub : Client
+    {
+        public Sub() : base("x") { }
+
+        public void M() { root = "/sub"; }
+    }
+
+    public class Other
+    {
+        public void Set(Client c) { c.ext = "/x"; }
+    }
+}
+`
+
+var markRe = regexp.MustCompile(`(?:#|//) q:(\S+)`)
+
+// valueQueries returns, per marker of file rel's source, the query for the
+// first argument of the call on the marked line.
+func valueQueries(t *testing.T, fs []syntax.FileResult, rel, src string) map[string]resolve.ValueQuery {
+	t.Helper()
+	var fr *syntax.FileResult
+	for i := range fs {
+		if fs[i].Path == rel {
+			fr = &fs[i]
+		}
+	}
+	if fr == nil {
+		t.Fatalf("no file %s", rel)
+	}
+	out := map[string]resolve.ValueQuery{}
+	for i, l := range strings.Split(src, "\n") {
+		m := markRe.FindStringSubmatch(l)
+		if m == nil {
+			continue
+		}
+		found := false
+		for _, c := range fr.Calls {
+			if c.Line == i+1 && (c.Expr.Text == "get" || c.Expr.Text == "GetAsync") && len(c.ArgPos) > 0 {
+				if found {
+					t.Fatalf("%s: two HTTP calls on line %d", rel, i+1)
+				}
+				found = true
+				out[m[1]] = resolve.ValueQuery{File: rel, Arg: c.ArgPos[0]}
+			}
+		}
+		if !found {
+			t.Fatalf("%s: no HTTP call on marked line %d", rel, i+1)
+		}
+	}
+	return out
+}
+
+// showSet renders a value set compactly: "closed local:url own '/a' '/b'",
+// "open unknown_binding field:x". A literal part is its text, a leaf
+// <text> (<text>! for a call), an opaque part *.
+func showSet(vs resolve.ValueSet) string {
+	var b strings.Builder
+	if vs.Closed {
+		b.WriteString("closed")
+	} else {
+		b.WriteString("open " + vs.Reason)
+	}
+	if vs.Form != "" {
+		fmt.Fprintf(&b, " %s:%s", vs.Form, vs.FormName)
+	}
+	if vs.OwnLocal {
+		b.WriteString(" own")
+	}
+	for _, v := range vs.Values {
+		b.WriteString(" '")
+		for _, p := range v.Parts {
+			switch p.Kind {
+			case resolve.PartLit:
+				b.WriteString(p.Text)
+			case resolve.PartLeaf:
+				b.WriteString("<" + p.Text + ">")
+				if p.Call {
+					b.WriteString("!")
+				}
+			case resolve.PartOpaque:
+				b.WriteString("*")
+			}
+		}
+		b.WriteString("'")
+	}
+	return b.String()
+}
+
+func runValues(t *testing.T, fs []syntax.FileResult, rel, src string, want map[string]string) {
+	t.Helper()
+	qs := valueQueries(t, fs, rel, src)
+	var names []string
+	var batch []resolve.ValueQuery
+	for name := range want {
+		q, ok := qs[name]
+		if !ok {
+			t.Fatalf("%s: no marker q:%s", rel, name)
+		}
+		names = append(names, name)
+		batch = append(batch, q)
+	}
+	res := resolve.ResolveAll(fs, resolve.DefaultCap, false)
+	got := res.Values.ValueSets(batch)
+	if len(got) != len(batch) {
+		t.Fatalf("%s: %d results for %d queries", rel, len(got), len(batch))
+	}
+	for i, name := range names {
+		if s := showSet(got[i]); s != want[name] {
+			t.Errorf("%s q:%s\n got  %s\n want %s", rel, name, s, want[name])
+		}
+	}
+}
+
+func TestValueSetsPython(t *testing.T) {
+	fs := extractAll(t, []srcFile{{rel: "app/client.py", module: "app.client", project: "app", src: valuesPy}})
+	runValues(t, fs, "app/client.py", valuesPy, map[string]string{
+		"field-two":         "closed field:url '/accounts' '/users'",
+		"field-base":        "closed field:root '/base' '/sub'",
+		"field-param":       "open unknown_binding field:from_param",
+		"field-outside":     "open unknown_binding field:ext",
+		"field-aug":         "open unknown_binding field:counter",
+		"field-decl":        "open unknown_binding field:decl",
+		"field-outside-aug": "open unknown_binding field:total",
+		"class-const":       "closed own '/v1/items'",
+		"local-branches":    "closed local:url own '/a' '/b'",
+		"local-after":       "closed local:url own '/a' '/b'",
+		"local-loop":        "open unknown_binding local:url",
+		"local-with":        "open unknown_binding local:url",
+		"local-tuple":       "open unknown_binding local:url",
+		"local-aug":         "open unknown_binding local:url",
+		"local-param":       "open unknown_binding parameter:url",
+		"cond":              "closed own '/a' '/b'",
+		"empty":             "closed local:url own ''",
+		"number":            "open unknown_binding local:url",
+		"fstring":           "closed own '<settings.BASE>/users/*'",
+		"product":           "closed local:host own '/x/mid/1' '/x/mid/2' '/y/mid/1' '/y/mid/2'",
+		"number-part":       "closed local:n own '/items/*'",
+		"module-const":      "closed own '/api/users'",
+		"call":              "closed own '<make_url()>!'",
+		"cycle":             "open unknown_binding local:a",
+		"format":            "closed own '/api/users/7'",
+		"format-missing":    "closed own '/api/*/{x}'",
+	})
+}
+
+func TestValueSetsCSharp(t *testing.T) {
+	fs := extractAll(t, []srcFile{{rel: "src/App/Client.cs", project: "src/App", src: valuesCs}})
+	runValues(t, fs, "src/App/Client.cs", valuesCs, map[string]string{
+		"field-two":      "closed field:url '/accounts' '/users'",
+		"field-this":     "closed field:url '/accounts' '/users'",
+		"field-base":     "closed field:root '/base' '/sub'",
+		"field-param":    "open unknown_binding field:fromParam",
+		"field-outside":  "open unknown_binding field:ext",
+		"field-aug":      "open unknown_binding field:counter",
+		"field-decl":     "open unknown_binding field:decl",
+		"class-const":    "closed own '/v1/items'",
+		"local-branches": "closed local:u own '/a' '/b'",
+		"local-after":    "closed local:u own '/a' '/b'",
+		"local-loop":     "open unknown_binding local:u",
+		"local-out":      "open unknown_binding local:u",
+		"local-tuple":    "open unknown_binding local:u",
+		"local-aug":      "open unknown_binding local:u",
+		"local-param":    "open unknown_binding parameter:u",
+		"cond":           "closed own '/a' '/b'",
+		"empty":          "closed local:u own ''",
+		"interp":         "closed own '<Settings.Base>/users/*'",
+		"product":        "closed local:host own '/x/mid/1' '/x/mid/2' '/y/mid/1' '/y/mid/2'",
+		"format":         "closed own '/v1/users/7'",
+		"format-missing": "closed own '/v1/*'",
+	})
+}
+
+// manyValues is a Python function assigning n distinct literals to url.
+func manyValues(n int) string {
+	var b strings.Builder
+	b.WriteString("import requests\n\n\ndef many(c):\n")
+	for i := range n {
+		fmt.Fprintf(&b, "    if c == %d:\n        url = \"/p%02d\"\n", i, i)
+	}
+	b.WriteString("    requests.get(url)  # q:many\n")
+	return b.String()
+}
+
+func TestValueSetsCap(t *testing.T) {
+	for _, tc := range []struct {
+		n    int
+		want string
+	}{
+		{resolve.MaxValues, "closed local:url own"},
+		{resolve.MaxValues + 1, "open too_many_values local:url"},
+	} {
+		src := manyValues(tc.n)
+		fs := extractAll(t, []srcFile{{rel: "many.py", module: "many", project: "app", src: src}})
+		qs := valueQueries(t, fs, "many.py", src)
+		got := resolve.ResolveAll(fs, resolve.DefaultCap, false).Values.ValueSets([]resolve.ValueQuery{qs["many"]})[0]
+		if s := showSet(got); !strings.HasPrefix(s, tc.want) {
+			t.Errorf("%d values: got %s, want prefix %s", tc.n, s, tc.want)
+		}
+		if got.Closed && len(got.Values) != tc.n {
+			t.Errorf("%d values: got %d", tc.n, len(got.Values))
+		}
+	}
+}
+
+func TestValueSetsAmbiguousCall(t *testing.T) {
+	src := "import requests\n\n\ndef f():\n    requests.get(\"/a\")  # q:one\n"
+	fs := extractAll(t, []srcFile{{rel: "a.py", module: "a", project: "app", src: src}})
+	q := valueQueries(t, fs, "a.py", src)["one"]
+
+	idx := resolve.ResolveAll(fs, resolve.DefaultCap, false).Values
+	missing := resolve.ValueQuery{File: "a.py", Arg: syntax.Pos{Line: q.Arg.Line, Col: q.Arg.Col + 1}}
+	otherFile := resolve.ValueQuery{File: "b.py", Arg: q.Arg}
+	got := idx.ValueSets([]resolve.ValueQuery{q, missing, otherFile})
+	want := []string{"closed own '/a'", "open ambiguous_call", "open ambiguous_call"}
+	for i := range want {
+		if s := showSet(got[i]); s != want[i] {
+			t.Errorf("query %d: got %s, want %s", i, s, want[i])
+		}
+	}
+
+	// Two calls whose argument starts at the same position.
+	fs[0].Calls = append(fs[0].Calls, fs[0].Calls...)
+	got = resolve.ResolveAll(fs, resolve.DefaultCap, false).Values.ValueSets([]resolve.ValueQuery{q})
+	if s := showSet(got[0]); s != "open ambiguous_call" {
+		t.Errorf("duplicate position: got %s", s)
+	}
+}
+
+// The value sets do not depend on the order of the files.
+func TestValueSetsFileOrder(t *testing.T) {
+	fs := extractAll(t, []srcFile{
+		{rel: "app/client.py", module: "app.client", project: "app", src: valuesPy},
+		{rel: "src/App/Client.cs", project: "src/App", src: valuesCs},
+	})
+	var qs []resolve.ValueQuery
+	for _, f := range []struct{ rel, src string }{{"app/client.py", valuesPy}, {"src/App/Client.cs", valuesCs}} {
+		for _, q := range valueQueries(t, fs, f.rel, f.src) {
+			qs = append(qs, q)
+		}
+	}
+	a := resolve.ResolveAll(fs, resolve.DefaultCap, false).Values.ValueSets(qs)
+	rev := []syntax.FileResult{fs[1], fs[0]}
+	b := resolve.ResolveAll(rev, resolve.DefaultCap, true).Values.ValueSets(qs)
+	for i := range qs {
+		if showSet(a[i]) != showSet(b[i]) {
+			t.Errorf("query %v: %s vs %s", qs[i], showSet(a[i]), showSet(b[i]))
+		}
+	}
+}
+
+// ResolveAll's edges are Resolve's (withLinks false) and ResolveLinks' (true).
+func TestResolveAllMatchesResolve(t *testing.T) {
+	fs := extractAll(t, []srcFile{
+		{rel: "app/client.py", module: "app.client", project: "app", src: valuesPy},
+		{rel: "src/App/Client.cs", project: "src/App", src: valuesCs},
+	})
+	edges, stats := resolve.Resolve(fs, resolve.DefaultCap)
+	all := resolve.ResolveAll(fs, resolve.DefaultCap, false)
+	if !reflect.DeepEqual(edges, all.Edges) || !reflect.DeepEqual(stats, all.Stats) || all.Outbound != nil {
+		t.Errorf("ResolveAll(false) differs from Resolve")
+	}
+	le, lo, lr, ls := resolve.ResolveLinks(fs, resolve.DefaultCap)
+	all = resolve.ResolveAll(fs, resolve.DefaultCap, true)
+	if !reflect.DeepEqual(le, all.Edges) || !reflect.DeepEqual(lo, all.Outbound) || !reflect.DeepEqual(lr, all.Reexports) || !reflect.DeepEqual(ls, all.Stats) {
+		t.Errorf("ResolveAll(true) differs from ResolveLinks")
+	}
+	if len(edges) == 0 {
+		t.Errorf("fixture resolves no edge")
+	}
+}
