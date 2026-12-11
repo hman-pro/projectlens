@@ -988,3 +988,116 @@ func TestValueSetsClassBodyGlobal(t *testing.T) {
 	fs := extractAll(t, []srcFile{{rel: "app/g.py", module: "app.g", project: "app", src: classGlobalPy}})
 	runValues(t, fs, "app/g.py", classGlobalPy, map[string]string{"class-global": "open unknown_binding"})
 }
+
+const chainLibCs = `using System.Net.Http;
+
+namespace Lib
+{
+    public class Api
+    {
+        private readonly HttpClient http;
+        public string Url = "/a";
+
+        public void Get()
+        {
+            http.GetAsync(Url); // q:transitive
+        }
+    }
+}
+`
+
+const chainAppCs = `namespace App
+{
+    public class D : Lib.Api { }
+}
+`
+
+const chainWebCs = `namespace Web
+{
+    public class E : App.D
+    {
+        public E() { Url = "/e"; }
+    }
+}
+`
+
+const baseLibCs = `namespace Lib
+{
+    public class Api
+    {
+        public string Url;
+
+        public Api() { Url = "/a"; }
+    }
+}
+`
+
+const baseAppCs = `using System.Net.Http;
+
+namespace App
+{
+    public class D : Lib.Api
+    {
+        private readonly HttpClient http;
+
+        public void Set() { Url = "/b"; }
+
+        public void Get()
+        {
+            http.GetAsync(Url); // q:base-other
+        }
+    }
+}
+`
+
+const baseLibPy = `class Api:
+    def __init__(self):
+        self.url = "/a"
+`
+
+const baseAppPy = `import requests
+from lib.api import Api
+
+
+class D(Api):
+    def set(self):
+        self.url = "/b"
+
+    def get(self):
+        requests.get(self.url)  # q:base-other
+`
+
+// Cross-project links are followed transitively, and on the base side: a
+// base in another project of the member that binds the member opens the set.
+func TestValueSetsCrossProjectChain(t *testing.T) {
+	chain := extractAll(t, []srcFile{
+		{rel: "src/Lib/Api.cs", project: "src/Lib", src: chainLibCs},
+		{rel: "src/App/D.cs", project: "src/App", src: chainAppCs},
+		{rel: "src/Web/E.cs", project: "src/Web", src: chainWebCs},
+	})
+	runValues(t, chain, "src/Lib/Api.cs", chainLibCs, map[string]string{"transitive": "open unknown_binding field:Url"})
+	runValues(t, chain[:2], "src/Lib/Api.cs", chainLibCs, map[string]string{"transitive": "closed field:Url '/a'"})
+
+	cs := extractAll(t, []srcFile{
+		{rel: "src/Lib/Api.cs", project: "src/Lib", src: baseLibCs},
+		{rel: "src/App/D.cs", project: "src/App", src: baseAppCs},
+	})
+	runValues(t, cs, "src/App/D.cs", baseAppCs, map[string]string{"base-other": "open unknown_binding field:Url"})
+	// A base outside the member (a library) shows no value of the member's.
+	runValues(t, cs[1:], "src/App/D.cs", baseAppCs, map[string]string{"base-other": "closed field:Url '/b'"})
+
+	// A bare name D only inherits from the other project is that field, not a leaf.
+	inherited := strings.Replace(baseAppCs, `public void Set() { Url = "/b"; }`, "", 1)
+	cs = extractAll(t, []srcFile{
+		{rel: "src/Lib/Api.cs", project: "src/Lib", src: baseLibCs},
+		{rel: "src/App/D.cs", project: "src/App", src: inherited},
+	})
+	runValues(t, cs, "src/App/D.cs", inherited, map[string]string{"base-other": "open unknown_binding field:Url"})
+
+	py := extractAll(t, []srcFile{
+		{rel: "lib/api.py", module: "lib.api", project: "lib", src: baseLibPy},
+		{rel: "app/d.py", module: "app.d", project: "app", src: baseAppPy},
+	})
+	runValues(t, py, "app/d.py", baseAppPy, map[string]string{"base-other": "open unknown_binding field:url"})
+	runValues(t, py[1:], "app/d.py", baseAppPy, map[string]string{"base-other": "closed field:url '/b'"})
+}

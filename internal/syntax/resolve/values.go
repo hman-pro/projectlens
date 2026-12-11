@@ -115,6 +115,11 @@ type ValueIndex struct {
 	// derive from a type of another project of the member, which the
 	// resolver's hierarchy does not link.
 	crossSubs map[langName][]classKey
+	// unresolvedBases: by type, the simple names of its bases its project
+	// does not have; typesBySimple: every declared type by language and
+	// simple name. Together they link a type to a base in another project.
+	unresolvedBases map[classKey][]string
+	typesBySimple   map[langName][]classKey
 	// getters: C# properties with a getter body (a Return under them).
 	getters map[*parser.Symbol]bool
 }
@@ -144,7 +149,13 @@ func (v *ValueIndex) build() {
 	v.outside = map[langName]bool{}
 	v.consts = map[constKey]string{}
 	v.crossSubs = map[langName][]classKey{}
+	v.unresolvedBases = map[classKey][]string{}
+	v.typesBySimple = map[langName][]classKey{}
 	v.getters = map[*parser.Symbol]bool{}
+	for k := range v.r.classes {
+		simple, _ := splitLast(k.chain)
+		v.typesBySimple[langName{k.lang, simple}] = append(v.typesBySimple[langName{k.lang, simple}], k)
+	}
 	for fi := range files {
 		f := &files[fi]
 		if _, dup := v.byPath[f.Path]; !dup {
@@ -198,8 +209,9 @@ func (v *ValueIndex) build() {
 			}
 			if c, ok := v.r.ctx(fi, ref); ok {
 				if cands, _ := v.r.candidates(c, ref); len(cands) == 0 {
-					k := langName{c.lang, ref.Name}
-					v.crossSubs[k] = appendKey(v.crossSubs[k], typeKey(c.lang, c.src))
+					k, t := langName{c.lang, ref.Name}, typeKey(c.lang, c.src)
+					v.crossSubs[k] = appendKey(v.crossSubs[k], t)
+					v.unresolvedBases[t] = append(v.unresolvedBases[t], ref.Name)
 				}
 			}
 		}
@@ -585,7 +597,7 @@ func nonEmpty(r result) result {
 // member variable named n.
 func (ev *evaluator) inHierarchy(k classKey, n string) bool {
 	b := ev.v.b
-	if b.memberVariable(k, n) {
+	if b.memberVariable(k, n) || ev.crossBinds(k, n) {
 		return true
 	}
 	for _, ck := range b.hierarchy(k) {
@@ -729,32 +741,59 @@ func (ev *evaluator) uninitialized(fb fieldBinding) bool {
 	return k == "field" || k == "property"
 }
 
-// crossBinds reports whether a type of another project of the member that
-// may derive from a type of k's hierarchy (crossSubs), or one of its
-// subtypes, binds, declares or writes member n.
+// crossBinds reports whether a type linked to k's hierarchy across projects
+// of the member binds, declares or writes member n: the resolver's
+// hierarchy stays within a project. From every type of hierarchy(k) it
+// walks up (in-project bases, and types of another project named by a base
+// the project does not have) and down (in-project subtypes, and types of
+// another project whose base names it), each direction transitively.
 func (ev *evaluator) crossBinds(k classKey, n string) bool {
 	v, b := ev.v, ev.v.b
-	for _, ck := range b.hierarchy(k) {
-		simple, _ := splitLast(ck.chain)
-		for _, t := range v.crossSubs[langName{ck.lang, simple}] {
-			if t.project == k.project {
+	hier := b.hierarchy(k)
+	in := make(map[classKey]bool, len(hier))
+	for _, ck := range hier {
+		in[ck] = true
+	}
+	type step struct {
+		k  classKey
+		up bool
+	}
+	seen := map[step]bool{}
+	var walk func(x classKey, up bool) bool
+	walk = func(x classKey, up bool) bool {
+		var next []classKey
+		if up {
+			next = append(next, v.r.bases[x]...)
+			for _, name := range v.unresolvedBases[x] {
+				for _, t := range v.typesBySimple[langName{x.lang, name}] {
+					if t.project != x.project {
+						next = append(next, t)
+					}
+				}
+			}
+		} else {
+			next = append(next, b.children[x]...)
+			simple, _ := splitLast(x.chain)
+			for _, t := range v.crossSubs[langName{x.lang, simple}] {
+				if t.project != x.project {
+					next = append(next, t)
+				}
+			}
+		}
+		for _, nx := range next {
+			if seen[step{nx, up}] {
 				continue
 			}
-			seen := map[classKey]bool{}
-			for level := []classKey{t}; len(level) > 0; {
-				var next []classKey
-				for _, sub := range level {
-					if seen[sub] {
-						continue
-					}
-					seen[sub] = true
-					if v.bindsMember(sub, n) {
-						return true
-					}
-					next = append(next, b.children[sub]...)
-				}
-				level = next
+			seen[step{nx, up}] = true
+			if (!in[nx] && v.bindsMember(nx, n)) || walk(nx, up) {
+				return true
 			}
+		}
+		return false
+	}
+	for _, ck := range hier {
+		if walk(ck, true) || walk(ck, false) {
+			return true
 		}
 	}
 	return false
