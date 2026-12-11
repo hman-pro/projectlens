@@ -1027,3 +1027,65 @@ class Other {
 		})
 	}
 }
+
+// A receiver bound to a string-building expression (syntax.ExprConcat)
+// holds no library type, exactly as one bound to a number does (spec 011
+// R4): the call resolves as it does for an untyped receiver, and a
+// declaration still types it.
+func TestConcatBoundReceiverHoldsNoType(t *testing.T) {
+	pyBoth := []string{pyAudit, pyUser}
+	csBoth := []string{csAudit, csUser}
+	checkTyped(t, []typedCase{
+		pyCase("python number baseline", `
+def run(x):
+    v = 5
+    v.save(x)
+`, "run().", pyBoth, resolve.StepFile, true),
+		pyCase("python f-string", `
+def run(x):
+    v = f"a{x}"
+    v.save(x)
+`, "run().", pyBoth, resolve.StepFile, true),
+		pyCase("python plus concat", `
+def run(x):
+    v = "a" + x
+    v.save(x)
+`, "run().", pyBoth, resolve.StepFile, true),
+		pyCase("python declared concat", `
+def run(x):
+    v: AuditLog = f"a{x}"
+    v.save(x)
+`, "run().", []string{pyAudit}, resolve.StepClass, false),
+		pyCase("python concat and a constructor", `
+def run(x):
+    v = "a" + x
+    v = UserStore()
+    v.save(x)
+`, "run().", []string{pyUser}, resolve.StepClass, false),
+		csCase("csharp number baseline", `
+public class Svc {
+    public void Run(int x) { var v = 5; v.Save(x); }
+}
+`, "Svc#Run(int).", csBoth, resolve.StepFile, true),
+		csCase("csharp interpolated string", `
+public class Svc {
+    public void Run(int x) { var v = $"a{x}"; v.Save(x); }
+}
+`, "Svc#Run(int).", csBoth, resolve.StepFile, true),
+		csCase("csharp plus concat", `
+public class Svc {
+    public void Run(int x) { var v = "a" + x; v.Save(x); }
+}
+`, "Svc#Run(int).", csBoth, resolve.StepFile, true),
+		csCase("csharp raw string", `
+public class Svc {
+    public void Run(int x) { var v = """a"""; v.Save(x); }
+}
+`, "Svc#Run(int).", csBoth, resolve.StepFile, true),
+		csCase("csharp declared concat", `
+public class Svc {
+    public void Run(int x) { AuditLog v = $"a{x}"; v.Save(x); }
+}
+`, "Svc#Run(int).", []string{csAudit}, resolve.StepClass, false),
+	})
+}
