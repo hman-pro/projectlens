@@ -51,6 +51,15 @@ Django `re_path`, lookalike matches) are a separate `docs/tasks.md` row.
 - Q: Which success bars? → A: Shortlist recall and a usable cannot-be-ruled-out list, both
   (option b of the brainstorm), measured on the public benchmark and a fresh blind private held-out
   set.
+- Q: How is the counted part shown and listed? → A: The main answer gives only the total and the count
+  per member (no calls listed); a per-member follow-up lists that member's counted calls in full, like
+  spec 010's per-member follow-up.
+- Q: What does a closed call's shortlist hold? → A: The endpoints some value may reach first (ranked by
+  best score over the values), then the rest as today, so the 20 candidates still hold an endpoint a
+  value outside the member's code would reach when room is left.
+- Q: Can a call be in the counted part and another part of one endpoint's answer? → A: No; a call is
+  in at most one part, and the counted part is checked last (linked, unresolved-listed and
+  cannot-be-ruled-out take precedence).
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -86,8 +95,7 @@ of.
 4. **Given** a call whose set is open (some value unknown), **When** asked, **Then** it behaves
    exactly as under spec 010.
 5. **Given** an endpoint with calls counted as "visible values do not fit", **When** the agent asks
-   for that count's calls for one member, **Then** it gets them, capped and paged like the
-   cannot-be-ruled-out list.
+   for that count's calls for one member, **Then** it gets all of them.
 6. **Given** such a count, **When** the answer is shown as text, **Then** the count per member and
    the line about values set outside the member's code are shown.
 
@@ -224,6 +232,7 @@ each path state and each open reason, summing to the member's call count.
   function, every value resolves, and all reach the same endpoint.
 - **FR-011**: An open set MUST keep spec 010's state (`partial` or `unresolved`) and pattern.
 - **FR-012**: A call's shortlist MUST rank each endpoint by its best score over the call's values.
+  For a closed set, endpoints some value may reach MUST come first, then the rest as today.
 - **FR-013**: A `several` call with values on different hosts MUST be matched, or placed by the host
   map, only when every value has the same host.
 - **FR-014**: The model decider's prompt MUST not change in this feature.
@@ -234,10 +243,11 @@ each path state and each open reason, summing to the member's call count.
   endpoint's route MUST NOT be in the cannot-be-ruled-out list. It MUST be counted per member in a
   separate part of the answer that says these calls could still reach the endpoint through a value
   set outside the member's code. Every other rule of spec 010 (method, host map, external, linked)
-  still applies first.
-- **FR-016**: The callers answer MUST accept a follow-up parameter that lists one member's counted
-  calls, capped and paged like the cannot-be-ruled-out list. The text form MUST show the counts and
-  the line.
+  still applies first. A call MUST be in at most one part of an endpoint's answer; the counted part
+  is checked last.
+- **FR-016**: The counted part MUST give the total and the count per member, and the callers answer
+  MUST accept a follow-up parameter that lists one member's counted calls in full, like spec 010's
+  per-member follow-up. The text form MUST show the counts and the line.
 - **FR-017**: Every HTTP call shown (callers answer, dependencies/dependents, symbol context) MUST
   carry its path state including `several`, its value count and patterns when closed, and its open
   reason when open.
