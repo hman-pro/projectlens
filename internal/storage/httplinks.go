@@ -44,10 +44,11 @@ type HTTPLinkCallRow struct {
 	FactsCommit                             string
 	DecidedAt                               time.Time
 	Candidates                              []string
-	// PathState (resolved, partial, unresolved), PathSource (parameter, local,
-	// field, call_result, unknown), PathSourceName, PathPattern and PlacedRepo
-	// are the path facts of c003. "" is stored NULL; on read a NULL state is
-	// "unresolved" and a NULL source "unknown" (rows from before c003).
+	// PathState (resolved, several, partial, unresolved), PathSource
+	// (parameter, local, field, call_result, unknown), PathSourceName and
+	// PlacedRepo are the path facts of c003 and c004. "" is stored NULL; on
+	// read a NULL state is "unresolved" and a NULL source "unknown" (rows
+	// from before c003).
 	PathState, PathSource, PathSourceName, PlacedRepo string
 	// PathPatterns: one pattern for an open or single-value call, every pattern
 	// of a closed set. PathValues is the closed set's value count (0 stored
