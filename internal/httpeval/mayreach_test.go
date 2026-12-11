@@ -15,9 +15,10 @@ func TestMayReach(t *testing.T) {
 		{"anchored start differs", "/orders/*", "/v1/orders/{id}", false, false},
 		{"unanchored start absorbs a prefix", "*/orders/*", "/v1/orders/{id}", false, true},
 		{"star spans segments", "/api/*", "/api/v1/orders/{id}", false, true},
-		{"trailing star segment needs a segment", "/api/*", "/api", false, false},
+		// Under an unknown mount prefix "/api", the star may be "api".
+		{"trailing star may be the route under a prefix", "/api/*", "/api", false, true},
 		{"leading star may hold nothing", "*/api", "/api", false, true},
-		{"leading star after slash needs a segment", "/*/api", "/api", false, false},
+		{"leading star after slash may be a mount prefix", "/*/api", "/api", false, true},
 		{"anchored end differs", "*/orders", "/orders/{id}/items", false, false},
 		{"anchored end matches", "*/orders", "/v1/orders", false, true},
 		{"literal segment may hold a parameter value", "/orders/active", "/orders/{id}", false, true},
@@ -50,6 +51,14 @@ func TestMayReach(t *testing.T) {
 		{"case folds for C#", "/Orders", "/orders", true, true},
 		{"query and trailing slash in template", "/orders", "/orders/", false, true},
 		{"norm form", "*/orders/*", "/orders/{}/items", false, true},
+		// The stored route may lack a mount prefix: it fits the value's tail.
+		{"route under an unknown mount prefix", "*/v2/tasks/*", "/tasks/{task_id}", false, true},
+		{"rooted value under a mount prefix", "/api/v2/tasks/7", "/tasks/{task_id}", false, true},
+		{"tail literal differs", "*/v2/jobs/*", "/tasks/{task_id}", false, false},
+		{"value shorter than the route", "/tasks", "/tasks/{task_id}", false, false},
+		{"tail star is one segment", "/v2/jobs/*", "/tasks/{task_id}", false, false},
+		{"catch-all under a mount prefix", "/app/static/a/b", "/static/{p:path}", false, true},
+		{"catch-all under a prefix needs its segment", "/app/static", "/static/{p:path}", false, false},
 	}
 	for _, tc := range cases {
 		if got := MayReach(tc.pattern, tc.tmpl, tc.fold); got != tc.want {
@@ -75,6 +84,16 @@ func TestSharedLiterals(t *testing.T) {
 	for _, tc := range cases {
 		if got := SharedLiterals(tc.pattern, tc.tmpl, tc.fold); got != tc.want {
 			t.Errorf("SharedLiterals(%q, %q, %v) = %d, want %d", tc.pattern, tc.tmpl, tc.fold, got, tc.want)
+		}
+	}
+}
+
+// TestAnchoredReach: the route taken as the whole path keeps the anchored
+// rules that the mount-prefix tail match relaxes.
+func TestAnchoredReach(t *testing.T) {
+	for _, tc := range [][2]string{{"/api/*", "/api"}, {"/*/api", "/api"}, {"/orders/*", "/v1/orders/{id}"}} {
+		if anchoredReach(tc[0], tc[1], false) {
+			t.Errorf("anchoredReach(%q, %q) = true, want false", tc[0], tc[1])
 		}
 	}
 }

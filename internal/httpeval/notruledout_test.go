@@ -111,3 +111,29 @@ func TestClassify(t *testing.T) {
 		})
 	}
 }
+
+// TestClassifyUnknownMountPrefix: a stored route may lack a mount prefix the
+// extractor did not compose (`include_router(r, prefix=f"/{V.v2.value}")`),
+// so a value whose trailing segments fit the route may reach it: it is not
+// ruled out, never not fit.
+func TestClassifyUnknownMountPrefix(t *testing.T) {
+	ep := NotRuledOutEndpoint{Identity: "svc|/tasks/{}|get_task", Member: "svc", Methods: []string{"GET"},
+		Template: "/tasks/{task_id}", Norm: "/tasks/{}", Language: "python"}
+	closed := NotRuledOutCall{State: StateSeveral, Closed: true, Patterns: []string{"*/v2/tasks/*"}, Method: "GET", Outcome: "unresolved"}
+	if got := Classify(closed, ep); got != AnswerNotRuledOut {
+		t.Errorf("closed */v2/tasks/* vs /tasks/{task_id} = %v, want not ruled out", got)
+	}
+	rooted := NotRuledOutCall{State: StateSeveral, Closed: true, Patterns: []string{"/api/v2/tasks/7"}, Method: "GET", Outcome: "unresolved"}
+	if got := Classify(rooted, ep); got != AnswerNotRuledOut {
+		t.Errorf("rooted /api/v2/tasks/7 = %v, want not ruled out", got)
+	}
+	// The route's own segments still have to fit the value's tail.
+	other := NotRuledOutCall{State: StateSeveral, Closed: true, Patterns: []string{"*/v2/jobs/*"}, Method: "GET", Outcome: "unresolved"}
+	if got := Classify(other, ep); got != AnswerNotFit {
+		t.Errorf("*/v2/jobs/* = %v, want not fit", got)
+	}
+	short := NotRuledOutCall{State: StateSeveral, Closed: true, Patterns: []string{"/tasks"}, Method: "GET", Outcome: "unresolved"}
+	if got := Classify(short, ep); got != AnswerNotFit {
+		t.Errorf("/tasks (shorter than the route) = %v, want not fit", got)
+	}
+}
