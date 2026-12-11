@@ -33,6 +33,13 @@ func (s srcText) line(off int) int {
 	return i
 }
 
+// pos returns the position of byte offset off: 1-based line, 0-based byte
+// column.
+func (s srcText) pos(off int) Pos {
+	line := s.line(off)
+	return Pos{Line: line, Col: off - s.starts[line-1]}
+}
+
 // lineEnd returns the offset of the end of the line containing off.
 func (s srcText) lineEnd(off int) int {
 	if i := strings.IndexByte(s.text[off:], '\n'); i >= 0 {

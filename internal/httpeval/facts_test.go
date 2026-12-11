@@ -116,7 +116,7 @@ func TestFactsFixtureHandlers(t *testing.T) {
 		// a minimal-API lambda at top level has no handler symbol
 		{"billing-api", "Program.cs", 6, "/health|" + TopLevel, "", []string{"GET"}},
 	} {
-		fs := ExtractFacts(memberCorpus(c, tc.member, tc.member))
+		fs := ExtractFacts(memberCorpus(c, tc.member, tc.member), nil)
 		e := factEndpointByLine(t, fs, tc.file, tc.line)
 		if e.Key != tc.key || e.HandlerScip != tc.scip || !reflect.DeepEqual(e.Methods, tc.methods) {
 			t.Errorf("%s:%s:%d = key %q scip %q methods %v; want %q %q %v",
@@ -137,7 +137,7 @@ func TestFactsFixtureHandlers(t *testing.T) {
 			}
 		}
 	}
-	fs := ExtractFacts(memberCorpus(rich, "orders-svc", "orders-svc"))
+	fs := ExtractFacts(memberCorpus(rich, "orders-svc", "orders-svc"), nil)
 	for line, want := range map[int]string{3: "get_order", 5: "lines", 13: "api_orders"} {
 		if e := factEndpointByLine(t, fs, "app.py", line); e.HandlerScip != scipOf("orders-svc", want) {
 			t.Errorf("app.py:%d handler scip %q, want %s", line, e.HandlerScip, want)
@@ -188,7 +188,7 @@ func TestFactsHandlerSymbolRules(t *testing.T) {
 		memFile("", "views2.py", "python", "def dup(): ...", sym(11, "dup", 1, 1)),
 		memFile("", "handlers.py", "python", "def one(): ...", SymbolSpan{ID: 12, Name: "one", Start: 1, End: 1, Scip: "scip one"}),
 	}}
-	fs := ExtractFacts(c)
+	fs := ExtractFacts(c, nil)
 	for line, want := range map[int]string{
 		4:  "",
 		5:  "scip one",
@@ -217,7 +217,7 @@ func TestFactsHandlerSymbolRules(t *testing.T) {
 		memFile("", "a.go", "go", "package main\nfunc show() {}\nfunc list() {}", sym(3, "show", 2, 2), sym(4, "list", 3, 3)),
 		memFile("", "b.go", "go", "package main\nfunc show() {}", sym(5, "show", 2, 2)),
 	}}
-	gfs := ExtractFacts(g)
+	gfs := ExtractFacts(g, nil)
 	for line, want := range map[int]string{3: "", 4: "scip list 2", 5: "scip routes 1"} {
 		if e := factEndpointByLine(t, gfs, "routes.go", line); e.HandlerScip != want {
 			t.Errorf("routes.go:%d (%s) handler scip %q, want %q", line, e.Handler, e.HandlerScip, want)
@@ -248,7 +248,7 @@ func TestFactsFoldEndpoints(t *testing.T) {
 	c := &Corpus{Redactor: NewRedactor(), Files: []FileText{memFile("", "app.py", "python", src,
 		SymbolSpan{ID: 1, Name: "h", Start: 8, End: 8, Scip: "scip h"},
 		SymbolSpan{ID: 2, Name: "g", Start: 9, End: 9, Scip: "scip g"})}}
-	fs := ExtractFacts(c)
+	fs := ExtractFacts(c, nil)
 	if len(fs.Endpoints) != 2 {
 		t.Fatalf("endpoints = %+v", fs.Endpoints)
 	}
@@ -279,7 +279,7 @@ func TestFactsGoHandlersDoNotFold(t *testing.T) {
 	}, "\n")
 	c := &Corpus{Redactor: NewRedactor(), Files: []FileText{memFile("", "routes.go", "go", src,
 		SymbolSpan{ID: 1, Name: "routes", Start: 2, End: 7, Scip: "scip routes"})}}
-	fs := ExtractFacts(c)
+	fs := ExtractFacts(c, nil)
 	var keys []string
 	for _, e := range fs.Endpoints {
 		keys = append(keys, e.Key)
@@ -300,7 +300,7 @@ func TestFactsCallsAndMetrics(t *testing.T) {
 	c.Stats = CorpusStats{FilesSkippedChanged: 2, FilesSkippedMissing: 1, ConfigDropped: 4}
 	c.Files = append(c.Files, memFile("storefront", "shop/boot.py", "python",
 		"import requests\nrequests.get(\"http://catalog-api:8080/items/1\")\n"))
-	fs := ExtractFacts(c)
+	fs := ExtractFacts(c, nil)
 
 	if !sort.SliceIsSorted(fs.Calls, func(i, j int) bool { return fs.Calls[i].ID() < fs.Calls[j].ID() }) {
 		t.Error("calls not sorted by id")
@@ -340,7 +340,7 @@ func TestFactsCallsAndMetrics(t *testing.T) {
 func TestFactsIgnoreSlug(t *testing.T) {
 	c := scipFixtureCorpus(t)
 	for _, member := range []string{"catalog-api", "billing-api", "storefront"} {
-		named, blank := ExtractFacts(memberCorpus(c, member, member)), ExtractFacts(memberCorpus(c, member, ""))
+		named, blank := ExtractFacts(memberCorpus(c, member, member), nil), ExtractFacts(memberCorpus(c, member, ""), nil)
 		if !reflect.DeepEqual(named.Endpoints, blank.Endpoints) || named.Metrics != blank.Metrics {
 			t.Errorf("%s: endpoints or metrics depend on the slug\n named %+v\n blank %+v", member, named, blank)
 		}
@@ -360,7 +360,7 @@ func TestFactsIgnoreSlug(t *testing.T) {
 // and read back, keeps its exported fields and decides exactly as before.
 func TestFactsCallerJSONRoundTrip(t *testing.T) {
 	c := scipFixtureCorpus(t)
-	eps, _, _, _ := extractAll(c)
+	eps, _, _, _ := extractAll(c, nil)
 	rules := NewRules(c.Config)
 	hosts := configHosts(c.Config)
 	cfgOf := map[string][]ConfigValue{}
@@ -369,12 +369,13 @@ func TestFactsCallerJSONRoundTrip(t *testing.T) {
 	}
 	n := 0
 	for _, member := range []string{"catalog-api", "billing-api", "storefront"} {
-		for _, cl := range ExtractFacts(memberCorpus(c, member, member)).Calls {
+		for _, cl := range ExtractFacts(memberCorpus(c, member, member), nil).Calls {
 			n++
 			id := cl.ID()
 			stored := storedCopy(t, cl)
 			want := cl
 			want.consts, want.locals, want.scope, want.wscope, want.fn = nil, nil, nameScope{}, nameScope{}, fnInfo{}
+			want.vq, want.vals = nil, nil
 			if !reflect.DeepEqual(stored, want) {
 				t.Errorf("%s: exported fields changed\n got  %+v\n want %+v", id, stored, want)
 			}

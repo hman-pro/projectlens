@@ -216,3 +216,31 @@ func TestBuildCallersCSharpExtensionAndGeneric(t *testing.T) {
 		t.Fatalf("csharp ext = %+v", got)
 	}
 }
+
+func TestBuildCallersUnbindableSiteKept(t *testing.T) {
+	client := FileText{Member: "storefront", Path: "client.py", Language: "python",
+		Lines:   strings.Split("def fetch(path):\n    return session.get(path)", "\n"),
+		Symbols: []SymbolSpan{{ID: 1, Name: "fetch", Signature: "def fetch(path)", Start: 1, End: 2}}}
+	use := FileText{Member: "storefront", Path: "use.py", Language: "python",
+		Lines:   strings.Split("def run(args):\n    return fetch()\n\ndef other():\n    return 1", "\n"),
+		Symbols: []SymbolSpan{{ID: 2, Name: "run", Signature: "def run(args)", Start: 1, End: 2}, {ID: 3, Name: "other", Signature: "def other()", Start: 4, End: 5}}}
+	sites := map[symKey][]CallSite{{"storefront", 1}: {
+		{Member: "storefront", Caller: use.Symbols[0], File: "use.py", Line: 2},
+		{Member: "storefront", Caller: use.Symbols[1], File: "use.py", Line: 5}, // no call in the span
+	}}
+	got := BuildCallers(wrapperCorpus([]FileText{client, use}, sites), ExtractCalls(client))
+	if len(got) != 2 {
+		t.Fatalf("callers = %+v", got)
+	}
+	for _, g := range got {
+		if g.Wrapper == nil || g.Wrapper.File != "client.py" || g.URLExpr != "path" || g.File != "use.py" {
+			t.Errorf("caller = %+v", g)
+		}
+		if g.vq != nil || g.vals == nil || g.vals.Closed || g.vals.Reason != ReasonNoCallSite {
+			t.Errorf("%s: vq %+v vals %+v, want open no_call_site and no query", g.ID(), g.vq, g.vals)
+		}
+	}
+	if got[0].Line != 2 || got[1].Line != 5 {
+		t.Errorf("lines = %d, %d", got[0].Line, got[1].Line)
+	}
+}

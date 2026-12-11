@@ -97,6 +97,7 @@ type RawCall struct {
 	Language, Method, URLExpr string
 	Symbol                    SymbolSpan
 	TopLevel                  bool
+	urlPos                    Pos // where the URL argument's value starts in File
 }
 
 // WrapperSite is the raw call a wrapper caller came through. SnippetStart is
@@ -133,6 +134,8 @@ type Caller struct {
 	scope  nameScope           // where names in URLExpr are read: the call's enclosing function and class
 	wscope nameScope           // the same for names in Wrapper.URLExpr (the wrapper's raw call)
 	fn     fnInfo              // the function holding the call (for a wrapper caller, the call site's), for path-source classification
+	vq     *ValueQuery         // the value-set query of a C#/Python caller; nil for Go and unbindable callers
+	vals   *ValueSet           // the value set src answered, or the open set of a Go or unbindable caller
 }
 
 // Resolution is a caller's URL resolution against its own member's config

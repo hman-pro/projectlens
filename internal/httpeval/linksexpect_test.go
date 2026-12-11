@@ -43,7 +43,7 @@ func TestLinksExpectMatchesExtraction(t *testing.T) {
 	c := fixtureCorpus(t)
 	c.Files = append(c.Files, readFixture(t, "go", "catalog-api", "selfcheck.go"),
 		readFixture(t, "python", "storefront", "shop/dynamic_client.py"))
-	eps, _, _, callers := extractAll(c)
+	eps, _, _, callers := extractAll(c, nil)
 	hosts := ConfigHosts(c.Config)
 	rules := NewRules(c.Config)
 

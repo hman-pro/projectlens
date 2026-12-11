@@ -121,7 +121,7 @@ func inventoryCorpus(zzRoute string) *httpeval.Corpus {
 
 func storeFacts(t *testing.T, db *storage.DB, c *httpeval.Corpus, commit string) {
 	t.Helper()
-	rows, err := httpeval.FactsToRows(httpeval.ExtractFacts(c), commit)
+	rows, err := httpeval.FactsToRows(httpeval.ExtractFacts(c, nil), commit)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -64,7 +64,7 @@ func spanOf(f FileText, line int) Span {
 // scorer's: it gets every extracted caller and endpoint. A cancelled ctx is
 // an error and no report.
 func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
-	eps, epSpans, firstEP, callers := extractAll(c)
+	eps, epSpans, firstEP, callers := extractAll(c, nil)
 	if in.Oracle {
 		if err := oracleConflicts(in.Cases, epSpans, callers); err != nil {
 			return Report{}, err
@@ -229,7 +229,7 @@ func questionPath(cl Caller, cfg []ConfigValue, hosts map[string]bool) (string, 
 // forms, redacted once per endpoint so the counts do not grow with every
 // prompt or file that shows it), each endpoint's span (the last extracted
 // wins), the first extracted endpoint per id, and every caller.
-func extractAll(c *Corpus) ([]Endpoint, map[string]Span, map[string]Endpoint, []Caller) {
+func extractAll(c *Corpus, src ValueSource) ([]Endpoint, map[string]Span, map[string]Endpoint, []Caller) {
 	var eps []Endpoint
 	first := map[string]Endpoint{}
 	var raw []RawCall
@@ -268,6 +268,7 @@ func extractAll(c *Corpus) ([]Endpoint, map[string]Span, map[string]Endpoint, []
 			cl.locals = localPathTexts(f, *cl)
 		}
 	}
+	attachValueSets(callers, src)
 	PrepareCallers(callers, c.Config)
 	return eps, epSpans, first, callers
 }
@@ -275,8 +276,8 @@ func extractAll(c *Corpus) ([]Endpoint, map[string]Span, map[string]Endpoint, []
 // Shortlists lists every caller of the corpus in id order, each with its
 // shortlist of at most size endpoints (0: every endpoint; against the caller
 // member's own config values), for the candidates file. No decider runs.
-func Shortlists(c *Corpus, size int) ([]Caller, map[string][]Endpoint) {
-	eps, _, _, callers := extractAll(c)
+func Shortlists(c *Corpus, size int, src ValueSource) ([]Caller, map[string][]Endpoint) {
+	eps, _, _, callers := extractAll(c, src)
 	cfgOf := map[string][]ConfigValue{}
 	for _, v := range c.Config {
 		cfgOf[v.Member] = append(cfgOf[v.Member], v)
@@ -296,7 +297,7 @@ func LoadShortlists(ctx context.Context, members []MemberSource, size int) ([]Ca
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("eval-http: %w", err)
 	}
-	callers, short := Shortlists(c, size)
+	callers, short := Shortlists(c, size, nil)
 	return callers, short, c.Warnings, nil
 }
 

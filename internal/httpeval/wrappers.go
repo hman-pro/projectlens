@@ -295,6 +295,12 @@ func BuildCallers(c *Corpus, raw []RawCall) []Caller {
 }
 
 func rawCaller(c *Corpus, rc RawCall) Caller {
+	cl := rawCallerBase(c, rc)
+	cl.vq = &ValueQuery{File: rc.File, Arg: rc.urlPos}
+	return cl
+}
+
+func rawCallerBase(c *Corpus, rc RawCall) Caller {
 	name, scip := TopLevel, ""
 	if !rc.TopLevel {
 		name, scip = rc.Symbol.Name, rc.Symbol.Scip
@@ -309,7 +315,8 @@ func rawCaller(c *Corpus, rc RawCall) Caller {
 }
 
 // wrapperCallers returns the callers of a wrapper raw call; handled is false
-// when the call is no wrapper or none of its call sites could be bound.
+// when the call is no wrapper or it has no call site. A call site whose
+// argument cannot be found is still a caller, with an open value set.
 func wrapperCallers(c *Corpus, rc RawCall) (out []Caller, handled bool) {
 	param, idx, ok := wrapperParam(rc)
 	if !ok {
@@ -332,29 +339,35 @@ func wrapperCallers(c *Corpus, rc RawCall) (out []Caller, handled bool) {
 		if !ok {
 			continue
 		}
-		line, expr, ok := boundArgument(cf, cs, rc.Symbol.Name, param, idx)
-		if !ok {
-			continue
-		}
 		seen[cs.Caller.ID] = true
 		handled = true
 		w := *site
+		line, expr, pos, bound := boundArgument(cf, cs, rc.Symbol.Name, param, idx)
+		cl := Caller{Language: cf.Language, Method: rc.Method, Symbol: cs.Caller.Name, SymbolScip: cs.Caller.Scip, Wrapper: &w}
+		if bound {
+			cl.vq = &ValueQuery{File: rc.File, Arg: rc.urlPos,
+				Bind: map[string]ArgRef{param: {File: cs.File, Pos: pos}}}
+		} else {
+			// No call to the wrapper was found at the site: keep the caller
+			// at the site's line, with the wrapper's own URL expression.
+			line, expr = max(cs.Line, 1), rc.URLExpr
+			cl.vals = &ValueSet{Reason: ReasonNoCallSite}
+		}
 		start, _ := snippetBounds(cf, line)
-		out = append(out, Caller{
-			Ref:      Ref{Member: cs.Member, File: cs.File, Line: line},
-			Language: cf.Language, Method: rc.Method,
-			URLExpr: c.Redactor.Excerpt(expr), Symbol: cs.Caller.Name, SymbolScip: cs.Caller.Scip,
-			Snippet: c.Redactor.Excerpt(Snippet(cf, line)), SnippetStart: start, Wrapper: &w,
-		})
+		cl.Ref = Ref{Member: cs.Member, File: cs.File, Line: line}
+		cl.URLExpr = c.Redactor.Excerpt(expr)
+		cl.Snippet, cl.SnippetStart = c.Redactor.Excerpt(Snippet(cf, line)), start
+		out = append(out, cl)
 	}
 	return out, handled
 }
 
 // boundArgument finds the call of name at the call site and returns its line
-// and the argument bound to param (by keyword, else by position idx). When the
+// and the argument bound to param (by keyword, else by position idx), with the
+// position of that argument's value. When the
 // edge has no line, or the line holds no call, the first name( inside the
 // caller's span is used.
-func boundArgument(f FileText, cs CallSite, name, param string, idx int) (int, string, bool) {
+func boundArgument(f FileText, cs CallSite, name, param string, idx int) (int, string, Pos, bool) {
 	src := newSrcText(f)
 	re := regexp.MustCompile(`\b` + regexp.QuoteMeta(name) + `\s*(?:<[^()]*>)?\s*\(`)
 	spanLo, spanHi := cs.Caller.Start, cs.Caller.End
@@ -365,7 +378,7 @@ func boundArgument(f FileText, cs CallSite, name, param string, idx int) (int, s
 		spanHi = len(f.Lines)
 	}
 	if spanLo > spanHi {
-		return 0, "", false
+		return 0, "", Pos{}, false
 	}
 	lo := func(line int) int { return src.starts[line-1] }
 	hi := src.lineEnd(src.starts[spanHi-1])
@@ -385,7 +398,7 @@ func boundArgument(f FileText, cs CallSite, name, param string, idx int) (int, s
 		start, open, found = find(spanLo)
 	}
 	if !found {
-		return 0, "", false
+		return 0, "", Pos{}, false
 	}
 	args, _ := parseArgs(src.text, open, 0)
 	kw := regexp.MustCompile(`^(\w+)\s*=[^=]`)
@@ -395,11 +408,13 @@ func boundArgument(f FileText, cs CallSite, name, param string, idx int) (int, s
 	line := src.line(start)
 	for _, a := range args {
 		if m := kw.FindStringSubmatch(a.text); m != nil && m[1] == param {
-			return line, collapse(strings.TrimSpace(a.text[len(m[0])-1:])), true
+			rest := a.text[len(m[0])-1:]
+			off := a.start + len(m[0]) - 1 + len(rest) - len(strings.TrimLeft(rest, " \t\r\n"))
+			return line, collapse(strings.TrimSpace(rest)), src.pos(off), true
 		}
 	}
 	if idx < len(args) && !kw.MatchString(args[idx].text) && args[idx].text != "" {
-		return line, collapse(args[idx].text), true
+		return line, collapse(args[idx].text), src.pos(args[idx].start), true
 	}
-	return 0, "", false
+	return 0, "", Pos{}, false
 }

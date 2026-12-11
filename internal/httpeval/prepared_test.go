@@ -30,7 +30,7 @@ func storedCopy(t *testing.T, c Caller) Caller {
 // tail and prompt material. It returns the prepared callers by id.
 func assertPreparedEquivalent(t *testing.T, c *Corpus) map[string]Caller {
 	t.Helper()
-	eps, _, _, callers := extractAll(c)
+	eps, _, _, callers := extractAll(c, nil)
 	if len(callers) == 0 {
 		t.Fatal("corpus has no callers")
 	}
@@ -289,7 +289,7 @@ func TestPreparedRichEquivalent(t *testing.T) {
 	// constant, a wrapper with a module constant, a config base, a C# route
 	// matched case-insensitively; the external host links nothing.
 	c := richCorpus()
-	eps, _, _, _ := extractAll(c)
+	eps, _, _, _ := extractAll(c, nil)
 	rules := NewRules(c.Config)
 	for id, want := range map[string]string{
 		"web:web/client.py:10": "orders-svc:app.py:13",

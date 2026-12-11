@@ -63,7 +63,7 @@ func (idx *Indexer) extractHTTPFacts(ctx context.Context, commitSHA string) (htt
 	if err := ctx.Err(); err != nil {
 		return httpeval.MemberFacts{}, wrapHTTP("extract", err)
 	}
-	facts := httpeval.ExtractFacts(corpus)
+	facts := httpeval.ExtractFacts(corpus, nil)
 	rows, err := httpeval.FactsToRows(facts, commitSHA)
 	if err != nil {
 		return httpeval.MemberFacts{}, wrapHTTP("convert facts", err)

@@ -63,18 +63,29 @@ func ExtractCalls(f FileText) []RawCall {
 }
 
 // callAt builds a call from the argument at index urlIdx of the call whose "("
-// is at open. It returns false when the argument is missing.
+// is at open. It returns false when the argument is missing. The call's urlPos
+// is where the URL value starts, past any url=/uri= keyword.
 func callAt(s srcText, start, open, urlIdx int, method string) (RawCall, bool) {
 	args, _ := parseArgs(s.text, open, urlIdx+1)
 	if len(args) <= urlIdx || args[urlIdx].text == "" {
 		return RawCall{}, false
 	}
 	u := args[urlIdx].text
+	skip := 0
 	if k := strings.TrimSpace(strings.SplitN(u, "=", 2)[0]); (k == "url" || k == "uri") && strings.Contains(u, "=") && !strings.HasPrefix(u, "=") {
-		u = strings.TrimSpace(strings.SplitN(u, "=", 2)[1])
+		rest := strings.SplitN(u, "=", 2)[1]
+		skip = strings.Index(u, "=") + 1 + len(rest) - len(strings.TrimLeft(rest, " \t\r\n"))
+		u = strings.TrimSpace(rest)
+	} else if m := csNamedArgRe.FindString(u); m != "" {
+		skip = len(m)
 	}
-	return RawCall{Ref: Ref{Line: s.line(start)}, Method: method, URLExpr: collapse(u)}, true
+	return RawCall{Ref: Ref{Line: s.line(start)}, Method: method, URLExpr: collapse(u),
+		urlPos: s.pos(args[urlIdx].start + skip)}, true
 }
+
+// csNamedArgRe matches the "name:" prefix of a C# named argument and the
+// spaces after it.
+var csNamedArgRe = regexp.MustCompile(`^[A-Za-z_]\w*\s*:\s*`)
 
 var (
 	pyCallRe    = regexp.MustCompile(`\b(requests|httpx|(?i:\w*(?:session|client)\w*))\.(get|post|put|patch|delete|head|options|request)\(`)
