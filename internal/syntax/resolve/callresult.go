@@ -853,6 +853,17 @@ func (ev *evaluator) moduleBinds(fi int, n string) bool {
 	return false
 }
 
+// moduleImports reports whether Python file fi's module level imports n
+// by name or has a star import.
+func (ev *evaluator) moduleImports(fi int, n string) bool {
+	for _, imp := range ev.v.r.imports[fi] {
+		if !imp.Nested && (imp.Name == n || imp.Name == "*") {
+			return true
+		}
+	}
+	return false
+}
+
 // pyBuiltinNames are the names Python's builtins module defines.
 var pyBuiltinNames = set("ArithmeticError", "AssertionError", "AttributeError", "BaseException",
 	"BaseExceptionGroup", "BlockingIOError", "BrokenPipeError", "BufferError", "BytesWarning",

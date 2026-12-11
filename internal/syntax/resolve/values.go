@@ -603,7 +603,13 @@ func (ev *evaluator) name(s at, e syntax.Expr) result {
 			if v.outside[langName{"python", n}] {
 				return openResult(ReasonUnknownBinding) // `m.n = v` from another module
 			}
-			return ev.scoped(at{file: s.file, sym: -1, hops: s.hops}, n, false)
+			r := ev.scoped(at{file: s.file, sym: -1, hops: s.hops}, n, false)
+			if ev.moduleImports(s.file, n) {
+				// Also bound by an import (`try: from m import n` / `except
+				// ImportError: n = v`, a star import): the imported name too.
+				r = union([]result{r, leafResult(e, false)})
+			}
+			return r
 		}
 		if !ev.moduleBinds(s.file, n) {
 			// Bound by a module-level loop, with, comprehension or lambda
@@ -710,6 +716,11 @@ func (ev *evaluator) bindings(s at, n string) (r result, param bool) {
 	addLocals(s, own)
 	if len(own) == 0 && s.sym >= 0 {
 		for _, p := range b.primary(s.file, s.sym, n, s.init) {
+			if !s.init && ev.recordWritten(p, n) {
+				// A positional record's property, read in a member body:
+				// `with` or an object initializer may have changed it.
+				return openResult(ReasonUnknownBinding), true
+			}
 			addLocals(at{file: p.file, sym: p.sym, hops: s.hops}, b.locals[p.file][p.sym][n])
 		}
 	}
@@ -717,6 +728,34 @@ func (ev *evaluator) bindings(s at, n string) (r result, param bool) {
 		return openResult(ReasonUnknownBinding), param
 	}
 	return nonEmpty(union(rs)), param
+}
+
+// recordWritten reports whether primary-constructor parameter n of the
+// type at p is a positional record property that a binding other than the
+// constructor may set, as a field so named is: a `with` or other binding
+// through another object, an object initializer, a write in the type's
+// hierarchy, or a type linked to it across projects.
+func (ev *evaluator) recordWritten(p scope, n string) bool {
+	v, b := ev.v, ev.v.b
+	f := &v.r.files[p.file]
+	k := typeKey(f.Language, &f.Symbols[p.sym])
+	if v.typeKinds[k] != "record" {
+		return false
+	}
+	if v.outside[langName{k.lang, n}] || ev.crossBinds(k, n) {
+		return true
+	}
+	for _, ck := range b.hierarchy(k) {
+		if v.unvalued[ck][n] {
+			return true
+		}
+		for _, fb := range b.fields[ck] {
+			if fb.name == n {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // nonEmpty makes a closed result without values open.
@@ -776,7 +815,7 @@ func (ev *evaluator) constant(k classKey, n string) (result, bool) {
 		}
 		level = next
 	}
-	if len(owners) == 0 || v.outside[langName{k.lang, n}] || ev.crossBinds(k, n) {
+	if len(owners) == 0 || v.outside[langName{k.lang, n}] || ev.crossBinds(k, n) || ev.pyShadowed(k, n) {
 		return result{}, false
 	}
 	var rs []result
@@ -831,7 +870,7 @@ func (ev *evaluator) field(k classKey, n string, hops int) result {
 
 func (ev *evaluator) fieldBindings(k classKey, n string, hops int) result {
 	v, b := ev.v, ev.v.b
-	if v.outside[langName{k.lang, n}] || ev.crossBinds(k, n) {
+	if v.outside[langName{k.lang, n}] || ev.crossBinds(k, n) || ev.pyShadowed(k, n) {
 		return openResult(ReasonUnknownBinding)
 	}
 	hier := b.hierarchy(k)
@@ -862,6 +901,47 @@ func (ev *evaluator) fieldBindings(k classKey, n string, hops int) result {
 		}
 	}
 	return nonEmpty(union(rs))
+}
+
+// pyShadowed reports whether Python member n of type k may hold a value
+// its field bindings do not show: a type of k's hierarchy defines a method
+// (a property included) named n, or n is bound in a class body of the
+// hierarchy while a type of it may get a constructor the member's code does
+// not show, which takes each class-body name as a keyword (a dataclass,
+// pydantic model, attrs class or NamedTuple): a class decorator, or a base
+// outside the project that is not inert.
+func (ev *evaluator) pyShadowed(k classKey, n string) bool {
+	if k.lang != "python" {
+		return false
+	}
+	v := ev.v
+	synth, body := false, false
+	for _, ck := range v.b.hierarchy(k) {
+		for _, e := range v.r.members[ck] {
+			if e.sym.Name == n {
+				return true
+			}
+		}
+		for _, base := range v.unresolvedBases[ck] {
+			if !inertBases[ck.lang][base] {
+				synth = true
+			}
+		}
+		for _, te := range v.params().types[ck] {
+			if len(decorators(te.sym)) > 0 {
+				synth = true
+			}
+			if len(v.b.locals[te.file][v.symIndex[te.sym]][n]) > 0 {
+				body = true // a class-body annotation without a value
+			}
+		}
+		for _, fb := range v.b.fields[ck] {
+			if fb.name == n && ev.declaration(fb) {
+				body = true
+			}
+		}
+	}
+	return synth && body
 }
 
 // uninitialized reports whether fb declares a C# field or auto-property

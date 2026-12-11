@@ -4607,3 +4607,274 @@ func TestValueSetsParametersReview3(t *testing.T) {
 		"anon-method":  "closed field:path 'http://h' 'http://h/am'",
 	})
 }
+
+// Final review (I1): four shapes that closed a set missing a value the
+// member's code shows.
+
+const finalDataclassPy = `import requests
+from dataclasses import dataclass
+from typing import NamedTuple
+from pydantic import BaseModel
+import attr
+
+
+@dataclass
+class DC:
+    path: str = "/dc-default"
+
+    def go(self):
+        requests.get(self.path)  # q:dataclass
+
+
+def make_dc():
+    return DC(path="/dc-other")
+
+
+@dataclass
+class Bare:
+    path: str
+
+    def reset(self):
+        self.path = "/bare-reset"
+
+    def go(self):
+        requests.get(self.path)  # q:dataclass-nodefault
+
+
+class Sub(DC):
+    path = "/sub"
+
+    def go2(self):
+        requests.get(self.path)  # q:dataclass-sub
+
+
+class PM(BaseModel):
+    path: str = "/pm"
+
+    def go(self):
+        requests.get(self.path)  # q:pydantic
+
+
+class NT(NamedTuple):
+    path: str = "/nt"
+
+    def go(self):
+        requests.get(self.path)  # q:namedtuple
+
+
+@attr.s(auto_attribs=True)
+class AT:
+    path: str = "/at"
+
+    def go(self):
+        requests.get(self.path)  # q:attrs
+
+
+class Plain:
+    path = "/plain"
+
+    def go(self):
+        requests.get(self.path)  # q:plain
+
+
+class Inert(object):
+    path = "/inert"
+
+    def go(self):
+        requests.get(self.path)  # q:inert-base
+`
+
+const finalShadowPy = `import requests
+
+
+class Base:
+    path = "/base"
+
+    def go(self):
+        requests.get(self.path)  # q:prop-override
+
+
+class Sub(Base):
+    @property
+    def path(self):
+        return "/sub-prop"
+
+
+class Base2:
+    path = "/base2"
+
+    def go(self):
+        requests.get(self.path)  # q:method-shadow
+
+
+class Sub2(Base2):
+    def path(self):
+        return "/x"
+
+
+class Base3:
+    def __init__(self):
+        self.path = "/base3"
+
+    def go(self):
+        requests.get(self.path)  # q:prop-override-field
+
+
+class Sub3(Base3):
+    @property
+    def path(self):
+        return "/sub3"
+
+    @path.setter
+    def path(self, v):
+        pass
+
+
+class Lone:
+    path = "/lone"
+
+    def go(self):
+        requests.get(self.path)  # q:no-shadow
+`
+
+const finalImportPy = `import requests
+
+try:
+    from app.settings import BASE
+except ImportError:
+    BASE = "/fallback"
+
+
+def f1():
+    requests.get(BASE)  # q:try-import
+
+
+M = "/m1"
+
+
+def f2():
+    requests.get(M)  # q:later-star
+
+
+N = "/n1"
+
+
+def f3():
+    requests.get(N)  # q:assigned-only
+
+from app.other import *
+`
+
+const finalImportNoStarPy = `import requests
+
+try:
+    from app.settings import BASE
+except ImportError:
+    BASE = "/fallback"
+
+
+def f1():
+    requests.get(BASE)  # q:try-import
+
+N = "/n1"
+
+
+def f3():
+    requests.get(N)  # q:assigned-only
+`
+
+const finalRecordCs = `using System.Net.Http;
+
+namespace Acme.App
+{
+    public record Rec(string Path)
+    {
+        private static readonly HttpClient http = new HttpClient();
+        public void Go() { http.GetAsync(Path); } // q:positional-with
+    }
+
+    public class UsesRec
+    {
+        public void M() { var r = new Rec("/pos"); var r2 = r with { Path = "/pos-with" }; r2.Go(); }
+    }
+
+    public record Rec2(string Url)
+    {
+        private static readonly HttpClient http = new HttpClient();
+        public void Go() { http.GetAsync(Url); } // q:positional-init
+    }
+
+    public class UsesRec2
+    {
+        public void M() { var r = new Rec2("/pos2") { Url = "/pos-init" }; r.Go(); }
+    }
+
+    public record Rec3(string Addr)
+    {
+        private static readonly HttpClient http = new HttpClient();
+        public string Copy { get; } = Addr;
+        public void Go() { http.GetAsync(Addr); } // q:positional-plain
+        public void Go2() { http.GetAsync(Copy); } // q:positional-initializer
+        public static Rec3 Make() => new Rec3("/pos3");
+    }
+
+    public class Prim(string where)
+    {
+        private static readonly HttpClient http = new HttpClient();
+        public void Go() { http.GetAsync(where); } // q:primary-class
+        public static Prim Make() => new Prim("/prim");
+    }
+
+    public class Writer
+    {
+        public void W(Rec3 r) { var c = r with { Copy = "/copy" }; }
+    }
+}
+`
+
+func TestValueSetsFinalReview(t *testing.T) {
+	dc := extractAll(t, []srcFile{{rel: "app/dc.py", module: "app.dc", project: "app", src: finalDataclassPy}})
+	runValues(t, dc, "app/dc.py", finalDataclassPy, map[string]string{
+		// A decorator or a library base may synthesise a constructor that
+		// binds each class-body name: DC(path="/dc-other").
+		"dataclass":           "open unknown_binding field:path",
+		"dataclass-nodefault": "open unknown_binding field:path",
+		"dataclass-sub":       "open unknown_binding field:path",
+		"pydantic":            "open unknown_binding field:path",
+		"namedtuple":          "open unknown_binding field:path",
+		"attrs":               "open unknown_binding field:path",
+		"plain":               "closed own '/plain'",
+		"inert-base":          "closed own '/inert'",
+	})
+	sh := extractAll(t, []srcFile{{rel: "app/sh.py", module: "app.sh", project: "app", src: finalShadowPy}})
+	runValues(t, sh, "app/sh.py", finalShadowPy, map[string]string{
+		// A subtype's property or method of the name shadows the attribute.
+		"prop-override":       "open unknown_binding field:path",
+		"method-shadow":       "open unknown_binding field:path",
+		"prop-override-field": "open unknown_binding field:path",
+		"no-shadow":           "closed own '/lone'",
+	})
+	// A module-level name bound by an import as well as an assignment holds
+	// either: the assignment's values and the imported name as a leaf.
+	im := extractAll(t, []srcFile{{rel: "app/im.py", module: "app.im", project: "app", src: finalImportPy}})
+	runValues(t, im, "app/im.py", finalImportPy, map[string]string{
+		"try-import":    "closed own '/fallback' '<BASE>'",
+		"later-star":    "closed own '/m1' '<M>'",
+		"assigned-only": "closed own '/n1' '<N>'",
+	})
+	ns := extractAll(t, []srcFile{{rel: "app/im.py", module: "app.im", project: "app", src: finalImportNoStarPy}})
+	runValues(t, ns, "app/im.py", finalImportNoStarPy, map[string]string{
+		"try-import":    "closed own '/fallback' '<BASE>'",
+		"assigned-only": "closed own '/n1'",
+	})
+	// A positional record property is written by `with` and by an object
+	// initializer; an initializer reads the parameter itself.
+	cs := extractAll(t, []srcFile{{rel: "src/App/R.cs", project: "src/App", src: finalRecordCs}})
+	runValues(t, cs, "src/App/R.cs", finalRecordCs, map[string]string{
+		"positional-with":        "open unknown_binding parameter:Path",
+		"positional-init":        "open unknown_binding parameter:Url",
+		"positional-plain":       "closed parameter:Addr '/pos3'",
+		"positional-initializer": "open unknown_binding field:Copy",
+		"primary-class":          "closed parameter:where '/prim'",
+	})
+}
