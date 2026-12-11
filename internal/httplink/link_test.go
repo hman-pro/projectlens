@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -360,11 +361,14 @@ func TestComputePathFacts(t *testing.T) {
 	for _, c := range set.Calls {
 		by[c.Line] = c
 	}
-	if c := by[3]; c.PathState != "resolved" || c.PathSource != "" || c.PathPattern != "" {
+	if c := by[3]; c.PathState != "resolved" || c.PathSource != "" || len(c.PathPatterns) != 1 || c.PathPatterns[0] != "" || c.PathValues != 0 {
 		t.Errorf("resolved call %+v", c)
 	}
-	if c := by[5]; c.PathState != "partial" || c.PathPattern != "/nowhere/*" {
+	if c := by[5]; c.PathState != "partial" || len(c.PathPatterns) != 1 || c.PathPatterns[0] != "/nowhere/*" {
 		t.Errorf("partial call %+v", c)
+	}
+	if c := by[5]; c.PathValues != 0 {
+		t.Errorf("open call stores a value count: %+v", c)
 	}
 	if c := by[7]; c.PathState != "unresolved" || c.PathSource != "parameter" || c.PathSourceName != "base" {
 		t.Errorf("unresolved call %+v", c)
@@ -472,5 +476,31 @@ func TestHasPathSources(t *testing.T) {
 		if got := hasPathSources(version); got != want {
 			t.Errorf("hasPathSources(%q) = %v, want %v", version, got, want)
 		}
+	}
+}
+
+// TestComputeValueSetColumns: a closed set stores every pattern and its value
+// count; an open call stores its one pattern and its open reason.
+func TestComputeValueSetColumns(t *testing.T) {
+	ms := unitMembers()
+	ms[0].version = "2.1"
+	ms[0].facts.Calls[0].Res = &httpeval.Resolution{State: httpeval.StateSeveral, Closed: true,
+		Patterns: []string{"/a", "/b"}, Values: []httpeval.ValueRes{{}, {}}}
+	ms[0].facts.Calls[1].Res = &httpeval.Resolution{State: httpeval.StatePartial, Pattern: "*/x",
+		OpenReason: httpeval.ReasonUnknownBinding}
+	set, _, err := compute(context.Background(), Input{Workspace: "w", Trigger: "index-links"}, ms, nil, nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	by := map[int]storage.HTTPLinkCallRow{}
+	for _, c := range set.Calls {
+		by[c.Line] = c
+	}
+	closed, open := by[3], by[5]
+	if closed.PathState != "several" || !slices.Equal(closed.PathPatterns, []string{"/a", "/b"}) || closed.PathValues != 2 || closed.PathOpenReason != "" {
+		t.Errorf("closed call %+v", closed)
+	}
+	if !slices.Equal(open.PathPatterns, []string{"*/x"}) || open.PathValues != 0 || open.PathOpenReason != "unknown_binding" {
+		t.Errorf("open call %+v", open)
 	}
 }

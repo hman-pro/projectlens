@@ -195,7 +195,7 @@ func notRuledOut(ctx context.Context, r *storage.HTTPLinkReader, e storage.HTTPL
 	}
 	var kept []scored
 	for _, c := range rows {
-		call := httpeval.NotRuledOutCall{State: c.PathState, Pattern: c.PathPattern, Method: c.Method, Outcome: c.Outcome,
+		call := httpeval.NotRuledOutCall{State: c.PathState, Patterns: c.PathPatterns, Closed: c.PathValues > 0, Method: c.Method, Outcome: c.Outcome,
 			Endpoint: c.EndpointIdentity, Listed: c.ListsEndpoint, Placed: c.PlacedRepo}
 		if httpeval.CannotRuleOut(call, ep) {
 			kept = append(kept, scored{c, ep.SharedLiterals(call)})

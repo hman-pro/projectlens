@@ -43,7 +43,7 @@ func notRuledOutWorkspaceWith(t *testing.T, extraWeb, extraZed int, summary stri
 	call := func(repo, file string, line int, method, outcome, state, pattern, ident string, cands ...string) storage.HTTPLinkCallRow {
 		c := storage.HTTPLinkCallRow{Repo: repo, FilePath: file, Line: line, SymbolName: "fetch", Language: "python",
 			Method: method, URLExpr: "url", Outcome: outcome, EndpointIdentity: ident, FactsCommit: "f1", DecidedAt: time.Now(),
-			Candidates: cands, PathState: state, PathPattern: pattern}
+			Candidates: cands, PathState: state, PathPatterns: []string{pattern}}
 		switch outcome {
 		case "matched":
 			c.Provenance, c.ConfidenceClass = "http_rule", "inferred"
@@ -216,7 +216,7 @@ func TestIntegration_CallersHostMapPlacement(t *testing.T) {
 	open := func(file, placed string, line int) storage.HTTPLinkCallRow {
 		return storage.HTTPLinkCallRow{Repo: "web", FilePath: file, Line: line, SymbolName: "fetch", Language: "python", Method: "GET",
 			URLExpr: "url", Outcome: "unresolved", FactsCommit: "f1", DecidedAt: time.Now(),
-			PathState: "unresolved", PathPattern: "*", PlacedRepo: placed}
+			PathState: "unresolved", PathPatterns: []string{"*"}, PlacedRepo: placed}
 	}
 	placed := []storage.HTTPLinkCallRow{open("placed_api.py", "api", 20), open("placed_zed.py", "zed", 21)}
 	summary := `{"host_map":{"declared":true,"entries":2},"members":{"api":{"facts_commit":"abc","path_sources":true},"web":{"facts_commit":"f1","path_sources":true},

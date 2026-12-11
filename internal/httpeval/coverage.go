@@ -81,7 +81,10 @@ func measureCoverage(ctx context.Context, c *Corpus, callers []Caller, eps []End
 		state, source := callerPath(cl)
 		f := callFacts{call: NotRuledOutCall{State: state, Method: cl.Method}, source: source}
 		if cl.Res != nil {
-			f.call.Pattern = cl.Res.Pattern
+			f.call.Patterns, f.call.Closed = []string{cl.Res.Pattern}, cl.Res.Closed
+			if cl.Res.Closed {
+				f.call.Patterns = cl.Res.Patterns
+			}
 		}
 		use := all
 		if pl.Place != nil && cl.Res != nil {

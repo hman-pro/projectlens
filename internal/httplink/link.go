@@ -419,7 +419,7 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 			Outcome: string(o.Label), EndpointIdentity: o.EndpointIdentity, ExternalHost: o.ExternalHost,
 			Provenance: o.Provenance, ConfidenceClass: o.Class, Confidence: o.Confidence, ModelNote: o.Note,
 			FactsCommit: p.m.commit, DecidedAt: decidedAt, Candidates: p.ids,
-			PathState: res.State, PathSource: res.Source, PathSourceName: res.SourceName, PathPattern: res.Pattern,
+			PathState: res.State, PathSource: res.Source, PathSourceName: res.SourceName, PathPatterns: pathPatterns(res), PathValues: pathValues(res), PathOpenReason: res.OpenReason,
 			PlacedRepo: p.placed,
 		}
 		if dec != nil {
@@ -480,4 +480,21 @@ func decide(ctx context.Context, d httpeval.Decider, q httpeval.Question, timeou
 		defer cancel()
 	}
 	return d.Decide(ctx, q)
+}
+
+// pathPatterns is the patterns stored for a call: every pattern of a closed
+// value set, else the one text-rule pattern.
+func pathPatterns(res httpeval.Resolution) []string {
+	if res.Closed {
+		return res.Patterns
+	}
+	return []string{res.Pattern}
+}
+
+// pathValues is the value count of a closed set, 0 (stored NULL) when open.
+func pathValues(res httpeval.Resolution) int {
+	if res.Closed {
+		return len(res.Values)
+	}
+	return 0
 }

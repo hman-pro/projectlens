@@ -131,7 +131,7 @@ const anonMethodSuffix = `:(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|TRACE|CONNECT
 const httpLinkCallCols = `c.repo, c.file_path, c.line, c.symbol_name, c.symbol_scip, c.language, c.method, c.url_expr, c.outcome,
 	c.endpoint_identity, c.external_host, c.provenance, c.confidence_class, c.confidence, c.model, c.model_digest,
 	c.model_note, c.evidence, c.facts_commit, c.decided_at,
-	c.path_state, c.path_source, c.path_source_name, c.path_pattern, c.placed_repo`
+	c.path_state, c.path_source, c.path_source_name, c.path_patterns, c.path_values, c.path_open_reason, c.placed_repo`
 
 func (r *HTTPLinkReader) calls(ctx context.Context, query string, extra callExtra, args ...any) ([]HTTPLinkCallRow, error) {
 	rows, err := r.tx.Query(ctx, query, args...)
@@ -143,10 +143,12 @@ func (r *HTTPLinkReader) calls(ctx context.Context, query string, extra callExtr
 	for rows.Next() {
 		var c HTTPLinkCallRow
 		var scip, ident, host, prov, class, model, digest, note, evidence *string
-		var pstate, psource, pname, ppattern, placed *string
+		var pstate, psource, pname, placed, preason *string
+		var ppatterns []string
+		var pvalues *int32
 		dest := []any{&c.Repo, &c.FilePath, &c.Line, &c.SymbolName, &scip, &c.Language, &c.Method, &c.URLExpr, &c.Outcome,
 			&ident, &host, &prov, &class, &c.Confidence, &model, &digest, &note, &evidence, &c.FactsCommit, &c.DecidedAt,
-			&pstate, &psource, &pname, &ppattern, &placed}
+			&pstate, &psource, &pname, &ppatterns, &pvalues, &preason, &placed}
 		switch extra {
 		case callWithRank:
 			dest = append(dest, &c.Rank)
@@ -168,7 +170,11 @@ func (r *HTTPLinkReader) calls(ctx context.Context, query string, extra callExtr
 		if psource == nil {
 			c.PathSource = "unknown"
 		}
-		c.PathSourceName, c.PathPattern, c.PlacedRepo = derefString(pname), derefString(ppattern), derefString(placed)
+		c.PathSourceName, c.PlacedRepo = derefString(pname), derefString(placed)
+		c.PathPatterns, c.PathOpenReason = ppatterns, derefString(preason)
+		if pvalues != nil {
+			c.PathValues = int(*pvalues)
+		}
 		out = append(out, c)
 	}
 	if err := rows.Err(); err != nil {

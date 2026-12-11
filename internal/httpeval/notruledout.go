@@ -5,13 +5,14 @@ import "slices"
 // NotRuledOutCall is what the cannot-be-ruled-out rule reads of a stored
 // call: its path facts and its current link outcome.
 type NotRuledOutCall struct {
-	State    string // path state: resolved, partial or unresolved ("" reads as unresolved)
-	Pattern  string // path pattern ("*" for opaque parts); "" is "*"
-	Method   string // "?" or "" when unknown
-	Outcome  string // matched, model_linked, possible, unresolved or external
-	Endpoint string // identity of the endpoint it is linked to, "" when not linked
-	Listed   bool   // the endpoint asked about is among the endpoints the link step shortlisted for it
-	Placed   string // member the host map places it in, "" when not placed
+	State    string   // path state: resolved, partial or unresolved ("" reads as unresolved)
+	Patterns []string // path patterns ("*" for opaque parts): one for an open call, every pattern of a closed set; none reads as "*"
+	Closed   bool     // the call's value set is closed (every pattern is a known value)
+	Method   string   // "?" or "" when unknown
+	Outcome  string   // matched, model_linked, possible, unresolved or external
+	Endpoint string   // identity of the endpoint it is linked to, "" when not linked
+	Listed   bool     // the endpoint asked about is among the endpoints the link step shortlisted for it
+	Placed   string   // member the host map places it in, "" when not placed
 }
 
 // NotRuledOutEndpoint is the endpoint side of the rule.
@@ -32,7 +33,25 @@ func (e NotRuledOutEndpoint) template() string {
 // SharedLiterals counts the literal segments the call's pattern shares with
 // the endpoint's route: the order of the cannot-be-ruled-out list.
 func (e NotRuledOutEndpoint) SharedLiterals(c NotRuledOutCall) int {
-	return SharedLiterals(c.Pattern, e.template(), FoldsCase(e.Language))
+	best := 0
+	for _, p := range c.patterns() {
+		if n := SharedLiterals(p, e.template(), FoldsCase(e.Language)); n > best {
+			best = n
+		}
+	}
+	return best
+}
+
+// patterns is the call's patterns, "*" when none were stored. An open call
+// has one pattern, so only the first counts.
+func (c NotRuledOutCall) patterns() []string {
+	switch {
+	case len(c.Patterns) == 0:
+		return []string{""}
+	case !c.Closed:
+		return c.Patterns[:1]
+	}
+	return c.Patterns
 }
 
 // CannotRuleOut reports whether a call cannot be ruled out as a caller of
@@ -68,5 +87,10 @@ func CannotRuleOut(c NotRuledOutCall, e NotRuledOutEndpoint) bool {
 	if c.Method != "" && c.Method != "?" && len(e.Methods) > 0 && !slices.Contains(e.Methods, c.Method) {
 		return false
 	}
-	return MayReach(c.Pattern, e.template(), FoldsCase(e.Language))
+	for _, p := range c.patterns() {
+		if MayReach(p, e.template(), FoldsCase(e.Language)) {
+			return true
+		}
+	}
+	return false
 }
