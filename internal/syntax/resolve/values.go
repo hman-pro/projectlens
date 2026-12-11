@@ -743,10 +743,12 @@ func (ev *evaluator) uninitialized(fb fieldBinding) bool {
 
 // crossBinds reports whether a type linked to k's hierarchy across projects
 // of the member binds, declares or writes member n: the resolver's
-// hierarchy stays within a project. From every type of hierarchy(k) it
-// walks up (in-project bases, and types of another project named by a base
-// the project does not have) and down (in-project subtypes, and types of
-// another project whose base names it), each direction transitively.
+// hierarchy stays within a project. It walks up (in-project bases, and
+// types of another project named by a base the project does not have) from
+// every type of hierarchy(k), and down (in-project subtypes, and types of
+// another project whose base names it) from k only, walking up again from
+// each subtype reached: an instance of any of those is a k, while k's
+// siblings (down from k's bases) never are.
 func (ev *evaluator) crossBinds(k classKey, n string) bool {
 	v, b := ev.v, ev.v.b
 	hier := b.hierarchy(k)
@@ -785,18 +787,18 @@ func (ev *evaluator) crossBinds(k classKey, n string) bool {
 				continue
 			}
 			seen[step{nx, up}] = true
-			if (!in[nx] && v.bindsMember(nx, n)) || walk(nx, up) {
+			if (!in[nx] && v.bindsMember(nx, n)) || walk(nx, up) || (!up && walk(nx, true)) {
 				return true
 			}
 		}
 		return false
 	}
 	for _, ck := range hier {
-		if walk(ck, true) || walk(ck, false) {
+		if walk(ck, true) {
 			return true
 		}
 	}
-	return false
+	return walk(k, false)
 }
 
 // bindsMember reports whether type k binds, declares or writes member n.

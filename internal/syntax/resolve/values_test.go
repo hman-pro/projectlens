@@ -1101,3 +1101,95 @@ func TestValueSetsCrossProjectChain(t *testing.T) {
 	runValues(t, py, "app/d.py", baseAppPy, map[string]string{"base-other": "open unknown_binding field:url"})
 	runValues(t, py[1:], "app/d.py", baseAppPy, map[string]string{"base-other": "closed field:url '/b'"})
 }
+
+const siblingsCs = `using System.Net.Http;
+
+namespace Acme.App
+{
+    public abstract class Base
+    {
+        protected readonly HttpClient http;
+        protected string Url;
+    }
+
+    public class D : Base
+    {
+        public D() { Url = "/d"; }
+
+        public void Get()
+        {
+            http.GetAsync(Url); // q:sibling
+        }
+    }
+
+    public class S : Base
+    {
+        public S() { Url = "/s"; }
+    }
+}
+`
+
+const siblingsPy = `import requests
+
+
+class Base:
+    pass
+
+
+class D(Base):
+    def __init__(self):
+        self.url = "/d"
+
+    def get(self):
+        requests.get(self.url)  # q:sibling
+
+
+class S(Base):
+    def __init__(self):
+        self.url = "/s"
+`
+
+// A sibling's binding never reaches an instance of the type: each typed
+// client sets its own base URL.
+func TestValueSetsSiblingsStayApart(t *testing.T) {
+	cs := extractAll(t, []srcFile{{rel: "src/App/Clients.cs", project: "src/App", src: siblingsCs}})
+	runValues(t, cs, "src/App/Clients.cs", siblingsCs, map[string]string{"sibling": "closed field:Url '/d'"})
+	py := extractAll(t, []srcFile{{rel: "app/clients.py", module: "app.clients", project: "app", src: siblingsPy}})
+	runValues(t, py, "app/clients.py", siblingsPy, map[string]string{"sibling": "closed field:url '/d'"})
+}
+
+const mixinApiPy = `import requests
+
+
+class Api:
+    def get(self):
+        requests.get(self.url)  # q:mixin
+
+    def init(self):
+        self.url = "/a"
+`
+
+const mixinPy = `class Mixin:
+    def setup(self):
+        self.url = "/m"
+`
+
+const mixinUserPy = `from lib.api import Api
+from mixins.mixin import Mixin
+
+
+class E(Api, Mixin):
+    pass
+`
+
+// A subtype in another project brings its other bases: an E is an Api, and
+// E's Mixin (a third project) writes the field.
+func TestValueSetsCrossProjectMixin(t *testing.T) {
+	fs := extractAll(t, []srcFile{
+		{rel: "lib/api.py", module: "lib.api", project: "lib", src: mixinApiPy},
+		{rel: "mixins/mixin.py", module: "mixins.mixin", project: "mixins", src: mixinPy},
+		{rel: "app/e.py", module: "app.e", project: "app", src: mixinUserPy},
+	})
+	runValues(t, fs, "lib/api.py", mixinApiPy, map[string]string{"mixin": "open unknown_binding field:url"})
+	runValues(t, []syntax.FileResult{fs[0], fs[2]}, "lib/api.py", mixinApiPy, map[string]string{"mixin": "closed field:url '/a'"})
+}
