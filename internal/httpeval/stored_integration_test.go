@@ -92,4 +92,22 @@ func TestEvaluateStoredMatchesReextract(t *testing.T) {
 	if sd.Cases[0].PathState != td.Cases[0].PathState || sd.Cases[0].Covered != td.Cases[0].Covered {
 		t.Errorf("case stored %+v text %+v", sd.Cases[0], td.Cases[0])
 	}
+
+	// `eval-http candidates` (LoadShortlists): a member whose stored facts
+	// are stale fails naming it and --reextract; --reextract lists from the
+	// checkout text.
+	if callers, _, _, err := LoadShortlists(ctx, members, ShortlistSize, false); err != nil || len(callers) != 1 {
+		t.Fatalf("candidates over current facts: %d callers, err %v", len(callers), err)
+	}
+	if _, err := db.Pool.Exec(ctx, `UPDATE http_facts_meta SET extractor_version = '2.1'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := LoadShortlists(ctx, members, ShortlistSize, false); err == nil ||
+		!strings.Contains(err.Error(), "svc") || !strings.Contains(err.Error(), "--reextract") {
+		t.Fatalf("candidates over stale facts: err %v, want one naming svc and --reextract", err)
+	}
+	callers, short, _, err := LoadShortlists(ctx, members, ShortlistSize, true)
+	if err != nil || len(callers) != 1 || len(short[callers[0].ID()]) == 0 {
+		t.Fatalf("candidates --reextract over stale facts: %d callers, err %v", len(callers), err)
+	}
 }
