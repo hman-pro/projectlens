@@ -2,7 +2,7 @@
 
 **MIXED COMMITS: the runs were made with different ProjectLens code; do not publish.**
 
-ProjectLens commit: `b0212f32d07ffb4b44812751686a3885886a305c, c12374bc38c43d551b5538d17a90137b9d5043a3`
+ProjectLens commit: `b0212f32d07ffb4b44812751686a3885886a305c, c12374bc38c43d551b5538d17a90137b9d5043a3, d185b3696e2b394ac2da1e5eb09d03f728d6fd09`
 
 | workspace | cases | stale | shortlist recall |
 |---|---|---|---|
@@ -206,11 +206,11 @@ A labelled link case is covered when its endpoint is the call's link target, is 
 | workspace | scored link cases | wrongly matched, resolved (excluded) | measured | covered | not covered | unscored link cases |
 |---|---|---|---|---|---|---|
 | eshop | 29 | 0 | 29 | 29 | 0 | 0 |
-| airflow | 56 | 4 | 52 | 52 | 0 | 2 (a010, a031) |
+| airflow | 56 | 0 | 56 | 55 | 1 | 2 (a010, a031) |
 | sentry | 1 | 0 | 1 | 1 | 0 | 12 (s001, s002, s003, s004, s005, s006, s007, s008, s009, s010, s012, s013) |
-| all | 86 | 4 | 82 | 82 | 0 | |
+| all | 86 | 0 | 86 | 85 | 1 | |
 
-Covered: 82 of 82 measured link cases (100%). Not covered: none. Excluded (wrongly matched on a resolved path): a018, a028, a036, a040.
+Covered: 85 of 86 measured link cases (99%). Not covered: a040. Excluded (wrongly matched on a resolved path): none.
 
 ### Cannot be ruled out, size per labelled endpoint (spec 010 SC-002)
 
@@ -219,9 +219,9 @@ For each labelled link case's endpoint, how many calls of the workspace cannot b
 | workspace | link cases | median | p90 |
 |---|---|---|---|
 | eshop | 29 | 0 | 0 |
-| airflow | 56 | 23 | 166 |
+| airflow | 56 | 35 | 194 |
 | sentry | 1 | 50 | 50 |
-| all | 86 | 17 | 165 |
+| all | 86 | 19 | 177 |
 
 ### Recall by shortlist depth
 
@@ -240,11 +240,12 @@ Scored link cases by the call's path state (and source, for a path not resolved)
 
 | path state / source | link cases | linked by rules | in shortlist | covered | not covered |
 |---|---|---|---|---|---|
-| partial / call_result | 2 | 0 | 2 | 2 | 0 |
+| partial / call_result | 19 | 6 | 19 | 18 | 1 |
+| partial / field | 3 | 3 | 3 | 3 | 0 |
 | partial / local | 10 | 0 | 10 | 10 | 0 |
-| partial / parameter | 1 | 0 | 1 | 1 | 0 |
-| partial / unknown | 1 | 0 | 1 | 1 | 0 |
-| resolved | 34 | 16 | 34 | 30 | 4 |
+| partial / parameter | 2 | 1 | 2 | 2 | 0 |
+| partial / unknown | 8 | 3 | 8 | 8 | 0 |
+| resolved | 6 | 3 | 6 | 6 | 0 |
 | unresolved / call_result | 3 | 0 | 0 | 3 | 0 |
 | unresolved / local | 14 | 0 | 11 | 14 | 0 |
 | unresolved / parameter | 2 | 0 | 2 | 2 | 0 |

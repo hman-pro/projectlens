@@ -12,10 +12,10 @@
     "oracle": false,
     "oracle_placed": 0,
     "link_cases": 56,
-    "covered": 52,
-    "not_ruled_out_median": 23,
-    "not_ruled_out_p90": 166,
-    "wrong_rule_match_resolved": 4
+    "covered": 55,
+    "not_ruled_out_median": 35,
+    "not_ruled_out_p90": 194,
+    "wrong_rule_match_resolved": 0
   },
   "deciders": [
     {
@@ -378,7 +378,7 @@
           "path_state": "partial",
           "path_source": "parameter",
           "covered": true,
-          "not_ruled_out": 165,
+          "not_ruled_out": 193,
           "wrong_rule_match_resolved": false
         },
         {
@@ -394,10 +394,10 @@
             "lookalike",
             "a003"
           ],
-          "path_state": "resolved",
-          "path_source": "",
+          "path_state": "partial",
+          "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 163,
+          "not_ruled_out": 175,
           "wrong_rule_match_resolved": false
         },
         {
@@ -467,8 +467,8 @@
             "lookalike",
             "a007"
           ],
-          "path_state": "resolved",
-          "path_source": "",
+          "path_state": "partial",
+          "path_source": "unknown",
           "covered": true,
           "not_ruled_out": 17,
           "wrong_rule_match_resolved": false
@@ -505,10 +505,10 @@
             "prefix",
             "a009"
           ],
-          "path_state": "resolved",
-          "path_source": "",
+          "path_state": "partial",
+          "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 166,
+          "not_ruled_out": 192,
           "wrong_rule_match_resolved": false
         },
         {
@@ -523,8 +523,8 @@
             "prefix",
             "a011"
           ],
-          "path_state": "resolved",
-          "path_source": "",
+          "path_state": "partial",
+          "path_source": "unknown",
           "covered": true,
           "not_ruled_out": 17,
           "wrong_rule_match_resolved": false
@@ -544,7 +544,7 @@
           "path_state": "resolved",
           "path_source": "",
           "covered": true,
-          "not_ruled_out": 166,
+          "not_ruled_out": 194,
           "wrong_rule_match_resolved": false
         },
         {
@@ -559,10 +559,10 @@
             "prefix",
             "a013"
           ],
-          "path_state": "resolved",
-          "path_source": "",
+          "path_state": "partial",
+          "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 160,
+          "not_ruled_out": 161,
           "wrong_rule_match_resolved": false
         },
         {
@@ -577,8 +577,8 @@
             "prefix",
             "a014"
           ],
-          "path_state": "resolved",
-          "path_source": "",
+          "path_state": "partial",
+          "path_source": "call_result",
           "covered": true,
           "not_ruled_out": 15,
           "wrong_rule_match_resolved": false
@@ -597,10 +597,10 @@
             "lookalike",
             "a015"
           ],
-          "path_state": "resolved",
-          "path_source": "",
+          "path_state": "partial",
+          "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 0,
+          "not_ruled_out": 6,
           "wrong_rule_match_resolved": false
         },
         {
@@ -616,8 +616,8 @@
             "unextracted",
             "a016"
           ],
-          "path_state": "resolved",
-          "path_source": "",
+          "path_state": "partial",
+          "path_source": "call_result",
           "covered": true,
           "not_ruled_out": 17,
           "wrong_rule_match_resolved": false
@@ -635,10 +635,10 @@
             "lookalike",
             "a017"
           ],
-          "path_state": "resolved",
-          "path_source": "",
+          "path_state": "partial",
+          "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 0,
+          "not_ruled_out": 3,
           "wrong_rule_match_resolved": false
         },
         {
@@ -654,11 +654,11 @@
             "prefix",
             "a018"
           ],
-          "path_state": "resolved",
-          "path_source": "",
-          "covered": false,
-          "not_ruled_out": 159,
-          "wrong_rule_match_resolved": true
+          "path_state": "partial",
+          "path_source": "unknown",
+          "covered": true,
+          "not_ruled_out": 160,
+          "wrong_rule_match_resolved": false
         },
         {
           "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:841",
@@ -672,10 +672,10 @@
             "prefix",
             "a019"
           ],
-          "path_state": "resolved",
-          "path_source": "",
+          "path_state": "partial",
+          "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 171,
+          "not_ruled_out": 215,
           "wrong_rule_match_resolved": false
         },
         {
@@ -691,10 +691,10 @@
             "prefix",
             "a020"
           ],
-          "path_state": "resolved",
-          "path_source": "",
+          "path_state": "partial",
+          "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 161,
+          "not_ruled_out": 169,
           "wrong_rule_match_resolved": false
         },
         {
@@ -728,10 +728,10 @@
             "prefix",
             "a022"
           ],
-          "path_state": "resolved",
-          "path_source": "",
+          "path_state": "partial",
+          "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 19,
+          "not_ruled_out": 25,
           "wrong_rule_match_resolved": false
         },
         {
@@ -747,8 +747,8 @@
             "unextracted",
             "a023"
           ],
-          "path_state": "resolved",
-          "path_source": "",
+          "path_state": "partial",
+          "path_source": "call_result",
           "covered": true,
           "not_ruled_out": 17,
           "wrong_rule_match_resolved": false
@@ -787,8 +787,8 @@
             "unextracted",
             "a025"
           ],
-          "path_state": "resolved",
-          "path_source": "",
+          "path_state": "partial",
+          "path_source": "unknown",
           "covered": true,
           "not_ruled_out": 160,
           "wrong_rule_match_resolved": false
@@ -806,10 +806,10 @@
             "lookalike",
             "a026"
           ],
-          "path_state": "resolved",
-          "path_source": "",
+          "path_state": "partial",
+          "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 17,
+          "not_ruled_out": 22,
           "wrong_rule_match_resolved": false
         },
         {
@@ -825,8 +825,8 @@
             "unextracted",
             "a027"
           ],
-          "path_state": "resolved",
-          "path_source": "",
+          "path_state": "partial",
+          "path_source": "call_result",
           "covered": true,
           "not_ruled_out": 17,
           "wrong_rule_match_resolved": false
@@ -844,11 +844,11 @@
             "prefix",
             "a028"
           ],
-          "path_state": "resolved",
-          "path_source": "",
-          "covered": false,
-          "not_ruled_out": 160,
-          "wrong_rule_match_resolved": true
+          "path_state": "partial",
+          "path_source": "unknown",
+          "covered": true,
+          "not_ruled_out": 161,
+          "wrong_rule_match_resolved": false
         },
         {
           "caller": "airflow:airflow-ctl/src/airflowctl/api/operations.py:464",
@@ -863,10 +863,10 @@
             "lookalike",
             "a029"
           ],
-          "path_state": "resolved",
-          "path_source": "",
+          "path_state": "partial",
+          "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 24,
+          "not_ruled_out": 35,
           "wrong_rule_match_resolved": false
         },
         {
@@ -882,10 +882,10 @@
             "lookalike",
             "a030"
           ],
-          "path_state": "resolved",
-          "path_source": "",
+          "path_state": "partial",
+          "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 19,
+          "not_ruled_out": 25,
           "wrong_rule_match_resolved": false
         },
         {
@@ -904,7 +904,7 @@
           "path_state": "partial",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 17,
+          "not_ruled_out": 20,
           "wrong_rule_match_resolved": false
         },
         {
@@ -922,7 +922,7 @@
           "path_state": "resolved",
           "path_source": "",
           "covered": true,
-          "not_ruled_out": 15,
+          "not_ruled_out": 19,
           "wrong_rule_match_resolved": false
         },
         {
@@ -941,7 +941,7 @@
           "path_state": "partial",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 19,
+          "not_ruled_out": 25,
           "wrong_rule_match_resolved": false
         },
         {
@@ -957,10 +957,10 @@
             "lookalike",
             "a035"
           ],
-          "path_state": "resolved",
-          "path_source": "",
+          "path_state": "partial",
+          "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 0,
+          "not_ruled_out": 38,
           "wrong_rule_match_resolved": false
         },
         {
@@ -976,11 +976,11 @@
             "lookalike",
             "a036"
           ],
-          "path_state": "resolved",
-          "path_source": "",
-          "covered": false,
-          "not_ruled_out": 19,
-          "wrong_rule_match_resolved": true
+          "path_state": "partial",
+          "path_source": "call_result",
+          "covered": true,
+          "not_ruled_out": 25,
+          "wrong_rule_match_resolved": false
         },
         {
           "caller": "airflow:task-sdk/src/airflow/sdk/api/client.py:504",
@@ -995,8 +995,8 @@
             "lookalike",
             "a037"
           ],
-          "path_state": "resolved",
-          "path_source": "",
+          "path_state": "partial",
+          "path_source": "unknown",
           "covered": true,
           "not_ruled_out": 160,
           "wrong_rule_match_resolved": false
@@ -1038,7 +1038,7 @@
           "path_state": "unresolved",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 54,
+          "not_ruled_out": 58,
           "wrong_rule_match_resolved": false
         },
         {
@@ -1055,11 +1055,11 @@
             "lookalike",
             "a040"
           ],
-          "path_state": "resolved",
-          "path_source": "",
+          "path_state": "partial",
+          "path_source": "call_result",
           "covered": false,
           "not_ruled_out": 17,
-          "wrong_rule_match_resolved": true
+          "wrong_rule_match_resolved": false
         },
         {
           "caller": "airflow:task-sdk/src/airflow/sdk/execution_time/request_handlers.py:140",
@@ -1078,7 +1078,7 @@
           "path_state": "unresolved",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 79,
+          "not_ruled_out": 87,
           "wrong_rule_match_resolved": false
         },
         {
@@ -1115,7 +1115,7 @@
           "path_state": "unresolved",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 163,
+          "not_ruled_out": 171,
           "wrong_rule_match_resolved": false
         },
         {
@@ -1135,7 +1135,7 @@
           "path_state": "unresolved",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 166,
+          "not_ruled_out": 196,
           "wrong_rule_match_resolved": false
         },
         {
@@ -1195,7 +1195,7 @@
           "path_state": "unresolved",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 19,
+          "not_ruled_out": 24,
           "wrong_rule_match_resolved": false
         },
         {
@@ -1215,7 +1215,7 @@
           "path_state": "unresolved",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 79,
+          "not_ruled_out": 88,
           "wrong_rule_match_resolved": false
         },
         {
@@ -1233,7 +1233,7 @@
           "path_state": "unresolved",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 163,
+          "not_ruled_out": 175,
           "wrong_rule_match_resolved": false
         },
         {
@@ -1250,8 +1250,8 @@
             "lookalike",
             "a050"
           ],
-          "path_state": "resolved",
-          "path_source": "",
+          "path_state": "partial",
+          "path_source": "field",
           "covered": true,
           "not_ruled_out": 23,
           "wrong_rule_match_resolved": false
@@ -1273,7 +1273,7 @@
           "path_state": "unresolved",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 19,
+          "not_ruled_out": 24,
           "wrong_rule_match_resolved": false
         },
         {
@@ -1292,7 +1292,7 @@
           "path_state": "unresolved",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 171,
+          "not_ruled_out": 215,
           "wrong_rule_match_resolved": false
         },
         {
@@ -1308,10 +1308,10 @@
             "wrapper",
             "a053"
           ],
-          "path_state": "resolved",
-          "path_source": "",
+          "path_state": "partial",
+          "path_source": "parameter",
           "covered": true,
-          "not_ruled_out": 163,
+          "not_ruled_out": 171,
           "wrong_rule_match_resolved": false
         },
         {
@@ -1331,7 +1331,7 @@
           "path_state": "unresolved",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 165,
+          "not_ruled_out": 177,
           "wrong_rule_match_resolved": false
         },
         {
@@ -1351,7 +1351,7 @@
           "path_state": "unresolved",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 165,
+          "not_ruled_out": 177,
           "wrong_rule_match_resolved": false
         },
         {
@@ -1368,8 +1368,8 @@
             "lookalike",
             "a056"
           ],
-          "path_state": "resolved",
-          "path_source": "",
+          "path_state": "partial",
+          "path_source": "field",
           "covered": true,
           "not_ruled_out": 23,
           "wrong_rule_match_resolved": false
@@ -1390,7 +1390,7 @@
           "path_state": "unresolved",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 166,
+          "not_ruled_out": 198,
           "wrong_rule_match_resolved": false
         },
         {
@@ -1409,7 +1409,7 @@
           "path_state": "unresolved",
           "path_source": "call_result",
           "covered": true,
-          "not_ruled_out": 171,
+          "not_ruled_out": 216,
           "wrong_rule_match_resolved": false
         },
         {
@@ -1426,8 +1426,8 @@
             "lookalike",
             "a059"
           ],
-          "path_state": "resolved",
-          "path_source": "",
+          "path_state": "partial",
+          "path_source": "field",
           "covered": true,
           "not_ruled_out": 23,
           "wrong_rule_match_resolved": false
