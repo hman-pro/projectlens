@@ -54,43 +54,63 @@ func (c NotRuledOutCall) patterns() []string {
 	return c.Patterns
 }
 
-// CannotRuleOut reports whether a call cannot be ruled out as a caller of
-// the endpoint (spec 010 FR-001, FR-002): either a model link elsewhere
-// (possible or model_linked, any path state) that lists the endpoint among
-// its candidates, or a call with a path not fully resolved, not external,
-// not placed in another member, with a compatible method, not linked to the
-// endpoint, not an unresolved call that already lists it, whose pattern
-// MayReach the route. A call is in at most one part of an endpoint's answer.
-func CannotRuleOut(c NotRuledOutCall, e NotRuledOutEndpoint) bool {
+// AnswerPart is the part of an endpoint's callers answer a call belongs to.
+type AnswerPart int
+
+const (
+	AnswerNone        AnswerPart = iota // not in the answer
+	AnswerNotRuledOut                   // cannot be ruled out as a caller
+	AnswerNotFit                        // closed value set, none of whose values may reach the route
+)
+
+// Classify decides which part of the endpoint's callers answer the call
+// belongs to (spec 010 FR-001, FR-002; spec 011 FR-015). A model link
+// elsewhere (possible or model_linked, any path state) that lists the
+// endpoint among its candidates is not ruled out. Otherwise a call must have
+// a path not fully resolved, not be external, not be placed in another
+// member, have a compatible method, not be linked to the endpoint and not be
+// an unresolved call that already lists it. It is then not ruled out when a
+// pattern MayReach the route, not fit when its value set is closed and no
+// pattern does, and in no part when it is open and none does. A call is in at
+// most one part; not fit is checked last.
+func Classify(c NotRuledOutCall, e NotRuledOutEndpoint) AnswerPart {
 	if c.Endpoint == e.Identity && c.Endpoint != "" {
-		return false
+		return AnswerNone
 	}
 	listed := c.Listed
 	switch c.Outcome {
 	case "possible", "model_linked":
 		if c.Endpoint != "" && listed {
-			return true
+			return AnswerNotRuledOut
 		}
 	case "unresolved":
 		if listed {
-			return false
+			return AnswerNone
 		}
 	case "external":
-		return false
+		return AnswerNone
 	}
 	if c.State == StateResolved {
-		return false
+		return AnswerNone
 	}
 	if c.Placed != "" && c.Placed != e.Member {
-		return false
+		return AnswerNone
 	}
 	if c.Method != "" && c.Method != "?" && len(e.Methods) > 0 && !slices.Contains(e.Methods, c.Method) {
-		return false
+		return AnswerNone
 	}
 	for _, p := range c.patterns() {
 		if MayReach(p, e.template(), FoldsCase(e.Language)) {
-			return true
+			return AnswerNotRuledOut
 		}
 	}
-	return false
+	if c.Closed {
+		return AnswerNotFit
+	}
+	return AnswerNone
+}
+
+// CannotRuleOut reports whether a call is in the cannot-be-ruled-out part.
+func CannotRuleOut(c NotRuledOutCall, e NotRuledOutEndpoint) bool {
+	return Classify(c, e) == AnswerNotRuledOut
 }

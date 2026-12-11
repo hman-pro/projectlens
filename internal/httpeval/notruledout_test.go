@@ -74,3 +74,40 @@ func TestSharedLiteralsOf(t *testing.T) {
 		t.Errorf("shared = %d, want 1", got)
 	}
 }
+
+func TestClassify(t *testing.T) {
+	ep := NotRuledOutEndpoint{Identity: "e1", Member: "api", Methods: []string{"GET"}, Template: "/items/{id}", Language: "go"}
+	closedMiss := NotRuledOutCall{State: StateSeveral, Closed: true, Patterns: []string{"/orders/refunds", "/orders/new"}, Method: "GET", Outcome: "unresolved"}
+	with := func(f func(*NotRuledOutCall)) NotRuledOutCall { c := closedMiss; f(&c); return c }
+	cases := []struct {
+		name string
+		call NotRuledOutCall
+		want AnswerPart
+	}{
+		{"closed, one pattern reaches", with(func(c *NotRuledOutCall) { c.Patterns = []string{"/orders/new", "/items/1"} }), AnswerNotRuledOut},
+		{"closed, none reaches", closedMiss, AnswerNotFit},
+		{"open, none reaches", with(func(c *NotRuledOutCall) {
+			c.State, c.Closed, c.Patterns = StatePartial, false, []string{"*/orders/refunds"}
+		}), AnswerNone},
+		{"open, reaches", with(func(c *NotRuledOutCall) { c.State, c.Closed, c.Patterns = StatePartial, false, []string{"*/items/*"} }), AnswerNotRuledOut},
+		{"linked here beats not_fit", with(func(c *NotRuledOutCall) { c.Outcome, c.Endpoint = "possible", "e1" }), AnswerNone},
+		{"unresolved listing it beats not_fit", with(func(c *NotRuledOutCall) { c.Listed = true }), AnswerNone},
+		{"external beats not_fit", with(func(c *NotRuledOutCall) { c.Outcome = "external" }), AnswerNone},
+		{"placed elsewhere beats not_fit", with(func(c *NotRuledOutCall) { c.Placed = "other" }), AnswerNone},
+		{"method mismatch beats not_fit", with(func(c *NotRuledOutCall) { c.Method = "POST" }), AnswerNone},
+		{"resolved beats not_fit", with(func(c *NotRuledOutCall) { c.State = StateResolved }), AnswerNone},
+		{"model link elsewhere listing it, closed and not reaching", with(func(c *NotRuledOutCall) {
+			c.Outcome, c.Endpoint, c.Listed = "model_linked", "e9", true
+		}), AnswerNotRuledOut},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Classify(tc.call, ep); got != tc.want {
+				t.Fatalf("Classify = %v, want %v", got, tc.want)
+			}
+			if got := CannotRuleOut(tc.call, ep); got != (tc.want == AnswerNotRuledOut) {
+				t.Fatalf("CannotRuleOut = %v for %v", got, tc.want)
+			}
+		})
+	}
+}
