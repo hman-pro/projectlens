@@ -961,3 +961,38 @@ public class Svc { public void Run(UserStore p) { p.SaveTwice(); } }
 `}}, counts{noEdge: 1}),
 	})
 }
+
+// Spec 011: an augmented assignment is a fact for value sets only; it must
+// not change receiver typing.
+func TestAugmentedAssignmentKeepsTyping(t *testing.T) {
+	tmpl := `
+class Foo:
+    def m(self): pass
+
+class Box:
+    def __init__(self):
+        self.x = Foo()
+        self.x ADD 1
+
+    def run(self):
+        self.x.m()
+
+def run():
+    s = Foo()
+    s ADD 1
+    s.m()
+`
+	edgesFor := func(op string) []resolve.Edge {
+		src := strings.ReplaceAll(tmpl, "ADD", op)
+		fs := extractTyped(t, "python", []typedSrc{{rel: "app/svc.py", module: "app.svc", code: src}})
+		edges, _ := resolve.Resolve(fs, resolve.DefaultCap)
+		return edges
+	}
+	with, without := edgesFor("+="), edgesFor("==")
+	if len(without) == 0 {
+		t.Fatal("control run has no edges")
+	}
+	if !reflect.DeepEqual(with, without) {
+		t.Errorf("edges with += differ:\n with    %v\n without %v", with, without)
+	}
+}

@@ -94,7 +94,7 @@ func Recognise(files []syntax.FileResult, calls []resolve.Edge, decl *Compiled) 
 			}
 		}
 		for _, a := range f.Assigns {
-			if r.skip(fc, a.FromSymbol) {
+			if a.Aug || r.skip(fc, a.FromSymbol) {
 				continue
 			}
 			if ct, member := r.catalogMember(fc, a.FromSymbol, &a.Value); ct != nil {

@@ -81,6 +81,9 @@ func newBinder(r *resolver, order []int) *binder {
 		f := &r.files[fi]
 		b.assigns[fi] = map[int][]syntax.Assign{}
 		for _, a := range f.Assigns {
+			if a.Aug {
+				continue // spec 011 fact; receiver typing ignores it
+			}
 			b.assigns[fi][a.FromSymbol] = append(b.assigns[fi][a.FromSymbol], a)
 		}
 		b.locals[fi] = map[int]map[string][]syntax.Local{}
@@ -100,6 +103,9 @@ func newBinder(r *resolver, order []int) *binder {
 			}
 		}
 		for _, fd := range f.Fields {
+			if fd.Aug {
+				continue // spec 011 fact; receiver typing ignores it
+			}
 			fb := fieldBinding{file: fi, sym: fd.FromSymbol, name: fd.Name, value: fd.Value, union: fd.Union, typ: fd.Type,
 				declares: fd.Owner == "", init: fd.Owner == "" && b.declarator(fi, fd.FromSymbol, fd.Name)}
 			switch {
@@ -122,7 +128,7 @@ func newBinder(r *resolver, order []int) *binder {
 		if f.Language == "csharp" {
 			// `x = v` in a member that declares no x sets a field.
 			for _, a := range f.Assigns {
-				if a.FromSymbol < 0 || len(b.locals[fi][a.FromSymbol][a.Target]) > 0 {
+				if a.Aug || a.FromSymbol < 0 || len(b.locals[fi][a.FromSymbol][a.Target]) > 0 {
 					continue
 				}
 				if k, ok := b.owner(fi, a.FromSymbol); ok {

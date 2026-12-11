@@ -1530,7 +1530,9 @@ class C:
 		got = append(got, fmt.Sprintf("assign %d %s %s aug=%v", a.Line, a.Target, a.Value, a.Aug))
 	}
 	for _, f := range res.Fields {
-		if f.Value != nil {
+		if f.Outside {
+			got = append(got, fmt.Sprintf("outside %d %s aug=%v value=%v", f.Line, f.Name, f.Aug, f.Value))
+		} else if f.Value != nil {
 			got = append(got, fmt.Sprintf("field %d %s %s aug=%v", f.Line, f.Name, f.Value, f.Aug))
 		}
 	}
@@ -1542,6 +1544,7 @@ class C:
 		"field 4 n {lit} aug=true",
 		"field 8 p s aug=true",
 		"field 9 q \"x\" aug=false",
+		"outside 10 r aug=true value=<nil>",
 	})
 }
 

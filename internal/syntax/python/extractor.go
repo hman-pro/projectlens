@@ -871,7 +871,8 @@ func (w *walker) parameters(n *sitter.Node, sym int) {
 }
 
 // augmentedFact records `x += v` as an Assign with Aug, and `self.x += v` (or
-// a class-body `x += v`) as a Field with Aug. Other targets are skipped.
+// a class-body `x += v`) as a Field with Aug, and `obj.x += v` as an Outside
+// Aug field. Other targets are skipped.
 func (w *walker) augmentedFact(n *sitter.Node) {
 	left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
 	if left == nil || right == nil {
@@ -882,10 +883,13 @@ func (w *walker) augmentedFact(n *sitter.Node) {
 	top := w.top()
 	switch {
 	case left.KindId() == w.g.kAttribute:
-		if w.selfField(left) {
-			if name := w.ident(left.ChildByFieldId(w.g.attribute)); name != "" {
-				w.res.Fields = append(w.res.Fields, syntax.Field{FromSymbol: top.sym, Name: name, Value: &v, Line: line, Aug: true})
-			}
+		name := w.ident(left.ChildByFieldId(w.g.attribute))
+		switch {
+		case name == "":
+		case w.selfField(left):
+			w.res.Fields = append(w.res.Fields, syntax.Field{FromSymbol: top.sym, Name: name, Value: &v, Line: line, Aug: true})
+		default: // through another object, as `x.f = v`
+			w.res.Fields = append(w.res.Fields, syntax.Field{FromSymbol: w.fromSymbol(), Name: name, Line: line, Outside: true, Aug: true})
 		}
 	case w.ident(left) == "":
 	case top != nil && top.isClass:
