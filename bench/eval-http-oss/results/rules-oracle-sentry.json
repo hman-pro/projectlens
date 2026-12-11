@@ -13,9 +13,18 @@
     "oracle_placed": 0,
     "link_cases": 1,
     "covered": 1,
-    "not_ruled_out_median": 50,
-    "not_ruled_out_p90": 50,
-    "wrong_rule_match_resolved": 0
+    "not_ruled_out_median": 35,
+    "not_ruled_out_p90": 35,
+    "wrong_rule_match_resolved": 0,
+    "value_sets": true,
+    "path_states": {
+      "partial": 1
+    },
+    "open_reasons": {
+      "unknown_binding": 1
+    },
+    "not_fit_link_cases": 0,
+    "wrong_rule_match_several": 0
   },
   "deciders": [
     {
@@ -153,7 +162,11 @@
           "path_source": "local",
           "covered": false,
           "not_ruled_out": 0,
-          "wrong_rule_match_resolved": false
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "unknown_binding",
+          "not_fit": false,
+          "wrong_rule_match_several": false
         },
         {
           "caller": "sentry:src/sentry/replays/lib/eap/write.py:84",
@@ -172,8 +185,12 @@
           "path_state": "partial",
           "path_source": "unknown",
           "covered": true,
-          "not_ruled_out": 50,
-          "wrong_rule_match_resolved": false
+          "not_ruled_out": 35,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "unknown_binding",
+          "not_fit": false,
+          "wrong_rule_match_several": false
         },
         {
           "caller": "sentry:src/sentry/preprod/snapshots/tasks.py:133",
@@ -190,7 +207,11 @@
           "path_source": "local",
           "covered": false,
           "not_ruled_out": 0,
-          "wrong_rule_match_resolved": false
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "library_call",
+          "not_fit": false,
+          "wrong_rule_match_several": false
         },
         {
           "caller": "sentry:src/sentry/auth/staff.py:148",
@@ -202,11 +223,17 @@
             "not-http",
             "s016"
           ],
-          "path_state": "unresolved",
+          "path_state": "several",
           "path_source": "unknown",
           "covered": false,
           "not_ruled_out": 0,
-          "wrong_rule_match_resolved": false
+          "wrong_rule_match_resolved": false,
+          "path_values": [
+            "*/_staff"
+          ],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
         },
         {
           "caller": "sentry:src/sentry/conduit/tasks.py:152",
@@ -224,7 +251,11 @@
           "path_source": "parameter",
           "covered": false,
           "not_ruled_out": 0,
-          "wrong_rule_match_resolved": false
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "unknown_binding",
+          "not_fit": false,
+          "wrong_rule_match_several": false
         },
         {
           "caller": "sentry:src/sentry/http.py:180",
@@ -241,7 +272,11 @@
           "path_source": "parameter",
           "covered": false,
           "not_ruled_out": 0,
-          "wrong_rule_match_resolved": false
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "unknown_binding",
+          "not_fit": false,
+          "wrong_rule_match_several": false
         },
         {
           "caller": "sentry:src/sentry/web/frontend/signup_email_verification.py:52",
@@ -253,11 +288,17 @@
             "not-http",
             "s019"
           ],
-          "path_state": "unresolved",
+          "path_state": "several",
           "path_source": "unknown",
           "covered": false,
           "not_ruled_out": 0,
-          "wrong_rule_match_resolved": false
+          "wrong_rule_match_resolved": false,
+          "path_values": [
+            "*/pending_signup_verification_email"
+          ],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
         },
         {
           "caller": "sentry:src/social_auth/backends/__init__.py:718",
@@ -274,7 +315,11 @@
           "path_source": "field",
           "covered": false,
           "not_ruled_out": 0,
-          "wrong_rule_match_resolved": false
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "unknown_binding",
+          "not_fit": false,
+          "wrong_rule_match_several": false
         },
         {
           "caller": "sentry:src/sentry/debug_files/objectstore_migration/utils.py:217",
@@ -291,7 +336,11 @@
           "path_source": "unknown",
           "covered": false,
           "not_ruled_out": 0,
-          "wrong_rule_match_resolved": false
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "unknown_binding",
+          "not_fit": false,
+          "wrong_rule_match_several": false
         },
         {
           "caller": "sentry:src/sentry/attachments/base.py:111",
@@ -308,7 +357,11 @@
           "path_source": "field",
           "covered": false,
           "not_ruled_out": 0,
-          "wrong_rule_match_resolved": false
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "unknown_binding",
+          "not_fit": false,
+          "wrong_rule_match_several": false
         },
         {
           "caller": "sentry:src/sentry/monitors/consumers/incident_occurrences_consumer.py:41",
@@ -324,7 +377,11 @@
           "path_source": "unknown",
           "covered": false,
           "not_ruled_out": 0,
-          "wrong_rule_match_resolved": false
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "library_call",
+          "not_fit": false,
+          "wrong_rule_match_several": false
         },
         {
           "caller": "sentry:src/sentry/charts/chartcuterie.py:73",
@@ -342,7 +399,11 @@
           "path_source": "call_result",
           "covered": false,
           "not_ruled_out": 0,
-          "wrong_rule_match_resolved": false
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "library_call",
+          "not_fit": false,
+          "wrong_rule_match_several": false
         },
         {
           "caller": "sentry:src/sentry/dynamic_sampling/per_org/cache.py:252",
@@ -358,7 +419,11 @@
           "path_source": "local",
           "covered": false,
           "not_ruled_out": 0,
-          "wrong_rule_match_resolved": false
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "library_call",
+          "not_fit": false,
+          "wrong_rule_match_several": false
         },
         {
           "caller": "sentry:bin/extension_language_map.py:8",
@@ -374,7 +439,13 @@
           "path_source": "",
           "covered": false,
           "not_ruled_out": 0,
-          "wrong_rule_match_resolved": false
+          "wrong_rule_match_resolved": false,
+          "path_values": [
+            "/github-linguist/linguist/master/lib/linguist/languages.yml"
+          ],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
         },
         {
           "caller": "snuba:scripts/load_uptime_checks.py:49",
@@ -392,7 +463,11 @@
           "path_source": "unknown",
           "covered": false,
           "not_ruled_out": 0,
-          "wrong_rule_match_resolved": false
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "unknown_binding",
+          "not_fit": false,
+          "wrong_rule_match_several": false
         },
         {
           "caller": "snuba:snuba/replacer.py:530",
@@ -408,7 +483,11 @@
           "path_source": "local",
           "covered": false,
           "not_ruled_out": 0,
-          "wrong_rule_match_resolved": false
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "library_call",
+          "not_fit": false,
+          "wrong_rule_match_several": false
         },
         {
           "caller": "snuba:snuba/state/cache/redis/backend.py:93",
@@ -424,7 +503,11 @@
           "path_source": "local",
           "covered": false,
           "not_ruled_out": 0,
-          "wrong_rule_match_resolved": false
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "unknown_binding",
+          "not_fit": false,
+          "wrong_rule_match_several": false
         },
         {
           "caller": "snuba:snuba/cli/jobs.py:65",
@@ -440,7 +523,11 @@
           "path_source": "unknown",
           "covered": false,
           "not_ruled_out": 0,
-          "wrong_rule_match_resolved": false
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "ambiguous_call",
+          "not_fit": false,
+          "wrong_rule_match_several": false
         },
         {
           "caller": "snuba:snuba/clickhouse/connect.py:411",
@@ -456,7 +543,11 @@
           "path_source": "local",
           "covered": false,
           "not_ruled_out": 0,
-          "wrong_rule_match_resolved": false
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "unknown_binding",
+          "not_fit": false,
+          "wrong_rule_match_several": false
         }
       ]
     }

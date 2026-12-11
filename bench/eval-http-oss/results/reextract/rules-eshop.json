@@ -1,0 +1,1250 @@
+{
+  "workspace": "eshop",
+  "totals": {
+    "cases": 46,
+    "stale": 1,
+    "shortlist_recall": 0.896551724137931,
+    "files_skipped_changed": 0,
+    "files_skipped_missing": 0,
+    "config_dropped": 1,
+    "urls_stripped": 11,
+    "excerpt_redactions": 4,
+    "oracle": false,
+    "oracle_placed": 0,
+    "link_cases": 29,
+    "covered": 29,
+    "not_ruled_out_median": 0,
+    "not_ruled_out_p90": 0,
+    "wrong_rule_match_resolved": 0,
+    "value_sets": false,
+    "path_states": {
+      "partial": 9,
+      "resolved": 2,
+      "unresolved": 18
+    },
+    "open_reasons": {},
+    "not_fit_link_cases": 0,
+    "wrong_rule_match_several": 0
+  },
+  "deciders": [
+    {
+      "name": "rules",
+      "available": true,
+      "counts": {
+        "correct_link": 2,
+        "correct_none": 16,
+        "error": 0,
+        "false_link": 0,
+        "missed": 27,
+        "wrong_link": 0
+      },
+      "precision": 1,
+      "recall": 0.06896551724137931,
+      "confidence_kind": "none",
+      "calibration": [],
+      "calibration_below": 0,
+      "evidence_valid": 0,
+      "evidence_total": 0,
+      "latency_p50_ms": 0,
+      "latency_p95_ms": 0,
+      "by_tag": {
+        "config": {
+          "correct_link": 2,
+          "missed": 26
+        },
+        "constants": {
+          "missed": 26
+        },
+        "e001": {
+          "missed": 1
+        },
+        "e002": {
+          "missed": 1
+        },
+        "e003": {
+          "missed": 1
+        },
+        "e004": {
+          "missed": 1
+        },
+        "e005": {
+          "missed": 1
+        },
+        "e007": {
+          "missed": 1
+        },
+        "e008": {
+          "missed": 1
+        },
+        "e009": {
+          "missed": 1
+        },
+        "e010": {
+          "missed": 1
+        },
+        "e011": {
+          "correct_none": 1
+        },
+        "e012": {
+          "correct_none": 1
+        },
+        "e013": {
+          "missed": 1
+        },
+        "e014": {
+          "correct_none": 1
+        },
+        "e015": {
+          "missed": 1
+        },
+        "e016": {
+          "correct_none": 1
+        },
+        "e017": {
+          "missed": 1
+        },
+        "e018": {
+          "missed": 1
+        },
+        "e019": {
+          "missed": 1
+        },
+        "e020": {
+          "missed": 1
+        },
+        "e021": {
+          "missed": 1
+        },
+        "e022": {
+          "missed": 1
+        },
+        "e023": {
+          "correct_none": 1
+        },
+        "e024": {
+          "correct_none": 1
+        },
+        "e025": {
+          "correct_none": 1
+        },
+        "e026": {
+          "correct_none": 1
+        },
+        "e027": {
+          "correct_none": 1
+        },
+        "e028": {
+          "correct_none": 1
+        },
+        "e029": {
+          "correct_none": 1
+        },
+        "e030": {
+          "correct_none": 1
+        },
+        "e031": {
+          "correct_none": 1
+        },
+        "e032": {
+          "correct_none": 1
+        },
+        "e033": {
+          "correct_none": 1
+        },
+        "e034": {
+          "correct_none": 1
+        },
+        "e035": {
+          "missed": 1
+        },
+        "e036": {
+          "missed": 1
+        },
+        "e037": {
+          "missed": 1
+        },
+        "e038": {
+          "missed": 1
+        },
+        "e039": {
+          "missed": 1
+        },
+        "e040": {
+          "missed": 1
+        },
+        "e041": {
+          "missed": 1
+        },
+        "e042": {
+          "missed": 1
+        },
+        "e043": {
+          "missed": 1
+        },
+        "e044": {
+          "correct_link": 1
+        },
+        "e045": {
+          "correct_link": 1
+        },
+        "e046": {
+          "missed": 1
+        },
+        "lookalike": {
+          "correct_link": 1,
+          "missed": 15
+        },
+        "not-http": {
+          "correct_none": 13
+        },
+        "param": {
+          "correct_none": 3,
+          "missed": 3
+        },
+        "prefix": {
+          "correct_link": 2,
+          "missed": 26
+        },
+        "same-member": {
+          "correct_link": 2,
+          "missed": 27
+        },
+        "unextracted": {
+          "missed": 1
+        },
+        "wrapper": {
+          "correct_none": 3,
+          "missed": 12
+        }
+      },
+      "model": "",
+      "option_limit": 0,
+      "input_limit_tokens": 0,
+      "input_limit_bytes": 0,
+      "num_ctx": 0,
+      "fitted": 0,
+      "refitted": 0,
+      "too_large": 0,
+      "capped": 0,
+      "cases": [
+        {
+          "caller": "eshop:src/ClientApp/Services/Catalog/CatalogService.cs:31",
+          "expect": "eshop:src/Catalog.API/Apis/CatalogApi.cs:27",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "constants",
+            "wrapper",
+            "prefix",
+            "lookalike",
+            "e001"
+          ],
+          "path_state": "unresolved",
+          "path_source": "local",
+          "covered": true,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/ClientApp/Services/Catalog/CatalogService.cs:40",
+          "expect": "eshop:src/Catalog.API/Apis/CatalogApi.cs:27",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "constants",
+            "wrapper",
+            "prefix",
+            "lookalike",
+            "e002"
+          ],
+          "path_state": "unresolved",
+          "path_source": "local",
+          "covered": true,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/ClientApp/Services/Catalog/CatalogService.cs:56",
+          "expect": "eshop:src/Catalog.API/Apis/CatalogApi.cs:37",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "constants",
+            "wrapper",
+            "prefix",
+            "lookalike",
+            "e003"
+          ],
+          "path_state": "unresolved",
+          "path_source": "local",
+          "covered": true,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/ClientApp/Services/Catalog/CatalogService.cs:71",
+          "expect": "eshop:src/Catalog.API/Apis/CatalogApi.cs:91",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "constants",
+            "wrapper",
+            "prefix",
+            "e004"
+          ],
+          "path_state": "unresolved",
+          "path_source": "local",
+          "covered": true,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/ClientApp/Services/Catalog/CatalogService.cs:80",
+          "expect": "eshop:src/Catalog.API/Apis/CatalogApi.cs:84",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "constants",
+            "wrapper",
+            "prefix",
+            "e005"
+          ],
+          "path_state": "unresolved",
+          "path_source": "local",
+          "covered": true,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/ClientApp/Services/Order/OrderService.cs:100",
+          "expect": "eshop:src/Ordering.API/Apis/OrdersApi.cs:10",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "constants",
+            "wrapper",
+            "prefix",
+            "e007"
+          ],
+          "path_state": "unresolved",
+          "path_source": "local",
+          "covered": true,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/ClientApp/Services/Order/OrderService.cs:39",
+          "expect": "eshop:src/Ordering.API/Apis/OrdersApi.cs:15",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "constants",
+            "wrapper",
+            "prefix",
+            "lookalike",
+            "e008"
+          ],
+          "path_state": "unresolved",
+          "path_source": "local",
+          "covered": true,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/ClientApp/Services/Order/OrderService.cs:54",
+          "expect": "eshop:src/Ordering.API/Apis/OrdersApi.cs:13",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "constants",
+            "wrapper",
+            "prefix",
+            "lookalike",
+            "e009"
+          ],
+          "path_state": "unresolved",
+          "path_source": "local",
+          "covered": true,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/ClientApp/Services/Order/OrderService.cs:73",
+          "expect": "eshop:src/Ordering.API/Apis/OrdersApi.cs:12",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "constants",
+            "wrapper",
+            "prefix",
+            "e010"
+          ],
+          "path_state": "unresolved",
+          "path_source": "local",
+          "covered": true,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/ClientApp/Services/RequestProvider/RequestProvider.cs:109",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "param",
+            "wrapper",
+            "e011"
+          ],
+          "path_state": "unresolved",
+          "path_source": "parameter",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/ClientApp/Services/RequestProvider/RequestProvider.cs:43",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "param",
+            "wrapper",
+            "e012"
+          ],
+          "path_state": "unresolved",
+          "path_source": "parameter",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/ClientApp/Services/RequestProvider/RequestProvider.cs:61",
+          "expect": "eshop:src/Ordering.API/Apis/OrdersApi.cs:15",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "param",
+            "wrapper",
+            "config",
+            "constants",
+            "prefix",
+            "e013"
+          ],
+          "path_state": "unresolved",
+          "path_source": "parameter",
+          "covered": true,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/ClientApp/Services/RequestProvider/RequestProvider.cs:80",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "param",
+            "wrapper",
+            "e014"
+          ],
+          "path_state": "unresolved",
+          "path_source": "parameter",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/ClientApp/Services/RequestProvider/RequestProvider.cs:98",
+          "expect": "eshop:src/Ordering.API/Apis/OrdersApi.cs:10",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "param",
+            "wrapper",
+            "config",
+            "constants",
+            "prefix",
+            "e015"
+          ],
+          "path_state": "unresolved",
+          "path_source": "parameter",
+          "covered": true,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/ClientApp/Services/Settings/SettingsService.cs:44",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "e016"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/HybridApp/Services/CatalogService.cs:16",
+          "expect": "eshop:src/Catalog.API/Apis/CatalogApi.cs:37",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "constants",
+            "prefix",
+            "lookalike",
+            "e017"
+          ],
+          "path_state": "partial",
+          "path_source": "local",
+          "covered": true,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/HybridApp/Services/CatalogService.cs:22",
+          "expect": "eshop:src/Catalog.API/Apis/CatalogApi.cs:27",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "constants",
+            "prefix",
+            "lookalike",
+            "e018"
+          ],
+          "path_state": "partial",
+          "path_source": "local",
+          "covered": true,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/HybridApp/Services/CatalogService.cs:29",
+          "expect": "eshop:src/Catalog.API/Apis/CatalogApi.cs:32",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "constants",
+            "prefix",
+            "lookalike",
+            "e019"
+          ],
+          "path_state": "unresolved",
+          "path_source": "local",
+          "covered": true,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/HybridApp/Services/CatalogService.cs:36",
+          "expect": "eshop:src/Catalog.API/Apis/CatalogApi.cs:67",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "constants",
+            "prefix",
+            "lookalike",
+            "e020"
+          ],
+          "path_state": "partial",
+          "path_source": "local",
+          "covered": true,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/HybridApp/Services/CatalogService.cs:43",
+          "expect": "eshop:src/Catalog.API/Apis/CatalogApi.cs:91",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "constants",
+            "prefix",
+            "e021"
+          ],
+          "path_state": "partial",
+          "path_source": "local",
+          "covered": true,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/HybridApp/Services/CatalogService.cs:50",
+          "expect": "eshop:src/Catalog.API/Apis/CatalogApi.cs:84",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "constants",
+            "prefix",
+            "e022"
+          ],
+          "path_state": "partial",
+          "path_source": "local",
+          "covered": true,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/Ordering.API/Application/Commands/CancelOrderCommandHandler.cs:21",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "e023"
+          ],
+          "path_state": "unresolved",
+          "path_source": "parameter",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/Ordering.API/Application/Commands/SetAwaitingValidationOrderStatusCommandHandler.cs:21",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "e024"
+          ],
+          "path_state": "unresolved",
+          "path_source": "parameter",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/Ordering.API/Application/Commands/SetPaidOrderStatusCommandHandler.cs:24",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "e025"
+          ],
+          "path_state": "unresolved",
+          "path_source": "parameter",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/Ordering.API/Application/Commands/SetStockConfirmedOrderStatusCommandHandler.cs:24",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "e026"
+          ],
+          "path_state": "unresolved",
+          "path_source": "parameter",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/Ordering.API/Application/Commands/SetStockRejectedOrderStatusCommandHandler.cs:24",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "e027"
+          ],
+          "path_state": "unresolved",
+          "path_source": "parameter",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/Ordering.API/Application/Commands/ShipOrderCommandHandler.cs:21",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "e028"
+          ],
+          "path_state": "unresolved",
+          "path_source": "parameter",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/Ordering.API/Application/DomainEventHandlers/OrderCancelledDomainEventHandler.cs:27",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "e029"
+          ],
+          "path_state": "unresolved",
+          "path_source": "parameter",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/Ordering.API/Application/DomainEventHandlers/OrderShippedDomainEventHandler.cs:27",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "e030"
+          ],
+          "path_state": "unresolved",
+          "path_source": "parameter",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/Ordering.API/Application/DomainEventHandlers/OrderStatusChangedToAwaitingValidationDomainEventHandler.cs:27",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "e031"
+          ],
+          "path_state": "unresolved",
+          "path_source": "parameter",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/Ordering.API/Application/DomainEventHandlers/OrderStatusChangedToPaidDomainEventHandler.cs:26",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "e032"
+          ],
+          "path_state": "unresolved",
+          "path_source": "parameter",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/Ordering.API/Application/DomainEventHandlers/OrderStatusChangedToStockConfirmedDomainEventHandler.cs:27",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "e033"
+          ],
+          "path_state": "unresolved",
+          "path_source": "parameter",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/Ordering.API/Application/DomainEventHandlers/UpdateOrderWhenBuyerAndPaymentMethodVerifiedDomainEventHandler.cs:21",
+          "expect": "none",
+          "choice": "none",
+          "score": null,
+          "outcome": "correct_none",
+          "tags": [
+            "not-http",
+            "e034"
+          ],
+          "path_state": "unresolved",
+          "path_source": "parameter",
+          "covered": false,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/WebApp/Services/OrderingService.cs:14",
+          "expect": "eshop:src/Ordering.API/Apis/OrdersApi.cs:15",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "constants",
+            "prefix",
+            "lookalike",
+            "e035"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": true,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/WebApp/Services/OrderingService.cs:9",
+          "expect": "eshop:src/Ordering.API/Apis/OrdersApi.cs:13",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "constants",
+            "prefix",
+            "lookalike",
+            "e036"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": true,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/WebAppComponents/Services/CatalogService.cs:14",
+          "expect": "eshop:src/Catalog.API/Apis/CatalogApi.cs:37",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "constants",
+            "prefix",
+            "lookalike",
+            "e037"
+          ],
+          "path_state": "partial",
+          "path_source": "local",
+          "covered": true,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/WebAppComponents/Services/CatalogService.cs:20",
+          "expect": "eshop:src/Catalog.API/Apis/CatalogApi.cs:27",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "constants",
+            "prefix",
+            "lookalike",
+            "e038"
+          ],
+          "path_state": "unresolved",
+          "path_source": "local",
+          "covered": true,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/WebAppComponents/Services/CatalogService.cs:27",
+          "expect": "eshop:src/Catalog.API/Apis/CatalogApi.cs:32",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "constants",
+            "prefix",
+            "lookalike",
+            "e039"
+          ],
+          "path_state": "unresolved",
+          "path_source": "local",
+          "covered": true,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/WebAppComponents/Services/CatalogService.cs:34",
+          "expect": "eshop:src/Catalog.API/Apis/CatalogApi.cs:67",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "constants",
+            "prefix",
+            "lookalike",
+            "e040"
+          ],
+          "path_state": "partial",
+          "path_source": "local",
+          "covered": true,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/WebAppComponents/Services/CatalogService.cs:41",
+          "expect": "eshop:src/Catalog.API/Apis/CatalogApi.cs:91",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "constants",
+            "prefix",
+            "e041"
+          ],
+          "path_state": "partial",
+          "path_source": "local",
+          "covered": true,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/WebAppComponents/Services/CatalogService.cs:48",
+          "expect": "eshop:src/Catalog.API/Apis/CatalogApi.cs:84",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "constants",
+            "prefix",
+            "e042"
+          ],
+          "path_state": "partial",
+          "path_source": "local",
+          "covered": true,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/WebAppComponents/Services/CatalogService.cs:65",
+          "expect": "eshop:src/Catalog.API/Apis/CatalogApi.cs:53",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "config",
+            "constants",
+            "prefix",
+            "e043"
+          ],
+          "path_state": "unresolved",
+          "path_source": "local",
+          "covered": true,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/WebhookClient/Services/WebHooksClient.cs:12",
+          "expect": "eshop:src/Webhooks.API/Apis/WebHooksApi.cs:13",
+          "choice": "eshop:src/Webhooks.API/Apis/WebHooksApi.cs:13",
+          "score": null,
+          "outcome": "correct_link",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "lookalike",
+            "e044"
+          ],
+          "path_state": "resolved",
+          "path_source": "",
+          "covered": true,
+          "not_ruled_out": 34,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/WebhookClient/Services/WebHooksClient.cs:7",
+          "expect": "eshop:src/Webhooks.API/Apis/WebHooksApi.cs:35",
+          "choice": "eshop:src/Webhooks.API/Apis/WebHooksApi.cs:35",
+          "score": null,
+          "outcome": "correct_link",
+          "tags": [
+            "same-member",
+            "config",
+            "prefix",
+            "e045"
+          ],
+          "path_state": "resolved",
+          "path_source": "",
+          "covered": true,
+          "not_ruled_out": 34,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        },
+        {
+          "caller": "eshop:src/Webhooks.API/Apis/WebHooksApi.cs:41",
+          "expect": "eshop:src/WebhookClient/Endpoints/WebhookEndpoints.cs:16",
+          "choice": "none",
+          "score": null,
+          "outcome": "missed",
+          "tags": [
+            "same-member",
+            "wrapper",
+            "param",
+            "unextracted",
+            "e046"
+          ],
+          "path_state": "unresolved",
+          "path_source": "unknown",
+          "covered": true,
+          "not_ruled_out": 0,
+          "wrong_rule_match_resolved": false,
+          "path_values": [],
+          "path_open_reason": "",
+          "not_fit": false,
+          "wrong_rule_match_several": false
+        }
+      ]
+    }
+  ]
+}
