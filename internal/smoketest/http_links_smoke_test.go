@@ -385,18 +385,19 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 	})
 
 	// Spec 010 US1: the cannot-be-ruled-out part of GET /items/{id}. The field
-	// and local callers have opaque paths and their shortlists (filled by the
-	// bulk routes) do not hold it; the contradict caller's literal path cannot
-	// reach it; the item-reviews call is linked possible to the reviews route
-	// and lists it among its candidates.
+	// and parameter callers have opaque paths and their shortlists (filled by
+	// the bulk routes) do not hold it; the contradict caller's literal path
+	// cannot reach it; the item-reviews call is linked possible to the reviews
+	// route and lists it among its candidates. The local caller's path is a
+	// closed set (*/bulk, spec 011) that cannot reach it either.
 	t.Run("not ruled out", func(t *testing.T) {
 		p := callers(map[string]any{"repo": "catalog-api", "method": "GET", "route": "/items/42"})
 		const dyn = "storefront:shop/dynamic_client.py:"
-		want := []string{dyn + "18", dyn + "22", dyn + "26", dyn + "9"}
+		want := []string{dyn + "22", dyn + "26", dyn + "9"}
 		if got := callIDs(p.NotRuledOut); !slices.Equal(got, want) {
-			t.Fatalf("not_ruled_out = %v, want the field, local, parameter and item-reviews calls %v", got, want)
+			t.Fatalf("not_ruled_out = %v, want the field, parameter and item-reviews calls %v", got, want)
 		}
-		if p.NotRuledOutTotal != 4 || p.NotRuledOutCapped || !reflect.DeepEqual(p.NotRuledOutByMember, map[string]int{"storefront": 4}) || p.HostMapDeclared {
+		if p.NotRuledOutTotal != 3 || p.NotRuledOutCapped || !reflect.DeepEqual(p.NotRuledOutByMember, map[string]int{"storefront": 3}) || p.HostMapDeclared {
 			t.Errorf("total %d capped %v by member %v host map %v", p.NotRuledOutTotal, p.NotRuledOutCapped, p.NotRuledOutByMember, p.HostMapDeclared)
 		}
 		for _, c := range p.NotRuledOut {
@@ -419,10 +420,10 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 				t.Errorf("parameter caller = %+v, want unresolved and unlinked", c)
 			}
 		}
-		// Spec 010 US2: each caller says why its path is open.
+		// Spec 010 US2: each caller says why its path is open (the local
+		// caller :18 is several now and not listed here).
 		wantPath := map[string][3]string{
 			dyn + "9":  {"partial", "field", "url"},
-			dyn + "18": {"partial", "local", "url"},
 			dyn + "26": {"partial", "parameter", "base"},
 		}
 		for _, c := range p.NotRuledOut {
@@ -481,7 +482,7 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 			t.Errorf("contradict call in the bulk route answer = %+v, want it listed with path state partial", contradict)
 		}
 		out := callTool[mcpserver.HTTPCallersPayload](t, ws, "get_http_links", map[string]any{"mode": "callers", "repo": "catalog-api", "method": "GET", "route": "/items/42", "unresolved_repo": "storefront"})
-		if out.NotRuledOutTotal != 4 || len(out.NotRuledOut) != 4 {
+		if out.NotRuledOutTotal != 3 || len(out.NotRuledOut) != 3 {
 			t.Errorf("unresolved_repo storefront: total %d listed %d", out.NotRuledOutTotal, len(out.NotRuledOut))
 		}
 	})
@@ -498,7 +499,7 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 		closed := queryStrings(t, db, "SELECT count(*)::text FROM "+table(catalog, "http_link_calls")+
 			" WHERE file_path = 'shop/value_sets.py' AND path_values > 0")
 		if closed[0] == "0" {
-			t.Skip("the indexer does not yet record value sets for the HTTP facts (spec 011 unit U11); drop this skip when it does")
+			t.Fatal("no value_sets.py call has a closed value set: the indexer records none")
 		}
 		const vs, cs = "storefront:shop/value_sets.py:", "billing-api:Clients/StockClient.cs:"
 		// Per site, the values' reach: py sites 49 and 53 are one-value call sites
@@ -525,6 +526,9 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 			p := callers(map[string]any{"repo": tc.repo, "method": "GET", "route": tc.route, "not_fit_repo": "*"})
 			if p.Endpoint == nil {
 				t.Fatalf("%s: no endpoint: %+v", tc.route, p)
+			}
+			if len(p.MembersWithoutValueSets) != 0 {
+				t.Errorf("%s: members_without_value_sets = %v, want none (every member is indexed with value sets)", tc.route, p.MembersWithoutValueSets)
 			}
 			shortlisted := queryStrings(t, db, "SELECT c.repo||':'||c.file_path||':'||c.line FROM "+table(catalog, "http_link_calls")+
 				" c JOIN "+table(catalog, "http_link_candidates")+" k ON k.call_id = c.id WHERE k.endpoint_identity = $1", p.Endpoint.Identity)
@@ -585,8 +589,8 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 			t.Fatalf("getItem serves %d endpoints, want 1", len(h.HTTP.Serves))
 		}
 		sv := h.HTTP.Serves[0]
-		if sv.Endpoint.Identity != getItem.Identity || sv.Counts.Matched != 2 || sv.Counts.Possible != 1 || sv.Counts.ModelLinked != 0 || sv.Counts.NotRuledOut != 4 {
-			t.Errorf("getItem serves %s counts %+v, want %s with 2 matched, 1 possible, 4 not ruled out", sv.Endpoint.Identity, sv.Counts, getItem.Identity)
+		if sv.Endpoint.Identity != getItem.Identity || sv.Counts.Matched != 2 || sv.Counts.Possible != 1 || sv.Counts.ModelLinked != 0 || sv.Counts.NotRuledOut != 3 {
+			t.Errorf("getItem serves %s counts %+v, want %s with 2 matched, 1 possible, 3 not ruled out", sv.Endpoint.Identity, sv.Counts, getItem.Identity)
 		}
 		if len(sv.Callers) != 3 || sv.Callers[0].Label != "matched" || sv.Callers[2].Label != "possible" {
 			t.Errorf("getItem callers = %v, want 2 matched then 1 possible", callIDs(sv.Callers))
@@ -622,8 +626,10 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 		if got := edges["storefront->catalog-api"]; got != (mcpserver.HTTPLinkedCounts{Matched: 2, Possible: 2}) {
 			t.Errorf("storefront->catalog-api = %+v, want 2 matched, 2 possible", got)
 		}
-		if got := edges["storefront->billing-api"]; got != (mcpserver.HTTPLinkedCounts{Matched: 3}) {
-			t.Errorf("storefront->billing-api = %+v, want 3 matched", got)
+		// billing_client.py:11, the wrapper call site, is several (spec 011) and
+		// not matched by rules.
+		if got := edges["storefront->billing-api"]; got != (mcpserver.HTTPLinkedCounts{Matched: 2}) {
+			t.Errorf("storefront->billing-api = %+v, want 2 matched", got)
 		}
 		if len(p.Edges) != 2 {
 			t.Errorf("edges = %+v, want exactly the two storefront edges (self calls apart)", p.Edges)
@@ -640,8 +646,8 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 			t.Errorf("unresolved = %+v, want billing-api with 3 and storefront with %d", p.Unresolved, wantCounts["unresolved"]-3)
 		}
 		dep := callTool[mcpserver.HTTPDependentsPayload](t, ws, "get_http_links", map[string]any{"mode": "dependents", "repo": "billing-api"})
-		if len(dep.Members) != 1 || dep.Members[0].Repo != "storefront" || dep.Members[0].Counts.Matched != 3 {
-			t.Errorf("dependents of billing-api = %+v, want storefront with 3 matched", dep.Members)
+		if len(dep.Members) != 1 || dep.Members[0].Repo != "storefront" || dep.Members[0].Counts.Matched != 2 {
+			t.Errorf("dependents of billing-api = %+v, want storefront with 2 matched", dep.Members)
 		}
 	})
 
@@ -956,13 +962,14 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 			"storefront:shop/billing_client.py:23=billing-api", "storefront:shop/catalog_client.py:13=catalog-api",
 			"storefront:shop/catalog_client.py:17=catalog-api", "storefront:shop/catalog_client.py:21=catalog-api",
 			"storefront:shop/catalog_client.py:9=catalog-api",
-			// value_sets.py names the billing host. Sites :49 and :53 are wrapper
-			// call sites and are not placed today; FR-013 may change that.
+			// value_sets.py names the billing host; every value of the wrapper
+			// call sites :49 and :53 names it too (FR-013).
 			"storefront:shop/value_sets.py:10=billing-api", "storefront:shop/value_sets.py:21=billing-api",
-			"storefront:shop/value_sets.py:29=billing-api", "storefront:shop/value_sets.py:61=billing-api",
+			"storefront:shop/value_sets.py:29=billing-api", "storefront:shop/value_sets.py:49=billing-api",
+			"storefront:shop/value_sets.py:53=billing-api", "storefront:shop/value_sets.py:61=billing-api",
 		}
 		if !slices.Equal(placedRows, wantPlaced) {
-			t.Errorf("placed calls = %v, want %v (the calls whose host or key the map names; billing_client.py:19 names none, :27 is external; value_sets.py:49 and :53 are wrapper call sites, not placed)", placedRows, wantPlaced)
+			t.Errorf("placed calls = %v, want %v (the calls whose host or key the map names; billing_client.py:19 names none, :27 is external)", placedRows, wantPlaced)
 		}
 
 		// Placed in catalog-api, the wrapper call is ruled out for billing-api's
@@ -986,7 +993,7 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 
 		// Status and index-links show the map and the per-member path states.
 		stdout, _ := mustRun("status")
-		for _, want := range []string{"host map: declared, 2 entries", "storefront: paths 7 resolved, 0 several, 8 partial, 5 unresolved; no value sets, re-index\n"} {
+		for _, want := range []string{"host map: declared, 2 entries", "storefront: paths 6 resolved, 9 several, 5 partial, 0 unresolved; open: 8 no_call_site\n"} {
 			if !strings.Contains(stdout, want) {
 				t.Errorf("lens status lacks %q:\n%s", want, stdout)
 			}
@@ -998,11 +1005,11 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 			t.Errorf("status --json http_links.host_map = %v", hl["host_map"])
 		}
 		sf, _ := hl["members"].(map[string]any)["storefront"].(map[string]any)
-		if ps, _ := sf["path_states"].(map[string]any); ps["resolved"] != float64(7) || ps["partial"] != float64(8) || ps["unresolved"] != float64(5) || sf["path_sources"] != true || sf["value_sets"] != false { // flips to true when U11 wires value sets
+		if ps, _ := sf["path_states"].(map[string]any); ps["resolved"] != float64(6) || ps["several"] != float64(9) || ps["partial"] != float64(5) || ps["unresolved"] != float64(0) || sf["path_sources"] != true || sf["value_sets"] != true {
 			t.Errorf("status --json storefront member = %v", sf)
 		}
 		text, _ := mustRun("index-links")
-		for _, want := range []string{"host map: declared, 2 entries\n", "storefront: paths 7 resolved, 0 several, 8 partial, 5 unresolved; no value sets, re-index\n"} {
+		for _, want := range []string{"host map: declared, 2 entries\n", "storefront: paths 6 resolved, 9 several, 5 partial, 0 unresolved; open: 8 no_call_site\n"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("lens index-links lacks %q:\n%s", want, text)
 			}

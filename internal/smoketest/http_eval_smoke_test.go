@@ -136,8 +136,10 @@ func TestSmoke_HTTPEval(t *testing.T) {
 	if len(rep.Deciders) != 1 || rep.Deciders[0].Name != "rules" || !rep.Deciders[0].Available {
 		t.Fatalf("deciders %+v, want only rules", rep.Deciders)
 	}
+	// The wrapper call site's path is several (one value bound through the
+	// wrapper's parameter, spec 011 FR-010): rules leave it.
 	want := map[string]string{
-		"direct": "correct_link", "config": "correct_link", "wrapper": "correct_link",
+		"direct": "correct_link", "config": "correct_link", "wrapper": "missed",
 		"top-level": "correct_link", "lookalike": "correct_link",
 		"external": "correct_none", "missing-config": "correct_none",
 		"wrapper-chain": "missed", "prefix": "missed",
@@ -284,21 +286,22 @@ func TestSmoke_HTTPEval(t *testing.T) {
 	// Every decider is available against the fake and asked each case once.
 	// The fake qwen picks the top-ranked shortlist id at 0.8 citing the
 	// caller's line. Per cases.yaml that is the expected endpoint for direct,
-	// wrapper, config, lookalike, top-level and prefix (6 correct_link), an
-	// Invoices route for wrapper-chain (1 wrong_link), and catalog
-	// main.go:10 for the two none cases (2 false_link). The fake systemone
+	// wrapper, config, lookalike, top-level, prefix and wrapper-chain (its
+	// closed value set ranks the endpoint it reaches first, spec 011 FR-012:
+	// 7 correct_link), and catalog main.go:10 for the two none cases (2
+	// false_link). The fake systemone
 	// re-keys the recording onto the prompt's candidate "1.", the same
 	// top-ranked id, so autotrust links the same way, all at the recorded
 	// 0.968.
 	wantCounts := map[string]map[string]int{
-		"rules":     {"correct_link": 5, "missed": 2, "correct_none": 2},
-		"qwen":      {"correct_link": 6, "wrong_link": 1, "false_link": 2},
-		"autotrust": {"correct_link": 6, "wrong_link": 1, "false_link": 2},
+		"rules":     {"correct_link": 4, "missed": 3, "correct_none": 2},
+		"qwen":      {"correct_link": 7, "false_link": 2},
+		"autotrust": {"correct_link": 7, "false_link": 2},
 	}
 	// Calibration buckets [0.5,0.7) [0.7,0.9) [0.9,1.0] as {n, correct}.
 	wantCal := map[string][3][2]float64{
-		"qwen":      {{0, 0}, {9, 6}, {0, 0}},
-		"autotrust": {{0, 0}, {0, 0}, {9, 6}},
+		"qwen":      {{0, 0}, {9, 7}, {0, 0}},
+		"autotrust": {{0, 0}, {0, 0}, {9, 7}},
 	}
 	wantKind := map[string]string{"rules": "none", "qwen": "self_reported", "autotrust": "probability"}
 	for i, name := range []string{"rules", "qwen", "autotrust"} {
@@ -325,13 +328,13 @@ func TestSmoke_HTTPEval(t *testing.T) {
 	}
 	// A: each fixture case's outcome, per decider, not only the totals. The
 	// fake qwen and the re-keyed systemone both link the top-ranked
-	// candidate: right for direct, wrapper, config, lookalike, top-level and
-	// prefix, the Invoices route for wrapper-chain (wrong), and catalog
-	// main.go:10 for the two none cases (false links).
+	// candidate: right for direct, wrapper, config, lookalike, top-level,
+	// prefix and wrapper-chain, and catalog main.go:10 for the two none cases
+	// (false links).
 	wantTag := map[string]string{
 		"direct": "correct_link", "config": "correct_link", "wrapper": "correct_link",
 		"top-level": "correct_link", "lookalike": "correct_link", "prefix": "correct_link",
-		"wrapper-chain": "wrong_link", "external": "false_link", "missing-config": "false_link",
+		"wrapper-chain": "correct_link", "external": "false_link", "missing-config": "false_link",
 	}
 	for _, i := range []int{1, 2} {
 		d := rep3.Deciders[i]

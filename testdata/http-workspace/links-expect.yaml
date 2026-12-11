@@ -3,8 +3,8 @@
 # member:file:line of the call. Every call the extractor finds in the fixture is listed once.
 # With no cutoff recorded for the stand-in model's digest, a scripted choice is `possible`, and a
 # call the model answers none (the stand-in's default) is `unresolved`.
-# indexer_only: true marks a call found only through the indexer's call graph or in a file outside
-# the unit-test corpus (internal/httpeval skips it; the smoke test checks it).
+# Outcomes are with the value sets the indexer records (spec 011): internal/indexer's
+# TestLinksExpectMatchesExtraction checks the rule outcomes over the indexed members.
 model:
   - match: storefront:shop/catalog_client.py:9      # wrapper-chain: rules cannot settle
     choose: catalog-api:main.go:10
@@ -24,9 +24,8 @@ calls:
     endpoint: catalog-api:main.go:11
   - caller: storefront:shop/catalog_client.py:21    # prefix: the route is /stats, not /admin/stats
     outcome: unresolved
-  - caller: storefront:shop/billing_client.py:11    # wrapper
-    outcome: matched
-    endpoint: billing-api:Controllers/InvoicesController.cs:9
+  - caller: storefront:shop/billing_client.py:11    # wrapper: several, one value /api/invoices/42 bound through the
+    outcome: unresolved                             # wrapper's parameter, not own-local, so rules do not match it (FR-010)
   - caller: storefront:shop/billing_client.py:15    # config
     outcome: matched
     endpoint: billing-api:Controllers/InvoicesController.cs:9
@@ -45,37 +44,28 @@ calls:
     outcome: unresolved
   - caller: storefront:shop/dynamic_client.py:13    # contradict: */orders/bulk/refunds cannot reach GET /items/{id}
     outcome: unresolved
-  - caller: storefront:shop/dynamic_client.py:18    # local: the path is a local assigned from a call
+  - caller: storefront:shop/dynamic_client.py:18    # local: the path is a local assigned from a call (several: */bulk)
     outcome: unresolved
   - caller: storefront:shop/dynamic_client.py:22    # item-reviews: linked possible to the reviews route while its path is unresolved
     outcome: possible
     endpoint: catalog-api:main.go:11
   - caller: storefront:shop/dynamic_client.py:26    # parameter: the path is the parameter base
     outcome: unresolved
-  - caller: storefront:shop/value_sets.py:10    # local: two literal paths assigned in if/else
+  - caller: storefront:shop/value_sets.py:10    # local: two literal paths assigned in if/else (several: archive/1, reports/1)
     outcome: unresolved
-    indexer_only: true
-  - caller: storefront:shop/value_sets.py:21    # field: archive path in the constructor, reaching path in one method
+  - caller: storefront:shop/value_sets.py:21    # field: archive path in the constructor, reaching path in one method (several: archive/2, reports/2)
     outcome: unresolved
-    indexer_only: true
-  - caller: storefront:shop/value_sets.py:29    # ctor-param: a constructor parameter passed by two call sites
+  - caller: storefront:shop/value_sets.py:29    # ctor-param: a constructor parameter passed by two call sites (several: archive/3, reports/3)
     outcome: unresolved
-    indexer_only: true
-  - caller: storefront:shop/value_sets.py:49    # fstring-return: wrapper call site, bound to its own argument (reports)
+  - caller: storefront:shop/value_sets.py:49    # fstring-return: wrapper call site, bound to its own argument (several: reports/*)
     outcome: unresolved
-    indexer_only: true
-  - caller: storefront:shop/value_sets.py:53    # fstring-return: wrapper call site (archive)
+  - caller: storefront:shop/value_sets.py:53    # fstring-return: wrapper call site (several: archive/*)
     outcome: unresolved
-    indexer_only: true
-  - caller: storefront:shop/value_sets.py:61    # two-hops: a parameter passed through load_section and get_json
+  - caller: storefront:shop/value_sets.py:61    # two-hops: a parameter passed through load_section and get_json (several: archive/5, reports/5)
     outcome: unresolved
-    indexer_only: true
-  - caller: billing-api:Clients/StockClient.cs:23    # field: archive path in the constructor, reaching path in one method
+  - caller: billing-api:Clients/StockClient.cs:23    # field: archive path in the constructor, reaching path in one method (open: unknown_binding)
     outcome: unresolved
-    indexer_only: true
-  - caller: billing-api:Clients/StockClient.cs:33    # interpolation-return: PathFor over its parameters, bound to this call's arguments
+  - caller: billing-api:Clients/StockClient.cs:33    # interpolation-return: PathFor over its parameters, bound to this call's arguments (several: items/*)
     outcome: unresolved
-    indexer_only: true
-  - caller: billing-api:Clients/StockClient.cs:38    # interpolation-return: second call site
+  - caller: billing-api:Clients/StockClient.cs:38    # interpolation-return: second call site (several: archive/*)
     outcome: unresolved
-    indexer_only: true
