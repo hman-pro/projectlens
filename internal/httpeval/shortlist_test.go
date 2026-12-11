@@ -212,11 +212,11 @@ func TestShortlistClosedCSharpFold(t *testing.T) {
 	cs := ep("m", "a", 2, "GET", "/Items/{id}")
 	cs.Language = "csharp"
 	all := []Endpoint{ep("m", "a", 1, "GET", "/zzz/{id}"), cs}
-	c := closedCaller("GET", ValueRes{Pattern: "/items/*"})
+	c := closedCaller("GET", ValueRes{Pattern: "/items/7"})
 	if got := ids(Shortlist(c, nil, all)); got[0] != "m:a:2" {
 		t.Errorf("case-folded endpoint must lead: %v", got)
 	}
-	if MayReach("/items/*", "/Items/{id}", false) {
+	if MayReach("/items/7", "/Items/{id}", false) {
 		t.Error("a case-sensitive endpoint must not be reached by a differently cased pattern")
 	}
 }

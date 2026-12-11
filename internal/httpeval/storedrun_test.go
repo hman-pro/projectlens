@@ -62,8 +62,8 @@ func severalFacts(t *testing.T, c *Corpus) map[string]MemberFacts {
 		t.Fatalf("storefront calls %d, want 1", len(sf.Calls))
 	}
 	sf.Calls[0].Res = &Resolution{State: StateSeveral, Closed: true, ValueSets: true,
-		Patterns: []string{"/orders/*", "/users/*"},
-		Values:   []ValueRes{{Full: "/orders/{}", Segments: []string{"orders"}, Pattern: "/orders/*"}, {Full: "/users/{}", Segments: []string{"users"}, Pattern: "/users/*"}}}
+		Patterns: []string{"/orders/7", "/users/7"},
+		Values:   []ValueRes{{Full: "/orders/7", Segments: []string{"orders", "7"}, Pattern: "/orders/7"}, {Full: "/users/7", Segments: []string{"users", "7"}, Pattern: "/users/7"}}}
 	return facts
 }
 
@@ -102,7 +102,7 @@ func TestAssembleScoresStoredFacts(t *testing.T) {
 		t.Errorf("case = %v, want path_state several and not_fit", cs)
 	}
 	vals := cs["path_values"].([]any)
-	if len(vals) != 2 || vals[0] != "/orders/*" || vals[1] != "/users/*" {
+	if len(vals) != 2 || vals[0] != "/orders/7" || vals[1] != "/users/7" {
 		t.Errorf("path_values = %v", vals)
 	}
 	if cs["path_open_reason"] != "" {

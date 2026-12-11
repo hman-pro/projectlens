@@ -119,78 +119,22 @@ func catchAllMayBeEmpty(s string) bool {
 // whose last ends with its literal suffix. fold compares literals
 // case-insensitively (C#). It is exact for this token model and never rules a
 // call out on a guess; an empty pattern is "*" and contradicts nothing. The
-// route may also sit under a mount prefix the extractor did not compose
-// (tailReach).
+// stored route may lack a mount prefix the extractor did not compose (an
+// app-level include_router prefix, a router mounted from another file), so
+// MayReach asks whether some prefix M (any run of zero or more segments)
+// makes M + route fit the pattern: the route side starts with an any-run.
 func MayReach(pattern, template string, fold bool) bool {
-	return anchoredReach(pattern, template, fold) || tailReach(pattern, template, fold)
+	return reach(patternTokens(pattern), append([]tok{{kind: tokAny}}, templateTokens(template)...), fold)
 }
 
-// tailReach reports whether the route template fits the pattern's trailing
-// segments, segment for segment: a stored route may lack a mount prefix the
-// extractor did not compose (an app-level `include_router` prefix, a router
-// mounted from another file), which the pattern's leading segments may then
-// be. A pattern segment that is all `*` fits any one route segment here; a
-// mixed one fits by glob. A catch-all route segment takes the rest of the
-// pattern (at least one segment unless it may be empty).
-func tailReach(pattern, template string, fold bool) bool {
-	if i := strings.IndexAny(pattern, "?#"); i >= 0 {
-		pattern = pattern[:i]
-	}
-	if i := strings.IndexAny(template, "?#"); i >= 0 {
-		template = template[:i]
-	}
-	var ps, ts []tok
-	for _, s := range strings.Split(pattern, "/") {
-		switch {
-		case s == "":
-		case strings.Trim(s, "*") == "":
-			ps = append(ps, tok{kind: tokOne})
-		case strings.Contains(s, "*"):
-			ps = append(ps, tok{kind: tokMix, text: s})
-		default:
-			ps = append(ps, tok{kind: tokLit, text: s})
-		}
-	}
-	catchAll, rest := false, 1
-	for _, s := range strings.Split(template, "/") {
-		switch {
-		case s == "":
-		case isCatchAll(s):
-			catchAll = true
-			if catchAllMayBeEmpty(s) {
-				rest = 0
-			}
-		case strings.HasPrefix(s, ":") || strings.ContainsAny(s, "{<"):
-			ts = append(ts, tok{kind: tokOne})
-		default:
-			ts = append(ts, tok{kind: tokLit, text: s})
-		}
-		if catchAll {
-			break
-		}
-	}
-	fits := func(j int) bool {
-		for i, t := range ts {
-			if !segFits(ps[j+i], t, fold) {
-				return false
-			}
-		}
-		return true
-	}
-	if !catchAll {
-		return len(ps) >= len(ts) && fits(len(ps)-len(ts))
-	}
-	for j := 0; j+len(ts)+rest <= len(ps); j++ {
-		if fits(j) {
-			return true
-		}
-	}
-	return false
-}
-
-// anchoredReach is MayReach with the route taken as the whole path.
+// anchoredReach is MayReach with the route taken as the whole path (no
+// mount prefix).
 func anchoredReach(pattern, template string, fold bool) bool {
-	p, t := patternTokens(pattern), templateTokens(template)
+	return reach(patternTokens(pattern), templateTokens(template), fold)
+}
+
+// reach runs the dynamic program over pattern tokens p and template tokens t.
+func reach(p, t []tok, fold bool) bool {
 	// reach[i][j]: the first i pattern tokens and first j template tokens can
 	// be matched against each other.
 	reach := make([][]bool, len(p)+1)

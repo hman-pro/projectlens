@@ -127,10 +127,15 @@ func TestClassifyUnknownMountPrefix(t *testing.T) {
 	if got := Classify(rooted, ep); got != AnswerNotRuledOut {
 		t.Errorf("rooted /api/v2/tasks/7 = %v, want not ruled out", got)
 	}
+	// A trailing "*" may hold the whole route (/v2/jobs/tasks/7).
+	star := NotRuledOutCall{State: StateSeveral, Closed: true, Patterns: []string{"*/v2/jobs/*"}, Method: "GET", Outcome: "unresolved"}
+	if got := Classify(star, ep); got != AnswerNotRuledOut {
+		t.Errorf("*/v2/jobs/* = %v, want not ruled out", got)
+	}
 	// The route's own segments still have to fit the value's tail.
-	other := NotRuledOutCall{State: StateSeveral, Closed: true, Patterns: []string{"*/v2/jobs/*"}, Method: "GET", Outcome: "unresolved"}
+	other := NotRuledOutCall{State: StateSeveral, Closed: true, Patterns: []string{"*/v2/jobs/7"}, Method: "GET", Outcome: "unresolved"}
 	if got := Classify(other, ep); got != AnswerNotFit {
-		t.Errorf("*/v2/jobs/* = %v, want not fit", got)
+		t.Errorf("*/v2/jobs/7 = %v, want not fit", got)
 	}
 	short := NotRuledOutCall{State: StateSeveral, Closed: true, Patterns: []string{"/tasks"}, Method: "GET", Outcome: "unresolved"}
 	if got := Classify(short, ep); got != AnswerNotFit {

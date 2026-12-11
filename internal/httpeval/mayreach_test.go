@@ -12,7 +12,8 @@ func TestMayReach(t *testing.T) {
 		{"star only", "*", "/orders/{id}", false, true},
 		{"exact literal", "/orders", "/orders", false, true},
 		{"exact literal differs", "/orders", "/items", false, false},
-		{"anchored start differs", "/orders/*", "/v1/orders/{id}", false, false},
+		{"anchored start differs", "/orders/x", "/v1/orders/{id}", false, false},
+		{"star may hold a mount and the route", "/orders/*", "/v1/orders/{id}", false, true},
 		{"unanchored start absorbs a prefix", "*/orders/*", "/v1/orders/{id}", false, true},
 		{"star spans segments", "/api/*", "/api/v1/orders/{id}", false, true},
 		// Under an unknown mount prefix "/api", the star may be "api".
@@ -46,7 +47,8 @@ func TestMayReach(t *testing.T) {
 		{"catch-all after literal then literal", "/files/a/b/edit", "/files/{*rest}", false, true},
 		{"colon parameter", "/orders/x", "/orders/:id", false, true},
 		{"measured miss shape matches", "*/xcoms/*", "/xcoms/{dag_id}/{run_id}/{task_id}/{key:path}", false, true},
-		{"measured miss shape ruled out", "*/orders/*", "/xcoms/{id}", false, false},
+		{"measured miss shape ruled out", "*/orders/7", "/xcoms/{id}", false, false},
+		{"trailing star may hold the route", "*/orders/*", "/xcoms/{id}", false, true},
 		{"case differs without fold", "/Orders", "/orders", false, false},
 		{"case folds for C#", "/Orders", "/orders", true, true},
 		{"query and trailing slash in template", "/orders", "/orders/", false, true},
@@ -54,11 +56,16 @@ func TestMayReach(t *testing.T) {
 		// The stored route may lack a mount prefix: it fits the value's tail.
 		{"route under an unknown mount prefix", "*/v2/tasks/*", "/tasks/{task_id}", false, true},
 		{"rooted value under a mount prefix", "/api/v2/tasks/7", "/tasks/{task_id}", false, true},
-		{"tail literal differs", "*/v2/jobs/*", "/tasks/{task_id}", false, false},
+		{"tail literal differs", "*/v2/jobs/7", "/tasks/{task_id}", false, false},
 		{"value shorter than the route", "/tasks", "/tasks/{task_id}", false, false},
-		{"tail star is one segment", "/v2/jobs/*", "/tasks/{task_id}", false, false},
+		{"tail star spans segments", "/v2/jobs/*", "/tasks/{task_id}", false, true},
 		{"catch-all under a mount prefix", "/app/static/a/b", "/static/{p:path}", false, true},
 		{"catch-all under a prefix needs its segment", "/app/static", "/static/{p:path}", false, false},
+		// A pattern "*" keeps its multi-segment meaning under a mount prefix.
+		{"trailing star spans the mount and route", "/api/*", "/x/y", false, true},
+		{"inner star spans route segments", "/v1/*/tasks", "/a/b/tasks", false, true},
+		{"zero-length mount", "/tasks/7", "/tasks/{id}", false, true},
+		{"literal mismatch stays unreachable", "/v1/jobs", "/v1/tasks", false, false},
 	}
 	for _, tc := range cases {
 		if got := MayReach(tc.pattern, tc.tmpl, tc.fold); got != tc.want {
