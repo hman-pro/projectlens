@@ -316,8 +316,21 @@ func extractAll(c *Corpus, src ValueSource) ([]Endpoint, map[string]Span, map[st
 // member's own config values), for the candidates file. No decider runs.
 func Shortlists(c *Corpus, size int, src ValueSource) ([]Caller, map[string][]Endpoint) {
 	eps, _, _, callers := extractAll(c, src)
+	return shortlistsOf(callers, c.Config, eps, size)
+}
+
+// storedShortlists is Shortlists over each member's stored facts (spec 011
+// R12): the stored callers, endpoints and config the link step reads.
+func storedShortlists(c *Corpus, facts map[string]MemberFacts, size int) ([]Caller, map[string][]Endpoint) {
+	cc, eps, _, _, callers := extractStored(c, facts)
+	return shortlistsOf(callers, cc.Config, eps, size)
+}
+
+// shortlistsOf sorts callers by id and lists each one's shortlist of at most
+// size endpoints against its member's config values.
+func shortlistsOf(callers []Caller, cfg []ConfigValue, eps []Endpoint, size int) ([]Caller, map[string][]Endpoint) {
 	cfgOf := map[string][]ConfigValue{}
-	for _, v := range c.Config {
+	for _, v := range cfg {
 		cfgOf[v.Member] = append(cfgOf[v.Member], v)
 	}
 	sort.SliceStable(callers, func(i, j int) bool { return callers[i].ID() < callers[j].ID() })
@@ -328,14 +341,28 @@ func Shortlists(c *Corpus, size int, src ValueSource) ([]Caller, map[string][]En
 	return callers, short
 }
 
-// LoadShortlists loads the corpus of every member and runs Shortlists. The
-// returned warnings come from the corpus load.
-func LoadShortlists(ctx context.Context, members []MemberSource, size int) ([]Caller, map[string][]Endpoint, []string, error) {
+// LoadShortlists loads the corpus of every member and lists every caller with
+// its shortlist: from the members' stored facts (as the link step reads
+// them; a member without current facts is an error), or, with reextract,
+// from the checkout text without value sets. The returned warnings come from
+// the corpus load.
+func LoadShortlists(ctx context.Context, members []MemberSource, size int, reextract bool) ([]Caller, map[string][]Endpoint, []string, error) {
+	var facts map[string]MemberFacts
+	if !reextract {
+		var err error
+		if facts, err = LoadStoredFacts(ctx, members); err != nil {
+			return nil, nil, nil, err
+		}
+	}
 	c, err := LoadCorpus(ctx, members, NewRedactor())
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("eval-http: %w", err)
 	}
-	callers, short := Shortlists(c, size, nil)
+	if reextract {
+		callers, short := Shortlists(c, size, nil)
+		return callers, short, c.Warnings, nil
+	}
+	callers, short := storedShortlists(c, facts, size)
 	return callers, short, c.Warnings, nil
 }
 

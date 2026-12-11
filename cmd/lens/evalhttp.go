@@ -177,15 +177,17 @@ func readyMembers(cmd *cobra.Command, rt *workspace.Runtime) ([]httpeval.MemberS
 }
 
 // newEvalHTTPCandidatesCmd is `lens eval-http candidates`: it writes a
-// labelling file listing every caller with its shortlist and an empty expect.
-// No decider runs and no model request is made. The file holds only text
+// labelling file listing every caller with its shortlist and an empty expect,
+// from the members' stored facts (--reextract: the checkout text). No decider
+// runs and no model request is made. The file holds only text
 // redacted upstream and the endpoints' display forms.
 func newEvalHTTPCandidatesCmd() *cobra.Command {
 	var (
-		out    string
-		sample int
-		seed   int64
-		size   int
+		out       string
+		sample    int
+		seed      int64
+		size      int
+		reextract bool
 	)
 	cmd := &cobra.Command{
 		Use:   "candidates",
@@ -235,7 +237,7 @@ func newEvalHTTPCandidatesCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			callers, shortlists, warnings, err := httpeval.LoadShortlists(ctx, members, size)
+			callers, shortlists, warnings, err := httpeval.LoadShortlists(ctx, members, size, reextract)
 			if err != nil {
 				return err
 			}
@@ -265,6 +267,7 @@ func newEvalHTTPCandidatesCmd() *cobra.Command {
 	f.StringVar(&out, "out", "", "candidates file to write (required; must not exist; outside every member repository)")
 	f.IntVar(&sample, "sample", 0, "list only N callers, drawn at random, spread across repositories (0 = all)")
 	f.Int64Var(&seed, "seed", 0, "sampling seed (default: random, written into the file); needs --sample")
+	f.BoolVar(&reextract, "reextract", false, "list shortlists from the checkout text instead of the stored facts (no value sets)")
 	f.IntVar(&size, "shortlist-size", httpeval.ShortlistSize, "candidates listed per caller (0 = every endpoint; the depth curve of the benchmark)")
 	_ = f.MarkHidden("shortlist-size")
 	_ = cmd.MarkFlagRequired("out")

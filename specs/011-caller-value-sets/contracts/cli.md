@@ -23,6 +23,9 @@ with `value_sets: false` re-indexes once to get them. The text summary's per-mem
 - Reads each member's stored HTTP call facts (value sets included) when their facts version is
   current; a stale or missing member fails the run with a message naming it, unless `--reextract`
   is given (text re-extraction as before spec 011; no value sets, said in the report).
+- `eval-http candidates` lists every caller's shortlist from the same stored facts (the shortlist
+  the link step stores, closed sets ranking reachable endpoints first), with the same version check
+  and error; `--reextract` lists them from the checkout text as before spec 011.
 - Per case: `path_state` may be `several`; new `path_values`, `path_open_reason`, `not_fit` (bool:
   the call is in the expected endpoint's `not_fit` part).
 - Totals: `path_states` and `open_reasons` counts, `not_fit_link_cases` (link cases whose call is in
