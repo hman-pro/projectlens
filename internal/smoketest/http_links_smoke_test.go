@@ -626,10 +626,8 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 		if got := edges["storefront->catalog-api"]; got != (mcpserver.HTTPLinkedCounts{Matched: 2, Possible: 2}) {
 			t.Errorf("storefront->catalog-api = %+v, want 2 matched, 2 possible", got)
 		}
-		// billing_client.py:11, the wrapper call site, is several (spec 011) and
-		// not matched by rules.
-		if got := edges["storefront->billing-api"]; got != (mcpserver.HTTPLinkedCounts{Matched: 2}) {
-			t.Errorf("storefront->billing-api = %+v, want 2 matched", got)
+		if got := edges["storefront->billing-api"]; got != (mcpserver.HTTPLinkedCounts{Matched: 3}) {
+			t.Errorf("storefront->billing-api = %+v, want 3 matched", got)
 		}
 		if len(p.Edges) != 2 {
 			t.Errorf("edges = %+v, want exactly the two storefront edges (self calls apart)", p.Edges)
@@ -646,8 +644,8 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 			t.Errorf("unresolved = %+v, want billing-api with 3 and storefront with %d", p.Unresolved, wantCounts["unresolved"]-3)
 		}
 		dep := callTool[mcpserver.HTTPDependentsPayload](t, ws, "get_http_links", map[string]any{"mode": "dependents", "repo": "billing-api"})
-		if len(dep.Members) != 1 || dep.Members[0].Repo != "storefront" || dep.Members[0].Counts.Matched != 2 {
-			t.Errorf("dependents of billing-api = %+v, want storefront with 2 matched", dep.Members)
+		if len(dep.Members) != 1 || dep.Members[0].Repo != "storefront" || dep.Members[0].Counts.Matched != 3 {
+			t.Errorf("dependents of billing-api = %+v, want storefront with 3 matched", dep.Members)
 		}
 	})
 
@@ -993,7 +991,7 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 
 		// Status and index-links show the map and the per-member path states.
 		stdout, _ := mustRun("status")
-		for _, want := range []string{"host map: declared, 2 entries", "storefront: paths 6 resolved, 9 several, 5 partial, 0 unresolved; open: 8 no_call_site\n"} {
+		for _, want := range []string{"host map: declared, 2 entries", "storefront: paths 7 resolved, 8 several, 5 partial, 0 unresolved; open: 8 no_call_site\n"} {
 			if !strings.Contains(stdout, want) {
 				t.Errorf("lens status lacks %q:\n%s", want, stdout)
 			}
@@ -1005,11 +1003,11 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 			t.Errorf("status --json http_links.host_map = %v", hl["host_map"])
 		}
 		sf, _ := hl["members"].(map[string]any)["storefront"].(map[string]any)
-		if ps, _ := sf["path_states"].(map[string]any); ps["resolved"] != float64(6) || ps["several"] != float64(9) || ps["partial"] != float64(5) || ps["unresolved"] != float64(0) || sf["path_sources"] != true || sf["value_sets"] != true {
+		if ps, _ := sf["path_states"].(map[string]any); ps["resolved"] != float64(7) || ps["several"] != float64(8) || ps["partial"] != float64(5) || ps["unresolved"] != float64(0) || sf["path_sources"] != true || sf["value_sets"] != true {
 			t.Errorf("status --json storefront member = %v", sf)
 		}
 		text, _ := mustRun("index-links")
-		for _, want := range []string{"host map: declared, 2 entries\n", "storefront: paths 6 resolved, 9 several, 5 partial, 0 unresolved; open: 8 no_call_site\n"} {
+		for _, want := range []string{"host map: declared, 2 entries\n", "storefront: paths 7 resolved, 8 several, 5 partial, 0 unresolved; open: 8 no_call_site\n"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("lens index-links lacks %q:\n%s", want, text)
 			}

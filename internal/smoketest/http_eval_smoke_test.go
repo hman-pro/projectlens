@@ -136,10 +136,8 @@ func TestSmoke_HTTPEval(t *testing.T) {
 	if len(rep.Deciders) != 1 || rep.Deciders[0].Name != "rules" || !rep.Deciders[0].Available {
 		t.Fatalf("deciders %+v, want only rules", rep.Deciders)
 	}
-	// The wrapper call site's path is several (one value bound through the
-	// wrapper's parameter, spec 011 FR-010): rules leave it.
 	want := map[string]string{
-		"direct": "correct_link", "config": "correct_link", "wrapper": "missed",
+		"direct": "correct_link", "config": "correct_link", "wrapper": "correct_link",
 		"top-level": "correct_link", "lookalike": "correct_link",
 		"external": "correct_none", "missing-config": "correct_none",
 		"wrapper-chain": "missed", "prefix": "missed",
@@ -294,7 +292,7 @@ func TestSmoke_HTTPEval(t *testing.T) {
 	// top-ranked id, so autotrust links the same way, all at the recorded
 	// 0.968.
 	wantCounts := map[string]map[string]int{
-		"rules":     {"correct_link": 4, "missed": 3, "correct_none": 2},
+		"rules":     {"correct_link": 5, "missed": 2, "correct_none": 2},
 		"qwen":      {"correct_link": 7, "false_link": 2},
 		"autotrust": {"correct_link": 7, "false_link": 2},
 	}

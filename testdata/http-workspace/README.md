@@ -104,5 +104,3 @@ either in `unresolved` (the endpoint is on its stored shortlist) or counted as "
 not fit" (`not_fit_repo` lists them) under every other one; the smoke test's "not fit" subtest
 checks that, reading the shortlists from `http_link_candidates`. `links-expect.yaml` lists the nine calls as `unresolved`:
 no value set links by rules (each has two values, or one bound through a parameter or call result).
-For the same reason the `wrapper` call (`billing_client.py:11`, one value bound through `get_json`'s
-parameter) is `several` and `unresolved`, where the text rules alone matched it.
