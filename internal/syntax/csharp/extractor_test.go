@@ -1794,6 +1794,8 @@ func TestFacts_Returns(t *testing.T) {
   string D() { string Loc() => "loc"; return Loc(); }
   string E() => "e";
   Func<string> L() => () => "inner";
+  string M { protected get => "m"; set => _v = value; }
+  string N { [Obsolete] get => "n"; protected set => _v = value; }
 }`
 	res := extractFacts(t, "C.cs", src)
 	var got []string
@@ -1802,7 +1804,7 @@ func TestFacts_Returns(t *testing.T) {
 	}
 	sort.Strings(got)
 	compareFacts(t, "returns", got, []string{
-		`A "a"`, `B null`, `P "p"`, `Q "q"`, `R "r"`, `D "loc"`, `D Loc()`, `E "e"`, `L ?`,
+		`A "a"`, `B null`, `P "p"`, `Q "q"`, `R "r"`, `D "loc"`, `D Loc()`, `E "e"`, `L ?`, `M "m"`, `N "n"`,
 	})
 	for _, r := range res.Returns {
 		if r.Line < 1 {

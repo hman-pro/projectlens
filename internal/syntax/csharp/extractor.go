@@ -1122,7 +1122,7 @@ func (w *walker) arrowReturn(n *sitter.Node, sc scope) {
 	switch p.Kind() {
 	case "method_declaration", "property_declaration", "local_function_statement":
 	case "accessor_declaration":
-		if kw := p.Child(0); kw == nil || kw.Utf8Text(w.src) != "get" {
+		if !getAccessor(p) {
 			return
 		}
 	default:
@@ -1130,6 +1130,17 @@ func (w *walker) arrowReturn(n *sitter.Node, sc scope) {
 	}
 	v := n.NamedChild(0)
 	w.returns = append(w.returns, syntax.Return{FromSymbol: sc.from, Value: w.expr(v, 1), Line: int(v.StartPosition().Row) + 1})
+}
+
+// getAccessor reports whether accessor n is a `get`, after any attributes
+// and modifiers.
+func getAccessor(n *sitter.Node) bool {
+	for i := uint(0); i < n.ChildCount(); i++ {
+		if c := n.Child(i); !c.IsNamed() && c.Kind() == "get" {
+			return true
+		}
+	}
+	return false
 }
 
 // paramFact fills the position, default and variadic flag of the parameter
