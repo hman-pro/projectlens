@@ -978,7 +978,7 @@ func TestFacts_Calls(t *testing.T) {
 		`25 Save repo.QueryAsync(ContainerNames.Users, q, partitionKey="pk")`,
 		`26 Save GetContainer(ContainerNames.Users)`,
 		`27 Save this._db.GetContainer("main", "groups")`,
-		`30 Save c.GetItemQueryIterator({lit})`, // ?. is transparent; generic args dropped; $"" is a literal
+		`30 Save c.GetItemQueryIterator(concat("select ", q))`, // ?. is transparent; generic args dropped; $"" is a literal
 	})
 
 	// The receiver chain, structurally (research R2).
@@ -1367,7 +1367,7 @@ class C {
 		"7 ratio = {lit} type=double",
 		"8 on = {lit} type=bool",
 		"9 sep = {lit} type=char",
-		"10 label = {lit} type=string",
+		`10 label = concat("x", count) type=string`,
 		"11 ids = {lit} type=System.Array",
 		"12 more = {lit} type=List",
 		"13 arr = {lit} type=System.Array",
@@ -1616,6 +1616,219 @@ public class G { public void H(int x) { } }
 	for suffix, ext := range want {
 		if got := byScip(t, res, "csharp src/App/App.csproj N . "+suffix).Extension; got != ext {
 			t.Errorf("%s Extension = %v, want %v", suffix, got, ext)
+		}
+	}
+}
+
+// --- spec 011 value-set facts ---
+
+// assignValue is the rendered value of the first assignment to target in src.
+func assignValue(t *testing.T, src, target string) string {
+	t.Helper()
+	res := extractFacts(t, "C.cs", src)
+	for _, a := range res.Assigns {
+		if a.Target == target {
+			return a.Value.String()
+		}
+	}
+	t.Fatalf("no assignment to %s in %v", target, res.Assigns)
+	return ""
+}
+
+func TestFacts_InterpolatedAndRawStrings(t *testing.T) {
+	tests := []struct{ name, lit, want string }{
+		{"plain", `$"a/{x}/b"`, `concat("a/", x, "/b")`},
+		{"verbatim then dollar", `$@"a{x}b"`, `concat("a", x, "b")`},
+		{"dollar then verbatim", `@$"a{x}b"`, `concat("a", x, "b")`},
+		{"alignment and format dropped", `$"{x,8:N2}"`, `concat(x)`},
+		{"format only", `$"{d:yyyy}-{e}"`, `concat(d, "-", e)`},
+		{"member expression", `$"/api/{this.id}/{o.Name}"`, `concat("/api/", this.id, "/", o.Name)`},
+		{"escaped braces", `$"{{x}}{y}"`, `concat("{x}", y)`},
+		{"verbatim quotes", `$@"say ""{x}"""`, `concat("say \"", x, "\"")`},
+		{"raw interpolated", `$"""a "{x}" b"""`, `concat("a \"", x, "\" b")`},
+		{"no interpolation", `$"abc"`, `concat("abc")`},
+		{"verbatim", `@"c:\dir\{x}"`, `"c:\\dir\\{x}"`},
+		{"raw", `"""a "q" b"""`, `"a \"q\" b"`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			src := "class C { void M() { var v = " + tc.lit + "; } }"
+			if got := assignValue(t, src, "v"); got != tc.want {
+				t.Errorf("%s = %s, want %s", tc.lit, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFacts_StringPlusConcat(t *testing.T) {
+	tests := []struct{ name, expr, want string }{
+		{"left literal", `"a" + x`, `concat("a", x)`},
+		{"right literal", `x + "b"`, `concat(x, "b")`},
+		{"chain flattened", `"a" + x + "b" + y`, `concat("a", x, "b", y)`},
+		{"literal after other", `x + y + "b"`, `concat(?, "b")`},
+		{"interpolated operand", `"p/" + $"{x}/q"`, `concat("p/", x, "/q")`},
+		{"no literal operand", `a + b`, `?`},
+		{"other operator", `"a" - x`, `?`},
+		{"parenthesized", `"a" + (x + y)`, `concat("a", ?)`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			src := "class C { void M() { var v = " + tc.expr + "; } }"
+			if got := assignValue(t, src, "v"); got != tc.want {
+				t.Errorf("%s = %s, want %s", tc.expr, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFacts_CallArgPositions(t *testing.T) {
+	src := "class C {\n" +
+		"  void M(int r) {\n" +
+		"    Foo(a, b); Bar(c);\n" +
+		"    Baz(\n" +
+		"      ref r,\n" +
+		"      out var k,\n" +
+		"      name: v,\n" +
+		"      in w);\n" +
+		"    new T(x);\n" +
+		"    A.B().C(y);\n" +
+		"  }\n" +
+		"}\n"
+	res := extractFacts(t, "C.cs", src)
+	got := map[string][]syntax.Pos{}
+	for _, c := range res.Calls {
+		if len(c.ArgPos) != len(c.Expr.Args) {
+			t.Errorf("call %s: %d positions for %d args", c.Expr, len(c.ArgPos), len(c.Expr.Args))
+		}
+		got[c.Expr.Text] = c.ArgPos
+	}
+	want := map[string][]syntax.Pos{
+		"Foo": {{Line: 3, Col: 8}, {Line: 3, Col: 11}},
+		"Bar": {{Line: 3, Col: 19}},
+		"Baz": {{Line: 5, Col: 10}, {Line: 6, Col: 10}, {Line: 7, Col: 12}, {Line: 8, Col: 9}},
+		"C":   {{Line: 10, Col: 12}},
+		"B":   nil,
+	}
+	for name, w := range want {
+		if fmt.Sprint(got[name]) != fmt.Sprint(w) {
+			t.Errorf("%s ArgPos = %v, want %v", name, got[name], w)
+		}
+	}
+}
+
+func TestFacts_AugmentedAssignments(t *testing.T) {
+	src := `class C {
+  string f;
+  void M(C other) {
+    x += "a";
+    this.f += "b";
+    other.f += "c";
+    s -= 1;
+    y ??= "d";
+    z = "e";
+    arr[0] += "g";
+  }
+}`
+	res := extractFacts(t, "C.cs", src)
+	var assigns []string
+	for _, a := range res.Assigns {
+		assigns = append(assigns, fmt.Sprintf("%s aug=%v %s", a.Target, a.Aug, a.Value))
+	}
+	sort.Strings(assigns)
+	compareFacts(t, "assigns", assigns, []string{
+		`x aug=true "a"`, `s aug=true {lit}`, `y aug=true "d"`, `z aug=false "e"`,
+	})
+	var fields []string
+	for _, f := range res.Fields {
+		if f.Aug || f.Outside {
+			v := "-"
+			if f.Value != nil {
+				v = f.Value.String()
+			}
+			fields = append(fields, fmt.Sprintf("%s aug=%v outside=%v %s", f.Name, f.Aug, f.Outside, v))
+		}
+	}
+	sort.Strings(fields)
+	compareFacts(t, "fields", fields, []string{`f aug=true outside=false "b"`, `f aug=true outside=true -`})
+}
+
+func TestFacts_ParameterPositions(t *testing.T) {
+	src := `class C(int a, string b = "x") {
+  static string M(this string s, ref int r, string z = "d") { int local = 1; return z; }
+  void V(int p, params string[] rest) { Func<int> g = () => 1; void Inner(int i) {} }
+  C(int q) : base(q) {}
+}`
+	res := extractFacts(t, "C.cs", src)
+	type row struct {
+		name     string
+		param    int
+		def      string
+		variadic bool
+	}
+	var got []row
+	for _, l := range res.Locals {
+		r := row{name: l.Name, param: l.Param, variadic: l.Variadic}
+		if l.Default != nil {
+			r.def = l.Default.String()
+		}
+		got = append(got, r)
+	}
+	want := []row{
+		{"a", 0, "", false}, {"b", 1, `"x"`, false},
+		{"s", 0, "", false}, {"r", 1, "", false}, {"z", 2, `"d"`, false}, {"local", -1, "", false},
+		{"rest", 1, "", true}, {"p", 0, "", false}, {"g", -1, "", false}, {"i", -1, "", false},
+		{"q", 0, "", false},
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("locals:\n got  %v\n want %v", got, want)
+	}
+}
+
+func TestFacts_Returns(t *testing.T) {
+	src := `class C {
+  string A() { return "a"; }
+  void B() { if (x) return; Func<string> f = () => { return "lam"; }; }
+  string P => "p";
+  string Q { get { return "q"; } }
+  string R { get => "r"; set => _v = value; }
+  string D() { string Loc() => "loc"; return Loc(); }
+  string E() => "e";
+  Func<string> L() => () => "inner";
+}`
+	res := extractFacts(t, "C.cs", src)
+	var got []string
+	for _, r := range res.Returns {
+		got = append(got, fmt.Sprintf("%s %s", fromName(t, res, r.FromSymbol), r.Value))
+	}
+	sort.Strings(got)
+	compareFacts(t, "returns", got, []string{
+		`A "a"`, `B null`, `P "p"`, `Q "q"`, `R "r"`, `D "loc"`, `D Loc()`, `E "e"`, `L ?`,
+	})
+	for _, r := range res.Returns {
+		if r.Line < 1 {
+			t.Errorf("return without line: %+v", r)
+		}
+	}
+}
+
+func TestFacts_ConstructorInitializers(t *testing.T) {
+	src := "class C : B {\n" +
+		"  C(int p) : base(p, \"k\") {}\n" +
+		"  C() : this(1) {}\n" +
+		"}\n"
+	res := extractFacts(t, "C.cs", src)
+	var got []string
+	for _, c := range res.Calls {
+		got = append(got, fmt.Sprintf("%d %s %s %v", c.Line, fromName(t, res, c.FromSymbol), c.Expr, c.ArgPos))
+	}
+	sort.Strings(got)
+	compareFacts(t, "calls", got, []string{
+		`2 C base(p, "k") [{2 18} {2 21}]`,
+		`3 C this({lit}) [{3 13}]`,
+	})
+	for _, c := range res.Calls {
+		if c.Expr.Text != "base" && c.Expr.Text != "this" {
+			t.Errorf("unexpected call %s", c.Expr)
 		}
 	}
 }

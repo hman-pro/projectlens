@@ -84,6 +84,7 @@ func (e *Extractor) Extract(fc syntax.FileContext, src []byte) (syntax.FileResul
 		Locals:    w.locals,
 		Fields:    w.fields,
 		Constants: w.constants,
+		Returns:   w.returns,
 	}
 	if root.HasError() {
 		res.ErrorNodes = countErrors(root)
@@ -109,6 +110,9 @@ type scope struct {
 	// tparams are the type parameter names of the enclosing types, method
 	// and local function: a declared type naming one is untyped.
 	tparams []string
+	// inLambda marks the body of a lambda or anonymous method: its return
+	// statements return from the lambda, not from sc.from.
+	inLambda bool
 }
 
 // withTypeParams returns s with the names of tp's type parameters added.
@@ -183,6 +187,7 @@ type walker struct {
 	locals    []syntax.Local
 	constants []syntax.Constant
 	fields    []syntax.Field
+	returns   []syntax.Return
 	g         grammar
 	seen      map[string]int  // Scip -> occurrences so far, for the [n] suffix
 	partial   map[string]bool // Scips first declared as a partial type or member
@@ -306,6 +311,9 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 		if kind == "parameter" || kind == "catch_declaration" {
 			w.typeSince(before, w.declType(n.ChildByFieldId(w.g.typ), sc))
 		}
+		if kind == "parameter" {
+			w.paramFact(n, before)
+		}
 		w.walkChildren(n, sc)
 	case "parameter_list":
 		// The grammar inlines a `params T[] x` parameter into the list.
@@ -313,7 +321,22 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 			before := len(w.locals)
 			w.local(name, sc)
 			w.typeSince(before, w.declType(n.ChildByFieldId(w.g.typ), sc))
+			if len(w.locals) > before && declaresParams(n) {
+				w.locals[before].Param, w.locals[before].Variadic = countKind(n, "parameter"), true
+			}
 		}
+		w.walkChildren(n, sc)
+	case "lambda_expression", "anonymous_method_expression":
+		sc.inLambda = true
+		w.walkChildren(n, sc)
+	case "return_statement":
+		w.returnFact(n, sc)
+		w.walkChildren(n, sc)
+	case "arrow_expression_clause":
+		w.arrowReturn(n, sc)
+		w.walkChildren(n, sc)
+	case "constructor_initializer":
+		w.initializerCall(n, sc)
 		w.walkChildren(n, sc)
 	case "local_function_statement":
 		w.walkChildren(n, sc.withTypeParams(w, typeParams(n)))
@@ -973,7 +996,7 @@ type grammar struct {
 	kMemberAccess, kConditionalAccess, kMemberBinding, kElementBinding, kInvocation,
 	kElementAccess, kStringLiteral, kVerbatimString, kAwait, kParenthesized, kArgument,
 	kVariableDeclarator, kEquals, kObjectCreation, kImplicitObjectCreation, kQualifiedName,
-	kConditional, kNull, kInitializer, kAssignment uint16
+	kConditional, kNull, kInitializer, kAssignment, kRawString, kInterpolated, kBinary uint16
 	// literals: the kinds of a literal value (syntax.ExprLiteral)
 	literals map[uint16]bool
 }
@@ -1001,10 +1024,11 @@ var grammarIDs = sync.OnceValue(func() grammar {
 		kImplicitObjectCreation: k("implicit_object_creation_expression"),
 		kConditional:            k("conditional_expression"), kNull: k("null_literal"),
 		literals: kindSet(k, "integer_literal", "real_literal", "boolean_literal", "character_literal",
-			"interpolated_string_expression", "raw_string_literal",
 			"collection_expression", "array_creation_expression", "implicit_array_creation_expression",
 			"stackalloc_expression", "implicit_stackalloc_expression"),
 		kInitializer: k("initializer_expression"), kAssignment: k("assignment_expression"),
+		kRawString: k("raw_string_literal"), kInterpolated: k("interpolated_string_expression"),
+		kBinary: k("binary_expression"),
 	}
 })
 
@@ -1031,7 +1055,150 @@ func (w *walker) addCallFact(n *sitter.Node, sc scope) {
 		FromSymbol: sc.from,
 		Expr:       e,
 		Line:       int(name.StartPosition().Row) + 1,
+		ArgPos:     w.argPositions(n.ChildByFieldId(w.g.arguments)),
 	})
+}
+
+// initializerCall records `: base(a)` and `: this(a)` of a constructor as a
+// Call named "base" or "this".
+func (w *walker) initializerCall(n *sitter.Node, sc scope) {
+	var kw *sitter.Node
+	for i := uint(0); i < n.ChildCount(); i++ {
+		if c := n.Child(i); c != nil && !c.IsNamed() && (c.Kind() == "base" || c.Kind() == "this") {
+			kw = c
+			break
+		}
+	}
+	list := firstNamedOfKind(n, "argument_list")
+	if kw == nil || list == nil || sc.from < 0 {
+		return
+	}
+	w.calls = append(w.calls, syntax.Call{
+		FromSymbol: sc.from,
+		Expr:       syntax.Expr{Kind: syntax.ExprCall, Text: kw.Kind(), Args: w.args(list, 2)},
+		Line:       int(kw.StartPosition().Row) + 1,
+		ArgPos:     w.argPositions(list),
+	})
+}
+
+// returnFact records `return v;` in a member; a bare `return;` is a null
+// value. A return in a lambda is the lambda's, not recorded.
+func (w *walker) returnFact(n *sitter.Node, sc scope) {
+	if sc.from < 0 || sc.inLambda {
+		return
+	}
+	v := syntax.Expr{Kind: syntax.ExprNull}
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		if c := n.NamedChild(i); c.Kind() != "comment" {
+			v = w.expr(c, 1)
+			break
+		}
+	}
+	w.returns = append(w.returns, syntax.Return{FromSymbol: sc.from, Value: v, Line: int(n.StartPosition().Row) + 1})
+}
+
+// arrowReturn records the `=> v` body of a method, property, local function
+// or property getter as a Return of v.
+func (w *walker) arrowReturn(n *sitter.Node, sc scope) {
+	if sc.from < 0 || sc.inLambda || n.NamedChildCount() == 0 {
+		return
+	}
+	p := n.Parent()
+	if p == nil {
+		return
+	}
+	switch p.Kind() {
+	case "method_declaration", "property_declaration", "local_function_statement":
+	case "accessor_declaration":
+		if kw := p.Child(0); kw == nil || kw.Utf8Text(w.src) != "get" {
+			return
+		}
+	default:
+		return
+	}
+	v := n.NamedChild(0)
+	w.returns = append(w.returns, syntax.Return{FromSymbol: sc.from, Value: w.expr(v, 1), Line: int(v.StartPosition().Row) + 1})
+}
+
+// paramFact fills the position, default and variadic flag of the parameter
+// Local recorded at index before (if any) for parameter n. Only the
+// parameters of a method, constructor or type (primary constructor) have a
+// position: those of lambdas and local functions have none, since their
+// Locals are the enclosing member's.
+func (w *walker) paramFact(n *sitter.Node, before int) {
+	if len(w.locals) == before {
+		return
+	}
+	l := &w.locals[before]
+	list := n.Parent()
+	if list == nil || list.Kind() != "parameter_list" {
+		return
+	}
+	owner := list.Parent()
+	if owner == nil {
+		return
+	}
+	switch owner.Kind() {
+	case "method_declaration", "constructor_declaration", "class_declaration", "struct_declaration",
+		"record_declaration", "record_struct_declaration":
+	default:
+		return
+	}
+	l.Param = paramIndex(list, n)
+	seenEq := false
+	for i := uint(0); i < n.ChildCount(); i++ {
+		c := n.Child(i)
+		if !c.IsNamed() {
+			seenEq = seenEq || c.KindId() == w.g.kEquals
+			continue
+		}
+		if seenEq {
+			d := w.expr(c, 1)
+			l.Default = &d
+			break
+		}
+	}
+}
+
+// paramIndex is the 0-based position of parameter n among the parameters of
+// list.
+func paramIndex(list, n *sitter.Node) int {
+	pos := 0
+	for i := uint(0); i < list.NamedChildCount(); i++ {
+		x := list.NamedChild(i)
+		if x.StartByte() == n.StartByte() {
+			return pos
+		}
+		if x.Kind() == "parameter" {
+			pos++
+		}
+	}
+	return -1
+}
+
+// countKind is the number of named children of n of the given kind.
+func countKind(n *sitter.Node, kind string) int {
+	count := 0
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		if n.NamedChild(i).Kind() == kind {
+			count++
+		}
+	}
+	return count
+}
+
+// declaresParams reports whether parameter list n is a method's or
+// constructor's (the only lists whose parameters have positions).
+func declaresParams(n *sitter.Node) bool {
+	p := n.Parent()
+	if p == nil {
+		return false
+	}
+	switch p.Kind() {
+	case "method_declaration", "constructor_declaration":
+		return true
+	}
+	return false
 }
 
 // localAssigns records each `x = <expr>` declarator of a local declaration,
@@ -1086,8 +1253,8 @@ func (w *walker) local(n *sitter.Node, sc scope) {
 
 // thisFieldFact records `this.x = v` in a member as a Field (T027), and an
 // assignment through another object (`x.f = v`, `this.a.f = v`) as an
-// Outside field.
-func (w *walker) thisFieldFact(left, right *sitter.Node, sc scope) {
+// Outside field; aug marks a compound operator.
+func (w *walker) thisFieldFact(left, right *sitter.Node, aug bool, sc scope) {
 	if left == nil || left.KindId() != w.g.kMemberAccess {
 		return
 	}
@@ -1097,11 +1264,11 @@ func (w *walker) thisFieldFact(left, right *sitter.Node, sc scope) {
 	}
 	line := int(left.StartPosition().Row) + 1
 	if obj := left.ChildByFieldId(w.g.expression); sc.from < 0 || obj == nil || (obj.KindId() != w.g.kThis && obj.KindId() != w.g.kThisNamed) {
-		w.fields = append(w.fields, syntax.Field{FromSymbol: sc.from, Name: name, Line: line, Outside: true})
+		w.fields = append(w.fields, syntax.Field{FromSymbol: sc.from, Name: name, Line: line, Outside: true, Aug: aug})
 		return
 	}
 	v := w.expr(right, 1)
-	w.fields = append(w.fields, syntax.Field{FromSymbol: sc.from, Name: name, Value: &v, Line: line})
+	w.fields = append(w.fields, syntax.Field{FromSymbol: sc.from, Name: name, Value: &v, Line: line, Aug: aug})
 }
 
 // initializerFact records `X = v` in an object initializer: a binding of
@@ -1152,21 +1319,26 @@ func (w *walker) declare(n *sitter.Node, sc scope) {
 	w.locals = append(w.locals, syntax.Local{FromSymbol: sc.from, Name: n.Utf8Text(w.src), Line: int(n.StartPosition().Row) + 1, Param: -1, Declared: true})
 }
 
-// assignFact records a simple `x = <expr>` assignment; compound operators
-// and member, element or tuple targets are skipped.
+// assignFact records a simple `x = <expr>` assignment. A compound operator
+// (`x += v`, any other `op=`) to a simple name is an Assign with Aug, and
+// to `this.x` or another object's member a Field with Aug; element and
+// tuple targets are skipped.
 func (w *walker) assignFact(n *sitter.Node, sc scope) {
 	left := n.ChildByFieldId(w.g.left)
 	name := w.ident(left)
 	op, right := n.ChildByFieldId(w.g.operator), n.ChildByFieldId(w.g.right)
-	if op == nil || op.KindId() != w.g.kEquals || right == nil {
+	if op == nil || right == nil {
 		return
 	}
+	aug := op.KindId() != w.g.kEquals
 	if init := n.Parent(); init != nil && init.Kind() == "initializer_expression" {
-		w.initializerFact(init, left, name, right, sc)
+		if !aug {
+			w.initializerFact(init, left, name, right, sc)
+		}
 		return
 	}
 	if name == "" {
-		w.thisFieldFact(left, right, sc)
+		w.thisFieldFact(left, right, aug, sc)
 		return
 	}
 	w.assigns = append(w.assigns, syntax.Assign{
@@ -1174,6 +1346,7 @@ func (w *walker) assignFact(n *sitter.Node, sc scope) {
 		Target:     name,
 		Value:      w.expr(right, 1),
 		Line:       int(n.StartPosition().Row) + 1,
+		Aug:        aug,
 	})
 }
 
@@ -1253,6 +1426,14 @@ func (w *walker) expr(n *sitter.Node, depth int) syntax.Expr {
 		a, b := n.ChildByFieldId(w.g.consequence), n.ChildByFieldId(w.g.alternative)
 		if a != nil && b != nil {
 			return syntax.Expr{Kind: syntax.ExprCond, Args: []syntax.Expr{w.expr(a, depth+1), w.expr(b, depth+1)}}
+		}
+	case w.g.kRawString:
+		return syntax.Expr{Kind: syntax.ExprString, Text: w.rawString(n)}
+	case w.g.kInterpolated:
+		return w.interpolated(n, depth)
+	case w.g.kBinary:
+		if e, ok := w.plusConcat(n, depth); ok {
+			return e
 		}
 	case w.g.kNull:
 		return syntax.Expr{Kind: syntax.ExprNull}
@@ -1354,12 +1535,35 @@ func (w *walker) callExpr(n *sitter.Node, depth int) (syntax.Expr, *sitter.Node)
 // element_binding_expression. A named argument `k: v` keeps its name in Key;
 // ref, out and in modifiers are dropped.
 func (w *walker) args(list *sitter.Node, depth int) []syntax.Expr {
-	count := list.NamedChildCount()
-	if count == 0 {
+	var out []syntax.Expr
+	w.eachArg(list, func(key string, value *sitter.Node) {
+		e := w.expr(value, depth)
+		e.Key = key
+		out = append(out, e)
+	})
+	return out
+}
+
+// argPositions is the position of each argument's value expression, one per
+// entry of args (for `k: v` the position of v, after any ref, out or in).
+func (w *walker) argPositions(list *sitter.Node) []syntax.Pos {
+	var out []syntax.Pos
+	if list == nil {
 		return nil
 	}
-	out := make([]syntax.Expr, 0, count)
-	for i := uint(0); i < count; i++ {
+	w.eachArg(list, func(_ string, value *sitter.Node) {
+		p := syntax.Pos{}
+		if value != nil {
+			p = syntax.Pos{Line: int(value.StartPosition().Row) + 1, Col: int(value.StartPosition().Column)}
+		}
+		out = append(out, p)
+	})
+	return out
+}
+
+// eachArg calls f with the name and value node of each argument of list.
+func (w *walker) eachArg(list *sitter.Node, f func(key string, value *sitter.Node)) {
+	for i := uint(0); i < list.NamedChildCount(); i++ {
 		a := list.NamedChild(i)
 		if a.KindId() != w.g.kArgument {
 			continue
@@ -1375,11 +1579,96 @@ func (w *walker) args(list *sitter.Node, depth int) []syntax.Expr {
 			}
 			value = c
 		}
-		e := w.expr(value, depth)
-		e.Key = key
-		out = append(out, e)
+		f(key, value)
 	}
-	return out
+}
+
+// rawString is the text of a raw string literal `"""..."""` between its
+// delimiters, as written.
+func (w *walker) rawString(n *sitter.Node) string {
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		if c := n.NamedChild(i); c.Kind() == "raw_string_content" {
+			return c.Utf8Text(w.src)
+		}
+	}
+	return ""
+}
+
+// interpolated builds an interpolated string as an ExprConcat: literal text
+// (escaped braces and verbatim quotes unescaped) is an ExprString part, each
+// interpolation its expression; alignment and format clauses are dropped.
+func (w *walker) interpolated(n *sitter.Node, depth int) syntax.Expr {
+	e := syntax.Expr{Kind: syntax.ExprConcat}
+	var lit strings.Builder
+	flush := func() {
+		if lit.Len() > 0 {
+			e.Args = append(e.Args, syntax.Expr{Kind: syntax.ExprString, Text: lit.String()})
+			lit.Reset()
+		}
+	}
+	prefix := ""
+	if start := firstNamedOfKind(n, "interpolation_start"); start != nil {
+		prefix = start.Utf8Text(w.src)
+	}
+	verbatim := strings.Contains(prefix, "@")
+	// `$$"""` raw strings write a literal `{` as is: braces are not doubled.
+	doubled := strings.Count(prefix, "$") < 2
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		c := n.NamedChild(i)
+		switch c.Kind() {
+		case "string_content", "escape_sequence":
+			text := c.Utf8Text(w.src)
+			if doubled {
+				text = strings.NewReplacer("{{", "{", "}}", "}").Replace(text)
+			}
+			if verbatim {
+				text = strings.ReplaceAll(text, `""`, `"`)
+			}
+			lit.WriteString(text)
+		case "interpolation":
+			flush()
+			e.Args = append(e.Args, w.interpolationValue(c, depth+1))
+		}
+	}
+	flush()
+	return e
+}
+
+// interpolationValue is the expression of one `{x,8:N2}` interpolation.
+func (w *walker) interpolationValue(n *sitter.Node, depth int) syntax.Expr {
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		switch c := n.NamedChild(i); c.Kind() {
+		case "interpolation_brace", "interpolation_alignment_clause", "interpolation_format_clause", "comment":
+		default:
+			return w.expr(c, depth)
+		}
+	}
+	return otherExpr
+}
+
+// plusConcat builds `a + b` as an ExprConcat when an operand is a string
+// literal or itself a concatenation; the operands' parts are flattened in
+// order. ok is false for any other binary operator or operands.
+func (w *walker) plusConcat(n *sitter.Node, depth int) (syntax.Expr, bool) {
+	op := n.ChildByFieldId(w.g.operator)
+	left, right := n.ChildByFieldId(w.g.left), n.ChildByFieldId(w.g.right)
+	if op == nil || op.Utf8Text(w.src) != "+" || left == nil || right == nil {
+		return syntax.Expr{}, false
+	}
+	l, r := w.expr(left, depth+1), w.expr(right, depth+1)
+	isText := func(e syntax.Expr) bool { return e.Kind == syntax.ExprString || e.Kind == syntax.ExprConcat }
+	if !isText(l) && !isText(r) {
+		return syntax.Expr{}, false
+	}
+	e := syntax.Expr{Kind: syntax.ExprConcat}
+	for _, p := range []syntax.Expr{l, r} {
+		if p.Kind == syntax.ExprConcat {
+			e.Args = append(e.Args, p.Args...)
+		} else {
+			e.Args = append(e.Args, p)
+		}
+	}
+	return e, true
 }
 
 // literal returns the value of a regular or verbatim string literal as

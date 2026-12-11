@@ -965,7 +965,11 @@ public class Svc { public void Run(UserStore p) { p.SaveTwice(); } }
 // Spec 011: an augmented assignment is a fact for value sets only; it must
 // not change receiver typing.
 func TestAugmentedAssignmentKeepsTyping(t *testing.T) {
-	tmpl := `
+	cases := []struct {
+		lang, rel, module, tmpl, op string
+		control                     *strings.Replacer
+	}{
+		{lang: "python", rel: "app/svc.py", module: "app.svc", tmpl: `
 class Foo:
     def m(self): pass
 
@@ -984,21 +988,42 @@ def run():
     s = Foo()
     s ADD Bar()
     s.m()
-`
-	edgesFor := func(op string) []resolve.Edge {
-		src := strings.ReplaceAll(tmpl, "ADD", op)
-		if op == "" { // control: the same call, bound to nothing
-			src = strings.NewReplacer("self.x ADD Bar()", "Bar()", "s ADD Bar()", "Bar()").Replace(tmpl)
-		}
-		fs := extractTyped(t, "python", []typedSrc{{rel: "app/svc.py", module: "app.svc", code: src}})
-		edges, _ := resolve.Resolve(fs, resolve.DefaultCap)
-		return edges
+`, control: strings.NewReplacer("self.x ADD Bar()", "Bar()", "s ADD Bar()", "Bar()")},
+		{lang: "csharp", rel: "app/Svc.cs", tmpl: `
+class Foo { public void M() {} }
+class Bar { public void M() {} }
+class Box {
+    Foo x = new Foo();
+    Box() { this.x ADD new Bar(); }
+    void Run() { x.M(); }
+}
+class Other {
+    void Run() {
+        var s = new Foo();
+        s ADD new Bar();
+        s.M();
+    }
+}
+`, control: strings.NewReplacer("this.x ADD new Bar()", "new Bar()", "s ADD new Bar()", "new Bar()")},
 	}
-	with, without := edgesFor("+="), edgesFor("")
-	if len(without) == 0 {
-		t.Fatal("control run has no edges")
-	}
-	if !reflect.DeepEqual(with, without) {
-		t.Errorf("edges with += differ:\n with    %v\n without %v", with, without)
+	for _, tc := range cases {
+		t.Run(tc.lang, func(t *testing.T) {
+			edgesFor := func(op string) []resolve.Edge {
+				src := strings.ReplaceAll(tc.tmpl, "ADD", op)
+				if op == "" { // control: the same call, bound to nothing
+					src = tc.control.Replace(tc.tmpl)
+				}
+				fs := extractTyped(t, tc.lang, []typedSrc{{rel: tc.rel, module: tc.module, code: src}})
+				edges, _ := resolve.Resolve(fs, resolve.DefaultCap)
+				return edges
+			}
+			with, without := edgesFor("+="), edgesFor("")
+			if len(without) == 0 {
+				t.Fatal("control run has no edges")
+			}
+			if !reflect.DeepEqual(with, without) {
+				t.Errorf("edges with += differ:\n with    %v\n without %v", with, without)
+			}
+		})
 	}
 }
