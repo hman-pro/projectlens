@@ -95,7 +95,7 @@ shortlists and `several` linking (US2), the shown keys (US3), operator counts (U
 
 **Independent Test**: the fixture field call shows `several`, source field, the field name, `path_values: 2` and both patterns; an open call shows `path_open_reason` (quickstart §1).
 
-- [ ] T035 [P] [US3] `HTTPCaller` key-set test in internal/mcpserver/types_test.go (or the existing key-set test file): `path_values`, `path_patterns`, `path_open_reason` (including `no_value_sets` for old facts); `path_pattern` gone; same keys in `get_symbol_context` http `calls[]` (FR-017, contracts/mcp-tools.md)
+- [ ] T035 [P] [US3] `HTTPCaller` key-set test in internal/mcpserver/types_test.go (or the existing key-set test file): `path_values`, `path_patterns`, `path_open_reason` (including `no_value_sets` for old facts); same keys in `get_symbol_context` http `calls[]` (FR-017, contracts/mcp-tools.md)
 - [ ] T036 [US3] Implement in internal/mcpserver/types.go (`toHTTPCaller`) and the text forms in internal/mcpserver/httplinks.go until T035 passes
 
 ---

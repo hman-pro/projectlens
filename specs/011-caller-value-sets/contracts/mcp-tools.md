@@ -22,8 +22,8 @@ test pins every payload below.
 - `path_open_reason`: present when the call is `partial` or `unresolved`: `unknown_binding`,
   `library_call`, `no_call_site`, `too_many_values`, `ambiguous_call`, `go`, or `no_value_sets` for
   facts from before this spec.
-- `path_pattern` (spec 010, one string) is removed; `path_patterns` replaces it (one element for an
-  open call).
+- Spec 010 kept the single pattern in storage only; `path_patterns` is the first pattern key in the
+  payload (one element for an open call).
 
 ## `get_http_links mode=callers`
 
