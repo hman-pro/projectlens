@@ -969,26 +969,32 @@ func TestAugmentedAssignmentKeepsTyping(t *testing.T) {
 class Foo:
     def m(self): pass
 
+class Bar:
+    def m(self): pass
+
 class Box:
     def __init__(self):
         self.x = Foo()
-        self.x ADD 1
+        self.x ADD Bar()
 
     def run(self):
         self.x.m()
 
 def run():
     s = Foo()
-    s ADD 1
+    s ADD Bar()
     s.m()
 `
 	edgesFor := func(op string) []resolve.Edge {
 		src := strings.ReplaceAll(tmpl, "ADD", op)
+		if op == "" { // control: the same call, bound to nothing
+			src = strings.NewReplacer("self.x ADD Bar()", "Bar()", "s ADD Bar()", "Bar()").Replace(tmpl)
+		}
 		fs := extractTyped(t, "python", []typedSrc{{rel: "app/svc.py", module: "app.svc", code: src}})
 		edges, _ := resolve.Resolve(fs, resolve.DefaultCap)
 		return edges
 	}
-	with, without := edgesFor("+="), edgesFor("==")
+	with, without := edgesFor("+="), edgesFor("")
 	if len(without) == 0 {
 		t.Fatal("control run has no edges")
 	}
