@@ -105,8 +105,26 @@ func Classify(in Inputs) Outcome {
 // that no member's config names (FR-007); "" otherwise, including when the
 // base does not resolve.
 func ExternalHost(c httpeval.Caller, workspaceHosts map[string]bool) string {
-	if c.Res == nil || c.Res.Full == "" || c.Res.Host == "" || workspaceHosts[c.Res.Host] {
+	if c.Res == nil {
 		return ""
 	}
-	return c.Res.Host
+	host := c.Res.Host
+	if c.Res.State == httpeval.StateSeveral {
+		// A value set is external only when every value names one host.
+		host = ""
+		for i, v := range c.Res.Values {
+			if v.Host == "" || i > 0 && v.Host != host {
+				return ""
+			}
+			host = v.Host
+		}
+		if host == "" || workspaceHosts[host] {
+			return ""
+		}
+		return host
+	}
+	if c.Res.Full == "" || host == "" || workspaceHosts[host] {
+		return ""
+	}
+	return host
 }

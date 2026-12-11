@@ -497,7 +497,6 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 	t.Run("not fit", func(t *testing.T) {
 		closed := queryStrings(t, db, "SELECT count(*)::text FROM "+table(catalog, "http_link_calls")+
 			" WHERE file_path = 'shop/value_sets.py' AND path_values > 0")
-		// Unit U11 (the indexer passes a ValueSource) removes this skip.
 		if closed[0] == "0" {
 			t.Skip("the indexer does not yet record value sets for the HTTP facts (spec 011 unit U11); drop this skip when it does")
 		}

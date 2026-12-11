@@ -216,9 +216,7 @@ func TestShortlistClosedCSharpFold(t *testing.T) {
 	if got := ids(Shortlist(c, nil, all)); got[0] != "m:a:2" {
 		t.Errorf("case-folded endpoint must lead: %v", got)
 	}
-	cs.Language = "python"
-	all[1] = cs
-	if got := ids(Shortlist(c, nil, all)); got[0] != "m:a:1" {
-		t.Errorf("exact-case endpoint is not reached: %v", got)
+	if MayReach("/items/*", "/Items/{id}", false) {
+		t.Error("a case-sensitive endpoint must not be reached by a differently cased pattern")
 	}
 }

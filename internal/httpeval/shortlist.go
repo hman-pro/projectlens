@@ -87,7 +87,7 @@ func ShortlistN(c Caller, cfg []ConfigValue, all []Endpoint, n int) []Endpoint {
 	}
 	// Per-value Segments cover Res.Segments, so the set's own are not scored.
 	// A closed value set scores each value on its own segments and keeps the
-	// best; the prepared caller's own segments stand in for an empty value.
+	// best; an open set scores the prepared caller's own segments.
 	segSets := []map[string]bool{segs}
 	var patterns []string
 	closed := c.Res != nil && c.Res.Closed && len(c.Res.Values) > 0

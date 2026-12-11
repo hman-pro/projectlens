@@ -361,7 +361,7 @@ func TestRulesSeveral(t *testing.T) {
 		t.Errorf("same host: %q", got)
 	}
 	// Res.Full alone never matches a several call.
-	c := severalCall(true)
+	c := severalCall(true, v("/orders/1"))
 	if got := decide(c, items); got != "none" {
 		t.Errorf("Full of a several call matched: %q", got)
 	}
