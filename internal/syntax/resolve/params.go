@@ -180,15 +180,29 @@ func (ev *evaluator) callSites(s at, l syntax.Local) result {
 			seen[[2]int{cr.c.file, sc.key}] = true
 			c := sc.c
 			cs := at{file: cr.c.file, sym: c.FromSymbol, init: v.b.fieldDeclarator(cr.c.file, c.FromSymbol), hops: s.hops + 1}
-			// Open: the receiver may hold the type or an instance, or the
-			// parameter is the receiver itself (self).
-			r := openResult(ReasonUnknownBinding)
-			if off := ev.siteOffset(fn, cr, c.Expr); off >= 0 {
-				if b, ok := ev.bindParam(cs, argsOf(c.Expr), s.file, s.sym, off, l); ok {
-					r = b
+			// A receiver that may hold the type or an instance binds both
+			// ways (each that the arguments fit); the parameter that is the
+			// receiver itself (self) is open.
+			a := argsOf(c.Expr)
+			offs := []int{ev.siteOffset(fn, cr, c.Expr)}
+			if offs[0] == bothOffsets {
+				offs = nil
+				for _, o := range []int{ev.offset(fn, true), ev.offset(fn, false)} {
+					if (len(offs) == 0 || offs[0] != o) && ev.fits(a, s.file, s.sym, o) {
+						offs = append(offs, o)
+					}
 				}
 			}
-			rs = append(rs, r)
+			if len(offs) == 0 {
+				rs = append(rs, openResult(ReasonUnknownBinding))
+			}
+			for _, off := range offs {
+				r := openResult(ReasonUnknownBinding)
+				if b, ok := ev.bindParam(cs, a, s.file, s.sym, off, l); ok {
+					r = b
+				}
+				rs = append(rs, r)
+			}
 		}
 	}
 	return union(rs)
@@ -273,6 +287,14 @@ func (ev *evaluator) paramOpen(fn *entry) bool {
 		if pi.plain[k] {
 			return true
 		}
+		// A subtype escaping, or called by a lowercase name, runs this
+		// __init__ unseen.
+		for _, ck := range ev.descendants(owner) {
+			sub, _ := splitLast(ck.chain)
+			if sk := (langName{fn.lang, sub}); pi.values[sk] || pi.plain[sk] {
+				return true
+			}
+		}
 		for _, ck := range v.b.hierarchy(owner) {
 			if pi.dynNew[ck] {
 				return true
@@ -292,6 +314,28 @@ func (ev *evaluator) paramOpen(fn *entry) bool {
 		}
 	}
 	return false
+}
+
+// pyDynamic are the Python builtins that run built code or expose a
+// namespace by name.
+var pyDynamic = set("eval", "exec", "globals", "vars", "locals", "__import__")
+
+// descendants returns the subtypes of k, transitively.
+func (ev *evaluator) descendants(k classKey) []classKey {
+	var out []classKey
+	seen := map[classKey]bool{k: true}
+	var down func(k classKey)
+	down = func(k classKey) {
+		for _, ck := range ev.v.b.children[k] {
+			if !seen[ck] {
+				seen[ck] = true
+				out = append(out, ck)
+				down(ck)
+			}
+		}
+	}
+	down(k)
+	return out
 }
 
 // libraryAbove reports whether k or a type up from it has a base outside
@@ -434,7 +478,7 @@ func (v *ValueIndex) siteCalls(cr callRef) []siteCall {
 // instance or a construction (not through its type), cls for a
 // classmethod, none for a staticmethod; a C# extension method's `this`
 // parameter on an instance call.
-// -1 when the receiver may hold the type or an instance.
+// bothOffsets when a Python receiver may hold the type or an instance.
 func (ev *evaluator) siteOffset(fn *entry, cr callRef, e syntax.Expr) int {
 	ref := ev.v.r.files[cr.c.file].Refs[cr.ref]
 	switch {
@@ -449,13 +493,122 @@ func (ev *evaluator) siteOffset(fn *entry, cr callRef, e syntax.Expr) int {
 	case ref.Qualifier == "cls":
 		return ev.offset(fn, false)
 	}
-	if e.Recv == nil {
+	switch {
+	case e.Recv == nil:
 		return ev.offset(fn, false)
+	case ev.byType(cr, ref):
+		return ev.offset(fn, false)
+	case ev.instance(cr, ref, *e.Recv):
+		return ev.offset(fn, true)
 	}
-	if ev.holdsType(cr, ref) {
-		return -1
+	return bothOffsets
+}
+
+// bothOffsets is siteOffset's answer for a receiver that may hold the type
+// or an instance.
+const bothOffsets = -1
+
+// instance reports whether Python receiver r of reference ref is an
+// instance: a construction (`C().m()`), or a name every binding of which
+// in its scope (a local, else module level) is a construction or declares
+// a type (`x: C`), at least one.
+func (ev *evaluator) instance(cr callRef, ref syntax.Reference, r syntax.Expr) bool {
+	v := ev.v
+	if r.Kind == syntax.ExprCall {
+		p, ok := calleePath(r)
+		return ok && ev.namesType(cr, p)
 	}
-	return ev.offset(fn, !ev.byType(cr, ref))
+	q := ref.Qualifier
+	if q == "" || strings.Contains(q, ".") {
+		return false
+	}
+	fi, sym := cr.c.file, ref.FromSymbol
+	if sym < 0 || !v.b.isLocal(fi, sym, q) {
+		sym = -1
+	}
+	if ev.unseenBinding(fi, sym, q) {
+		return false
+	}
+	bound := false
+	var walk func(e syntax.Expr) bool
+	walk = func(e syntax.Expr) bool {
+		switch e.Kind {
+		case syntax.ExprCond:
+			for _, a := range e.Args {
+				if !walk(a) {
+					return false
+				}
+			}
+			return true
+		case syntax.ExprNull:
+			return true
+		case syntax.ExprCall:
+			if p, ok := calleePath(e); ok && ev.namesType(cr, p) {
+				bound = true
+				return true
+			}
+		}
+		return false
+	}
+	for _, a := range v.b.assigns[fi][sym] {
+		if a.Target == q && !walk(a.Value) {
+			return false
+		}
+	}
+	for _, l := range v.b.locals[fi][sym][q] {
+		if l.Type == "" {
+			return false
+		}
+		bound = true
+	}
+	return bound
+}
+
+// calleePath is the dotted path call e names (`m.C` for `m.C()`).
+func calleePath(e syntax.Expr) (string, bool) {
+	if e.Text == "" {
+		return "", false
+	}
+	if e.Recv == nil {
+		return e.Text, true
+	}
+	q, ok := qualifierOf(e.Recv, "python")
+	if !ok || q == "" {
+		return "", false
+	}
+	return q + "." + e.Text, true
+}
+
+// fits reports whether call arguments a can bind the parameters of symbol
+// sym of file fi after offset implicit ones: not too many positional
+// arguments, and every required parameter given. A call that does not fit
+// raises before the body runs.
+func (ev *evaluator) fits(a callArgs, fi, sym, offset int) bool {
+	variadic, max := false, 0
+	var required []syntax.Local
+	for _, ls := range ev.v.b.locals[fi][sym] {
+		for _, l := range ls {
+			switch {
+			case l.Param < offset:
+			case l.Variadic:
+				variadic = true
+			default:
+				max++
+				if l.Default == nil {
+					required = append(required, l)
+				}
+			}
+		}
+	}
+	if a.splat < 0 && !variadic && len(a.pos) > max {
+		return false
+	}
+	for _, l := range required {
+		if _, named := a.kw[l.Name]; !named && l.Param-offset >= len(a.pos) && a.splat < 0 && !a.kwSplat {
+			return false
+		}
+	}
+	return true
 }
 
 // byType reports whether reference ref's qualifier names a type, as
@@ -477,14 +630,6 @@ func (ev *evaluator) byType(cr callRef, ref syntax.Reference) bool {
 		return false
 	}
 	return ev.namesType(cr, q)
-}
-
-// holdsType reports whether Python reference ref's qualifier is a name
-// some assignment gives a type and another binding something else (or
-// nothing known): the call may go through the type or an instance.
-func (ev *evaluator) holdsType(cr callRef, ref syntax.Reference) bool {
-	types, others := ev.heldTypes(cr, ref)
-	return types && others
 }
 
 // heldTypes reports, for a Python qualifier that is one name bound in the
@@ -529,7 +674,40 @@ func (ev *evaluator) heldTypes(cr callRef, ref syntax.Reference) (types, others 
 			others = true
 		}
 	}
+	if ev.unseenBinding(fi, sym, q) {
+		others = true
+	}
 	return types, others
+}
+
+// unseenBinding reports whether Python name n of scope sym of file fi (-1:
+// module level) may be bound other than by its recorded assignments and
+// declarations: a write (`x += v`, a loop or other binder), a `global` or
+// `nonlocal`, and at module level a binding from another module, an
+// import, or a top-level def or class.
+func (ev *evaluator) unseenBinding(fi, sym int, n string) bool {
+	v := ev.v
+	if v.written[fi][sym][n] || v.escaped[fi][n] {
+		return true
+	}
+	if sym >= 0 {
+		return false
+	}
+	if v.outside[langName{"python", n}] {
+		return true
+	}
+	for _, imp := range v.r.imports[fi] {
+		if imp.Name == n || imp.Name == "*" {
+			return true
+		}
+	}
+	f := &v.r.files[fi]
+	for i := range f.Symbols {
+		if s := &f.Symbols[i]; s.Name == n && s.Receiver == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // namesType reports whether dotted path p names a type at call reference
@@ -665,8 +843,10 @@ func (v *ValueIndex) indexParamFacts(fi int) {
 				pi.dynNew[k] = true
 			}
 		}
-		if e := c.Expr; lang == "python" && (e.Text == "eval" || e.Text == "exec") && e.Recv == nil {
-			pi.dynAll = true // code built at run time may call anything
+		if e := c.Expr; lang == "python" && e.Recv == nil && pyDynamic[e.Text] {
+			// Code built at run time, or a namespace read by a computed
+			// name, may call anything.
+			pi.dynAll = true
 		}
 		if e := c.Expr; lang == "python" && e.Text == "getattr" && e.Recv == nil && len(e.Args) >= 2 && e.Args[1].Kind != syntax.ExprString {
 			k, ok := v.b.owner(fi, c.FromSymbol)

@@ -46,6 +46,9 @@ func (v *ValueIndex) targetNew(proj string, c syntax.Call) {
 // attribute, as a value.
 func (v *ValueIndex) useName(fi int, u syntax.Use) {
 	lang := v.r.files[fi].Language
+	if u.Name == "__dict__" {
+		v.pi.dynAll = true // a namespace read by name may hand on anything
+	}
 	switch {
 	case u.Self:
 		if k, ok := v.b.owner(fi, u.FromSymbol); ok {

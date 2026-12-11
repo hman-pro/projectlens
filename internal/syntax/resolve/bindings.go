@@ -92,8 +92,8 @@ func newBinder(r *resolver, order []int) *binder {
 		}
 		b.locals[fi] = map[int]map[string][]syntax.Local{}
 		for _, v := range f.Locals {
-			if v.Ref {
-				continue // spec 011 fact; receiver typing ignores it
+			if v.Ref || v.FromSymbol < 0 && !v.Declared {
+				continue // spec 011 facts; receiver typing ignores them
 			}
 			if b.locals[fi][v.FromSymbol] == nil {
 				b.locals[fi][v.FromSymbol] = map[string][]syntax.Local{}

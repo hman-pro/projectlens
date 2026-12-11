@@ -268,6 +268,10 @@ func (v *ValueIndex) build() {
 		}
 		for _, l := range f.Locals {
 			switch {
+			case !l.Ref && l.FromSymbol < 0 && !l.Declared:
+				// A module-level loop, with, comprehension or lambda
+				// binder: the name's value there is unknown.
+				v.write(fi, -1, l.Name)
 			case !l.Ref:
 			case f.Language == "python":
 				v.escaped[fi][l.Name] = true
@@ -1155,8 +1159,9 @@ func formatConcat(lang string, e syntax.Expr) (syntax.Expr, bool) {
 			}
 			field := tmpl[i+1 : i+end]
 			i += end
+			spec := false // a format spec, conversion or alignment: any text
 			if j := strings.IndexAny(field, ":!,"); j >= 0 {
-				field = field[:j]
+				field, spec = field[:j], true
 			}
 			field = strings.TrimSpace(field)
 			arg := opaque
@@ -1176,6 +1181,9 @@ func formatConcat(lang string, e syntax.Expr) (syntax.Expr, bool) {
 				}
 			}
 			arg.Key = ""
+			if spec {
+				arg = opaque
+			}
 			flush()
 			out.Args = append(out.Args, arg)
 		default:

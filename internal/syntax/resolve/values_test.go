@@ -2962,7 +2962,8 @@ func TestValueSetsParametersPython(t *testing.T) {
 			{rel: "app/globals.py", module: "app.globals", project: "app", src: g},
 		})
 		runValues(t, withGlobals, "app/p.py", paramsPy, map[string]string{
-			"imported-instance": "closed parameter:path '/pi' '/x'",
+			// pinger may hold the class too: ping("/pi") then binds self.
+			"imported-instance": "closed parameter:path '/dflt' '/pi' '/x'",
 		})
 	}
 	// getattr(obj, name) of any other object may call any function.
@@ -3513,7 +3514,9 @@ func TestValueSetsParametersReview1(t *testing.T) {
 		// A local holding the class calls through the type (self is "/obj").
 		"local-class": "closed parameter:p '/inst' '/lc'",
 		// A local holding the class or an instance: the binding is unknown.
-		"local-class-mixed": "open unknown_binding parameter:p",
+		// k may be the class or an instance; as an instance the call has
+		// one argument too many and raises.
+		"local-class-mixed": "closed parameter:p '/lc'",
 		"module-class":      "closed parameter:p '/mc'",
 		"static-self":       "closed parameter:u '/st' '/st2'",
 		// An annotation is no use of the class; a local named like a
@@ -3813,5 +3816,414 @@ func TestValueSetsNumberParts(t *testing.T) {
 		if s := showSet(got[i]); s != want {
 			t.Errorf("StockClient.cs %d: got %s, want %s", i, s, want)
 		}
+	}
+}
+
+// Review round 2 of the parameter rule.
+const review2Cs = `using System.Net.Http;
+
+namespace Acme.App
+{
+    public class StaticF
+    {
+        private static readonly HttpClient http;
+        private static string path;
+        public StaticF() { path = "/s1"; }
+        public static void Go() { http.GetAsync("http://h" + path); } // q:static-field
+    }
+
+    public class Prim()
+    {
+        private readonly HttpClient http;
+        private string path;
+        public Prim(string p) : this() { path = p; }
+        public static void Make() { new Prim("/p1"); new Prim(); }
+        public void Go() { http.GetAsync("http://h" + path); } // q:primary-empty
+    }
+
+    public class Loop
+    {
+        private readonly HttpClient http;
+        public void Go()
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                http.GetAsync($"/p/{i}"); // q:for-loop
+            }
+            int page = 1;
+            page++;
+            http.GetAsync($"/q/{page}"); // q:post-inc
+            int n = 5;
+            http.GetAsync($"/d/{n:D3}"); // q:fmt-clause
+            http.GetAsync($"/a/{n,4}"); // q:align-clause
+            http.GetAsync(string.Format("/f/{0:X}", 255)); // q:string-format
+            http.GetAsync($"/e/{Kind.B}"); // q:enum
+        }
+    }
+
+    public enum Kind { A = 1, B = 2 }
+
+    public partial class Part
+    {
+        private readonly HttpClient http;
+        private string path;
+        public Part() { path = "/pp"; }
+        public void Go() { http.GetAsync("http://h" + path); } // q:partial
+    }
+
+    public partial class Part : PBase { }
+
+    public class PBase
+    {
+        public PBase() { Init(); }
+        protected virtual void Init() { }
+    }
+}
+`
+
+const review2Py = `import requests
+from enum import Enum
+
+URL = "/mod"
+H = lambda URL: requests.get(URL)  # q:mod-lambda-shadow
+
+u = "/x"
+for u in ["/l1"]:
+    requests.get(u)  # q:mod-loop-shadow
+
+
+def f():
+    g = lambda URL: requests.get(URL)  # q:fn-lambda-shadow
+    return g
+
+
+def h(urls):
+    return [requests.get(URL) for URL in urls]  # q:comp-shadow
+
+
+class Color(Enum):
+    RED = 1
+
+
+def e():
+    requests.get(f"/c/{Color.RED}")  # q:py-enum
+    n = 5
+    requests.get(f"/n/{n:03d}")  # q:py-fmt
+    requests.get("/m/{:x}".format(255))  # q:py-format
+    requests.get(f"/w/{n=}")  # q:py-debug
+    requests.get("/pct/%d" % n)  # q:py-pct
+
+
+class Svc:
+    def m(self, p):
+        requests.get(p)  # q:attr-held-class
+
+
+class Holder:
+    def __init__(self):
+        self.k = Svc
+
+    def run(self, obj):
+        self.k.m(obj, "/lc")
+
+
+def top():
+    Holder().run("/o")
+
+
+class PlugBase:
+    def __init__(self, url):
+        self.url = url
+
+    def go(self):
+        requests.get(self.url)  # q:sub-escape
+
+
+class SubPlug(PlugBase):
+    pass
+
+
+def plugs():
+    PlugBase("/p")
+    return [SubPlug]
+
+`
+
+const review2GlobalsPy = `import requests
+
+
+def cbg(url):
+    requests.get(url)  # q:globals-call
+
+
+def dyn(name):
+    cbg("/g")
+    globals()[name]("/dyn")
+`
+
+const review2CtorCs = `using System.Net.Http;
+
+namespace Acme.App
+{
+    public static class Runner { public static void Run(System.Action a) { a(); } public static void Log(string s) { } }
+
+    public class MG
+    {
+        private readonly HttpClient http;
+        private string path;
+        public MG() { Runner.Run(Read); path = "/mg"; }
+        private void Read() { http.GetAsync("http://h" + path); } // q:method-group
+    }
+
+    public class PG
+    {
+        private readonly HttpClient http;
+        private string path;
+        private object Fetch => http.GetAsync("http://h" + path); // q:prop-getter
+        public PG() { var t = Fetch; path = "/pg"; }
+    }
+
+    public class TH
+    {
+        private readonly HttpClient http;
+        private string path;
+        public TH() { new System.Threading.Thread(Read).Start(); path = "/th"; }
+        private void Read() { http.GetAsync("http://h" + path); } // q:thread
+    }
+}
+`
+
+const review2CappedCs = `using System.Net.Http;
+
+namespace Acme.App
+{
+    public class D : Base
+    {
+        private readonly HttpClient http;
+        private string path;
+        public D() { path = "/d"; }
+        protected override void Init() { http.GetAsync("http://h" + path); } // q:capped-base
+    }
+}
+`
+
+const review2NewCs = `using System.Net.Http;
+using M = Acme.App.Made;
+
+namespace Acme.App
+{
+    public class Made
+    {
+        private readonly HttpClient http;
+        private readonly string baseUrl;
+        public Made(string baseUrl) { this.baseUrl = baseUrl; }
+        public void Go() { http.GetAsync(baseUrl); } // q:alias-new
+        public static void A() { var x = new Made("/direct"); }
+
+    }
+
+    public class Made2
+    {
+        private readonly HttpClient http;
+        private readonly string baseUrl;
+        public Made2(string baseUrl) { this.baseUrl = baseUrl; }
+        public void Go() { http.GetAsync(baseUrl); } // q:nullable-new
+        public static void A() { var x = new Made2("/direct"); }
+    }
+}
+`
+
+const review2HeldPy = `import requests
+
+
+class Svc:
+    def m(self, p):
+        requests.get(p)  # q:param-class
+
+
+def run(k, obj):
+    k.m(obj, "/k")
+    s = Svc()
+    s.m("/inst")
+
+
+def go(o):
+    run(Svc, "/o")
+
+
+class Svc3:
+    def m3(self, p):
+        requests.get(p)  # q:sub-class
+
+
+TYPES = {"a": Svc3}
+
+
+def run3(obj="/o3"):
+    t = TYPES["a"]
+    t.m3(obj, "/sub")
+    s = Svc3()
+    s.m3("/inst")
+
+
+def top():
+    run3("/o3")
+`
+
+const review2InstPy = `import requests
+
+
+class Svc:
+    def m(self, p):
+        requests.get(p)  # q:simple
+
+
+def run3(obj):
+    s = Svc()
+    s.m("/inst")
+`
+
+const review2InstCallPy = `import requests
+
+
+class Svc:
+    def m(self, p):
+        requests.get(p)  # q:simple
+
+
+def run3(obj):
+    Svc().m("/inst")
+`
+
+func TestValueSetsParametersReview2(t *testing.T) {
+	cs := extractAll(t, []srcFile{{rel: "src/App/Z.cs", project: "src/App", src: review2Cs}})
+	runValues(t, cs, "src/App/Z.cs", review2Cs, map[string]string{
+		// A static field is no instance's: its null stays.
+		"static-field":  "closed field:path 'http://h' 'http://h/s1'",
+		"primary-empty": "open unknown_binding field:path",
+		// ++ and -- write the local.
+		"for-loop": "open unknown_binding local:i",
+		"post-inc": "open unknown_binding local:page",
+		// A format spec or alignment makes the part opaque.
+		"fmt-clause":    "closed own '/d/*'",
+		"align-clause":  "closed own '/a/*'",
+		"string-format": "closed own '/f/*'",
+		"enum":          "closed own '/e/<Kind.B>'",
+		// A part with a base keeps the null.
+		"partial": "closed field:path 'http://h' 'http://h/pp'",
+	})
+	py := extractAll(t, []srcFile{{rel: "app/z.py", module: "app.z", project: "app", src: review2Py}})
+	runValues(t, py, "app/z.py", review2Py, map[string]string{
+		// A module-level lambda parameter or loop variable binds the name.
+		"mod-lambda-shadow": "open unknown_binding",
+		"mod-loop-shadow":   "open unknown_binding",
+		"fn-lambda-shadow":  "open unknown_binding local:URL",
+		"comp-shadow":       "open unknown_binding local:URL",
+		"py-enum":           "closed own '/c/<Color.RED>'",
+		"py-fmt":            "closed own '/n/*'",
+		"py-format":         "closed own '/m/*'",
+		"py-debug":          "closed own '/w/*'",
+		"py-pct":            "open unknown_binding",
+		// self.k may hold the class: both bindings, each that the arguments
+		// fit (as an instance, m(obj, "/lc") has one too many).
+		"attr-held-class": "closed parameter:p '/lc'",
+		// A subclass escaping builds the base's __init__ unseen.
+		"sub-escape": "open unknown_binding field:url",
+	})
+	gl := extractAll(t, []srcFile{{rel: "app/g.py", module: "app.g", project: "app", src: review2GlobalsPy}})
+	runValues(t, gl, "app/g.py", review2GlobalsPy, map[string]string{"globals-call": "open unknown_binding parameter:url"})
+	ctor := extractAll(t, []srcFile{{rel: "src/App/Z.cs", project: "src/App", src: review2CtorCs}})
+	runValues(t, ctor, "src/App/Z.cs", review2CtorCs, map[string]string{
+		// A method group or property of the type before the assignment may
+		// read the field first.
+		"method-group": "closed field:path 'http://h' 'http://h/mg'",
+		"prop-getter":  "closed field:path 'http://h' 'http://h/pg'",
+		"thread":       "closed field:path 'http://h' 'http://h/th'",
+	})
+	srcs := []srcFile{{rel: "src/App/D.cs", project: "src/App", src: review2CappedCs}}
+	for i := 0; i < 8; i++ {
+		srcs = append(srcs, srcFile{rel: fmt.Sprintf("src/App/B%d.cs", i), project: "src/App",
+			src: fmt.Sprintf("namespace N%d { public class Base { public Base() { Init(); } protected virtual void Init() { } } }\n", i)})
+	}
+	runValues(t, extractAll(t, srcs), "src/App/D.cs", review2CappedCs, map[string]string{"capped-base": "closed field:path 'http://h' 'http://h/d'"})
+	nw := extractAll(t, []srcFile{{rel: "src/App/Z.cs", project: "src/App", src: review2NewCs}})
+	runValues(t, nw, "src/App/Z.cs", review2NewCs, map[string]string{
+		"alias-new":    "closed field:baseUrl '/direct'",
+		"nullable-new": "closed field:baseUrl '/direct'",
+	})
+	held := extractAll(t, []srcFile{{rel: "app/z.py", module: "app.z", project: "app", src: review2HeldPy}})
+	runValues(t, held, "app/z.py", review2HeldPy, map[string]string{
+		// A receiver not proven an instance binds both ways, each that the
+		// arguments fit: as an instance, m(obj, "/k") raises.
+		"param-class": "closed parameter:p '/inst' '/k'",
+		"sub-class":   "closed parameter:p '/inst' '/sub'",
+	})
+	for _, src := range []string{review2InstPy, review2InstCallPy} {
+		inst := extractAll(t, []srcFile{{rel: "app/z.py", module: "app.z", project: "app", src: src}})
+		runValues(t, inst, "app/z.py", src, map[string]string{"simple": "closed parameter:p '/inst'"})
+	}
+}
+
+// Review round 2: a receiver binds both ways unless it is proven an
+// instance or a type; a rebinding the evaluator does not follow disproves
+// both.
+const review2BothPy = `import requests
+
+
+class Svc:
+    def m(self, p, q="/q"):
+        requests.get(p)  # q:both-fit
+        requests.get(q)  # q:both-fit-q
+
+
+class Loc:
+    def ml(self, p, q="/q"):
+        requests.get(p)  # q:inst-rebound
+
+
+class Mod:
+    def mt(self, p, q="/q"):
+        requests.get(p)  # q:type-rebound
+
+
+class Inst:
+    def mi(self, p, q="/q"):
+        requests.get(p)  # q:proven-inst
+
+
+K = Mod
+S = Loc()
+
+
+def K():
+    pass
+
+
+def S():
+    pass
+
+
+def run(k, xs):
+    k.m("/a", "/b")
+    S.ml("/c", "/d")
+    K.mt("/e", "/f")
+    i = Inst()
+    i.mi("/g", "/h")
+`
+
+func TestValueSetsBothBindings(t *testing.T) {
+	fs := extractAll(t, []srcFile{{rel: "app/b.py", module: "app.b", project: "app", src: review2BothPy}})
+	runValues(t, fs, "app/b.py", review2BothPy, map[string]string{
+		"both-fit":     "closed parameter:p '/a' '/b'",
+		"both-fit-q":   "closed parameter:q '/b' '/q'",
+		"inst-rebound": "closed parameter:p '/c' '/d'",
+		"type-rebound": "closed parameter:p '/e' '/f'",
+		"proven-inst":  "closed parameter:p '/g'",
+	})
+	// globals(), vars() and a module's __dict__ read a namespace by name.
+	for _, g := range []string{"    globals().get(name)(\"/dyn\")\n", "    vars(mod)[name](\"/dyn\")\n", "    mod.__dict__[name](\"/dyn\")\n"} {
+		src := strings.Replace(review2GlobalsPy, "    globals()[name](\"/dyn\")\n", g, 1)
+		fs := extractAll(t, []srcFile{{rel: "app/g.py", module: "app.g", project: "app", src: src}})
+		runValues(t, fs, "app/g.py", src, map[string]string{"globals-call": "open unknown_binding parameter:url"})
 	}
 }

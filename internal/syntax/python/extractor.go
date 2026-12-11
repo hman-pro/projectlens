@@ -818,10 +818,11 @@ func (w *walker) assignmentFact(n *sitter.Node) {
 
 // locals records the names a parameter list or binding target n binds
 // inside function sym as Local facts: they shadow module-level names and
-// imports. Attribute and subscript targets bind no name; a module-level
-// binding (sym -1) is no local.
+// imports. Attribute and subscript targets bind no name. A module-level
+// binding (sym -1: a loop, with, walrus, comprehension or lambda binder, a
+// tuple target) is recorded too (spec 011); receiver typing ignores it.
 func (w *walker) locals(n *sitter.Node, sym int) {
-	if sym < 0 || n == nil {
+	if n == nil {
 		return
 	}
 	switch n.Kind() {
@@ -1332,6 +1333,19 @@ func (w *walker) expr(n *sitter.Node, depth int) syntax.Expr {
 
 var bracesUnescaped = strings.NewReplacer("{{", "{", "}}", "}")
 
+// formatted reports whether f-string interpolation n carries a format spec
+// (`{x:03d}`), a conversion (`{x!r}`) or a self-documenting `=`
+// (`{x=}`): its text is not the value's plain rendering.
+func formatted(n *sitter.Node) bool {
+	for i := uint(0); i < n.ChildCount(); i++ {
+		switch n.Child(i).Kind() {
+		case "format_specifier", "type_conversion", "=":
+			return true
+		}
+	}
+	return false
+}
+
 // fstring builds an f-string as an ExprConcat: literal text and escaped
 // braces are ExprString parts, each interpolation its expression; format
 // specs and conversions are dropped. ok is false for any other prefixed
@@ -1362,7 +1376,11 @@ func (w *walker) fstring(n *sitter.Node, depth int) (syntax.Expr, bool) {
 			lit.WriteString(c.Utf8Text(w.src)[:1]) // `{{` is `{`, `}}` is `}`
 		case w.g.kInterpolation:
 			flush()
-			e.Args = append(e.Args, w.expr(c.ChildByFieldName("expression"), depth+1))
+			if formatted(c) {
+				e.Args = append(e.Args, otherExpr) // a format spec, conversion or `=`: any text
+			} else {
+				e.Args = append(e.Args, w.expr(c.ChildByFieldName("expression"), depth+1))
+			}
 		}
 	}
 	flush()

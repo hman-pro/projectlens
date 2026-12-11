@@ -1658,8 +1658,9 @@ func TestFacts_InterpolatedAndRawStrings(t *testing.T) {
 		{"plain", `$"a/{x}/b"`, `concat("a/", x, "/b")`},
 		{"verbatim then dollar", `$@"a{x}b"`, `concat("a", x, "b")`},
 		{"dollar then verbatim", `@$"a{x}b"`, `concat("a", x, "b")`},
-		{"alignment and format dropped", `$"{x,8:N2}"`, `concat(x)`},
-		{"format only", `$"{d:yyyy}-{e}"`, `concat(d, "-", e)`},
+		{"alignment and format: any text", `$"{x,8:N2}"`, `concat(?)`},
+		{"format only", `$"{d:yyyy}-{e}"`, `concat(?, "-", e)`},
+		{"alignment only", `$"{x,4}"`, `concat(?)`},
 		{"member expression", `$"/api/{this.id}/{o.Name}"`, `concat("/api/", this.id, "/", o.Name)`},
 		{"escaped braces", `$"{{x}}{y}"`, `concat("{x}", y)`},
 		{"verbatim quotes", `$@"say ""{x}"""`, `concat("say \"", x, "\"")`},
@@ -1974,4 +1975,24 @@ func TestFacts_LiteralText(t *testing.T) {
 		got = append(got, fmt.Sprintf("%s = %s", a.Target, a.Value))
 	}
 	compareFacts(t, "assigns", got, []string{"a = {lit 42}", "b = {lit True}", "c = {lit}", "d = {lit}", "e = {lit}", "f = {lit}", "g = {lit False}"})
+}
+
+// Spec 011: `x++`, `++x`, `x--`, `--x` are augmented assignments (Aug).
+func TestFacts_Increments(t *testing.T) {
+	src := "class C { int n; void M() { int i = 0; i++; --i; this.n++; o.k--; var j = -i; } }\n"
+	res := extractFacts(t, "C.cs", src)
+	var got []string
+	for _, a := range res.Assigns {
+		got = append(got, fmt.Sprintf("assign %s aug=%v %s", a.Target, a.Aug, a.Value))
+	}
+	for _, f := range res.Fields {
+		if f.Aug {
+			got = append(got, fmt.Sprintf("field %s outside=%v", f.Name, f.Outside))
+		}
+	}
+	sort.Strings(got)
+	compareFacts(t, "increments", got, []string{
+		"assign i aug=false {lit 0}", "assign i aug=true ?", "assign i aug=true ?", "assign j aug=false ?",
+		"field k outside=true", "field n outside=false",
+	})
 }

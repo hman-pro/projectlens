@@ -2,19 +2,39 @@ package resolve
 
 import "strings"
 
-// ctorAssigned reports whether every instance of C# class k has its field
-// n assigned before any code can read it (spec 011): the default null of
-// an uninitialized field is then no value of it. It holds when k declares
-// at least one instance constructor and no primary constructor, has no base
-// (a base constructor may run an override reading the field first), and
-// each constructor that chains no `this(...)` assigns n in a top-level
-// statement of its body that nothing before it may skip or read n through:
-// no return, goto or yield, no `this`, `base`, lambda, interpolated string
-// or mention of n, and no call of a bare name (a method of k). A chaining
-// constructor runs one of the others first. Anything else keeps the null.
+// ctorAssigned reports whether every instance of C# class k has its
+// instance field n assigned before any code can read it (spec 011): the
+// default null of an uninitialized field is then no value of it. It holds
+// when k declares at least one instance constructor and no primary
+// constructor, has no base (a base constructor may run an override
+// reading the field first), and each constructor that chains no
+// `this(...)` assigns n in a top-level statement of its body that nothing
+// before it may skip or read n through: no return, goto or yield, no
+// `this`, `base`, lambda or interpolated string, no mention of n or of a
+// method, property or event of k's hierarchy (called or not: a method
+// group may run now), and no call of a bare name. A chaining constructor
+// runs one of the others first. Anything else keeps the null, a static
+// field's too.
 func (v *ValueIndex) ctorAssigned(k classKey, n string) bool {
 	if k.lang != "csharp" || v.typeKinds[k] != "class" || len(v.r.bases[k]) > 0 || len(v.unresolvedBases[k]) > 0 ||
 		len(v.b.ctor[k]) > 0 {
+		return false
+	}
+	forbidden := set("return", "goto", "yield", "this", "base", n)
+	instance := false
+	for _, ck := range v.b.hierarchy(k) {
+		for _, e := range v.r.members[ck] {
+			switch s := e.sym; {
+			case ck == k && s.Name == n && (s.Kind == "field" || s.Kind == "property"):
+				sig := " " + s.Signature + " "
+				instance = !strings.Contains(sig, " static ") && !strings.Contains(sig, " const ")
+			case s.Kind == "field", s.Kind == "constructor", typeKinds[s.Kind]:
+			default:
+				forbidden[s.Name] = true // a method, property or event
+			}
+		}
+	}
+	if !instance {
 		return false
 	}
 	ctors := 0
@@ -44,7 +64,7 @@ func (v *ValueIndex) ctorAssigned(k classKey, n string) bool {
 		}
 		ok := false
 		for _, l := range lines {
-			if firstAssigns(s.Body, l-s.LineStart, n) {
+			if firstAssigns(s.Body, l-s.LineStart, n, forbidden) {
 				ok = true
 				break
 			}
@@ -70,7 +90,7 @@ func (v *ValueIndex) chainsThis(fi, sym int) bool {
 // firstAssigns reports whether line line (0-based) of constructor text body
 // holds a top-level statement of its body assigning n (`n =` or
 // `this.n =`) and the body text before it passes ctorAssigned's checks.
-func firstAssigns(body string, line int, n string) bool {
+func firstAssigns(body string, line int, n string, forbidden map[string]bool) bool {
 	start := 0
 	for i := 0; i < line; i++ {
 		j := strings.IndexByte(body[start:], '\n')
@@ -129,20 +149,19 @@ func firstAssigns(body string, line int, n string) bool {
 	if !strings.HasPrefix(rest, "=") || strings.HasPrefix(rest, "==") {
 		return false
 	}
-	return safePrefix(body[open:pos], n)
+	return safePrefix(body[open:pos], forbidden)
 }
 
 // safePrefix reports whether constructor body text src, which precedes the
 // assignment, leaves it a top-level statement that runs before anything
-// may read field n: braces balanced, ending a statement, and free of what
-// ctorAssigned rules out.
-func safePrefix(src, n string) bool {
+// may read the field: braces balanced, ending a statement, and free of the
+// forbidden names and of what else ctorAssigned rules out.
+func safePrefix(src string, forbidden map[string]bool) bool {
 	isID := func(c byte) bool {
 		return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 	}
 	keywords := set("if", "while", "for", "foreach", "switch", "using", "lock", "catch", "nameof", "typeof",
 		"sizeof", "default", "checked", "unchecked", "fixed", "when")
-	forbidden := set("return", "goto", "yield", "this", "base", n)
 	depth := 0
 	var last byte // the last significant character
 	prevWord := ""

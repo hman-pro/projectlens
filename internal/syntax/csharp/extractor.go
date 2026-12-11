@@ -298,6 +298,9 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 	case "assignment_expression":
 		w.assignFact(n, sc)
 		w.walkChildren(n, sc)
+	case "prefix_unary_expression", "postfix_unary_expression":
+		w.incrementFact(n, sc)
+		w.walkChildren(n, sc)
 	case "argument":
 		if refModifier(n) {
 			w.refWrite(argValue(n), sc)
@@ -1533,6 +1536,28 @@ func (w *walker) assignFact(n *sitter.Node, sc scope) {
 	})
 }
 
+// incrementFact records `x++`, `++x`, `x--` or `--x` as an augmented
+// assignment (Aug, no recorded value): an Assign for a simple name, a Field
+// for `this.x` or another object's member.
+func (w *walker) incrementFact(n *sitter.Node, sc scope) {
+	inc := false
+	for i := uint(0); i < n.ChildCount(); i++ {
+		if c := n.Child(i); !c.IsNamed() && (c.Kind() == "++" || c.Kind() == "--") {
+			inc = true
+		}
+	}
+	if !inc || n.NamedChildCount() == 0 {
+		return
+	}
+	target := n.NamedChild(0)
+	if name := w.ident(target); name != "" {
+		w.assigns = append(w.assigns, syntax.Assign{FromSymbol: sc.from, Target: name, Value: otherExpr,
+			Line: int(n.StartPosition().Row) + 1, Aug: true})
+		return
+	}
+	w.thisFieldFact(target, nil, true, sc)
+}
+
 // addConstant records a const or static readonly string field declarator
 // initialised with a string literal.
 func (w *walker) addConstant(sc scope, name string, d *sitter.Node) {
@@ -1826,11 +1851,18 @@ func (w *walker) interpolated(n *sitter.Node, depth int) syntax.Expr {
 	return e
 }
 
-// interpolationValue is the expression of one `{x,8:N2}` interpolation.
+// interpolationValue is the expression of one `{x}` interpolation; one
+// with an alignment or format clause (`{x,8:N2}`) is ExprOther, any text.
 func (w *walker) interpolationValue(n *sitter.Node, depth int) syntax.Expr {
 	for i := uint(0); i < n.NamedChildCount(); i++ {
+		switch n.NamedChild(i).Kind() {
+		case "interpolation_alignment_clause", "interpolation_format_clause":
+			return otherExpr
+		}
+	}
+	for i := uint(0); i < n.NamedChildCount(); i++ {
 		switch c := n.NamedChild(i); c.Kind() {
-		case "interpolation_brace", "interpolation_alignment_clause", "interpolation_format_clause", "comment":
+		case "interpolation_brace", "comment":
 		default:
 			return w.expr(c, depth)
 		}

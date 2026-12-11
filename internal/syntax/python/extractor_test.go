@@ -1036,9 +1036,14 @@ def f(a, b: int, c=1, d: str = "", *args, e, **kw):
 	res := extractFacts(t, "svc/pkg/m.py", "pkg.m", src)
 	var got []string
 	for _, l := range res.Locals {
-		got = append(got, fmt.Sprintf("%d %s %s", l.Line, res.Symbols[l.FromSymbol].Name, l.Name))
+		from := "<module>"
+		if l.FromSymbol >= 0 {
+			from = res.Symbols[l.FromSymbol].Name
+		}
+		got = append(got, fmt.Sprintf("%d %s %s", l.Line, from, l.Name))
 	}
 	want := []string{
+		"1 <module> top", // a module-level binder (spec 011)
 		"2 f a", "2 f b", "2 f c", "2 f d", "2 f args", "2 f e", "2 f kw",
 		"3 f x", "3 f y", "3 f z",
 		"4 f fh", "4 f h1", "4 f h2",
@@ -1467,7 +1472,9 @@ def f(a: Final, b: ClassVar, c: Self, d: Annotated, e: Callable, f1: Callable[[i
 func TestFactsConcat(t *testing.T) {
 	for _, c := range []struct{ expr, want string }{
 		{`f"a{x}b"`, `concat("a", x, "b")`},
-		{`f"{x!r:>8}"`, `concat(x)`},
+		{`f"{x!r:>8}"`, `concat(?)`}, // a conversion or format spec: any text
+		{`f"{x:03d}/{y}"`, `concat(?, "/", y)`},
+		{`f"{x=}"`, `concat(?)`},
 		{`f"/items/{a.b}/{c}"`, `concat("/items/", a.b, "/", c)`},
 		{`f"{{lit}}{x}"`, `concat("{lit}", x)`},
 		{`f"plain"`, `concat("plain")`},
