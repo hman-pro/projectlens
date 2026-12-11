@@ -1085,7 +1085,7 @@ y: A = A()
 		`3 f b = null`,
 		`4 f s = A()`,
 		`8 f w = <A() | <B() | null>>`,
-		`9 f k = {lit}`,
+		`9 f k = {lit 3}`,
 	})
 	var got []string
 	for _, l := range res.Locals {
@@ -1210,6 +1210,9 @@ LABEL = f"v{COUNT}"
 JOINED = "a" "b"
 PLAIN = "users"
 EMPTY = dict()
+HEX = 0x10
+BIG = 1_000
+OFF = False
 class Svc:
     def __init__(self):
         self.cache = {}
@@ -1219,9 +1222,9 @@ class Svc:
 	compareFacts(t, "assigns", assignFacts(t, res), []string{
 		`1 - SETTINGS = {lit}`,
 		`2 - NAMES = {lit}`,
-		`3 - COUNT = {lit}`,
+		`3 - COUNT = {lit 3}`,
 		`4 - RATIO = {lit}`,
-		`5 - FLAG = {lit}`,
+		`5 - FLAG = {lit True}`,
 		`6 - PAIR = {lit}`,
 		`7 - SEEN = {lit}`,
 		`8 - SQUARES = {lit}`,
@@ -1230,12 +1233,15 @@ class Svc:
 		`11 - JOINED = {lit}`,
 		`12 - PLAIN = "users"`,
 		`13 - EMPTY = dict()`,
+		`14 - HEX = {lit}`,
+		`15 - BIG = {lit}`,
+		`16 - OFF = {lit False}`,
 	})
 	var fields []string
 	for _, f := range res.Fields {
 		fields = append(fields, fmt.Sprintf("%d %s = %s", f.Line, f.Name, f.Value))
 	}
-	compareFacts(t, "fields", fields, []string{"16 cache = {lit}", "17 items = {lit}"})
+	compareFacts(t, "fields", fields, []string{"19 cache = {lit}", "20 items = {lit}"})
 }
 
 // Spec 005 (R1): a single declared type travels on the binding facts:
@@ -1537,11 +1543,11 @@ class C:
 		}
 	}
 	compareFacts(t, "augmented", got, []string{
-		"assign 1 total {lit} aug=false",
-		"assign 2 total {lit} aug=true",
+		"assign 1 total {lit 0} aug=false",
+		"assign 2 total {lit 1} aug=true",
 		"assign 6 s \"a\" aug=false",
 		"assign 7 s \"b\" aug=true",
-		"field 4 n {lit} aug=true",
+		"field 4 n {lit 1} aug=true",
 		"field 8 p s aug=true",
 		"field 9 q \"x\" aug=false",
 		"outside 10 r aug=true value=<nil>",
@@ -1567,13 +1573,13 @@ def h(x):
 	compareFacts(t, "params", got, []string{
 		"f self param=0 default=- variadic=false",
 		"f a param=1 default=- variadic=false",
-		"f b param=2 default={lit} variadic=false",
+		"f b param=2 default={lit 1} variadic=false",
 		"f args param=3 default=- variadic=true",
 		"f k param=4 default=- variadic=false",
 		`f d param=5 default="x" variadic=false`,
 		"f kw param=6 default=- variadic=true",
 		`g p param=0 default="z" variadic=false`,
-		"g q param=1 default={lit} variadic=false",
+		"g q param=1 default={lit 2} variadic=false",
 		"g r param=2 default=- variadic=false",
 		"g opts param=3 default=- variadic=true",
 		"h x param=0 default=- variadic=false",
@@ -1660,4 +1666,102 @@ class K:
 		"ref 4 c g",
 		"ref 7 D K",
 	})
+}
+
+// Spec 011: Uses are the names read as values, not called, per scope.
+func TestFactsUses(t *testing.T) {
+	src := `import os
+from m import (helper,
+    other as alias)
+
+
+def cb(url, *rest, opt=fallback, **kw):
+    x = [cb, helper]
+    y: Client = {"k": mod.fn, key: z}
+    obj.attr = x
+    self.store = 1
+    run(handler=cb2, *args)
+    for item in items:
+        pass
+    print(self.field, obj.method(), mod.Plug.make(), cb.__call__)
+    lam = lambda a: a + outer
+    t = (n := w)
+    load("app.mod:func", "has space", "plain")
+    return f"{interp}"
+
+
+class K(Base, metaclass=Meta):
+    HANDLERS = {"a": cb}
+
+    def m(self, p: Annotated[int, check]) -> Plug:
+        global g
+        del dropped
+        return self.cb
+
+
+H = [mod_cb]
+for u in lst:
+    cb(u)
+`
+	res := extractFacts(t, "svc/pkg/m.py", "pkg.m", src)
+	var got []string
+	for _, u := range res.Uses {
+		k := "name"
+		switch {
+		case u.Self:
+			k = "self"
+		case u.Attr:
+			k = "attr"
+		}
+		from := "<module>"
+		if u.FromSymbol >= 0 {
+			from = res.Symbols[u.FromSymbol].Name
+		}
+		got = append(got, fmt.Sprintf("%s %s %s", from, k, u.Name))
+	}
+	sort.Strings(got)
+	compareFacts(t, "uses", got, []string{
+		"<module> name Meta",
+		"<module> name fallback",
+		"<module> name lst",
+		"<module> name mod_cb",
+		"<module> name u",
+		"K attr a",
+		"K name Annotated",
+		"K name cb",
+		"K name check",
+		"K name int",
+		"cb attr __call__",
+		"cb attr app",
+		"cb attr fn",
+		"cb attr func",
+		"cb attr k",
+		"cb attr mod",
+		"cb attr plain",
+		"cb name a",
+		"cb name args",
+		"cb name cb",
+		"cb name cb2",
+		"cb name helper",
+		"cb name interp",
+		"cb name items",
+		"cb name key",
+		"cb name outer",
+		"cb name w",
+		"cb name x",
+		"cb name z",
+		"cb self field",
+		"m self cb",
+	})
+}
+
+// Spec 011: every identifier inside a syntax error is a Use.
+func TestFactsUsesInSyntaxError(t *testing.T) {
+	res := extractFacts(t, "svc/pkg/m.py", "pkg.m", "x = (cb,\nregister(hs\n")
+	var got []string
+	for _, u := range res.Uses {
+		got = append(got, u.Name)
+	}
+	sort.Strings(got)
+	compareFacts(t, "uses", got, []string{"cb", "hs", "register", "x"})
 }

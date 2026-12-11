@@ -36,12 +36,14 @@ type paramIndex struct {
 	called map[langName]map[string]bool
 	// Names used as a value, not called (a callee is followed by `(`):
 	//   - values: in a recorded expression, a name that is no local of its
-	//     scope, or an attribute of a receiver other than self/this;
-	//   - attrs: in the source text, after a dot whose receiver is not
-	//     self/this, or quoted;
+	//     scope, or an attribute of a receiver other than self/this; every
+	//     Python Use (FileResult.Uses) other than a local or a self
+	//     attribute;
+	//   - attrs: in C# source text, after a dot whose receiver is not
+	//     this, or quoted;
 	//   - bare: C# names not after a dot (recorded or in the source);
-	//   - members: by type, its self/this attributes and C# bare names
-	//     (recorded or in its source), Python bare names in its body;
+	//   - members: by type, its self/this attributes (Python Uses, recorded
+	//     expressions, C# source) and C# bare names;
 	//   - generics: C# names in a type argument or typeof(...);
 	//   - plain: names of call references that are no constructor
 	//     reference (a Python class called by a lowercase name).
@@ -112,8 +114,9 @@ func (ev *evaluator) parameter(s at, l syntax.Local) result {
 		r = openResult(ReasonUnknownBinding) // bound implicitly (self, cls)
 	case s.bind > 0 && s.hops == 0:
 		if ref, ok := ev.binds[s.bind-1][l.Name]; ok {
-			r = ev.argument(ref)
-			break
+			// The wrapper's caller is the call site (R8): the argument is
+			// its own expression, foreign only if its evaluation is.
+			return ev.argument(ref).withForm(formParameter, l.Name)
 		}
 		fallthrough
 	default:
@@ -128,15 +131,12 @@ func (ev *evaluator) parameter(s at, l syntax.Local) result {
 // call's scope one hop from the query: open ambiguous_call when no call or
 // several calls hold an argument there.
 func (ev *evaluator) argument(ref ArgRef) result {
-	v := ev.v
-	fi, ok := v.byPath[ref.File]
-	if !ok || len(v.args[fi][ref.Pos]) != 1 {
+	s, arg, ok := ev.v.argExpr(ref.File, ref.Pos)
+	if !ok {
 		return openResult(ReasonAmbiguousCall)
 	}
-	hit := v.args[fi][ref.Pos][0]
-	c := v.r.files[fi].Calls[hit.call]
-	s := at{file: fi, sym: c.FromSymbol, init: v.b.fieldDeclarator(fi, c.FromSymbol), hops: 1}
-	return ev.expr(s, c.Expr.Args[hit.arg])
+	s.hops = 1
+	return ev.expr(s, arg)
 }
 
 // callSites is the union of the arguments that the call sites of the
@@ -167,7 +167,11 @@ func (ev *evaluator) callSites(s at, l syntax.Local) result {
 	for _, cr := range refs {
 		calls := v.siteCalls(cr)
 		if len(calls) == 0 {
-			return openResult(ReasonUnknownBinding) // a reference with no call fact
+			// Defensive: the extractors record a call fact for every call
+			// reference, on the called name's line (no source shape
+			// without one is known). A reference without one would hide
+			// its arguments, so the set opens.
+			return openResult(ReasonUnknownBinding)
 		}
 		for _, sc := range calls {
 			if seen[[2]int{cr.c.file, sc.key}] {
@@ -176,9 +180,13 @@ func (ev *evaluator) callSites(s at, l syntax.Local) result {
 			seen[[2]int{cr.c.file, sc.key}] = true
 			c := sc.c
 			cs := at{file: cr.c.file, sym: c.FromSymbol, init: v.b.fieldDeclarator(cr.c.file, c.FromSymbol), hops: s.hops + 1}
-			r, ok := ev.bindParam(cs, argsOf(c.Expr), s.file, s.sym, ev.siteOffset(fn, cr, c.Expr), l)
-			if !ok {
-				r = openResult(ReasonUnknownBinding) // the receiver (self)
+			// Open: the receiver may hold the type or an instance, or the
+			// parameter is the receiver itself (self).
+			r := openResult(ReasonUnknownBinding)
+			if off := ev.siteOffset(fn, cr, c.Expr); off >= 0 {
+				if b, ok := ev.bindParam(cs, argsOf(c.Expr), s.file, s.sym, off, l); ok {
+					r = b
+				}
 			}
 			rs = append(rs, r)
 		}
@@ -426,6 +434,7 @@ func (v *ValueIndex) siteCalls(cr callRef) []siteCall {
 // instance or a construction (not through its type), cls for a
 // classmethod, none for a staticmethod; a C# extension method's `this`
 // parameter on an instance call.
+// -1 when the receiver may hold the type or an instance.
 func (ev *evaluator) siteOffset(fn *entry, cr callRef, e syntax.Expr) int {
 	ref := ev.v.r.files[cr.c.file].Refs[cr.ref]
 	switch {
@@ -440,25 +449,95 @@ func (ev *evaluator) siteOffset(fn *entry, cr callRef, e syntax.Expr) int {
 	case ref.Qualifier == "cls":
 		return ev.offset(fn, false)
 	}
-	return ev.offset(fn, e.Recv != nil && !ev.byType(cr, ref))
+	if e.Recv == nil {
+		return ev.offset(fn, false)
+	}
+	if ev.holdsType(cr, ref) {
+		return -1
+	}
+	return ev.offset(fn, !ev.byType(cr, ref))
 }
 
 // byType reports whether reference ref's qualifier names a type, as
-// written or through an import (the call goes through the type, not an
-// instance).
+// written, through an import, or (Python) as a name every assignment of
+// which names a type (`k = Svc`): the call goes through the type, not an
+// instance.
 func (ev *evaluator) byType(cr callRef, ref syntax.Reference) bool {
 	v := ev.v
 	q := ref.Qualifier
 	if q == "" || q == "self" || q == "this" || q == "base" || q == "super()" {
 		return false
 	}
+	if types, others := ev.heldTypes(cr, ref); types {
+		return !others
+	}
 	first, _, _ := strings.Cut(q, ".")
 	sym := ref.FromSymbol
 	if sym >= 0 && v.b.isLocal(cr.c.file, sym, first) {
 		return false
 	}
-	paths := []string{q}
-	if bound, ok := v.r.boundPaths(cr.c, q); ok {
+	return ev.namesType(cr, q)
+}
+
+// holdsType reports whether Python reference ref's qualifier is a name
+// some assignment gives a type and another binding something else (or
+// nothing known): the call may go through the type or an instance.
+func (ev *evaluator) holdsType(cr callRef, ref syntax.Reference) bool {
+	types, others := ev.heldTypes(cr, ref)
+	return types && others
+}
+
+// heldTypes reports, for a Python qualifier that is one name bound in the
+// reference's scope (a local, else a module-level name), whether an
+// assignment gives it a type (types) and whether another binding gives it
+// anything else (others: another value, a parameter or other local).
+func (ev *evaluator) heldTypes(cr callRef, ref syntax.Reference) (types, others bool) {
+	v := ev.v
+	q := ref.Qualifier
+	if cr.c.lang != "python" || q == "" || strings.Contains(q, ".") {
+		return false, false
+	}
+	fi, sym := cr.c.file, ref.FromSymbol
+	if sym < 0 || !v.b.isLocal(fi, sym, q) {
+		sym = -1
+	}
+	var walk func(e syntax.Expr)
+	walk = func(e syntax.Expr) {
+		switch e.Kind {
+		case syntax.ExprCond:
+			for _, a := range e.Args {
+				walk(a)
+			}
+		case syntax.ExprNull:
+		case syntax.ExprName, syntax.ExprAttr:
+			if p, ok := qualifierOf(&e, "python"); ok && p != "" && ev.namesType(cr, p) {
+				types = true
+				return
+			}
+			others = true
+		default:
+			others = true
+		}
+	}
+	for _, a := range v.b.assigns[fi][sym] {
+		if a.Target == q {
+			walk(a.Value)
+		}
+	}
+	for _, l := range v.b.locals[fi][sym][q] {
+		if !l.Declared {
+			others = true
+		}
+	}
+	return types, others
+}
+
+// namesType reports whether dotted path p names a type at call reference
+// cr, as written or through an import.
+func (ev *evaluator) namesType(cr callRef, p string) bool {
+	v := ev.v
+	paths := []string{p}
+	if bound, ok := v.r.boundPaths(cr.c, p); ok {
 		paths = bound
 	}
 	for _, p := range paths {
@@ -586,6 +665,9 @@ func (v *ValueIndex) indexParamFacts(fi int) {
 				pi.dynNew[k] = true
 			}
 		}
+		if e := c.Expr; lang == "python" && (e.Text == "eval" || e.Text == "exec") && e.Recv == nil {
+			pi.dynAll = true // code built at run time may call anything
+		}
 		if e := c.Expr; lang == "python" && e.Text == "getattr" && e.Recv == nil && len(e.Args) >= 2 && e.Args[1].Kind != syntax.ExprString {
 			k, ok := v.b.owner(fi, c.FromSymbol)
 			if r := e.Args[0]; ok && r.Kind == syntax.ExprName && r.Recv == nil && r.Text == "self" {
@@ -597,30 +679,23 @@ func (v *ValueIndex) indexParamFacts(fi int) {
 	}
 	for _, a := range f.Assigns {
 		val(a.FromSymbol, a.Value)
-		v.targetNew(proj, a.Type, a.Value)
 	}
 	for _, fd := range f.Fields {
 		if fd.Value != nil {
 			val(fd.FromSymbol, *fd.Value)
-			v.targetNew(proj, fd.Type, *fd.Value)
 		}
 	}
 	for _, r := range f.Returns {
 		val(r.FromSymbol, r.Value)
-		v.targetNew(proj, "", r.Value)
 	}
 	for _, l := range f.Locals {
 		if l.Default != nil {
 			val(l.FromSymbol, *l.Default)
 		}
 	}
-	for _, c := range append(append([]syntax.Call(nil), f.Calls...), f.Constructions...) {
-		for _, a := range c.Expr.Args {
-			v.targetNew(proj, "", a)
-		}
-	}
 	for _, c := range f.Constructions {
 		v.valueNames(fi, c.FromSymbol, c.Expr, false)
+		v.targetNew(proj, c)
 	}
 	for i := range f.Symbols {
 		s := &f.Symbols[i]
@@ -633,12 +708,16 @@ func (v *ValueIndex) indexParamFacts(fi int) {
 			}
 		}
 		switch {
+		case lang == "python":
 		case typeKinds[s.Kind]:
 			k := typeKey(lang, s)
 			v.tokens(lang, s.Body, &k)
 		case s.Receiver == "":
 			v.tokens(lang, s.Body, nil)
 		}
+	}
+	for _, u := range f.Uses {
+		v.useName(fi, u)
 	}
 }
 
@@ -652,135 +731,4 @@ func dynamicNew(e syntax.Expr) bool {
 		return true
 	}
 	return false
-}
-
-// targetNew records a C# target-typed `new(...)` with arguments in e: its
-// type is typ when e is the value itself, else unknown.
-func (v *ValueIndex) targetNew(proj, typ string, e syntax.Expr) {
-	if e.Kind == syntax.ExprCall && e.New && e.Text == "" {
-		if len(e.Args) > 0 {
-			if typ == "" {
-				v.pi.newUntyped[proj] = true
-			} else {
-				simple, _ := splitLast(typ)
-				v.pi.newTyped[langName{"csharp", simple}] = true
-			}
-		}
-		typ = ""
-	}
-	if e.Recv != nil {
-		v.targetNew(proj, "", *e.Recv)
-	}
-	for _, a := range e.Args {
-		v.targetNew(proj, "", a)
-	}
-}
-
-// valueNames records the names expression e at scope sym of file fi uses
-// as a value: a name that is no local of the scope (in C# a member of the
-// enclosing type, or a static one), an attribute (of its type for a
-// self/this receiver); a call's callee is not a value, and neither is a
-// name as a receiver (recv).
-func (v *ValueIndex) valueNames(fi, sym int, e syntax.Expr, recv bool) {
-	lang := v.r.files[fi].Language
-	switch e.Kind {
-	case syntax.ExprName:
-		switch {
-		case recv || sym >= 0 && v.b.isLocal(fi, sym, e.Text):
-		case lang == "csharp":
-			v.pi.bare[langName{lang, e.Text}] = true
-			if k, ok := v.b.owner(fi, sym); ok {
-				v.pi.members[memberKey{k, e.Text}] = true
-			}
-		default:
-			v.pi.values[langName{lang, e.Text}] = true
-		}
-	case syntax.ExprAttr:
-		if r := e.Recv; r != nil && r.Kind == syntax.ExprName && r.Recv == nil && r.Text == selfName(lang) {
-			if k, ok := v.b.owner(fi, sym); ok {
-				v.pi.members[memberKey{k, e.Text}] = true
-				break
-			}
-		}
-		v.pi.values[langName{lang, e.Text}] = true
-	}
-	if e.Recv != nil {
-		v.valueNames(fi, sym, *e.Recv, true)
-	}
-	for _, a := range e.Args {
-		v.valueNames(fi, sym, a, false)
-	}
-}
-
-// tokens records the identifiers of source text src not followed by `(`:
-// after `self.`/`this.`, or not after a dot, as members of type k when src
-// is its body; else after a dot or quoted (attrs); C# ones not after a dot
-// (bare). C# names in a type argument list or typeof(...) are generics.
-func (v *ValueIndex) tokens(lang, src string, k *classKey) {
-	pi := v.pi
-	isID := func(c byte) bool {
-		return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
-	}
-	back := func(i int) int { // the index before i skipping blanks
-		for i--; i >= 0 && (src[i] == ' ' || src[i] == '\t'); i-- {
-		}
-		return i
-	}
-	self := selfName(lang)
-	for i := 0; i < len(src); {
-		c := src[i]
-		if !isID(c) || c >= '0' && c <= '9' {
-			i++
-			continue
-		}
-		j := i
-		for j < len(src) && isID(src[j]) {
-			j++
-		}
-		name := src[i:j]
-		n := j
-		for n < len(src) && (src[n] == ' ' || src[n] == '\t') {
-			n++
-		}
-		var next, prev byte
-		if n < len(src) {
-			next = src[n]
-		}
-		p := back(i)
-		if p >= 0 {
-			prev = src[p]
-		}
-		key := langName{lang, name}
-		if next != '(' {
-			switch {
-			case prev == '.':
-				// The receiver: self/this (a member of k), else any object.
-				e := p
-				for e > 0 && isID(src[e-1]) {
-					e--
-				}
-				if k != nil && src[e:p] == self {
-					pi.members[memberKey{*k, name}] = true
-				} else {
-					pi.attrs[key] = true
-				}
-			case prev == '"' || prev == '\'':
-				pi.attrs[key] = true
-			default:
-				// C#: a method group of k, or (static) of any type; Python: a
-				// class-body name of k.
-				if lang == "csharp" {
-					pi.bare[key] = true
-				}
-				if k != nil {
-					pi.members[memberKey{*k, name}] = true
-				}
-			}
-		}
-		if lang == "csharp" && (prev == '<' || next == '>' || next == ',' && prev == ',' ||
-			prev == '(' && strings.HasSuffix(strings.TrimRight(src[:i], " \t("), "typeof")) {
-			pi.generics[key] = true
-		}
-		i = j
-	}
 }

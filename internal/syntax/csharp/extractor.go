@@ -225,7 +225,7 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 			w.walk(body, sc)
 		}
 	case "using_directive":
-		w.addImport(n)
+		w.addImport(n, sc.ns != "")
 	case "attribute_list":
 		// Attribute arguments are constants (nameof, typeof); no references.
 	case "class_declaration", "struct_declaration", "record_declaration",
@@ -315,6 +315,9 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 		if id := n.NamedChild(0); id != nil && id.Kind() == "identifier" {
 			w.fields = append(w.fields, syntax.Field{FromSymbol: sc.from, Name: id.Utf8Text(w.src), Line: int(id.StartPosition().Row) + 1, Outside: true})
 		}
+		w.walkChildren(n, sc)
+	case "implicit_object_creation_expression":
+		w.targetNewFact(n, sc)
 		w.walkChildren(n, sc)
 	case "object_creation_expression":
 		w.addConstruction(n, sc)
@@ -744,7 +747,7 @@ func hasModifier(n *sitter.Node, src []byte, mod string) bool {
 
 // addImport records a using directive: `using A.B;`, `using X = A.B;`,
 // `using static A.B.C;` and `global using A.B;`.
-func (w *walker) addImport(n *sitter.Node) {
+func (w *walker) addImport(n *sitter.Node, nested bool) {
 	alias := n.ChildByFieldName("name")
 	var target *sitter.Node
 	for i := uint(0); i < n.NamedChildCount(); i++ {
@@ -764,6 +767,7 @@ func (w *walker) addImport(n *sitter.Node) {
 		Kind:       syntax.RefImport,
 		FromSymbol: -1,
 		Imported:   stripSpace(target.Utf8Text(w.src)),
+		Nested:     nested,
 		Line:       int(n.StartPosition().Row) + 1,
 	}
 	if alias != nil {
@@ -1097,6 +1101,80 @@ func (w *walker) constructionFact(n *sitter.Node, sc scope) {
 		Line:       int(t.StartPosition().Row) + 1,
 		ArgPos:     w.argPositions(n.ChildByFieldId(w.g.arguments)),
 	})
+}
+
+// targetNewFact records target-typed creation n (`new(a)`) as a
+// construction fact with the type its context declares.
+func (w *walker) targetNewFact(n *sitter.Node, sc scope) {
+	e := w.expr(n, 1)
+	if e.Kind != syntax.ExprCall || !e.New {
+		return
+	}
+	var args *sitter.Node
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		if c := n.NamedChild(i); c != nil && c.Kind() == "argument_list" {
+			args = c
+		}
+	}
+	w.news = append(w.news, syntax.Call{
+		FromSymbol: sc.from,
+		Expr:       e,
+		Line:       int(n.StartPosition().Row) + 1,
+		ArgPos:     w.argPositions(args),
+		Type:       w.targetType(n),
+	})
+}
+
+// targetType is the type the context of target-typed creation n declares:
+// a typed variable or field it initializes, a property it initializes, or
+// the return type of the member it is returned from (a return statement
+// or `=>` body of a method, local function, property or indexer; "" in a
+// lambda or an async member, whose return type is not the value's).
+func (w *walker) targetType(n *sitter.Node) string {
+	p := n.Parent()
+	for p != nil && p.Kind() == "parenthesized_expression" {
+		n, p = p, p.Parent()
+	}
+	if p == nil {
+		return ""
+	}
+	switch p.Kind() {
+	case "variable_declarator":
+		if d := p.Parent(); d != nil && d.Kind() == "variable_declaration" {
+			return w.declaredType(d.ChildByFieldName("type"))
+		}
+	case "property_declaration":
+		if v := p.ChildByFieldName("value"); v != nil && v.Id() == n.Id() {
+			return w.declaredType(p.ChildByFieldName("type"))
+		}
+	case "return_statement", "arrow_expression_clause":
+		for m := p.Parent(); m != nil; m = m.Parent() {
+			switch m.Kind() {
+			case "lambda_expression", "anonymous_method_expression":
+				return ""
+			case "method_declaration":
+				if hasModifier(m, w.src, "async") {
+					return ""
+				}
+				return w.declaredType(m.ChildByFieldName("returns"))
+			case "local_function_statement":
+				if hasModifier(m, w.src, "async") {
+					return ""
+				}
+				return w.declaredType(m.ChildByFieldName("type"))
+			case "property_declaration", "indexer_declaration":
+				return w.declaredType(m.ChildByFieldName("type"))
+			case "accessor_declaration":
+				if name := m.ChildByFieldName("name"); name == nil || name.Utf8Text(w.src) != "get" {
+					return ""
+				}
+			case "constructor_declaration", "destructor_declaration", "operator_declaration",
+				"conversion_operator_declaration", "class_declaration", "struct_declaration", "record_declaration":
+				return ""
+			}
+		}
+	}
+	return ""
 }
 
 // initializerCall records `: base(a)` and `: this(a)` of a constructor as a
@@ -1578,7 +1656,16 @@ func (w *walker) expr(n *sitter.Node, depth int) syntax.Expr {
 		}
 	default:
 		if w.g.literals[n.KindId()] {
-			return literalExpr
+			e := literalExpr
+			switch t := n.Utf8Text(w.src); {
+			case n.Kind() == "integer_literal" && syntax.DecimalInt(t):
+				e.Text = t
+			case t == "true":
+				e.Text = "True" // bool.ToString()
+			case t == "false":
+				e.Text = "False"
+			}
+			return e
 		}
 	}
 	return otherExpr

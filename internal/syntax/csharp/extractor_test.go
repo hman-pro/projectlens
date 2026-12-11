@@ -642,10 +642,24 @@ namespace N
 		imp("Alias", "Acme.Billing.Ledger", 3),
 		{Kind: syntax.RefImport, FromSymbol: -1, Imported: "System.Math", Static: true, Line: 4},
 		{Kind: syntax.RefImport, FromSymbol: -1, Imported: "Acme.Shared", Global: true, Line: 5},
-		imp("", "Inner.Stuff", 8),
+		{Kind: syntax.RefImport, FromSymbol: -1, Imported: "Inner.Stuff", Nested: true, Line: 8},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("imports =\n  %+v\nwant\n  %+v", got, want)
+	}
+}
+
+// A using after a file-scoped namespace sits inside it: Nested.
+func TestExtract_ImportInFileScopedNamespace(t *testing.T) {
+	res := extract(t, "a.cs", "using System;\nnamespace N;\nusing Inner.Stuff;\nclass C { }\n")
+	var got []string
+	for _, r := range res.Refs {
+		if r.Kind == syntax.RefImport {
+			got = append(got, fmt.Sprintf("%s %v", r.Imported, r.Nested))
+		}
+	}
+	if want := []string{"System false", "Inner.Stuff true"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("imports = %v, want %v", got, want)
 	}
 }
 
@@ -1367,9 +1381,9 @@ class C {
 		"3 cache = Dictionary() type=Dictionary",
 		"4 items = () type=List",
 		"5 seen = () type=System.Collections.Generic.HashSet",
-		"6 count = {lit} type=int",
+		"6 count = {lit 0} type=int",
 		"7 ratio = {lit} type=double",
-		"8 on = {lit} type=bool",
+		"8 on = {lit True} type=bool",
 		"9 sep = {lit} type=char",
 		`10 label = concat("x", count) type=string`,
 		"11 ids = {lit} type=System.Array",
@@ -1379,7 +1393,7 @@ class C {
 		"15 Names = () type=List",
 	})
 	compareFacts(t, "assigns", assignFacts(t, res), []string{
-		`17 M n = {lit}`,
+		`17 M n = {lit 3}`,
 		`18 M xs = {lit}`,
 	})
 }
@@ -1740,7 +1754,7 @@ func TestFacts_AugmentedAssignments(t *testing.T) {
 	}
 	sort.Strings(assigns)
 	compareFacts(t, "assigns", assigns, []string{
-		`x aug=true "a"`, `s aug=true {lit}`, `y aug=true "d"`, `z aug=false "e"`,
+		`x aug=true "a"`, `s aug=true {lit 1}`, `y aug=true "d"`, `z aug=false "e"`,
 	})
 	var fields []string
 	for _, f := range res.Fields {
@@ -1838,7 +1852,7 @@ func TestFacts_ConstructorInitializers(t *testing.T) {
 	sort.Strings(got)
 	compareFacts(t, "calls", got, []string{
 		`2 C base(p, "k") [{2 18} {2 21}]`,
-		`3 C this({lit}) [{3 13}]`,
+		`3 C this({lit 1}) [{3 13}]`,
 	})
 	for _, c := range res.Calls {
 		if c.Expr.Text != "base" && c.Expr.Text != "this" {
@@ -1903,6 +1917,13 @@ func TestFacts_Constructions(t *testing.T) {
 		"    C y = new(\"/n\");\n" +
 		"    var z = new List<int> { 1 };\n" +
 		"  }\n" +
+		"  C R() { return new(\"/r\"); }\n" +
+		"  C A() => (new(\"/a\"));\n" +
+		"  async Task<C> S() { return new(\"/s\"); }\n" +
+		"  C P { get; } = new(\"/p\");\n" +
+		"  C Q { get { return new(\"/q\"); } }\n" +
+		"  Func<C> L() => () => new(\"/l\");\n" +
+		"  void U() { Use(new(\"/u\")); }\n" +
 		"}\n" +
 		"}\n"
 	res := extractFacts(t, "C.cs", src)
@@ -1911,14 +1932,22 @@ func TestFacts_Constructions(t *testing.T) {
 		if !c.Expr.New || len(c.ArgPos) != len(c.Expr.Args) {
 			t.Errorf("construction %s: New %v, %d positions for %d args", c.Expr, c.Expr.New, len(c.ArgPos), len(c.Expr.Args))
 		}
-		got = append(got, fmt.Sprintf("%d %s %s %v", c.Line, fromName(t, res, c.FromSymbol), c.Expr, c.ArgPos))
+		got = append(got, fmt.Sprintf("%d %s %s %v %s", c.Line, fromName(t, res, c.FromSymbol), c.Expr, c.ArgPos, c.Type))
 	}
 	sort.Strings(got)
 	compareFacts(t, "constructions", got, []string{
-		`3 f C("/f") [{3 14}]`,
-		`5 M C(u, k="/k") [{5 10} {5 16}]`,
-		`6 M A.B.T("/t") [{7 6}]`,
-		`9 M List() []`,
+		`11 R ("/r") [{11 21}] C`,
+		`12 A ("/a") [{12 16}] C`,
+		`13 S ("/s") [{13 33}] `,
+		`14 P ("/p") [{14 21}] C`,
+		`15 Q ("/q") [{15 25}] C`,
+		`16 L ("/l") [{16 27}] `,
+		`17 U ("/u") [{17 21}] `,
+		`3 f C("/f") [{3 14}] `,
+		`5 M C(u, k="/k") [{5 10} {5 16}] `,
+		`6 M A.B.T("/t") [{7 6}] `,
+		`8 M ("/n") [{8 14}] C`,
+		`9 M List() [] `,
 	})
 	for _, c := range res.Calls {
 		if c.Expr.New {
@@ -1933,4 +1962,16 @@ func TestFacts_Constructions(t *testing.T) {
 	}
 	sort.Strings(refs)
 	compareFacts(t, "constructor refs", refs, []string{"3  C", "5  C", "6 A.B T", "9  List"})
+}
+
+// Spec 011: a decimal integer or boolean literal keeps the text C#
+// renders it as in a string; other literals keep none.
+func TestFacts_LiteralText(t *testing.T) {
+	src := "class C { void M() { var a = 42; var b = true; var c = 0x10; var d = 2L; var e = 1.5; var f = 'x'; var g = false; } }\n"
+	res := extractFacts(t, "C.cs", src)
+	var got []string
+	for _, a := range res.Assigns {
+		got = append(got, fmt.Sprintf("%s = %s", a.Target, a.Value))
+	}
+	compareFacts(t, "assigns", got, []string{"a = {lit 42}", "b = {lit True}", "c = {lit}", "d = {lit}", "e = {lit}", "f = {lit}", "g = {lit False}"})
 }

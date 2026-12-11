@@ -142,6 +142,34 @@ type ValueIndex struct {
 	pi         *paramIndex         // the parameter rule's index, built on first use
 }
 
+// enclosingNamespace reports whether C# looks a base of a type declared
+// in namespace ns of file fi up among cands without a guess: a candidate in
+// ns itself, or in the innermost enclosing namespace that holds one when
+// no using sits inside a namespace declaration of the file (such a using
+// is looked at before the outer namespaces).
+func (v *ValueIndex) enclosingNamespace(fi int, ns string, cands []*entry) bool {
+	if v.r.files[fi].Language != "csharp" {
+		return false
+	}
+	nested := false
+	for _, imp := range v.r.files[fi].Refs {
+		if imp.Kind == syntax.RefImport && imp.Nested {
+			nested = true
+		}
+	}
+	for n, own := ns, true; ; own = false {
+		for _, e := range cands {
+			if e.sym.Package == n {
+				return own || !nested
+			}
+		}
+		if n == "" {
+			return false
+		}
+		_, n = splitLast(n)
+	}
+}
+
 // refKey finds the references of a syntax.Call: same file, enclosing
 // symbol, line and called name.
 type refKey struct {
@@ -276,7 +304,7 @@ func (v *ValueIndex) build() {
 			// module, import or namespace match) may be outside the project,
 			// as an unresolved one is (value sets only; edges keep it).
 			cands, step := v.r.candidates(c, ref)
-			if len(cands) > 0 && step != StepProject {
+			if len(cands) > 0 && (step != StepProject || v.enclosingNamespace(fi, c.src.Package, cands)) {
 				continue
 			}
 			k, t := langName{c.lang, ref.Name}, typeKey(c.lang, c.src)
@@ -432,18 +460,28 @@ func (r result) withForm(form, name string) result {
 	return r
 }
 
+// argExpr finds the one call argument of file starting at pos (a query's
+// Arg, a Bind's ArgRef): its call's scope and its expression. ok is false
+// when no call or several calls hold an argument there.
+func (v *ValueIndex) argExpr(file string, pos syntax.Pos) (at, syntax.Expr, bool) {
+	fi, ok := v.byPath[file]
+	if !ok || len(v.args[fi][pos]) != 1 {
+		return at{}, syntax.Expr{}, false
+	}
+	hit := v.args[fi][pos][0]
+	c := v.r.files[fi].Calls[hit.call]
+	return at{file: fi, sym: c.FromSymbol, init: v.b.fieldDeclarator(fi, c.FromSymbol)}, c.Expr.Args[hit.arg], true
+}
+
 // query evaluates one query: the argument of the one call in File whose
 // argument starts at Arg, in the call's scope.
 func (ev *evaluator) query(q ValueQuery) ValueSet {
-	v := ev.v
-	fi, ok := v.byPath[q.File]
-	if !ok || len(v.args[fi][q.Arg]) != 1 {
+	s, arg, ok := ev.v.argExpr(q.File, q.Arg)
+	if !ok {
 		return ValueSet{Reason: ReasonAmbiguousCall}
 	}
-	hit := v.args[fi][q.Arg][0]
-	c := v.r.files[fi].Calls[hit.call]
-	s := at{file: fi, sym: c.FromSymbol, init: v.b.fieldDeclarator(fi, c.FromSymbol), bind: ev.bindID(q.Bind)}
-	r := ev.expr(s, c.Expr.Args[hit.arg])
+	s.bind = ev.bindID(q.Bind)
+	r := ev.expr(s, arg)
 	if !r.open {
 		// A null whole value adds no value.
 		kept := r.vals[:0:0]
@@ -481,6 +519,12 @@ func (ev *evaluator) expr(s at, e syntax.Expr) result {
 	switch e.Kind {
 	case syntax.ExprString:
 		return litResult(e.Text)
+	case syntax.ExprLiteral:
+		if e.Text != "" {
+			// A number or boolean: as a part, its text as a string renders
+			// it; as the whole value, no URL (bare).
+			return result{vals: []val{{parts: []Part{{Kind: PartLit, Text: e.Text}}, bare: true}}}
+		}
 	case syntax.ExprNull:
 		return result{vals: []val{{null: true}}}
 	case syntax.ExprCond:
@@ -556,6 +600,11 @@ func (ev *evaluator) name(s at, e syntax.Expr) result {
 				return openResult(ReasonUnknownBinding) // `m.n = v` from another module
 			}
 			return ev.scoped(at{file: s.file, sym: -1, hops: s.hops}, n, false)
+		}
+		if !ev.moduleBinds(s.file, n) {
+			// Bound by a module-level loop, with, comprehension or lambda
+			// parameter (no fact lists them), or by nothing written.
+			return openResult(ReasonUnknownBinding)
 		}
 		return leafResult(e, false)
 	}
@@ -799,7 +848,7 @@ func (ev *evaluator) fieldBindings(k classKey, n string, hops int) result {
 				continue
 			}
 			if fb.value == nil {
-				if ev.uninitialized(fb) {
+				if ev.uninitialized(fb) && !ev.v.ctorAssigned(ck, n) {
 					rs = append(rs, result{vals: []val{{null: true}}})
 				}
 				continue

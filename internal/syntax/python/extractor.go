@@ -93,10 +93,13 @@ func (e *Extractor) Extract(fc syntax.FileContext, src []byte) (syntax.FileResul
 		scipSeen:   make(map[string]int),
 		moduleVars: make(map[string]bool),
 		typeVars:   make(map[string]bool),
+		symOf:      make(map[uintptr]int),
+		useSeen:    make(map[useKey]bool),
 		g:          grammarIDs(),
 	}
 	w.collectTypeVars(root)
 	w.walk(root)
+	w.useWalk(root, -1)
 	w.applyExported()
 	return res, nil
 }
@@ -138,10 +141,14 @@ type walker struct {
 	moduleVars map[string]bool
 	typeVars   map[string]bool // module-level TypeVar/ParamSpec/TypeVarTuple names
 	defParams  map[string]bool // PEP 695 type parameters of the def whose parameters are being read
-	scopes     []scope
-	meta       []symMeta
-	all        allState
-	g          grammar
+	symOf      map[uintptr]int // each def or class node's symbol index (Uses)
+	useSeen    map[useKey]bool
+	// inAnnotated: the Uses walk is inside an annotation naming Annotated.
+	inAnnotated bool
+	scopes      []scope
+	meta        []symMeta
+	all         allState
+	g           grammar
 }
 
 // --- traversal ---
@@ -363,6 +370,7 @@ func (w *walker) addSymbol(name, kind, desc string, def, span, body *sitter.Node
 	}
 	w.res.Symbols = append(w.res.Symbols, sym)
 	w.meta = append(w.meta, m)
+	w.symOf[def.Id()] = len(w.res.Symbols) - 1
 	return len(w.res.Symbols) - 1
 }
 
@@ -1307,7 +1315,16 @@ func (w *walker) expr(n *sitter.Node, depth int) syntax.Expr {
 		return syntax.Expr{Kind: syntax.ExprNull}
 	default:
 		if w.g.literals[n.KindId()] {
-			return literalExpr
+			e := literalExpr
+			switch t := n.Utf8Text(w.src); n.Kind() {
+			case "integer":
+				if syntax.DecimalInt(t) {
+					e.Text = t
+				}
+			case "true", "false":
+				e.Text = t // True, False
+			}
+			return e
 		}
 	}
 	return otherExpr

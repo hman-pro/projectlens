@@ -460,12 +460,13 @@ func TestValueSetsPython(t *testing.T) {
 		"number":            "open unknown_binding local:url",
 		"fstring":           "closed own '<settings.BASE>/users/*'",
 		"product":           "closed local:host own '/x/mid/1' '/x/mid/2' '/y/mid/1' '/y/mid/2'",
-		"number-part":       "closed local:n own '/items/*'",
-		"module-const":      "closed own '/api/users'",
-		"call":              "closed own '<make_url()>!'",
-		"cycle":             "open unknown_binding local:a",
-		"format":            "closed own '/api/users/7'",
-		"format-missing":    "closed own '/api/*/{x}'",
+		// A number in a string is its decimal text (ruling B).
+		"number-part":    "closed local:n own '/items/5'",
+		"module-const":   "closed own '/api/users'",
+		"call":           "closed own '<make_url()>!'",
+		"cycle":          "open unknown_binding local:a",
+		"format":         "closed own '/api/users/7'",
+		"format-missing": "closed own '/api/*/{x}'",
 	})
 }
 
@@ -3042,6 +3043,775 @@ func TestValueSetsParametersFileOrder(t *testing.T) {
 	for i := range qs {
 		if showSet(a[i]) != showSet(b[i]) {
 			t.Errorf("query %v: %s vs %s", qs[i], showSet(a[i]), showSet(b[i]))
+		}
+	}
+}
+
+// Review round 1 of the parameter rule: a function or class escaping in a
+// container display, a lambda's parameter, a local holding a class, a base
+// in an enclosing namespace, generic method calls, a typed `return new()`.
+const review1Py = `import requests
+
+
+def cb(url):
+    requests.get(url)  # q:display-in-fn
+
+
+def reg():
+    cb("/direct")
+    hs = [cb]
+    return hs
+
+
+def cb2(url):
+    requests.get(url)  # q:display-in-class
+
+
+class Table:
+    HANDLERS = {"a": cb2}
+
+    def run(self):
+        cb2("/d2")
+
+
+def cb3(url):
+    requests.get(url)  # q:lambda
+
+
+def lam():
+    f = lambda u: cb3(u)
+    cb3("/d3")
+    return f
+
+
+class Sender:
+    def send(self, p):
+        requests.get(p)  # q:untyped-recv
+
+
+def use_send(x):
+    x.send("/q")
+    s = Sender()
+    s.send("/typed")
+
+
+class Svc:
+    def m(self, p):
+        requests.get(p)  # q:local-class
+
+
+def use_local_class(obj):
+    k = Svc
+    k.m("/obj", "/lc")
+    Svc().m("/inst")
+
+
+class Mixed:
+    def mm(self, p):
+        requests.get(p)  # q:local-class-mixed
+
+
+def use_mixed(obj, flag):
+    k = Mixed
+    if flag:
+        k = Mixed()
+    k.mm("/obj", "/lc")
+
+
+class Svc2:
+    def m2(self, p):
+        requests.get(p)  # q:module-class
+
+
+K2 = Svc2
+
+
+def use_module_class(obj):
+    K2.m2(obj, "/mc")
+
+
+class St:
+    @staticmethod
+    def s(u):
+        requests.get(u)  # q:static-self
+
+    def run(self):
+        self.s("/st")
+        St.s("/st2")
+
+
+def cb4(url):
+    requests.get(url)  # q:dict-in-fn
+
+
+def reg4():
+    cb4("/d4")
+    return {"k": cb4}
+
+
+def cb5(url):
+    requests.get(url)  # q:tuple-in-fn
+
+
+def reg5():
+    cb5("/d5")
+    x = (cb5, 1)
+    return x
+
+
+def outer():
+    def inner(u):
+        requests.get(u)  # q:inner
+    inner("/in")
+    return inner
+
+
+def outer2(register):
+    def inner2(u):
+        requests.get(u)  # q:inner-display
+    inner2("/in2")
+    register([inner2])
+
+
+def cb6(url):
+    requests.get(url)  # q:ternary-value
+
+
+def reg6(flag):
+    cb6("/d6")
+    h = cb6 if flag else None
+    return h
+
+
+def cb7(url):
+    requests.get(url)  # q:subscript-store
+
+
+TABLE = {}
+
+
+def reg7():
+    cb7("/d7")
+    TABLE["k"] = cb7
+
+
+def cb8(url):
+    requests.get(url)  # q:for-iter
+
+
+def reg8():
+    cb8("/d8")
+    for f in (cb8,):
+        f("/loop")
+
+
+def cb9(url):
+    requests.get(url)  # q:path-string
+
+
+def reg9(load):
+    cb9("/d9")
+    load("app.r.cb9")
+
+
+class Client:
+    def __init__(self, base):
+        self.base = base
+
+    def go(self):
+        requests.get(self.base)  # q:annotated-only
+
+
+def use_client(c: Client) -> Client:
+    Client("/c1")
+    x: Client = c
+    return x
+
+
+def plain(url):
+    requests.get(url)  # q:local-shadow
+
+
+def use_plain():
+    plain("/pl")
+    url = "/other"
+    return url
+`
+
+const review1ModPy = `import requests
+
+
+def mod_cb(url):
+    requests.get(url)  # q:module-display
+
+
+def use():
+    mod_cb("/m")
+
+
+HANDLERS = [mod_cb]
+`
+
+const review1LamPy = `import requests
+
+
+def cb(url):
+    requests.get(url)  # q:mod-lambda
+
+
+def use():
+    cb("/m")
+
+
+H = lambda u: cb(u)
+
+
+def cb2(url):
+    requests.get(url)  # q:arg-display
+
+
+def reg(register):
+    cb2("/r")
+    register(handlers=[cb2])
+
+
+class Plug:
+    def __init__(self, url):
+        self.url = url
+
+    def go(self):
+        requests.get(self.url)  # q:class-display
+
+
+def plugs():
+    Plug("/p")
+    return [Plug]
+
+
+def cb3(url):
+    requests.get(url)  # q:module-loop
+
+
+for u in ["/l1"]:
+    cb3(u)
+`
+
+const review1Cs = `using System;
+using System.Net.Http;
+
+namespace Acme.App
+{
+    public class Api
+    {
+        private readonly HttpClient http;
+        public void G<T>(string url) { http.GetAsync(url); } // q:generic
+        public void UseG() { G<int>("/g"); G<List<int>>("/g2"); }
+
+        public void N(string url) { http.GetAsync(url); } // q:null-cond
+        public static void UseN(Api a) { a?.N("/n"); }
+
+        public void Nm(string url) { http.GetAsync(url); } // q:nameof
+        public void UseNm() { Nm("/nm"); var s = nameof(Nm); }
+    }
+
+    public class P(string u)
+    {
+        private readonly HttpClient http;
+        public void Go() { http.GetAsync(u); } // q:primary
+        public static void Make() { new P("/p"); }
+    }
+
+    public record R(string Url)
+    {
+        private static readonly HttpClient http;
+        public void Go() { http.GetAsync(Url); } // q:record
+        public static void Make() { new R("/r"); }
+    }
+
+    public class Made
+    {
+        private readonly HttpClient http;
+        private readonly string baseUrl;
+        public Made(string baseUrl) { this.baseUrl = baseUrl; }
+        public void Go() { http.GetAsync(baseUrl); } // q:return-new
+        public static Made Create() { return new("/rn"); }
+        public static Made Other() => new("/rn2");
+        public static Made Third() => new Made("/rn3");
+    }
+
+    public class Fluent
+    {
+        private readonly HttpClient http;
+        public Fluent With(string url) { http.GetAsync(url); return this; } // q:fluent
+        public static void Use(Fluent f)
+        {
+            f
+                .With("/f1")
+                .With("/f2");
+        }
+    }
+}
+`
+
+const review1ObjCs = `namespace Acme.App
+{
+    public class Other
+    {
+        public static object Make() { return new("/obj"); }
+    }
+}
+`
+
+const review1NsBase = `using System.Net.Http;
+
+namespace Acme.App.Sub
+{
+    public class D : Controller
+    {
+        private readonly HttpClient http;
+        public void Go() { http.GetAsync(Url()); } // q:enclosing-ns
+    }
+}
+`
+
+const review1NsSame = `using System.Net.Http;
+
+namespace Acme.App
+{
+    public class E : Controller
+    {
+        private readonly HttpClient http;
+        public void Go() { http.GetAsync(Url()); } // q:same-ns
+    }
+}
+`
+
+const review1NsOther = `using System.Net.Http;
+
+namespace Acme.Web
+{
+    public class F : Controller
+    {
+        private readonly HttpClient http;
+        public void Go() { http.GetAsync(Url()); } // q:other-ns
+    }
+}
+`
+
+const review1NsUsing = `using System.Net.Http;
+
+namespace Acme.App.Sub
+{
+    using Lib;
+
+    public class G : Controller
+    {
+        private readonly HttpClient http;
+        public void Go() { http.GetAsync(Url()); } // q:nested-using
+    }
+}
+`
+
+const review1Ctl = `namespace Acme.App
+{
+    public class Controller
+    {
+        public string Url() => "/ctl";
+    }
+}
+`
+
+const review1CapPy = `import requests
+
+
+class D(Base):
+    def go(self):
+        requests.get(self.url)  # q:cap-field
+
+    def m(self, p):
+        requests.get(p)  # q:cap-param
+
+
+def use(d: D):
+    d.m("/x")
+`
+
+const review1RecvCs = `using System;
+using System.Net.Http;
+using Lib;
+
+namespace Acme.App
+{
+    public class Sender
+    {
+        private readonly HttpClient http;
+        public void Send(string p) { http.GetAsync(p); } // q:untyped-var
+        public void Post(string p) { http.GetAsync(p); } // q:chain
+        public void Put(string p) { http.GetAsync(p); } // q:field-untyped
+        public void Del(string p) { http.GetAsync(p); } // q:param-untyped
+    }
+
+    public class User
+    {
+        private readonly dynamic svc;
+        public void M(Factory f) {
+            var x = f.Make();
+            x.Send("/u");
+            new Sender().Send("/t");
+            f.Make().Post("/c");
+            new Sender().Post("/t");
+            svc.Put("/f");
+            new Sender().Put("/t");
+        }
+        public void N(object o, Sender s) { ((Sender)o).Del("/cast"); s.Del("/t"); }
+    }
+}
+`
+
+const review1RecvPy = `import requests
+from lib import factory
+
+
+class Sender:
+    def send(self, p):
+        requests.get(p)  # q:py-untyped-var
+
+    def post(self, p):
+        requests.get(p)  # q:py-chain
+
+
+class User:
+    def __init__(self):
+        self.client = factory()
+
+    def m(self):
+        x = factory()
+        x.send("/u")
+        Sender().send("/t")
+        self.client.post("/c")
+        Sender().post("/t")
+`
+
+func TestValueSetsParametersReview1(t *testing.T) {
+	py := extractAll(t, []srcFile{{rel: "app/r.py", module: "app.r", project: "app", src: review1Py}})
+	runValues(t, py, "app/r.py", review1Py, map[string]string{
+		// A function in a container display escapes: its callers are not seen.
+		"display-in-fn":    "open unknown_binding parameter:url",
+		"display-in-class": "open unknown_binding parameter:url",
+		"dict-in-fn":       "open unknown_binding parameter:url",
+		"tuple-in-fn":      "open unknown_binding parameter:url",
+		"inner-display":    "open unknown_binding parameter:u",
+		"subscript-store":  "open unknown_binding parameter:url",
+		"for-iter":         "open unknown_binding parameter:url",
+		// A string naming it as a dotted path, or eval of computed code.
+		"path-string":   "open unknown_binding parameter:url",
+		"lambda":        "open unknown_binding parameter:url",
+		"inner":         "open unknown_binding parameter:u",
+		"ternary-value": "open unknown_binding parameter:url",
+		// The receiver's type is not followed: any method so named.
+		"untyped-recv": "closed parameter:p '/q' '/typed'",
+		// A local holding the class calls through the type (self is "/obj").
+		"local-class": "closed parameter:p '/inst' '/lc'",
+		// A local holding the class or an instance: the binding is unknown.
+		"local-class-mixed": "open unknown_binding parameter:p",
+		"module-class":      "closed parameter:p '/mc'",
+		"static-self":       "closed parameter:u '/st' '/st2'",
+		// An annotation is no use of the class; a local named like a
+		// function is not the function.
+		"annotated-only": "closed field:base '/c1'",
+		"local-shadow":   "closed parameter:url '/pl'",
+	})
+	// eval or exec of built code may call any function.
+	evalPy := "import requests\n\n\ndef cb(url):\n    requests.get(url)  # q:eval\n\n\ndef reg(code):\n    cb(\"/d\")\n    eval(code)\n"
+	runValues(t, extractAll(t, []srcFile{{rel: "app/e.py", module: "app.e", project: "app", src: evalPy}}), "app/e.py", evalPy,
+		map[string]string{"eval": "open unknown_binding parameter:url"})
+	noEval := strings.Replace(evalPy, "eval(code)", "print(code)", 1)
+	runValues(t, extractAll(t, []srcFile{{rel: "app/e.py", module: "app.e", project: "app", src: noEval}}), "app/e.py", noEval,
+		map[string]string{"eval": "closed parameter:url '/d'"})
+	mod := extractAll(t, []srcFile{{rel: "app/m.py", module: "app.m", project: "app", src: review1ModPy}})
+	runValues(t, mod, "app/m.py", review1ModPy, map[string]string{"module-display": "open unknown_binding parameter:url"})
+	lam := extractAll(t, []srcFile{{rel: "app/l.py", module: "app.l", project: "app", src: review1LamPy}})
+	runValues(t, lam, "app/l.py", review1LamPy, map[string]string{
+		// A lambda's parameter, or a module-level loop variable, is open.
+		"mod-lambda":    "open unknown_binding parameter:url",
+		"module-loop":   "open unknown_binding parameter:url",
+		"arg-display":   "open unknown_binding parameter:url",
+		"class-display": "open unknown_binding field:url",
+	})
+	recvPy := extractAll(t, []srcFile{{rel: "app/s.py", module: "app.s", project: "app", src: review1RecvPy}})
+	runValues(t, recvPy, "app/s.py", review1RecvPy, map[string]string{
+		"py-untyped-var": "closed parameter:p '/t' '/u'",
+		"py-chain":       "closed parameter:p '/c' '/t'",
+	})
+	srcs := []srcFile{{rel: "app/d.py", module: "app.d", project: "app", src: review1CapPy}}
+	for i := 0; i < 6; i++ {
+		srcs = append(srcs, srcFile{rel: fmt.Sprintf("app/b%d.py", i), module: fmt.Sprintf("app.b%d", i), project: "app",
+			src: fmt.Sprintf("class Base:\n    def __init__(self):\n        self.url = \"/b%d\"\n", i)})
+	}
+	capped := extractAll(t, srcs)
+	runValues(t, capped, "app/d.py", review1CapPy, map[string]string{
+		"cap-field": "open unknown_binding field:url",
+		"cap-param": "open unknown_binding parameter:p",
+	})
+
+	cs := extractAll(t, []srcFile{{rel: "src/App/Api.cs", project: "src/App", src: review1Cs}})
+	runValues(t, cs, "src/App/Api.cs", review1Cs, map[string]string{
+		// A generic method's call is a call, not a method group.
+		"generic":   "closed parameter:url '/g' '/g2'",
+		"null-cond": "closed parameter:url '/n'",
+		// nameof names the method as a token: open (sound, not precise).
+		"nameof":  "open unknown_binding parameter:url",
+		"primary": "closed parameter:u '/p'",
+		"record":  "closed parameter:Url '/r'",
+		// `return new(...)` and `=> new(...)` build the declared return type
+		// (Made, whose constructor opens); P's and R's stay closed.
+		"return-new": "open unknown_binding field:baseUrl",
+		// A call split over lines keeps its call fact.
+		"fluent": "closed parameter:url '/f1' '/f2'",
+	})
+	// A target-typed new returned as `object` may build any type: every
+	// constructor of the project opens.
+	withObj := extractAll(t, []srcFile{
+		{rel: "src/App/Api.cs", project: "src/App", src: review1Cs},
+		{rel: "src/App/Other.cs", project: "src/App", src: review1ObjCs},
+	})
+	runValues(t, withObj, "src/App/Api.cs", review1Cs, map[string]string{
+		"primary": "open unknown_binding parameter:u",
+		"record":  "open unknown_binding parameter:Url",
+	})
+	ns := extractAll(t, []srcFile{
+		{rel: "src/App/D.cs", project: "src/App", src: review1NsBase},
+		{rel: "src/App/E.cs", project: "src/App", src: review1NsSame},
+		{rel: "src/App/F.cs", project: "src/App", src: review1NsOther},
+		{rel: "src/App/G.cs", project: "src/App", src: review1NsUsing},
+		{rel: "src/App/C.cs", project: "src/App", src: review1Ctl},
+	})
+	// C# looks a base up in the enclosing namespaces first: no guess.
+	runValues(t, ns, "src/App/D.cs", review1NsBase, map[string]string{"enclosing-ns": "closed call_result:Url '/ctl'"})
+	runValues(t, ns, "src/App/E.cs", review1NsSame, map[string]string{"same-ns": "closed call_result:Url '/ctl'"})
+	// A namespace that does not enclose the type is still a guess.
+	runValues(t, ns, "src/App/F.cs", review1NsOther, map[string]string{"other-ns": "open unknown_binding call_result:Url"})
+	// A using inside the namespace block is looked at before an outer
+	// namespace: Lib.Controller may be the base.
+	runValues(t, ns, "src/App/G.cs", review1NsUsing, map[string]string{"nested-using": "open unknown_binding call_result:Url"})
+	recvCs := extractAll(t, []srcFile{{rel: "src/App/S.cs", project: "src/App", src: review1RecvCs}})
+	runValues(t, recvCs, "src/App/S.cs", review1RecvCs, map[string]string{
+		"untyped-var":   "closed parameter:p '/t' '/u'",
+		"chain":         "closed parameter:p '/c' '/t'",
+		"field-untyped": "closed parameter:p '/f' '/t'",
+		"param-untyped": "closed parameter:p '/cast' '/t'",
+	})
+}
+
+// An uninitialized C# field holds null only where code may read it before
+// every constructor assigns it: a top-level assignment of the constructor
+// body, after nothing that may read the field, settles it.
+const ctorAssignCs = `using System.Net.Http;
+
+namespace Acme.App
+{
+    public class Assigned
+    {
+        private readonly HttpClient http;
+        private string path;
+        public Assigned(HttpClient h)
+        {
+            http = h;
+            path = "/a1"; // set first
+        }
+        public void Use() { path = "/a2"; }
+        public void Go() { http.GetAsync("http://h" + path); } // q:assigned
+    }
+
+    public class Chained
+    {
+        private readonly HttpClient http;
+        private string path;
+        public Chained() : this(1) { }
+        public Chained(int x) { this.path = "/c1"; }
+        public void Go() { http.GetAsync("http://h" + path); } // q:chained
+    }
+
+    public class Conditional
+    {
+        private readonly HttpClient http;
+        private string path;
+        public Conditional(bool f)
+        {
+            if (f)
+                path = "/k1";
+        }
+        public void Go() { http.GetAsync("http://h" + path); } // q:conditional
+    }
+
+    public class CalledFirst
+    {
+        private readonly HttpClient http;
+        private string path;
+        public CalledFirst()
+        {
+            Init();
+            path = "/f1";
+        }
+        private void Init() { }
+        public void Go() { http.GetAsync("http://h" + path); } // q:called-first
+    }
+
+    public class ReturnFirst
+    {
+        private readonly HttpClient http;
+        private string path;
+        public ReturnFirst(bool f)
+        {
+            if (f) { return; }
+            path = "/r1";
+        }
+        public void Go() { http.GetAsync("http://h" + path); } // q:return-first
+    }
+
+    public class NoCtor
+    {
+        private readonly HttpClient http;
+        private string path;
+        public void Use() { path = "/n1"; }
+        public void Go() { http.GetAsync("http://h" + path); } // q:no-ctor
+    }
+
+    public class OneMissing
+    {
+        private readonly HttpClient http;
+        private string path;
+        public OneMissing() { path = "/m1"; }
+        public OneMissing(int x) { }
+        public void Go() { http.GetAsync("http://h" + path); } // q:one-missing
+    }
+
+    public class Based : Plain
+    {
+        private readonly HttpClient http;
+        private string path;
+        public Based() { path = "/b1"; }
+        public void Go() { http.GetAsync("http://h" + path); } // q:based
+    }
+
+    public class Plain { }
+
+    public class Shadowed
+    {
+        private readonly HttpClient http;
+        private string path;
+        public Shadowed(string path) { path = "/s0"; }
+        public void Set() { path = "/s1"; }
+        public void Go() { http.GetAsync("http://h" + path); } // q:shadowed
+    }
+
+    public class ReadFirst
+    {
+        private readonly HttpClient http;
+        private string path;
+        private string copy;
+        public ReadFirst()
+        {
+            copy = path;
+            path = "/rf";
+        }
+        public void Go() { http.GetAsync("http://h" + path); } // q:read-first
+    }
+}
+`
+
+func TestValueSetsConstructorAssignedField(t *testing.T) {
+	fs := extractAll(t, []srcFile{{rel: "src/App/C.cs", project: "src/App", src: ctorAssignCs}})
+	runValues(t, fs, "src/App/C.cs", ctorAssignCs, map[string]string{
+		"assigned": "closed field:path 'http://h/a1' 'http://h/a2'",
+		"chained":  "closed field:path 'http://h/c1'",
+		// Not settled: null stays a value (C# renders it as "").
+		"conditional":  "closed field:path 'http://h' 'http://h/k1'",
+		"called-first": "closed field:path 'http://h' 'http://h/f1'",
+		"return-first": "closed field:path 'http://h' 'http://h/r1'",
+		"no-ctor":      "closed field:path 'http://h' 'http://h/n1'",
+		"one-missing":  "closed field:path 'http://h' 'http://h/m1'",
+		"based":        "closed field:path 'http://h' 'http://h/b1'",
+		"read-first":   "closed field:path 'http://h' 'http://h/rf'",
+		// The constructor assigns its parameter of the same name.
+		"shadowed": "closed field:path 'http://h' 'http://h/s1'",
+	})
+}
+
+// argAt is the position of argument i of the call to name on line line of
+// file rel.
+func argAt(t *testing.T, fs []syntax.FileResult, rel string, line int, name string, i int) syntax.Pos {
+	t.Helper()
+	for _, f := range fs {
+		if f.Path != rel {
+			continue
+		}
+		for _, c := range f.Calls {
+			if c.Line == line && c.Expr.Text == name && len(c.ArgPos) > i {
+				return c.ArgPos[i]
+			}
+		}
+	}
+	t.Fatalf("%s:%d: no call of %s with argument %d", rel, line, name, i)
+	return syntax.Pos{}
+}
+
+// The wrapper caller is the call site (R8): the argument Bind binds at
+// hop 1 is the caller's own expression, so a literal keeps OwnLocal; a
+// parameter there is a hop like any other and is foreign.
+func TestValueSetsBindOwnArgument(t *testing.T) {
+	fs := loadTree(t, "../../../testdata/http-workspace/storefront")
+	billing, sets := "shop/billing_client.py", "shop/value_sets.py"
+	qs := []resolve.ValueQuery{
+		{File: billing, Arg: argAt(t, fs, billing, 7, "get", 0),
+			Bind: map[string]resolve.ArgRef{"path": {File: billing, Pos: argAt(t, fs, billing, 11, "get_json", 0)}}},
+		{File: sets, Arg: argAt(t, fs, sets, 57, "get", 0),
+			Bind: map[string]resolve.ArgRef{"path": {File: sets, Pos: argAt(t, fs, sets, 61, "get_json", 0)}}},
+	}
+	got := resolve.ResolveAll(fs, resolve.DefaultCap, false).Values.ValueSets(qs)
+	want := []string{
+		"closed parameter:path own 'http://billing-api:5000/api/invoices/42'",
+		"closed parameter:path 'http://billing-api:5000/api/archive/5' 'http://billing-api:5000/api/reports/5'",
+	}
+	for i := range qs {
+		if s := showSet(got[i]); s != want[i] {
+			t.Errorf("query %d: got %s, want %s", i, s, want[i])
+		}
+	}
+}
+
+// Ruling B: a number interpolated into a string is its decimal text, as
+// Python f-strings and C# interpolation render it.
+func TestValueSetsNumberParts(t *testing.T) {
+	sf := loadTree(t, "../../../testdata/http-workspace/storefront")
+	sets := "shop/value_sets.py"
+	inner := argAt(t, sf, sets, 45, "get", 0)
+	pyQs := []resolve.ValueQuery{
+		{File: sets, Arg: inner, Bind: map[string]resolve.ArgRef{"kind": {File: sets, Pos: argAt(t, sf, sets, 49, "fetch_section", 0)}}},
+		{File: sets, Arg: inner, Bind: map[string]resolve.ArgRef{"kind": {File: sets, Pos: argAt(t, sf, sets, 53, "fetch_section", 0)}}},
+	}
+	got := resolve.ResolveAll(sf, resolve.DefaultCap, false).Values.ValueSets(pyQs)
+	for i, want := range []string{
+		"closed call_result:section_path 'http://billing-api:5000/api/reports/4'",
+		"closed call_result:section_path 'http://billing-api:5000/api/archive/4'",
+	} {
+		if s := showSet(got[i]); s != want {
+			t.Errorf("value_sets.py bound %d: got %s, want %s", i, s, want)
+		}
+	}
+	ba := loadTree(t, "../../../testdata/http-workspace/billing-api")
+	stock := "Clients/StockClient.cs"
+	csQs := []resolve.ValueQuery{
+		{File: stock, Arg: argAt(t, ba, stock, 33, "GetStringAsync", 0)},
+		{File: stock, Arg: argAt(t, ba, stock, 38, "GetStringAsync", 0)},
+	}
+	got = resolve.ResolveAll(ba, resolve.DefaultCap, false).Values.ValueSets(csQs)
+	for i, want := range []string{
+		"closed call_result:PathFor 'http://catalog-api:8080/items/2'",
+		"closed call_result:PathFor 'http://catalog-api:8080/archive/2'",
+	} {
+		if s := showSet(got[i]); s != want {
+			t.Errorf("StockClient.cs %d: got %s, want %s", i, s, want)
 		}
 	}
 }

@@ -47,9 +47,11 @@ type Reference struct {
 	// Import flags (Kind RefImport). Static marks a C# `using static N.T;`
 	// (Imported is the type), Global a C# `global using` (in scope in every
 	// file of the project), and Nested a Python import inside a function or
-	// class body (it binds no name of the module, so it is no re-export).
-	// The in-project resolver ignores them; spec 004's outbound calls and
-	// re-exports read them.
+	// class body (it binds no name of the module, so it is no re-export) or
+	// a C# using inside a namespace declaration (looked at before the
+	// enclosing namespaces; spec 011 value sets read it). The in-project
+	// resolver ignores them; spec 004's outbound calls and re-exports read
+	// them.
 	Static, Global, Nested bool
 
 	Line int // 1-based
@@ -85,10 +87,27 @@ type FileResult struct {
 	Fields    []Field    // values and union annotations given to fields of the enclosing type
 	Constants []Constant // class-body string constants
 	Returns   []Return   // every return statement of a function or method
-	// Constructions are C# object creations `new T(a)` (Expr.New), kept
-	// apart from Calls since no method is invoked: a constructor's call
-	// sites (spec 011). Python constructions are Calls.
+	// Constructions are C# object creations `new T(a)` and target-typed
+	// `new(a)` (Expr.New; Text "" and Call.Type for the latter), kept apart
+	// from Calls since no method is invoked: a constructor's call sites
+	// (spec 011). Python constructions are Calls.
 	Constructions []Call
+	// Uses are the names a Python file uses as a value rather than calling
+	// them, once per scope (spec 011): what may hand a function or class to
+	// a caller the index does not see. C# leaves it empty.
+	Uses []Use
+}
+
+// Use is a name used as a value, not called: a bare name read (not a
+// binding target, parameter, definition, import, base class or
+// annotation), an attribute read (`obj.n`, Attr; Self when the receiver is
+// written `self`), or a segment of a string literal that reads as a dotted
+// or `module:name` path (Attr). An identifier inside a syntax error is a
+// Use.
+type Use struct {
+	FromSymbol int // enclosing symbol index, -1 at module level
+	Name       string
+	Attr, Self bool
 }
 
 // Expression kinds (Expr.Kind).
@@ -110,7 +129,9 @@ const (
 // concatenated string literal, a Python dict/list/set/tuple display or comprehension, a C#
 // collection expression, array creation or array initializer. A receiver
 // bound to one holds no library's type (spec 004 way 5). An f-string or
-// interpolated string is an ExprConcat.
+// interpolated string is an ExprConcat. Text is the literal as the language
+// renders it inside a string, for a decimal integer (`42`) and a boolean
+// (`True`, `False` in both languages); "" for any other literal.
 
 // MaxExprDepth bounds an expression tree: a node nested deeper than this
 // (the root is depth 1) is recorded as ExprOther. Six keeps the root of
@@ -171,7 +192,11 @@ func (e Expr) write(b *strings.Builder) {
 	case ExprNull:
 		b.WriteString("null")
 	case ExprLiteral:
-		b.WriteString("{lit}")
+		if e.Text != "" {
+			b.WriteString("{lit " + e.Text + "}")
+		} else {
+			b.WriteString("{lit}")
+		}
 	default:
 		b.WriteString("?")
 	}
@@ -213,6 +238,12 @@ type Call struct {
 	// ArgPos has one entry per Expr.Args entry: the position of the
 	// argument's value expression (for `k=v` or `k: v`, the position of v).
 	ArgPos []Pos
+	// Type is, for a C# target-typed `new(...)` construction (Expr.Text
+	// ""), the type its context declares as Assign.Type renders it: a typed
+	// local, field or property, or the return type of the method, local
+	// function or property returning it (not an async one). "" when the
+	// context does not name it.
+	Type string
 }
 
 // Assign is an assignment to a single simple name: Python `x = <expr>`
@@ -342,4 +373,18 @@ type Extractor interface {
 	Language() string
 	Extract(fc FileContext, src []byte) (FileResult, error)
 	Close()
+}
+
+// DecimalInt reports whether s is a decimal integer literal written as a
+// string renders it: digits only, no leading zero.
+func DecimalInt(s string) bool {
+	if s == "" || len(s) > 1 && s[0] == '0' {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
