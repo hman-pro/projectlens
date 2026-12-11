@@ -1945,8 +1945,9 @@ func TestValueSetsCallResultReview1(t *testing.T) {
 	})
 	def := extractAll(t, []srcFile{{rel: "app/d.py", module: "app.d", project: "app", src: fix1DefaultPy}})
 	runValues(t, def, "app/d.py", fix1DefaultPy, map[string]string{
-		// A default is read in the class body first, as written before the def.
-		"class-default":      "closed call_result:kind '/kind/c'",
+		// A default reads the class body's binding before the def, and the
+		// module's (the binding may be conditional).
+		"class-default":      "closed call_result:kind '/kind/c' '/kind/m'",
 		"class-default-late": "closed call_result:late '/late-m'",
 	})
 	cs := extractAll(t, []srcFile{{rel: "src/App/P.cs", project: "src/App", src: fix1Cs}})
@@ -1990,4 +1991,123 @@ func TestLocalFunctionCallIsNoOutboundRow(t *testing.T) {
 	if want := []string{"FindByEmail 15"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("outbound rows: got %v, want %v", got, want)
 	}
+}
+
+// ---- review round 2: conditional and non-Field class-body bindings of a
+// default's name, and a C# class path ending in a library base.
+
+const fix2DefaultPy = `import requests
+
+KIND = "m"
+
+
+class Api:
+    if FLAG:
+        KIND = "c"
+
+    def kind(self, k=KIND):
+        return "/kind/" + k
+
+    def go(self):
+        requests.get(self.kind())  # q:cond-default
+
+
+class Api3:
+    try:
+        from cfg import KIND
+    except ImportError:
+        pass
+
+    def kind(self, k=KIND):
+        return "/kind/" + k
+
+    def go(self):
+        requests.get(self.kind())  # q:import-default
+
+
+class Api4:
+    for KIND in ("x",):
+        pass
+
+    def kind(self, k=KIND):
+        return "/kind/" + k
+
+    def go(self):
+        requests.get(self.kind())  # q:loop-default
+
+
+class Api5:
+    def KIND(self):
+        pass
+
+    def kind(self, k=KIND):
+        return "/kind/" + k
+
+    def go(self):
+        requests.get(self.kind())  # q:def-default
+`
+
+const fix2Cs = `using System.Net.Http;
+using Lib;
+
+namespace Acme.App
+{
+    public class A : LibBase { }
+
+    public interface I
+    {
+        string N() => "/default";
+    }
+
+    public class C : A, I
+    {
+        private readonly HttpClient http;
+        public void Go() { http.GetAsync(N()); } // q:lib-vs-default
+    }
+
+    public class Base { public string M() => "/m"; }
+
+    public class D : Base, System.IDisposable
+    {
+        private readonly HttpClient http;
+        public void Dispose() { }
+        public void Go() { http.GetAsync(M()); } // q:library-interface
+    }
+
+    public class S : LibBase, I { }
+
+    public class T : I
+    {
+        public string N() => "/t";
+    }
+
+    public class Caller
+    {
+        private readonly HttpClient http;
+        private readonly I i;
+        public Caller(I x) { i = x; }
+        public void Go() { http.GetAsync(i.N()); } // q:implementer-lib-base
+    }
+}
+`
+
+func TestValueSetsCallResultReview2(t *testing.T) {
+	py := extractAll(t, []srcFile{{rel: "app/d.py", module: "app.d", project: "app", src: fix2DefaultPy}})
+	runValues(t, py, "app/d.py", fix2DefaultPy, map[string]string{
+		// The class-body binding may not run: the module's value too.
+		"cond-default": "closed call_result:kind '/kind/c' '/kind/m'",
+		// A class-body import, loop target or def binds the name.
+		"import-default": "open unknown_binding call_result:kind",
+		"loop-default":   "open unknown_binding call_result:kind",
+		"def-default":    "open unknown_binding call_result:kind",
+	})
+	cs := extractAll(t, []srcFile{{rel: "src/App/P.cs", project: "src/App", src: fix2Cs}})
+	runValues(t, cs, "src/App/P.cs", fix2Cs, map[string]string{
+		// A's class base is a library class, which may define N.
+		"lib-vs-default": "open unknown_binding call_result:N",
+		// D's class base is Base: its library base is an interface.
+		"library-interface": "closed call_result:M '/m'",
+		// S takes N from its library class base.
+		"implementer-lib-base": "open unknown_binding call_result:N",
+	})
 }

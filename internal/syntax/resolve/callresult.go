@@ -69,8 +69,14 @@ func (v *ValueIndex) buildCalls() {
 	v.scopeCalls = make([]map[int][]int, len(files))
 	v.returns = map[*parser.Symbol][]syntax.Return{}
 	v.symIndex = map[*parser.Symbol]int{}
+	v.typeKinds = map[classKey]string{}
 	for fi := range files {
 		f := &files[fi]
+		for si := range f.Symbols {
+			if s := &f.Symbols[si]; typeKinds[s.Kind] {
+				v.typeKinds[typeKey(f.Language, s)] = s.Kind
+			}
+		}
 		v.scopeCalls[fi] = map[int][]int{}
 		for ci, c := range f.Calls {
 			v.scopeCalls[fi][c.FromSymbol] = append(v.scopeCalls[fi][c.FromSymbol], ci)
@@ -401,10 +407,13 @@ func (ev *evaluator) receiverTypes(c refCtx, ref syntax.Reference) ([]classKey, 
 // every definition in a subtype. It is open when a type of another project of
 // the member may define n, when a field of the hierarchy or a binding from
 // outside may hold a callable named n, or when a base outside the project
-// may define it first: in Python, any type on the walk (before the first
-// definition of its path) or below that does not define n itself; in C#,
-// only when no body was found (a library base class may implement an
-// abstract or interface method, or define a virtual method a subtype
+// may define it first. In Python: any type on the walk (before the first
+// definition of its path) or below that does not define n itself and has a
+// base outside the project. In C#: such a class whose class base may be
+// outside the project (classBaseOutside), wherever another path found a
+// body; any other type with a base outside the project (an interface
+// base) only when no body was found upward (a library class may implement
+// an abstract or interface method, or define a virtual method a subtype
 // overrides). baseUnresolved says the type above starts (super()) has a
 // base outside the project. No definition at all is a leaf: a library
 // method.
@@ -426,6 +435,7 @@ func (ev *evaluator) dispatch(starts []classKey, n string, virtual, baseUnresolv
 		return out
 	}
 	lacking := baseUnresolved // a type that may take n from outside the project
+	classLacking := false     // C#: a class whose class base is outside the project
 	// Every upward path stops at its first definition; the union over the
 	// paths holds whatever Python's MRO or C#'s lookup picks.
 	var found []*entry
@@ -440,7 +450,10 @@ func (ev *evaluator) dispatch(starts []classKey, n string, virtual, baseUnresolv
 			found = append(found, ms...)
 			return
 		}
-		if len(v.unresolvedBases[k]) > 0 {
+		switch {
+		case !py && v.classBaseOutside(k):
+			classLacking = true
+		case len(v.unresolvedBases[k]) > 0:
 			lacking = true
 		}
 		for _, bk := range v.r.bases[k] {
@@ -462,9 +475,12 @@ func (ev *evaluator) dispatch(starts []classKey, n string, virtual, baseUnresolv
 						continue
 					}
 					seen[ck] = true
-					if ms := named(ck); len(ms) > 0 {
+					switch ms := named(ck); {
+					case len(ms) > 0:
 						down = append(down, ms...)
-					} else if len(v.unresolvedBases[ck]) > 0 {
+					case !py && v.classBaseOutside(ck):
+						classLacking = true
+					case len(v.unresolvedBases[ck]) > 0:
 						lackingDown = true
 					}
 					next = append(next, ck)
@@ -478,7 +494,7 @@ func (ev *evaluator) dispatch(starts []classKey, n string, virtual, baseUnresolv
 			return nil, dispOpen
 		}
 	}
-	if len(found) == 0 && (len(down) == 0 || !py && !lacking) {
+	if len(found) == 0 && (len(down) == 0 || !py && !lacking && !classLacking) {
 		// No definition: a library method, or in C# one a `using static`
 		// or an extension brings (a subtype's method is not in scope).
 		return nil, dispLeaf
@@ -500,12 +516,28 @@ func (ev *evaluator) dispatch(starts []classKey, n string, virtual, baseUnresolv
 	switch {
 	case py && (lacking || lackingDown):
 		return nil, dispOpen
-	case !py && !concrete && (lacking || lackingDown):
+	case !py && (classLacking || !concrete && (lacking || lackingDown)):
 		return nil, dispOpen
 	case len(ts) == 0:
 		return nil, dispOpen // no body to run
 	}
 	return ts, dispOK
+}
+
+// classBaseOutside reports whether C# class or record k may derive from a
+// class outside the project: it has a base its project does not have and
+// no base that is a class or record of the project (a class has one class
+// base; any other base is an interface).
+func (v *ValueIndex) classBaseOutside(k classKey) bool {
+	if kind := v.typeKinds[k]; (kind != "class" && kind != "record") || len(v.unresolvedBases[k]) == 0 {
+		return false
+	}
+	for _, bk := range v.r.bases[k] {
+		if kind := v.typeKinds[bk]; kind == "class" || kind == "record" {
+			return false
+		}
+	}
+	return true
 }
 
 // hasBody reports whether e may run when called: not abstract, or with a
@@ -724,9 +756,12 @@ func (ev *evaluator) defaultScope(fi, sym int) at {
 
 // defaultValue is parameter default d of symbol sym of file fi,
 // evaluated in defaultScope. A Python method's default reads a name the
-// class body binds before the def from the class body: a string or None
-// there is its value, anything else (or such a name inside a larger
-// expression) is open.
+// class body binds before the def from the class body, and from the
+// module too (a class-body binding may sit under an `if`): a string or
+// None there is its value. Anything else is open: another class-body
+// value, the name inside a larger expression, or a class-body binding
+// that records no value (an import, a loop or other local target, a def
+// or class of that name).
 func (ev *evaluator) defaultValue(fi, sym int, d syntax.Expr) result {
 	s := ev.defaultScope(fi, sym)
 	f := &ev.v.r.files[fi]
@@ -736,6 +771,9 @@ func (ev *evaluator) defaultValue(fi, sym int, d syntax.Expr) result {
 	names := map[string]bool{}
 	exprNames(d, names)
 	def := f.Symbols[sym].LineStart
+	if ev.classBodyBinds(fi, s.sym, names, def) {
+		return openResult(ReasonUnknownBinding)
+	}
 	var rs []result
 	for _, fd := range f.Fields {
 		if fd.FromSymbol != s.sym || fd.Outside || !names[fd.Name] || fd.Line >= def {
@@ -752,10 +790,33 @@ func (ev *evaluator) defaultValue(fi, sym int, d syntax.Expr) result {
 			return openResult(ReasonUnknownBinding)
 		}
 	}
-	if len(rs) == 0 {
-		return ev.expr(s, d) // not the class body's: module level
+	return union(append(rs, ev.expr(s, d))) // the module level's value
+}
+
+// classBodyBinds reports whether the body of Python class cls of file fi
+// binds one of names before line def other than by a Field: a local
+// (loop, with, walrus target), a nested import, or a def or class.
+func (ev *evaluator) classBodyBinds(fi, cls int, names map[string]bool, def int) bool {
+	f := &ev.v.r.files[fi]
+	c := &f.Symbols[cls]
+	for _, l := range f.Locals {
+		if l.FromSymbol == cls && names[l.Name] && l.Line < def {
+			return true
+		}
 	}
-	return union(rs)
+	for _, ref := range f.Refs {
+		if ref.Kind == syntax.RefImport && names[ref.Name] && ref.Line >= c.LineStart && ref.Line < def && ref.Line <= c.LineEnd {
+			return true
+		}
+	}
+	chain := join(c.Receiver, c.Name)
+	for i := range f.Symbols {
+		o := &f.Symbols[i]
+		if i != cls && names[o.Name] && o.Receiver == chain && o.Package == c.Package && o.LineStart < def {
+			return true
+		}
+	}
+	return false
 }
 
 // exprNames adds the bare names e reads to out.

@@ -133,6 +133,7 @@ type ValueIndex struct {
 	scopeCalls []map[int][]int
 	returns    map[*parser.Symbol][]syntax.Return
 	symIndex   map[*parser.Symbol]int
+	typeKinds  map[classKey]string // each declared type's kind
 }
 
 // refKey finds the references of a syntax.Call: same file, enclosing
