@@ -144,6 +144,7 @@ drops the caller: it yields a caller with an open set, reason `no_call_site`.
   `MayReach` first, then the rest by today's order (FR-012).
 - Host: a `several` call is placed by the host map or matched only when every value has the same
   host (FR-013).
+- A field the text rules resolve today through a config key name (`self.base_url` matching `base_url`) now gets a closed set from its assignments; when that set is not own-local it is `several` and no longer matched by rules (FR-009). This is intended (closed = "what the member's code shows"); the benchmark reports the matched count before and after.
 - The model prompt template is unchanged (FR-014); the `resolved` hint it already carries is
   computed from `Res.Full`, which a `resolved` value set now fills.
 

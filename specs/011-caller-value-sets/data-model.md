@@ -62,7 +62,7 @@ value set open / no value set                        -> partial | unresolved (sp
 | `path_pattern TEXT` | dropped |
 | `path_patterns TEXT[] NULL` | new: one pattern for an open or single-value call, every pattern of a closed set |
 | `path_values INT NULL` | new: value count of a closed set; NULL when open |
-| `path_open_reason TEXT NULL` | new, CHECK over the open reasons; NULL when closed or resolved |
+| `path_open_reason TEXT NULL` | new, CHECK over the six open reasons; NULL when closed, resolved, or the member's facts predate value sets (the reader then shows `no_value_sets` for an open call of a member listed in `members_without_value_sets`) |
 
 Rows are replaced on every link run; no backfill. Down migration restores `path_pattern` from
 `path_patterns[1]` and the old CHECK (rows with `several` become `partial`).

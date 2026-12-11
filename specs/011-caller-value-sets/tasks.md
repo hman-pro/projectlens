@@ -7,7 +7,7 @@
 **Tests**: Required. Constitution IV: every behaviour change starts with a failing test.
 
 **Organization**: Value sets (facts, evaluator, hand-off, stored state) block every story, so they
-are Phase 2. Story phases then add what each story shows: the `not_fit` part (US1), value-ranked
+are Phase 2. Story phases then add what each story shows: the `not_fit` part ("visible values do not fit") (US1), value-ranked
 shortlists and `several` linking (US2), the shown keys (US3), operator counts (US4).
 
 ## Format: `[ID] [P?] [Story] Description`
@@ -24,7 +24,7 @@ shortlists and `several` linking (US2), the shown keys (US3), operator counts (U
 ### Syntax facts
 
 - [ ] T003 [P] Extractor table tests in internal/syntax/python/extractor_test.go and internal/syntax/csharp/extractor_test.go for the new facts (data-model.md `Expr` kind `ExprConcat`, `Call.ArgPos`, `Assign.Aug`, `Field.Aug`, `Local.Param`, `Local.Default`, `Local.Variadic`, `Return`): f-strings and C# interpolated/verbatim strings as ordered parts (format specs dropped), `"a" + x` concat, `a + b` stays `ExprOther`, `%` formatting stays `ExprOther`; keyword argument positions point at the value; `x += v`, `self.x += v`, `this.x += v`; parameter positions, defaults, `*args`/`**kwargs`/`params`; `return v`, bare `return` and `return None` as `ExprNull`; C# `: base(a)`/`: this(a)` recorded as calls named `base`/`this`; two calls on one line keep distinct positions
-- [ ] T004 Add the types and fields of T003 to internal/syntax/syntax.go (research R4, R5) and remove `FileContext.Facts` (Calls and Constants in every run; update internal/indexer/indexer.go `parseSyntax` and every test that set it)
+- [ ] T004 Add the types and fields of T003 to internal/syntax/syntax.go (research R4, R5; data-model.md `Expr` kind `ExprConcat`, `Call.ArgPos`, `Assign.Aug`, `Field.Aug`, `Local.Param`, `Local.Default`, `Local.Variadic`, `Return.FromSymbol`, `Return.Value`, `Return.Line`) and remove `FileContext.Facts` (Calls and Constants in every run; update internal/indexer/indexer.go `parseSyntax` and every test that set it)
 - [ ] T005 [P] Implement the Python facts in internal/syntax/python/extractor.go until its T003 tests pass
 - [ ] T006 [P] Implement the C# facts in internal/syntax/csharp/extractor.go until its T003 tests pass
 - [ ] T007 Binder treats `ExprConcat` as `ExprLiteral` (holds no library type) in internal/syntax/resolve/bindings.go; a test in internal/syntax/resolve/typed_receiver_test.go binds a receiver to an f-string and to an interpolated string and expects no library type and unchanged edges (research R4)
@@ -33,7 +33,7 @@ shortlists and `several` linking (US2), the shown keys (US3), operator counts (U
 
 - [ ] T008 Keep per-reference call candidates from the resolver run and expose them with the binder through a value index in internal/syntax/resolve/resolve.go (`Resolve`/`ResolveLinks` keep their results; a new entry point returns the index too); test in internal/syntax/resolve/resolve_test.go that edges are unchanged and every call reference maps to its candidates
 - [ ] T009 [P] Evaluator tests, field form first, in internal/syntax/resolve/values_test.go over in-memory `FileResult`s (data-model.md `ValueSet.Closed`, `ValueSet.Reason`, `ValueSet.Values`, `ValueSet.Form`, `ValueSet.FormName`, `ValueSet.OwnLocal`; `Part.Lit`, `Part.Leaf`, `Part.Opaque`): field set in the constructor and one method (2 values); set in a base class and in a subtype of the member; constructor parameter feeding the field; `outside` binding → open `unknown_binding`; `+=` → open; declared without value and never set → open; a base-constructor argument feeding it → open
-- [ ] T010 Implement the field form in internal/syntax/resolve/values.go until its T009 cases pass
+- [ ] T010 Implement the value-set types (data-model.md `ValueSet.Closed`, `ValueSet.Reason`, `ValueSet.Values`, `ValueSet.Form`, `ValueSet.FormName`, `ValueSet.OwnLocal`, `Value.Parts`, `Part.Lit`, `Part.Leaf`, `Part.Opaque`) and the field form in internal/syntax/resolve/values.go until its T009 cases pass
 - [ ] T011 [P] Local form tests in internal/syntax/resolve/values_test.go: if/else two literals; reassignment after the call still counts; loop/with/tuple/out target → open; `a if c else b`; empty string distinct from `*`; f-string with a leaf and a computed segment (`*`); concat cartesian product; 17 values → open `too_many_values`; `own_local` true only when nothing but literals, leaves and own locals were followed
 - [ ] T012 Implement the local form and building blocks (concat, cond, `.format`, `string.Format`) in internal/syntax/resolve/values.go until T011 passes
 - [ ] T013 [P] Call-result form tests in internal/syntax/resolve/values_test.go: client method returning an f-string over its parameter (bound to the call's argument); two overrides → union; one open candidate → open; ambiguous name → union; `return None` adds no path; library call as the whole value → open `library_call`, as one part → `*`
@@ -70,7 +70,7 @@ shortlists and `several` linking (US2), the shown keys (US3), operator counts (U
 - [ ] T027 [US1] Implement `Classify` (call carries `Patterns` and `Closed`) in internal/httpeval/notruledout.go, keeping `CannotRuleOut` as a wrapper, until T026 passes
 - [ ] T028 [US1] Payload key-set test and behaviour tests in internal/mcpserver/httplinks_test.go for `not_fit`, `not_fit_total`, `not_fit_by_member`, `members_without_value_sets` and the `not_fit_repo` parameter (one member, `*`, absent → empty list) (contracts/mcp-tools.md)
 - [ ] T029 [US1] Implement the `not_fit` part, `not_fit_repo` and the text block in internal/mcpserver/httplinks.go, internal/mcpserver/types.go and the tool definition in internal/mcpserver/tools.go; `serves[].counts.not_fit` in the symbol-context http block, until T028 passes
-- [ ] T030 [US1] Extend testdata/http-workspace with the five US1 shapes (Python and C#) and the smoke scenario assertions of quickstart §1 (scripts or test files the smoke target runs)
+- [ ] T030 [US1] Extend testdata/http-workspace with the five US1 shapes (Python and C#) and the smoke scenario assertions of quickstart §1 in internal/smoketest/http_links_smoke_test.go and testdata/http-workspace/links-expect.yaml
 
 **Checkpoint**: US1 independently testable via `make smoke`.
 
@@ -85,7 +85,7 @@ shortlists and `several` linking (US2), the shown keys (US3), operator counts (U
 - [ ] T031 [P] [US2] Shortlist tests in internal/httpeval/shortlist_test.go: best score over values; closed set puts endpoints some pattern may reach first, then today's order; open sets unchanged (FR-012)
 - [ ] T032 [US2] Implement in internal/httpeval/shortlist.go until T031 passes
 - [ ] T033 [P] [US2] Rules decider tests in internal/httpeval/rules_test.go: `several` matched only when `OwnLocal`, every value resolves and all reach one endpoint; a field or parameter single value never matched; mixed hosts never matched or placed (FR-010, FR-013); the model prompt text for a fixture caller is byte-identical except the resolved hint (FR-014, internal/httpeval/prompt_test.go)
-- [ ] T034 [US2] Implement in the rules decider (internal/httpeval/rules*.go or score.go, where `Rules` lives) and the host-map placement in internal/httplink/link.go until T033 passes
+- [ ] T034 [US2] Implement in the rules decider in internal/httpeval/rules.go and the host-map placement in internal/httplink/link.go until T033 passes
 
 ---
 
@@ -117,7 +117,7 @@ shortlists and `several` linking (US2), the shown keys (US3), operator counts (U
 - [ ] T040 [P] docs/operations.md: `get_http_links` (`not_fit`, `not_fit_repo`, `several`, `path_patterns`, open reasons), status keys, `eval-http` stored facts and `--reextract`, reindex once note (FR-021)
 - [ ] T041 [P] docs/internals.md: value sets (forms, building blocks, open triggers, hop and value limits, hand-off key), facts version 3, catalog `c004`, spec 003 SC-005 change
 - [ ] T042 [P] agent/skills/use-projectlens/SKILL.md: reading `several`, patterns, open reasons and the `not_fit` part
-- [ ] T043 bench/eval-http-oss: re-index, run `./run.sh candidates rules`, extend analyze.py for state, open-reason and `not_fit` counts, and update RESULTS.md (SC-001, SC-002, SC-004 public numbers only)
+- [ ] T043 bench/eval-http-oss: re-index, run `./run.sh candidates rules`, extend analyze.py for state, open-reason and `not_fit` counts, and update RESULTS.md (SC-001, SC-002, SC-004 public numbers only), including the rules-matched link count before and after (research R9: fields resolved today by config key name become `several` and are no longer matched)
 - [ ] T044 Private acceptance in the kit (SC-003, SC-006, SC-004 private): run development and held-out sets, adjudicate the held-out labels, record results in the kit only
 - [ ] T045 Performance check (SC-005): reindex time of the largest public benchmark member and callers answer latency against the T001 baseline; record public numbers in RESULTS.md
 - [ ] T046 `make build`, `make test`, `make vet`, `go vet -tags integration ./...`, `go vet -tags smoke ./...`, integration tests and `make smoke`; update the `docs/tasks.md` row's status
