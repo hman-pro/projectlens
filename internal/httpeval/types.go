@@ -62,6 +62,9 @@ type CallSite struct {
 	Caller SymbolSpan
 	File   string
 	Line   int
+	// Ambiguous: the call edge into the wrapper is `ambiguous` (the call
+	// may reach another candidate of the name instead).
+	Ambiguous bool
 }
 
 // Ref locates a candidate in a member's file.

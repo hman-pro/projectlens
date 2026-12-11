@@ -38,10 +38,11 @@ func TestCallSitesInto(t *testing.T) {
 	for _, r := range rows {
 		byID[r.SourceID] = r
 	}
-	if r := byID[f.load]; r.TargetID != f.helper || r.Line != 3 || r.Other.Name != "load" || r.Other.FilePath != "svc/repo.py" {
+	if r := byID[f.load]; r.TargetID != f.helper || r.Line != 3 || r.Other.Name != "load" || r.Other.FilePath != "svc/repo.py" ||
+		r.ConfidenceClass != "inferred" {
 		t.Fatalf("callgraph row = %+v", r)
 	}
-	if r := byID[f.save]; r.Line != 5 || r.Other.Name != "save" {
+	if r := byID[f.save]; r.Line != 5 || r.Other.Name != "save" || r.ConfidenceClass != "ambiguous" {
 		t.Fatalf("ambiguous row = %+v", r)
 	}
 	if got, err := f.db.CallSitesInto(f.ctx, nil); err != nil || len(got) != 0 {

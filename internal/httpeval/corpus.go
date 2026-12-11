@@ -181,7 +181,8 @@ func (c *Corpus) loadCallSites(ctx context.Context, m MemberSource, files []File
 		}
 		seen[[2]int64{r.TargetID, r.Other.ID}] = true
 		k := symKey{m.Slug, r.TargetID}
-		c.sites[k] = append(c.sites[k], CallSite{Member: m.Slug, Caller: span, File: f.Path, Line: r.Line})
+		c.sites[k] = append(c.sites[k], CallSite{Member: m.Slug, Caller: span, File: f.Path, Line: r.Line,
+			Ambiguous: r.ConfidenceClass == "ambiguous"})
 	}
 	for _, s := range c.sites {
 		sort.SliceStable(s, func(i, j int) bool {

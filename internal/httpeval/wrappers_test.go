@@ -201,6 +201,43 @@ func TestBuildCallersUniqueIDs(t *testing.T) {
 	if len(got) != 1 || got[0].Wrapper.File != "other.py" {
 		t.Fatalf("ambiguous = %+v", got)
 	}
+	// The caller kept for the shared id may call either wrapper: its set is
+	// open, never the first wrapper's values.
+	if got[0].vals == nil || got[0].vals.Closed || got[0].vals.Reason != ReasonAmbiguousCall || got[0].vq != nil {
+		t.Errorf("kept caller's set = %+v (query %+v), want open ambiguous_call", got[0].vals, got[0].vq)
+	}
+	// (b) again: two raw calls of one wrapper with the same URL expression
+	// give the same values, so the kept caller keeps its query.
+	got = BuildCallers(wrapperCorpus([]FileText{client, use}, map[symKey][]CallSite{{"storefront", 1}: {site}}), ExtractCalls(client))
+	if got[0].vals != nil || got[0].vq == nil {
+		t.Errorf("one wrapper, same URL: set %+v, query %+v, want the query kept", got[0].vals, got[0].vq)
+	}
+}
+
+// TestBuildCallersAmbiguousSite: a call site reached only through an
+// ambiguous edge may call another wrapper of the name, so its set is open
+// (ambiguous_call), not bound to this wrapper's parameter.
+func TestBuildCallersAmbiguousSite(t *testing.T) {
+	client := FileText{Member: "storefront", Path: "client.py", Language: "python",
+		Lines:   strings.Split("def fetch(path):\n    return session.get(path)", "\n"),
+		Symbols: []SymbolSpan{{ID: 1, Name: "fetch", Signature: "def fetch(path)", Start: 1, End: 2}}}
+	use := FileText{Member: "storefront", Path: "use.py", Language: "python",
+		Lines:   strings.Split("def run():\n    fetch(\"/items\")\n\ndef sure():\n    fetch(\"/orders\")", "\n"),
+		Symbols: []SymbolSpan{{ID: 2, Name: "run", Signature: "def run()", Start: 1, End: 2}, {ID: 3, Name: "sure", Signature: "def sure()", Start: 4, End: 5}}}
+	sites := map[symKey][]CallSite{{"storefront", 1}: {
+		{Member: "storefront", Caller: use.Symbols[0], File: "use.py", Line: 2, Ambiguous: true},
+		{Member: "storefront", Caller: use.Symbols[1], File: "use.py", Line: 5},
+	}}
+	got := BuildCallers(wrapperCorpus([]FileText{client, use}, sites), ExtractCalls(client))
+	if len(got) != 2 {
+		t.Fatalf("callers = %+v", got)
+	}
+	if g := got[0]; g.Line != 2 || g.URLExpr != `"/items"` || g.vals == nil || g.vals.Reason != ReasonAmbiguousCall || g.vq != nil {
+		t.Errorf("ambiguous site = %+v (set %+v)", g, g.vals)
+	}
+	if g := got[1]; g.Line != 5 || g.vals != nil || g.vq == nil {
+		t.Errorf("certain site = %+v (set %+v), want a query", g, g.vals)
+	}
 }
 
 func TestBuildCallersCSharpExtensionAndGeneric(t *testing.T) {

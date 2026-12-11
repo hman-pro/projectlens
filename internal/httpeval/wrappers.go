@@ -270,15 +270,29 @@ func WrapperSymbolIDs(raw []RawCall) []int64 {
 // call without parameter, without call sites, or whose call sites cannot be
 // bound stays one caller of its own. Caller ids (member:file:line) are unique
 // in the result: the first caller in raw-call order, then call-site order
-// (file, line, symbol id), wins; later ones with the same id are dropped. Snippets and URL expressions are source
-// code, so they pass through the corpus Redactor's Excerpt.
+// (file, line, symbol id), wins; later ones with the same id are dropped,
+// and when one of them computes its values from another raw call the kept
+// caller's value set is open (ambiguous_call). A call site reached only
+// through an ambiguous edge has an open set too. Snippets and URL
+// expressions are source code, so they pass through the corpus Redactor's
+// Excerpt.
 func BuildCallers(c *Corpus, raw []RawCall) []Caller {
 	var out []Caller
-	seen := map[string]bool{}
+	at := map[string]int{}        // caller id -> index in out
+	source := map[string]string{} // caller id -> where its values come from
 	add := func(cl Caller) {
-		if id := cl.ID(); !seen[id] {
-			seen[id] = true
+		id, src := cl.ID(), valueSource(cl)
+		i, dup := at[id]
+		if !dup {
+			at[id], source[id] = len(out), src
 			out = append(out, cl)
+			return
+		}
+		// One id, another raw call (another wrapper, or another URL
+		// expression): the kept caller's values may be either's, so its
+		// set is open rather than the first one's.
+		if src != source[id] && out[i].Language != "go" {
+			out[i].vals, out[i].vq = &ValueSet{Reason: ReasonAmbiguousCall}, nil
 		}
 	}
 	for _, rc := range raw {
@@ -292,6 +306,16 @@ func BuildCallers(c *Corpus, raw []RawCall) []Caller {
 		add(rawCaller(c, rc))
 	}
 	return out
+}
+
+// valueSource names what a caller's values are computed from: its wrapper
+// (symbol, file and URL expression) or, for a raw call, its URL expression.
+// Two callers with one id and one source have the same values.
+func valueSource(cl Caller) string {
+	if w := cl.Wrapper; w != nil {
+		return "w\x00" + w.File + "\x00" + w.SymbolScip + "\x00" + w.Symbol + "\x00" + w.URLExpr
+	}
+	return "r\x00" + cl.URLExpr
 }
 
 func rawCaller(c *Corpus, rc RawCall) Caller {
@@ -344,10 +368,15 @@ func wrapperCallers(c *Corpus, rc RawCall) (out []Caller, handled bool) {
 		w := *site
 		line, expr, pos, bound := boundArgument(cf, cs, rc.Symbol.Name, param, idx)
 		cl := Caller{Language: cf.Language, Method: rc.Method, Symbol: cs.Caller.Name, SymbolScip: cs.Caller.Scip, Wrapper: &w}
-		if bound {
+		switch {
+		case bound && cs.Ambiguous && cf.Language != "go":
+			// The edge is ambiguous: the call may reach another candidate of
+			// the name, whose URL this wrapper's values do not show.
+			cl.vals = &ValueSet{Reason: ReasonAmbiguousCall}
+		case bound:
 			cl.vq = &ValueQuery{File: rc.File, Arg: rc.urlPos,
 				Bind: map[string]ArgRef{param: {File: cs.File, Pos: pos}}}
-		} else {
+		default:
 			// No call to the wrapper was found at the site: keep the caller
 			// at the site's line, with the wrapper's own URL expression.
 			line, expr = max(cs.Line, 1), rc.URLExpr

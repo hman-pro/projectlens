@@ -416,7 +416,7 @@ func TestFactsCallerJSONRoundTrip(t *testing.T) {
 }
 
 func TestFactsVersion(t *testing.T) {
-	if got := FactsVersion(); got != "3.1" {
+	if got := FactsVersion(); got != "4.1" {
 		t.Errorf("FactsVersion = %q", got)
 	}
 }

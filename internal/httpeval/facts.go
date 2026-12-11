@@ -10,7 +10,7 @@ import (
 // stored facts were built with; RedactorVersion the redaction rules. Bump
 // either when its rules change, so stored facts are re-extracted.
 const (
-	ExtractorVersion = "3"
+	ExtractorVersion = "4"
 	RedactorVersion  = "1"
 )
 
