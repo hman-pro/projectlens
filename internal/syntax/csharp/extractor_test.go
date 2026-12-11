@@ -1979,7 +1979,7 @@ func TestFacts_LiteralText(t *testing.T) {
 
 // Spec 011: `x++`, `++x`, `x--`, `--x` are augmented assignments (Aug).
 func TestFacts_Increments(t *testing.T) {
-	src := "class C { int n; void M() { int i = 0; i++; --i; this.n++; o.k--; var j = -i; } }\n"
+	src := "class C { int n; void M() { int i = 0; i++; --i; this.n++; o.k--; var j = -i; (a)++; c!++; (b) += 1; ((this.n))--; } }\n"
 	res := extractFacts(t, "C.cs", src)
 	var got []string
 	for _, a := range res.Assigns {
@@ -1992,7 +1992,8 @@ func TestFacts_Increments(t *testing.T) {
 	}
 	sort.Strings(got)
 	compareFacts(t, "increments", got, []string{
+		"assign a aug=true ?", "assign b aug=true {lit 1}", "assign c aug=true ?",
 		"assign i aug=false {lit 0}", "assign i aug=true ?", "assign i aug=true ?", "assign j aug=false ?",
-		"field k outside=true", "field n outside=false",
+		"field k outside=true", "field n outside=false", "field n outside=false",
 	})
 }

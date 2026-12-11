@@ -1772,3 +1772,17 @@ func TestFactsUsesInSyntaxError(t *testing.T) {
 	sort.Strings(got)
 	compareFacts(t, "uses", got, []string{"cb", "hs", "register", "x"})
 }
+
+// Spec 011: match captures are binders, module level and in a function.
+func TestFactsMatchCaptures(t *testing.T) {
+	src := "match cmd:\n    case {\"u\": u, **kw}:\n        pass\n    case [v, *rest]:\n        pass\n    case Point(x=w, y=0) | Q(z):\n        pass\n    case Color.RED as k:\n        pass\n\n\ndef f(cmd):\n    match cmd:\n        case [a]:\n            pass\n"
+	res := extractFacts(t, "m.py", "m", src)
+	var got []string
+	for _, l := range res.Locals {
+		got = append(got, fmt.Sprintf("%d %d %s", l.Line, l.FromSymbol, l.Name))
+	}
+	sort.Strings(got)
+	compareFacts(t, "captures", got, []string{
+		"12 0 cmd", "14 0 a", "2 -1 kw", "2 -1 u", "4 -1 rest", "4 -1 v", "6 -1 w", "6 -1 z", "8 -1 k",
+	})
+}

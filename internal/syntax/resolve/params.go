@@ -556,8 +556,8 @@ func (ev *evaluator) instance(cr callRef, ref syntax.Reference, r syntax.Expr) b
 		}
 	}
 	for _, l := range v.b.locals[fi][sym][q] {
-		if l.Type == "" {
-			return false
+		if l.Type == "" || l.Param >= 0 {
+			return false // a parameter's annotation does not stop a caller passing the class
 		}
 		bound = true
 	}
@@ -623,6 +623,17 @@ func (ev *evaluator) byType(cr callRef, ref syntax.Reference) bool {
 	}
 	if types, others := ev.heldTypes(cr, ref); types || others {
 		return types && !others
+	}
+	if cr.c.lang == "python" && !strings.Contains(q, ".") {
+		// A loop or other binder, or a `global`, may rebind the class's
+		// name to an instance.
+		fi, sym := cr.c.file, ref.FromSymbol
+		if sym < 0 || !v.b.isLocal(fi, sym, q) {
+			sym = -1
+		}
+		if v.written[fi][sym][q] || v.escaped[fi][q] {
+			return false
+		}
 	}
 	first, _, _ := strings.Cut(q, ".")
 	sym := ref.FromSymbol

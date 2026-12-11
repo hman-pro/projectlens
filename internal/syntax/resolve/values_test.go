@@ -4242,3 +4242,368 @@ func TestValueSetsBothBindings(t *testing.T) {
 		runValues(t, fs, "app/g.py", src, map[string]string{"globals-call": "open unknown_binding parameter:url"})
 	}
 }
+
+// Review round 3 of the parameter rule.
+const review3Py = `import requests
+
+
+class Svc:
+    def m(self, p):
+        requests.get(p)  # q:ann-type
+
+
+def run(k: type[Svc], obj):
+    k.m(obj, "/k")
+
+
+def go():
+    run(Svc, "/o")
+    Svc().m("/inst")
+
+
+class Svc2:
+    def m2(self, p):
+        requests.get(p)  # q:ann-Type
+
+
+def run2(k: "Type[Svc2]", obj):
+    k.m2(obj, "/k")
+
+
+def go2():
+    run2(Svc2, "/o")
+    Svc2().m2("/inst")
+
+
+class Svc3:
+    def m3(self, p):
+        requests.get(p)  # q:ann-plain
+
+
+def run3(k: Svc3, obj):
+    k.m3(obj, "/k")
+
+
+def go3():
+    run3(Svc3, "/o")
+    Svc3().m3("/inst")
+
+
+class Cls:
+    def mc(self, p):
+        requests.get(p)  # q:closure
+
+
+k4 = Cls()
+
+
+def outer():
+    k4 = Cls
+    def inner(obj):
+        k4.mc(obj, "/cl")
+    inner("/o")
+    Cls().mc("/inst")
+
+
+class Dup:
+    def md(self, a, p):
+        requests.get(a)  # q:dup-kw
+
+
+def rd(t, obj):
+    t.md(obj, "/a", p="/x")
+
+
+def rr():
+    rd(Dup, "/o")
+`
+
+const review3LoopPy = `import requests
+
+
+class B:
+    def mb(self, p, q="/q"):
+        requests.get(p)  # q:loop-rebind
+
+
+for B in [B()]:
+    pass
+
+
+def run():
+    B.mb("/i", "/j")
+`
+
+const review3MatchPy = `import requests
+
+u = "/x"
+match cmd:
+    case {"u": u}:
+        pass
+
+requests.get(u)  # q:mod-match
+
+
+def f(cmd):
+    v = "/y"
+    match cmd:
+        case [v]:
+            pass
+    requests.get(v)  # q:fn-match
+`
+
+const review3Cs = `using System.Net.Http;
+
+namespace Acme.App
+{
+    public class Loop
+    {
+        private readonly HttpClient http;
+        private int page = 1;
+        public void Go()
+        {
+            int a = 1;
+            (a)++;
+            http.GetAsync($"/a/{a}"); // q:paren-inc
+            int b = 1;
+            (b) += 1;
+            http.GetAsync($"/b/{b}"); // q:paren-aug
+            page++;
+            http.GetAsync($"/f/{page}"); // q:field-inc
+            int c = 1;
+            c!++;
+            http.GetAsync($"/c/{c}"); // q:bang-inc
+        }
+    }
+}
+`
+
+const review3GlobPy = `import requests
+
+
+class B:
+    def mb(self, p, q="/q"):
+        requests.get(p)  # q:global-rebind
+
+
+def init():
+    global B
+    B = B()
+
+
+def run():
+    B.mb("/i", "/j")
+`
+
+const review3WithPy = `import requests
+
+
+class B:
+    def mb(self, p, q="/q"):
+        requests.get(p)  # q:local-loop
+
+
+def run():
+    for B in [B()]:
+        B.mb("/i", "/j")
+`
+
+const review3SubPy = `import requests
+
+
+class PlugBase:
+    def __init__(self, url):
+        self.url = url
+
+    def go(self):
+        requests.get(self.url)  # q:sub-escape
+
+
+class SubPlug(PlugBase):
+    pass
+
+
+class SubSub(SubPlug):
+    pass
+
+
+def plugs():
+    PlugBase("/p")
+
+ESCAPE
+`
+
+const review3ModPy = `import requests
+
+U = "/x"
+with open("f") as U:
+    pass
+requests.get(U)  # q:mod-with
+
+V = "/v"
+xs = [V for V in ["/c"]]
+requests.get(V)  # q:mod-comp-noleak
+
+W = "/w"
+if (W := "/walrus"):
+    pass
+requests.get(W)  # q:mod-walrus
+
+n = 5
+requests.get(f"/s/{n!s}")  # q:conv
+requests.get("/g/{0:>5}".format(n))  # q:fmt-align
+
+
+def cbl(url):
+    requests.get(url)  # q:locals-call
+
+
+def dl(name):
+    cbl("/g")
+    locals()[name]("/dyn")
+`
+
+const review3CtorCs = `using System;
+using System.Net.Http;
+
+namespace Acme.App
+{
+    public class EV
+    {
+        private readonly HttpClient http;
+        private string path;
+        public event Action Changed;
+        public EV() { Changed?.Invoke(); path = "/ev"; }
+        public void Go() { http.GetAsync("http://h" + path); } // q:event
+    }
+
+    public class CN
+    {
+        private readonly HttpClient http;
+        private const string path = "/c";
+        public CN() { }
+        public void Go() { http.GetAsync("http://h" + path); } // q:const
+    }
+}
+`
+
+const review3LocalFnCs = `using System.Net.Http;
+
+namespace Acme.App
+{
+    public static class Runner { public static void Run(System.Action a) { a(); } }
+
+    public class LF
+    {
+        private readonly HttpClient http;
+        private string path;
+        public LF()
+        {
+            Runner.Run(L);
+            path = "/lf";
+            void L() { Read(); }
+        }
+        private void Read() { http.GetAsync("http://h" + path); } // q:local-fn
+    }
+
+    public class SL
+    {
+        private readonly HttpClient http;
+        private string path;
+        public SL()
+        {
+            Runner.Run(Helper.Go);
+            path = "/sl";
+        }
+        private void Read() { http.GetAsync("http://h" + path); } // q:static-other
+    }
+
+    public static class Helper { public static void Go() { } }
+
+    public class AM
+    {
+        private readonly HttpClient http;
+        private string path;
+        public AM()
+        {
+            Runner.Run(delegate { Read(); });
+            path = "/am";
+        }
+        private void Read() { http.GetAsync("http://h" + path); } // q:anon-method
+    }
+}
+`
+
+func TestValueSetsParametersReview3(t *testing.T) {
+	py := extractAll(t, []srcFile{{rel: "app/z.py", module: "app.z", project: "app", src: review3Py}})
+	runValues(t, py, "app/z.py", review3Py, map[string]string{
+		"ann-type": "closed parameter:p '/inst' '/k'",
+		"ann-Type": "closed parameter:p '/inst' '/k'",
+		// A parameter's annotation does not stop a caller passing the class.
+		"ann-plain": "closed parameter:p '/inst' '/k'",
+		"closure":   "closed parameter:p '/cl' '/inst'",
+		// Deferred (M2): fits does not see the duplicate p, so the
+		// instance binding's '/o' stays; it only adds a value.
+		"dup-kw": "closed parameter:a '/a' '/o'",
+	})
+	// A class's name rebound by a module-level loop or a `global`
+	// assignment may hold an instance.
+	for _, src := range []string{review3LoopPy, review3GlobPy} {
+		fs := extractAll(t, []srcFile{{rel: "app/l.py", module: "app.l", project: "app", src: src}})
+		want := map[string]string{"loop-rebind": "closed parameter:p '/i' '/j'"}
+		if src == review3GlobPy {
+			want = map[string]string{"global-rebind": "closed parameter:p '/i' '/j'"}
+		}
+		runValues(t, fs, "app/l.py", src, want)
+	}
+	w := extractAll(t, []srcFile{{rel: "app/l.py", module: "app.l", project: "app", src: review3WithPy}})
+	runValues(t, w, "app/l.py", review3WithPy, map[string]string{"local-loop": "closed parameter:p '/i' '/j'"})
+	// match captures bind the name.
+	mp := extractAll(t, []srcFile{{rel: "app/m.py", module: "app.m", project: "app", src: review3MatchPy}})
+	runValues(t, mp, "app/m.py", review3MatchPy, map[string]string{
+		"mod-match": "open unknown_binding",
+		"fn-match":  "open unknown_binding local:v",
+	})
+	// Increments and compound assignments through `(x)` or `x!` write x.
+	cs := extractAll(t, []srcFile{{rel: "src/App/Z.cs", project: "src/App", src: review3Cs}})
+	runValues(t, cs, "src/App/Z.cs", review3Cs, map[string]string{
+		"paren-inc": "open unknown_binding local:a",
+		"paren-aug": "open unknown_binding local:b",
+		"field-inc": "open unknown_binding field:page",
+		"bang-inc":  "open unknown_binding local:c",
+	})
+	for _, e := range []string{
+		"REG = [SubSub]\n",
+		"class Reg:\n    kinds = {\"a\": SubPlug}\n",
+		"PATH = \"app.z:SubPlug\"\n",
+		"def mk(f):\n    return f(SubPlug)\n",
+		"def mk2():\n    return lambda: SubPlug\n",
+		"import sys\n\n\ndef mk3(n):\n    return getattr(sys.modules[__name__], n)(\"/d\")\n",
+	} {
+		src := strings.Replace(review3SubPy, "ESCAPE\n", e, 1)
+		fs := extractAll(t, []srcFile{{rel: "app/z.py", module: "app.z", project: "app", src: src}})
+		runValues(t, fs, "app/z.py", src, map[string]string{"sub-escape": "open unknown_binding field:url"})
+	}
+	mod := extractAll(t, []srcFile{{rel: "app/z.py", module: "app.z", project: "app", src: review3ModPy}})
+	runValues(t, mod, "app/z.py", review3ModPy, map[string]string{
+		"mod-with":        "open unknown_binding",
+		"mod-comp-noleak": "open unknown_binding",
+		"mod-walrus":      "open unknown_binding",
+		"conv":            "closed own '/s/*'",
+		"fmt-align":       "closed own '/g/*'",
+		"locals-call":     "open unknown_binding parameter:url",
+	})
+	ctor := extractAll(t, []srcFile{{rel: "src/App/Z.cs", project: "src/App", src: review3CtorCs}})
+	runValues(t, ctor, "src/App/Z.cs", review3CtorCs, map[string]string{
+		"event": "closed field:path 'http://h' 'http://h/ev'",
+		"const": "closed own 'http://h/c'",
+	})
+	// A local function named before the assignment may read the field;
+	// another class's static method cannot reach this instance.
+	lf := extractAll(t, []srcFile{{rel: "src/App/Z.cs", project: "src/App", src: review3LocalFnCs}})
+	runValues(t, lf, "src/App/Z.cs", review3LocalFnCs, map[string]string{
+		"local-fn":     "closed field:path 'http://h' 'http://h/lf'",
+		"static-other": "closed field:path 'http://h/sl'",
+		"anon-method":  "closed field:path 'http://h' 'http://h/am'",
+	})
+}

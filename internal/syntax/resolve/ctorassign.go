@@ -1,6 +1,9 @@
 package resolve
 
-import "strings"
+import (
+	"maps"
+	"strings"
+)
 
 // ctorAssigned reports whether every instance of C# class k has its
 // instance field n assigned before any code can read it (spec 011): the
@@ -20,7 +23,7 @@ func (v *ValueIndex) ctorAssigned(k classKey, n string) bool {
 		len(v.b.ctor[k]) > 0 {
 		return false
 	}
-	forbidden := set("return", "goto", "yield", "this", "base", n)
+	forbidden := set("return", "goto", "yield", "this", "base", "delegate", n)
 	instance := false
 	for _, ck := range v.b.hierarchy(k) {
 		for _, e := range v.r.members[ck] {
@@ -62,9 +65,20 @@ func (v *ValueIndex) ctorAssigned(k classKey, n string) bool {
 				}
 			}
 		}
+		// A local function (or another binder of the body) named before
+		// the assignment may run code reading the field.
+		fb := forbidden
+		for _, l := range f.Locals {
+			if l.FromSymbol == ci && l.Param < 0 && !l.Declared {
+				if len(fb) == len(forbidden) {
+					fb = maps.Clone(forbidden)
+				}
+				fb[l.Name] = true
+			}
+		}
 		ok := false
 		for _, l := range lines {
-			if firstAssigns(s.Body, l-s.LineStart, n, forbidden) {
+			if firstAssigns(s.Body, l-s.LineStart, n, fb) {
 				ok = true
 				break
 			}

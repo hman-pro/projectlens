@@ -1506,7 +1506,7 @@ func (w *walker) declare(n *sitter.Node, sc scope) {
 // to `this.x` or another object's member a Field with Aug; element and
 // tuple targets are skipped.
 func (w *walker) assignFact(n *sitter.Node, sc scope) {
-	left := n.ChildByFieldId(w.g.left)
+	left := w.writeTarget(n.ChildByFieldId(w.g.left))
 	name := w.ident(left)
 	op, right := n.ChildByFieldId(w.g.operator), n.ChildByFieldId(w.g.right)
 	if op == nil || right == nil {
@@ -1536,6 +1536,25 @@ func (w *walker) assignFact(n *sitter.Node, sc scope) {
 	})
 }
 
+// writeTarget is assignment or increment target n without the
+// parentheses and null-forgiving `!` around it: `(a)++` and `c!++` write a
+// and c.
+func (w *walker) writeTarget(n *sitter.Node) *sitter.Node {
+	for n != nil && n.NamedChildCount() == 1 {
+		switch n.Kind() {
+		case "parenthesized_expression":
+		case "postfix_unary_expression":
+			if op := n.Child(n.ChildCount() - 1); op == nil || op.Kind() != "!" {
+				return n
+			}
+		default:
+			return n
+		}
+		n = n.NamedChild(0)
+	}
+	return n
+}
+
 // incrementFact records `x++`, `++x`, `x--` or `--x` as an augmented
 // assignment (Aug, no recorded value): an Assign for a simple name, a Field
 // for `this.x` or another object's member.
@@ -1549,7 +1568,7 @@ func (w *walker) incrementFact(n *sitter.Node, sc scope) {
 	if !inc || n.NamedChildCount() == 0 {
 		return
 	}
-	target := n.NamedChild(0)
+	target := w.writeTarget(n.NamedChild(0))
 	if name := w.ident(target); name != "" {
 		w.assigns = append(w.assigns, syntax.Assign{FromSymbol: sc.from, Target: name, Value: otherExpr,
 			Line: int(n.StartPosition().Row) + 1, Aug: true})

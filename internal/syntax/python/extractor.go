@@ -194,6 +194,13 @@ func (w *walker) walk(n *sitter.Node) {
 		w.locals(n.ChildByFieldName("alias"), w.fromSymbol())
 	case "named_expression":
 		w.locals(n.ChildByFieldName("name"), w.fromSymbol())
+	case "case_clause":
+		// match captures bind like a loop target (spec 011).
+		for i := uint(0); i < n.NamedChildCount(); i++ {
+			if c := n.NamedChild(i); c.Kind() == "case_pattern" {
+				w.captures(c, w.fromSymbol())
+			}
+		}
 	case "lambda":
 		w.locals(n.ChildByFieldName("parameters"), w.fromSymbol())
 	case "augmented_assignment":
@@ -854,6 +861,28 @@ func (w *walker) locals(n *sitter.Node, sym int) {
 		"list_splat_pattern", "dictionary_splat_pattern", "list_splat":
 		for i := uint(0); i < n.NamedChildCount(); i++ {
 			w.locals(n.NamedChild(i), sym)
+		}
+	}
+}
+
+// captures records the names match pattern n binds as Locals of sym: a
+// capture (`case u`, `case [u]`, `case {"k": u}`, `case P(x=u)`), a star
+// (`*rest`, `**kw`) and an `as` name. A class pattern's class and a
+// keyword pattern's key bind nothing; a dotted value pattern neither.
+func (w *walker) captures(n *sitter.Node, sym int) {
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		c := n.NamedChild(i)
+		switch c.Kind() {
+		case "dotted_name":
+			if c.NamedChildCount() == 1 && n.Kind() != "class_pattern" {
+				w.locals(c.NamedChild(0), sym)
+			}
+		case "identifier":
+			if n.Kind() == "splat_pattern" || n.Kind() == "as_pattern" {
+				w.locals(c, sym)
+			}
+		default:
+			w.captures(c, sym)
 		}
 	}
 }
