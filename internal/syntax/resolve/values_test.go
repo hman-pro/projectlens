@@ -828,3 +828,163 @@ func TestValueSetsMultiProject(t *testing.T) {
 		"outside-other": "closed field:Path '/p'",
 	})
 }
+
+const libBaseCs = `using System.Net.Http;
+
+namespace Lib
+{
+    public class Api
+    {
+        private readonly HttpClient http;
+        public string Url = "/a";
+
+        public void Get()
+        {
+            http.GetAsync(Url); // q:sub-other
+        }
+    }
+}
+`
+
+const appSubCs = `namespace App
+{
+    public class D : Lib.Api
+    {
+        public D() { Url = "/b"; }
+    }
+}
+`
+
+const libBasePy = `import requests
+
+
+class Api:
+    def __init__(self):
+        self.url = "/a"
+
+    def get(self):
+        requests.get(self.url)  # q:sub-other
+`
+
+const appSubPy = `from lib.api import Api
+
+
+class D(Api):
+    def __init__(self):
+        self.url = "/b"
+`
+
+// A subtype in another project of the member that binds the field opens
+// the set: the resolver's hierarchy stays within a project.
+func TestValueSetsCrossProjectSubtype(t *testing.T) {
+	cs := extractAll(t, []srcFile{
+		{rel: "src/Lib/Api.cs", project: "src/Lib", src: libBaseCs},
+		{rel: "src/App/D.cs", project: "src/App", src: appSubCs},
+	})
+	runValues(t, cs, "src/Lib/Api.cs", libBaseCs, map[string]string{"sub-other": "open unknown_binding field:Url"})
+	runValues(t, cs[:1], "src/Lib/Api.cs", libBaseCs, map[string]string{"sub-other": "closed field:Url '/a'"})
+
+	py := extractAll(t, []srcFile{
+		{rel: "lib/api.py", module: "lib.api", project: "lib", src: libBasePy},
+		{rel: "app/d.py", module: "app.d", project: "app", src: appSubPy},
+	})
+	runValues(t, py, "lib/api.py", libBasePy, map[string]string{"sub-other": "open unknown_binding field:url"})
+	runValues(t, py[:1], "lib/api.py", libBasePy, map[string]string{"sub-other": "closed field:url '/a'"})
+}
+
+const nullFieldsCs = `using System.Net.Http;
+
+namespace Acme.App
+{
+    public class Holder
+    {
+        private readonly HttpClient http;
+        private string sfx;
+        private string init = "/i";
+        public string P { get; set; }
+        public string Q => "/q";
+        private string _r;
+        public string R { get { return _r + "/x"; } set { _r = value; } }
+
+        public void Set()
+        {
+            sfx = "/v2";
+            init = "/j";
+            P = "/p";
+            R = "/r";
+        }
+
+        public void Part()
+        {
+            http.GetAsync("/api" + sfx); // q:field-part
+        }
+
+        public void Whole()
+        {
+            http.GetAsync(sfx); // q:field-whole
+        }
+
+        public void InitPart()
+        {
+            http.GetAsync("/api" + init); // q:init-part
+        }
+
+        public void AutoProp()
+        {
+            http.GetAsync("/api" + P); // q:auto-prop
+        }
+
+        public void Computed()
+        {
+            http.GetAsync("/api" + Q); // q:computed
+        }
+
+        public void GetterBody()
+        {
+            http.GetAsync("/api" + R); // q:getter-body
+        }
+
+        public void RefAlias()
+        {
+            string u = "/a";
+            ref string r = ref u;
+            r = "/b";
+            http.GetAsync(u); // q:ref-alias
+        }
+    }
+}
+`
+
+// A C# field or auto-property declared without an initializer holds null
+// until assigned; a property with a getter body is computed.
+func TestValueSetsUninitializedField(t *testing.T) {
+	fs := extractAll(t, []srcFile{{rel: "src/App/Holder.cs", project: "src/App", src: nullFieldsCs}})
+	runValues(t, fs, "src/App/Holder.cs", nullFieldsCs, map[string]string{
+		"field-part":  "closed field:sfx '/api' '/api/v2'",
+		"field-whole": "closed field:sfx '/v2'",
+		"init-part":   "closed field:init '/api/i' '/api/j'",
+		"auto-prop":   "closed field:P '/api' '/api/p'",
+		"computed":    "open unknown_binding field:Q",
+		"getter-body": "open unknown_binding field:R",
+		"ref-alias":   "open unknown_binding local:u",
+	})
+}
+
+const classGlobalPy = `import requests
+
+X = "/x"
+
+
+class C:
+    global X
+    X = "/b"
+
+
+def f():
+    requests.get(X)  # q:class-global
+`
+
+func TestValueSetsClassBodyGlobal(t *testing.T) {
+	fs := extractAll(t, []srcFile{{rel: "app/g.py", module: "app.g", project: "app", src: classGlobalPy}})
+	runValues(t, fs, "app/g.py", classGlobalPy, map[string]string{"class-global": "open unknown_binding"})
+}

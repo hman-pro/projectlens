@@ -4,6 +4,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/hman-pro/projectlens/internal/parser"
 	"github.com/hman-pro/projectlens/internal/syntax"
 )
 
@@ -109,6 +110,13 @@ type ValueIndex struct {
 	// binder's own set is per project.
 	outside map[langName]bool
 	consts  map[constKey]string // class-body string constants
+	// crossSubs: by language and simple name, the types whose base list
+	// names a type of that name that their project does not have: they may
+	// derive from a type of another project of the member, which the
+	// resolver's hierarchy does not link.
+	crossSubs map[langName][]classKey
+	// getters: C# properties with a getter body (a Return under them).
+	getters map[*parser.Symbol]bool
 }
 
 // langName names a field by language and name, member-wide.
@@ -135,6 +143,8 @@ func (v *ValueIndex) build() {
 	v.unvalued = map[classKey]map[string]bool{}
 	v.outside = map[langName]bool{}
 	v.consts = map[constKey]string{}
+	v.crossSubs = map[langName][]classKey{}
+	v.getters = map[*parser.Symbol]bool{}
 	for fi := range files {
 		f := &files[fi]
 		if _, dup := v.byPath[f.Path]; !dup {
@@ -180,6 +190,22 @@ func (v *ValueIndex) build() {
 				if len(v.b.projectTypes(v.b.fileCtx(fi, fd.FromSymbol), t)) == 0 {
 					v.outside[langName{f.Language, fd.Name}] = true
 				}
+			}
+		}
+		for _, ref := range f.Refs {
+			if ref.Kind != syntax.RefBase {
+				continue
+			}
+			if c, ok := v.r.ctx(fi, ref); ok {
+				if cands, _ := v.r.candidates(c, ref); len(cands) == 0 {
+					k := langName{c.lang, ref.Name}
+					v.crossSubs[k] = appendKey(v.crossSubs[k], typeKey(c.lang, c.src))
+				}
+			}
+		}
+		for _, ret := range f.Returns {
+			if ret.FromSymbol >= 0 && ret.FromSymbol < len(f.Symbols) && f.Symbols[ret.FromSymbol].Kind == "property" {
+				v.getters[&f.Symbols[ret.FromSymbol]] = true
 			}
 		}
 		for _, c := range f.Constants {
@@ -604,7 +630,7 @@ func (ev *evaluator) constant(k classKey, n string) (result, bool) {
 		}
 		level = next
 	}
-	if len(owners) == 0 || v.outside[langName{k.lang, n}] {
+	if len(owners) == 0 || v.outside[langName{k.lang, n}] || ev.crossBinds(k, n) {
 		return result{}, false
 	}
 	var rs []result
@@ -659,7 +685,7 @@ func (ev *evaluator) field(k classKey, n string) result {
 
 func (ev *evaluator) fieldBindings(k classKey, n string) result {
 	v, b := ev.v, ev.v.b
-	if v.outside[langName{k.lang, n}] {
+	if v.outside[langName{k.lang, n}] || ev.crossBinds(k, n) {
 		return openResult(ReasonUnknownBinding)
 	}
 	hier := b.hierarchy(k)
@@ -667,11 +693,22 @@ func (ev *evaluator) fieldBindings(k classKey, n string) result {
 		if v.unvalued[ck][n] {
 			return openResult(ReasonUnknownBinding)
 		}
+		for _, e := range v.r.members[ck] {
+			if e.sym.Name == n && v.getters[e.sym] {
+				return openResult(ReasonUnknownBinding) // a computed property
+			}
+		}
 	}
 	var rs []result
 	for _, ck := range hier {
 		for _, fb := range b.fields[ck] {
-			if fb.name != n || fb.value == nil {
+			if fb.name != n {
+				continue
+			}
+			if fb.value == nil {
+				if ev.uninitialized(fb) {
+					rs = append(rs, result{vals: []val{{null: true}}})
+				}
 				continue
 			}
 			s := at{fb.file, fb.at, fb.init || b.fieldDeclarator(fb.file, fb.at)}
@@ -679,6 +716,66 @@ func (ev *evaluator) fieldBindings(k classKey, n string) result {
 		}
 	}
 	return nonEmpty(union(rs))
+}
+
+// uninitialized reports whether fb declares a C# field or auto-property
+// without an initializer: it holds null until assigned.
+func (ev *evaluator) uninitialized(fb fieldBinding) bool {
+	f := &ev.v.r.files[fb.file]
+	if f.Language != "csharp" || !fb.init || fb.sym < 0 || fb.sym >= len(f.Symbols) {
+		return false
+	}
+	k := f.Symbols[fb.sym].Kind
+	return k == "field" || k == "property"
+}
+
+// crossBinds reports whether a type of another project of the member that
+// may derive from a type of k's hierarchy (crossSubs), or one of its
+// subtypes, binds, declares or writes member n.
+func (ev *evaluator) crossBinds(k classKey, n string) bool {
+	v, b := ev.v, ev.v.b
+	for _, ck := range b.hierarchy(k) {
+		simple, _ := splitLast(ck.chain)
+		for _, t := range v.crossSubs[langName{ck.lang, simple}] {
+			if t.project == k.project {
+				continue
+			}
+			seen := map[classKey]bool{}
+			for level := []classKey{t}; len(level) > 0; {
+				var next []classKey
+				for _, sub := range level {
+					if seen[sub] {
+						continue
+					}
+					seen[sub] = true
+					if v.bindsMember(sub, n) {
+						return true
+					}
+					next = append(next, b.children[sub]...)
+				}
+				level = next
+			}
+		}
+	}
+	return false
+}
+
+// bindsMember reports whether type k binds, declares or writes member n.
+func (v *ValueIndex) bindsMember(k classKey, n string) bool {
+	if v.unvalued[k][n] {
+		return true
+	}
+	for _, fb := range v.b.fields[k] {
+		if fb.name == n {
+			return true
+		}
+	}
+	for _, e := range v.r.members[k] {
+		if e.sym.Name == n {
+			return true
+		}
+	}
+	return false
 }
 
 // union is the union of rs: open when one is (the first open reason), else
