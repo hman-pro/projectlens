@@ -146,3 +146,59 @@ func TestShortlistLocalVariableSegments(t *testing.T) {
 		t.Errorf("assignment after the call must not count: %v", ids(got))
 	}
 }
+
+func closedCaller(method string, vals ...ValueRes) Caller {
+	var pats []string
+	for _, v := range vals {
+		pats = append(pats, v.Pattern)
+	}
+	return Caller{Method: method, URLExpr: "url", Res: &Resolution{Closed: true, ValueSets: true, State: StateSeveral, Values: vals, Patterns: pats}}
+}
+
+// TestShortlistValueSetBestValueScores: a two-value call ranks by the best
+// score over its values, so the second value's endpoint leads.
+func TestShortlistValueSetBestValueScores(t *testing.T) {
+	all := []Endpoint{
+		ep("m", "a", 1, "GET", "/zzz"),
+		ep("m", "a", 2, "GET", "/items/{id}"),
+		ep("m", "a", 3, "GET", "/orders/recent/all"),
+	}
+	c := closedCaller("GET",
+		ValueRes{Segments: []string{"items"}, Pattern: "/items/*"},
+		ValueRes{Segments: []string{"orders", "recent", "all"}, Pattern: "/orders/recent/all"})
+	if got := ids(Shortlist(c, nil, all)); got[0] != "m:a:3" {
+		t.Errorf("got %v", got)
+	}
+}
+
+// TestShortlistClosedReachingFirst: an endpoint some value may reach leads
+// even when a non-reaching one shares more segments.
+func TestShortlistClosedReachingFirst(t *testing.T) {
+	all := []Endpoint{
+		ep("m", "a", 1, "GET", "/items/recent/old"),
+		ep("m", "a", 2, "GET", "/items/{id}"),
+	}
+	c := closedCaller("GET", ValueRes{Segments: []string{"items", "recent"}, Pattern: "/items/recent/*/x"},
+		ValueRes{Segments: []string{"items"}, Pattern: "/items/7"})
+	if got := ids(Shortlist(c, nil, all)); got[0] != "m:a:2" {
+		t.Errorf("reaching endpoint must lead: %v", got)
+	}
+	// open set: unchanged, the higher score leads
+	c.Res.Closed = false
+	c.Res.Segments = []string{"items", "recent"}
+	if got := ids(Shortlist(c, nil, all)); got[0] != "m:a:1" {
+		t.Errorf("open set must rank as today: %v", got)
+	}
+}
+
+func TestShortlistNClosedCap(t *testing.T) {
+	var all []Endpoint
+	for i := 1; i <= 5; i++ {
+		all = append(all, ep("m", "a", i, "GET", fmt.Sprintf("/r%d/{id}", i)))
+	}
+	c := closedCaller("GET", ValueRes{Segments: []string{"r5"}, Pattern: "/r5/*"})
+	got := ShortlistN(c, nil, all, 2)
+	if len(got) != 2 || got[0].ID() != "m:a:5" {
+		t.Errorf("got %v", ids(got))
+	}
+}
