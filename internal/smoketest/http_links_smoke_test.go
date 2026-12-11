@@ -891,7 +891,7 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 			t.Fatal(err)
 		}
 		for slug, m := range members {
-			if got := keys(m); !reflect.DeepEqual(got, []string{"facts_commit", "path_sources", "path_states"}) && !reflect.DeepEqual(got, []string{"no_facts"}) {
+			if got := keys(m); !reflect.DeepEqual(got, []string{"facts_commit", "open_reasons", "path_sources", "path_states", "value_sets"}) && !reflect.DeepEqual(got, []string{"no_facts"}) {
 				t.Errorf("member %s keys = %v, want facts_commit, path_sources and path_states, or no_facts", slug, got)
 			}
 		}
@@ -986,7 +986,7 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 
 		// Status and index-links show the map and the per-member path states.
 		stdout, _ := mustRun("status")
-		for _, want := range []string{"host map: declared, 2 entries", "storefront: paths 7 resolved, 8 partial, 5 unresolved"} {
+		for _, want := range []string{"host map: declared, 2 entries", "storefront: paths 7 resolved, 0 several, 8 partial, 5 unresolved"} {
 			if !strings.Contains(stdout, want) {
 				t.Errorf("lens status lacks %q:\n%s", want, stdout)
 			}
@@ -998,11 +998,11 @@ func TestSmoke_HTTPLinks(t *testing.T) {
 			t.Errorf("status --json http_links.host_map = %v", hl["host_map"])
 		}
 		sf, _ := hl["members"].(map[string]any)["storefront"].(map[string]any)
-		if ps, _ := sf["path_states"].(map[string]any); ps["resolved"] != float64(7) || ps["partial"] != float64(8) || ps["unresolved"] != float64(5) || sf["path_sources"] != true {
+		if ps, _ := sf["path_states"].(map[string]any); ps["resolved"] != float64(7) || ps["partial"] != float64(8) || ps["unresolved"] != float64(5) || sf["path_sources"] != true || sf["value_sets"] != true {
 			t.Errorf("status --json storefront member = %v", sf)
 		}
 		text, _ := mustRun("index-links")
-		for _, want := range []string{"host map: declared, 2 entries\n", "storefront: paths 7 resolved, 8 partial, 5 unresolved\n"} {
+		for _, want := range []string{"host map: declared, 2 entries\n", "storefront: paths 7 resolved, 0 several, 8 partial, 5 unresolved"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("lens index-links lacks %q:\n%s", want, text)
 			}

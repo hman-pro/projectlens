@@ -259,7 +259,8 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 	methods := map[string][]string{}
 	for i := range members {
 		m := &members[i]
-		sum.Members[m.slug] = MemberSummary{FactsCommit: m.commit, PathStates: &PathStates{}, PathSources: hasPathSources(m.version)}
+		sum.Members[m.slug] = MemberSummary{FactsCommit: m.commit, PathStates: &PathStates{}, OpenReasons: &OpenReasons{},
+			PathSources: hasPathSources(m.version), ValueSets: hasValueSets(m.version)}
 		allCfg = append(allCfg, m.facts.Config...)
 		allEps = append(allEps, httpeval.ExpandEndpoints(m.slug, m.facts.Endpoints)...)
 		addMethods(methods, m.slug, m.facts.Endpoints)
@@ -412,6 +413,7 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 		}
 		if mem := sum.Members[p.m.slug]; mem.PathStates != nil {
 			mem.PathStates.add(res.State)
+			mem.OpenReasons.add(res.OpenReason)
 		}
 		row := storage.HTTPLinkCallRow{
 			Repo: p.m.slug, FilePath: p.call.File, Line: p.call.Line, SymbolName: p.call.Symbol, SymbolScip: p.call.SymbolScip,
@@ -470,6 +472,14 @@ func hasPathSources(version string) bool {
 	major, _, _ := strings.Cut(version, ".")
 	n, err := strconv.Atoi(major)
 	return err == nil && n >= 2 // an unreadable version counts as old: the member is named for a re-index
+}
+
+// hasValueSets reports whether facts of the extractor version carry value
+// sets: version 2 and older did not.
+func hasValueSets(version string) bool {
+	major, _, _ := strings.Cut(version, ".")
+	n, err := strconv.Atoi(major)
+	return err == nil && n >= 3
 }
 
 // decide asks the decider one question within the per-decision timeout.

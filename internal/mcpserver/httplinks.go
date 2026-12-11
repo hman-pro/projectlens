@@ -108,6 +108,12 @@ func (w *Workspace) httpCallers(ctx context.Context, req mcp.CallToolRequest, ho
 		if payload.MembersWithoutPathState == nil {
 			payload.MembersWithoutPathState = []string{}
 		}
+		if payload.MembersWithoutValueSets, err = r.HTTPLinkRunMembersWithoutValueSets(ctx); err != nil {
+			return err
+		}
+		if payload.MembersWithoutValueSets == nil {
+			payload.MembersWithoutValueSets = []string{}
+		}
 		var matches []storage.HTTPLinkEndpointRow
 		if symbol != "" {
 			matches, err = r.HTTPLinkEndpointsByHandler(ctx, repo, symbol)
@@ -501,6 +507,11 @@ func renderHTTPCallers(p HTTPCallersPayload) string {
 	}
 	for _, m := range p.MembersWithoutPathState {
 		fmt.Fprintf(&b, "\n%s: re-index for path sources\n", m)
+	}
+	for _, m := range p.MembersWithoutValueSets {
+		if !slices.Contains(p.MembersWithoutPathState, m) {
+			fmt.Fprintf(&b, "\n%s: re-index for value sets\n", m)
+		}
 	}
 	b.WriteString(linkRunNote(p.LinkRun, p.MembersWithoutFacts))
 	return b.String()

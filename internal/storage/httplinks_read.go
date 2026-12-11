@@ -499,3 +499,31 @@ func (r *HTTPLinkReader) HTTPLinkRunMembersWithoutPathState(ctx context.Context)
 	sort.Strings(out)
 	return out, nil
 }
+
+// HTTPLinkRunMembersWithoutValueSets returns, sorted, the members of the
+// latest completed run whose facts carry no value sets (extractor version 2 or
+// older, or a run from before spec 011): summary members.<slug>.value_sets is
+// false or absent. A member with no facts is not listed.
+func (r *HTTPLinkReader) HTTPLinkRunMembersWithoutValueSets(ctx context.Context) ([]string, error) {
+	run, ok, err := r.LatestCompletedRun(ctx)
+	if err != nil || !ok {
+		return nil, err
+	}
+	var s struct {
+		Members map[string]struct {
+			NoFacts   bool `json:"no_facts"`
+			ValueSets bool `json:"value_sets"`
+		} `json:"members"`
+	}
+	if err := json.Unmarshal(run.Summary, &s); err != nil {
+		return nil, fmt.Errorf("storage: http link run summary: %w", err)
+	}
+	var out []string
+	for slug, m := range s.Members {
+		if !m.NoFacts && !m.ValueSets {
+			out = append(out, slug)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}

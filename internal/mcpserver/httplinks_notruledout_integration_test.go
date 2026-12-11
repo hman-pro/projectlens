@@ -90,7 +90,7 @@ func notRuledOutWorkspaceWith(t *testing.T, extraWeb, extraZed int, summary stri
 	}, nil)
 }
 
-const nroSummary = `{"members":{"api":{"facts_commit":"abc","path_sources":true},"web":{"facts_commit":"f1","path_sources":true},
+const nroSummary = `{"members":{"api":{"facts_commit":"abc","path_sources":true,"value_sets":true},"web":{"facts_commit":"f1","path_sources":true,"value_sets":true},
 	"zed":{"facts_commit":"f1","path_sources":false}}}`
 
 func fileList(cs []HTTPCaller) []string {
@@ -143,6 +143,9 @@ func TestIntegration_CallersNotRuledOut(t *testing.T) {
 	}
 	if p.HostMapDeclared || !slices.Equal(p.MembersWithoutPathState, []string{"zed"}) {
 		t.Errorf("host_map_declared %v members_without_path_state %v", p.HostMapDeclared, p.MembersWithoutPathState)
+	}
+	if !slices.Equal(p.MembersWithoutValueSets, []string{"zed"}) {
+		t.Errorf("members_without_value_sets %v, want [zed]", p.MembersWithoutValueSets)
 	}
 	for _, s := range []string{"Cannot be ruled out (3: web 2, zed 1):", "This answer is not closed: 3 calls", "No host map is declared",
 		"zed/elsewhere.py:8", "-> possible api|/items/{}/reviews|Reviews", "zed: re-index for path sources"} {

@@ -6,6 +6,7 @@ import (
 	"io"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/hman-pro/projectlens/internal/httpeval"
 )
@@ -93,6 +94,7 @@ type Redaction struct {
 // PathStates counts a member's calls by path state.
 type PathStates struct {
 	Resolved   int `json:"resolved"`
+	Several    int `json:"several"`
 	Partial    int `json:"partial"`
 	Unresolved int `json:"unresolved"`
 }
@@ -103,6 +105,8 @@ func (p *PathStates) add(state string) {
 	switch state {
 	case httpeval.StateResolved:
 		p.Resolved++
+	case httpeval.StateSeveral:
+		p.Several++
 	case httpeval.StatePartial:
 		p.Partial++
 	default:
@@ -110,16 +114,67 @@ func (p *PathStates) add(state string) {
 	}
 }
 
+// OpenReasons counts a member's calls by why their value set stayed open;
+// every reason is present, zero included.
+type OpenReasons struct {
+	UnknownBinding int `json:"unknown_binding"`
+	LibraryCall    int `json:"library_call"`
+	NoCallSite     int `json:"no_call_site"`
+	TooManyValues  int `json:"too_many_values"`
+	AmbiguousCall  int `json:"ambiguous_call"`
+	Go             int `json:"go"`
+}
+
+// add counts one call with the reason; an empty or unknown reason is not
+// counted.
+func (o *OpenReasons) add(reason string) {
+	switch reason {
+	case httpeval.ReasonUnknownBinding:
+		o.UnknownBinding++
+	case httpeval.ReasonLibraryCall:
+		o.LibraryCall++
+	case httpeval.ReasonNoCallSite:
+		o.NoCallSite++
+	case httpeval.ReasonTooManyValues:
+		o.TooManyValues++
+	case httpeval.ReasonAmbiguousCall:
+		o.AmbiguousCall++
+	case httpeval.ReasonGo:
+		o.Go++
+	}
+}
+
+// OpenReasonsText is the non-zero counts as "2 unknown_binding, 1 go", "" when
+// all are zero.
+func (o OpenReasons) OpenReasonsText() string {
+	var parts []string
+	for _, r := range []struct {
+		n    int
+		name string
+	}{{o.UnknownBinding, httpeval.ReasonUnknownBinding}, {o.LibraryCall, httpeval.ReasonLibraryCall},
+		{o.NoCallSite, httpeval.ReasonNoCallSite}, {o.TooManyValues, httpeval.ReasonTooManyValues},
+		{o.AmbiguousCall, httpeval.ReasonAmbiguousCall}, {o.Go, httpeval.ReasonGo}} {
+		if r.n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", r.n, r.name))
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
 // MemberSummary is a member's facts commit, or NoFacts for a member without
 // stored HTTP facts. It marshals to a facts commit or to no_facts, never both.
 // PathStates counts the member's calls by path state (nil when not counted:
 // then it and PathSources are not written); PathSources is false when the
 // member's facts are of extractor version 1, which stored no path source.
+// OpenReasons and ValueSets are written with PathStates: ValueSets is false when
+// the facts are of extractor version 2 or older, which stored no value sets.
 type MemberSummary struct {
-	FactsCommit string      `json:"facts_commit,omitempty"`
-	NoFacts     bool        `json:"no_facts,omitempty"`
-	PathStates  *PathStates `json:"path_states,omitempty"`
-	PathSources bool        `json:"path_sources,omitempty"`
+	FactsCommit string       `json:"facts_commit,omitempty"`
+	NoFacts     bool         `json:"no_facts,omitempty"`
+	PathStates  *PathStates  `json:"path_states,omitempty"`
+	OpenReasons *OpenReasons `json:"open_reasons,omitempty"`
+	PathSources bool         `json:"path_sources,omitempty"`
+	ValueSets   bool         `json:"value_sets,omitempty"`
 }
 
 // MarshalJSON writes {"no_facts": true} or {"facts_commit": "..."} (an empty
@@ -134,11 +189,17 @@ func (m MemberSummary) MarshalJSON() ([]byte, error) {
 			FactsCommit string `json:"facts_commit"`
 		}{m.FactsCommit})
 	}
+	var reasons OpenReasons
+	if m.OpenReasons != nil {
+		reasons = *m.OpenReasons
+	}
 	return json.Marshal(struct {
-		FactsCommit string     `json:"facts_commit"`
-		PathStates  PathStates `json:"path_states"`
-		PathSources bool       `json:"path_sources"`
-	}{m.FactsCommit, *m.PathStates, m.PathSources})
+		FactsCommit string      `json:"facts_commit"`
+		PathStates  PathStates  `json:"path_states"`
+		OpenReasons OpenReasons `json:"open_reasons"`
+		PathSources bool        `json:"path_sources"`
+		ValueSets   bool        `json:"value_sets"`
+	}{m.FactsCommit, *m.PathStates, reasons, m.PathSources, m.ValueSets})
 }
 
 // HostMapText is "host map: declared, N entries" or "host map: none declared".
@@ -152,13 +213,21 @@ func (h HostMapSummary) HostMapText() string {
 	return fmt.Sprintf("host map: declared, %d entries", h.Entries)
 }
 
-// PathStatesLine is a member's path-state line, "<slug>: paths 4 resolved, 1
-// partial, 2 unresolved", with "; no path sources, re-index" when its facts
-// predate path sources.
-func PathStatesLine(slug string, p PathStates, sources bool) string {
-	line := fmt.Sprintf("%s: paths %d resolved, %d partial, %d unresolved", slug, p.Resolved, p.Partial, p.Unresolved)
-	if !sources {
+// PathStatesLine is a member's path-state line, "<slug>: paths 4 resolved, 3
+// several, 1 partial, 2 unresolved; open: 2 unknown_binding" (the open part
+// only for non-zero reasons), with "; no path sources, re-index" when its facts
+// predate path sources, or "; no value sets, re-index" when they predate value
+// sets.
+func PathStatesLine(slug string, p PathStates, r OpenReasons, sources, valueSets bool) string {
+	line := fmt.Sprintf("%s: paths %d resolved, %d several, %d partial, %d unresolved", slug, p.Resolved, p.Several, p.Partial, p.Unresolved)
+	if open := r.OpenReasonsText(); open != "" {
+		line += "; open: " + open
+	}
+	switch {
+	case !sources:
 		line += "; no path sources, re-index"
+	case !valueSets:
+		line += "; no value sets, re-index"
 	}
 	return line
 }
@@ -214,7 +283,11 @@ func (s Summary) WriteText(w io.Writer) error {
 	sort.Strings(counted)
 	for _, slug := range counted {
 		m := s.Members[slug]
-		if _, err := fmt.Fprintln(w, PathStatesLine(slug, *m.PathStates, m.PathSources)); err != nil {
+		var reasons OpenReasons
+		if m.OpenReasons != nil {
+			reasons = *m.OpenReasons
+		}
+		if _, err := fmt.Fprintln(w, PathStatesLine(slug, *m.PathStates, reasons, m.PathSources, m.ValueSets)); err != nil {
 			return fmt.Errorf("httplink: write summary: %w", err)
 		}
 	}

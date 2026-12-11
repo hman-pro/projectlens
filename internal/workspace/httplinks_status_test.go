@@ -62,7 +62,8 @@ func TestHTTPLinkRunViewHostMapAndPathStates(t *testing.T) {
 	at := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 	done := storage.HTTPLinkRun{ID: 3, StartedAt: at, CompletedAt: at, Trigger: "index-all", Status: "completed",
 		Summary: json.RawMessage(`{"counts":{"matched":1},"host_map":{"declared":true,"entries":2},
-			"members":{"web":{"facts_commit":"abc","path_states":{"resolved":40,"partial":12,"unresolved":31},"path_sources":true},
+			"members":{"web":{"facts_commit":"abc","path_states":{"resolved":40,"several":9,"partial":12,"unresolved":31},
+			"open_reasons":{"unknown_binding":20,"library_call":8,"no_call_site":9,"too_many_values":1,"ambiguous_call":2,"go":3},"path_sources":true,"value_sets":true},
 			"old":{"facts_commit":"d","path_states":{"resolved":1,"partial":0,"unresolved":0},"path_sources":false},
 			"none":{"no_facts":true}}}`)}
 	v := NewHTTPLinkRunView(done, done, true)
@@ -70,13 +71,14 @@ func TestHTTPLinkRunViewHostMapAndPathStates(t *testing.T) {
 		t.Fatalf("host_map = %+v", v.HostMap)
 	}
 	w := v.Members["web"]
-	if w.PathStates == nil || *w.PathStates != (HTTPLinkPathStates{Resolved: 40, Partial: 12, Unresolved: 31}) || !w.PathSources {
+	if w.PathStates == nil || *w.PathStates != (HTTPLinkPathStates{Resolved: 40, Several: 9, Partial: 12, Unresolved: 31}) || !w.PathSources || !w.ValueSets ||
+		w.OpenReasons == nil || *w.OpenReasons != (HTTPLinkOpenReasons{UnknownBinding: 20, LibraryCall: 8, NoCallSite: 9, TooManyValues: 1, AmbiguousCall: 2, Go: 3}) {
 		t.Fatalf("web member = %+v", w)
 	}
 	want := []string{
 		"host map: declared, 2 entries",
-		"old: paths 1 resolved, 0 partial, 0 unresolved; no path sources, re-index",
-		"web: paths 40 resolved, 12 partial, 31 unresolved",
+		"old: paths 1 resolved, 0 several, 0 partial, 0 unresolved; no path sources, re-index",
+		"web: paths 40 resolved, 9 several, 12 partial, 31 unresolved; open: 20 unknown_binding, 8 library_call, 9 no_call_site, 1 too_many_values, 2 ambiguous_call, 3 go",
 	}
 	if got := v.DetailLines(); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("detail lines:\n%q\nwant\n%q", got, want)
@@ -85,7 +87,7 @@ func TestHTTPLinkRunViewHostMapAndPathStates(t *testing.T) {
 	if !strings.Contains(string(raw), `"path_sources":false`) {
 		t.Errorf("view JSON lacks path_sources:false for the version-1 member: %s", raw)
 	}
-	if !strings.Contains(string(raw), `"host_map":{"declared":true,"entries":2}`) || !strings.Contains(string(raw), `"path_states":{"resolved":40,"partial":12,"unresolved":31}`) {
+	if !strings.Contains(string(raw), `"host_map":{"declared":true,"entries":2}`) || !strings.Contains(string(raw), `"path_states":{"resolved":40,"several":9,"partial":12,"unresolved":31}`) {
 		t.Errorf("view JSON: %s", raw)
 	}
 
@@ -138,6 +140,7 @@ func jsonKeysOf(t *testing.T, v any) string {
 // that lens status --json and index_status.http_links print.
 func TestHTTPLinkRunViewJSONKeys(t *testing.T) {
 	ps := &HTTPLinkPathStates{}
+	const memberKeys = "facts_commit,path_states,open_reasons,path_sources,value_sets"
 	for _, c := range []struct {
 		name string
 		v    any
@@ -148,10 +151,11 @@ func TestHTTPLinkRunViewJSONKeys(t *testing.T) {
 			Members: map[string]HTTPLinkMember{"a": {}}, HostMap: &HTTPLinkHostMap{}},
 			"run_id,trigger,status,error,started_at,completed_at,counts,model,members,host_map"},
 		{"host map", HTTPLinkHostMap{}, "declared,entries"},
-		{"path states", HTTPLinkPathStates{}, "resolved,partial,unresolved"},
+		{"path states", HTTPLinkPathStates{}, "resolved,several,partial,unresolved"},
+		{"open reasons", HTTPLinkOpenReasons{}, "unknown_binding,library_call,no_call_site,too_many_values,ambiguous_call,go"},
 		{"member facts commit only", HTTPLinkMember{FactsCommit: "c"}, "facts_commit"},
-		{"member with path states", HTTPLinkMember{FactsCommit: "c", PathStates: ps}, "facts_commit,path_states,path_sources"},
-		{"member with path sources", HTTPLinkMember{FactsCommit: "c", PathStates: ps, PathSources: true}, "facts_commit,path_states,path_sources"},
+		{"member with path states", HTTPLinkMember{FactsCommit: "c", PathStates: ps}, memberKeys},
+		{"member with path sources", HTTPLinkMember{FactsCommit: "c", PathStates: ps, PathSources: true, ValueSets: true}, memberKeys},
 		{"member no facts", HTTPLinkMember{NoFacts: true, PathStates: ps}, "no_facts"},
 	} {
 		if got := jsonKeysOf(t, c.v); got != c.want {

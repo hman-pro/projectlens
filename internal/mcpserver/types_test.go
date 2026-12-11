@@ -411,9 +411,10 @@ func TestHTTPPayloadJSONKeys(t *testing.T) {
 	assertKeys(t, "LinkModel", LinkModel{}, "name", "digest", "available", "enabled", "cutoff")
 	assertKeys(t, "LinkMember", LinkMember{FactsCommit: "c"}, "facts_commit")
 	assertKeys(t, "LinkMember with path states", LinkMember{FactsCommit: "c", PathStates: &workspace.HTTPLinkPathStates{}},
-		"facts_commit", "path_states", "path_sources")
+		"facts_commit", "path_states", "open_reasons", "path_sources", "value_sets")
 	assertKeys(t, "LinkMember with path states and sources", LinkMember{FactsCommit: "c", PathStates: &workspace.HTTPLinkPathStates{}, PathSources: true},
-		"facts_commit", "path_states", "path_sources")
-	assertKeys(t, "path states", workspace.HTTPLinkPathStates{}, "resolved", "partial", "unresolved")
+		"facts_commit", "path_states", "open_reasons", "path_sources", "value_sets")
+	assertKeys(t, "path states", workspace.HTTPLinkPathStates{}, "resolved", "several", "partial", "unresolved")
+	assertKeys(t, "open reasons", workspace.HTTPLinkOpenReasons{}, "unknown_binding", "library_call", "no_call_site", "too_many_values", "ambiguous_call", "go")
 	assertKeys(t, "LinkMember no facts", LinkMember{NoFacts: true}, "no_facts")
 }

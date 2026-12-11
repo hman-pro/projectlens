@@ -578,3 +578,27 @@ func TestHTTPLinkRunMembersWithoutPathState(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestHTTPLinkRunMembersWithoutValueSets(t *testing.T) {
+	_, db := migrateScratchCatalog(t)
+	ctx := context.Background()
+	sum := json.RawMessage(`{"members":{
+		"v3":{"facts_commit":"c","path_states":{},"open_reasons":{},"path_sources":true,"value_sets":true},
+		"v2":{"facts_commit":"c","path_states":{},"open_reasons":{},"path_sources":true,"value_sets":false},
+		"old":{"facts_commit":"c"},
+		"none":{"no_facts":true}}}`)
+	if _, err := db.ReplaceHTTPLinks(ctx, storage.HTTPLinkSet{}, storage.HTTPLinkRun{StartedAt: time.Now(),
+		CompletedAt: time.Now(), Trigger: "t", Status: "completed", Summary: sum}); err != nil {
+		t.Fatal(err)
+	}
+	err := db.HTTPLinkSnapshot(ctx, func(r *storage.HTTPLinkReader) error {
+		got, err := r.HTTPLinkRunMembersWithoutValueSets(ctx)
+		if err != nil || !reflect.DeepEqual(got, []string{"old", "v2"}) {
+			t.Errorf("members without value sets = %v %v, want old and v2", got, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
