@@ -594,3 +594,237 @@ func TestResolveAllMatchesResolve(t *testing.T) {
 		t.Errorf("fixture resolves no edge")
 	}
 }
+
+const probesPy = `import requests
+
+NAME = "/n"
+GNAME = "/g"
+
+
+def null_part(c):
+    sfx = None if c else "/v2"
+    requests.get("/api" + sfx)  # q:null-part
+
+
+def null_whole(c):
+    u = None if c else "/v2"
+    requests.get(u)  # q:null-whole
+
+
+def splat(parts):
+    requests.get("{}/{}/{}".format("/a", *parts, "/z"))  # q:splat
+
+
+def splat_index(parts):
+    requests.get("{0}/{2}".format("/a", *parts))  # q:splat-index
+
+
+def dict_splat(kw):
+    requests.get("{}/{x}".format("/a", **kw, x="/b"))  # q:dict-splat
+
+
+def module_outside():
+    requests.get(NAME)  # q:module-outside
+
+
+def set_global():
+    global GNAME
+    GNAME = "/other"
+
+
+def read_global():
+    requests.get(GNAME)  # q:global
+
+
+def counter():
+    n = "/a"
+
+    def bump():
+        nonlocal n
+        n = "/b"
+
+    bump()
+    requests.get(n)  # q:nonlocal
+
+
+def outer():
+    url = "/o"
+
+    def inner():
+        requests.get(url)  # q:closure
+
+    return inner
+`
+
+// probesOtherPy binds NAME of probes.py from another module of another
+// project of the member.
+const probesOtherPy = `import app.probes as p
+
+p.NAME = "/x"
+`
+
+const probesCs = `using System.Collections.Generic;
+using System.Net.Http;
+
+namespace Acme.App
+{
+    public class Probe
+    {
+        private readonly HttpClient http;
+        private string of = "/o";
+        private string tf = "/t";
+        private string thf = "/th";
+        private string af = "/af";
+
+        public string Url { set { http.GetAsync(value); } } // q:value
+
+        public void NullPart(bool c)
+        {
+            string sfx = c ? null : "/v2";
+            http.GetAsync("/api" + sfx); // q:null-part
+        }
+
+        public void NullInterp(bool c)
+        {
+            string sfx = c ? null : "/v2";
+            http.GetAsync($"/api{sfx}"); // q:null-interp
+        }
+
+        public void OutLocal(Dictionary<string, string> d)
+        {
+            string u = "/a";
+            d.TryGetValue("k", out u);
+            http.GetAsync(u); // q:out-local
+        }
+
+        public void RefLocal()
+        {
+            string u = "/a";
+            Fill(ref u);
+            http.GetAsync(u); // q:ref-local
+        }
+
+        public void OutField(Dictionary<string, string> d)
+        {
+            d.TryGetValue("k", out of);
+            http.GetAsync(of); // q:out-field
+        }
+
+        public void OutThisField(Dictionary<string, string> d)
+        {
+            d.TryGetValue("k", out this.thf);
+            http.GetAsync(thf); // q:out-this-field
+        }
+
+        public void TupleLocal((string, string) p)
+        {
+            string u = "/a";
+            (u, _) = p;
+            http.GetAsync(u); // q:tuple-local
+        }
+
+        public void TupleField((string, string) p) { (tf, _) = p; }
+
+        public void ReadTf()
+        {
+            http.GetAsync(tf); // q:tuple-field
+        }
+
+        public void OtherAug(Probe other) { other.af += "/z"; }
+
+        public void ReadAf()
+        {
+            http.GetAsync(af); // q:other-aug
+        }
+    }
+}
+`
+
+func TestValueSetsProbesPython(t *testing.T) {
+	fs := extractAll(t, []srcFile{
+		{rel: "app/probes.py", module: "app.probes", project: "app", src: probesPy},
+		{rel: "tools/other.py", module: "other", project: "tools", src: probesOtherPy},
+	})
+	runValues(t, fs, "app/probes.py", probesPy, map[string]string{
+		"null-part":      "closed local:sfx own '/api*' '/api/v2'",
+		"null-whole":     "closed local:u own '/v2'",
+		"splat":          "closed own '/a/*/*'",
+		"splat-index":    "closed own '/a/*'",
+		"dict-splat":     "closed own '/a//b'",
+		"module-outside": "open unknown_binding",
+		"global":         "open unknown_binding",
+		"nonlocal":       "open unknown_binding local:n",
+		"closure":        "open unknown_binding",
+	})
+	// Control: without the other project's write NAME is the module's.
+	runValues(t, fs[:1], "app/probes.py", probesPy, map[string]string{
+		"module-outside": "closed own '/n'",
+	})
+}
+
+func TestValueSetsProbesCSharp(t *testing.T) {
+	fs := extractAll(t, []srcFile{{rel: "src/App/Probe.cs", project: "src/App", src: probesCs}})
+	runValues(t, fs, "src/App/Probe.cs", probesCs, map[string]string{
+		"value":          "open unknown_binding parameter:value",
+		"null-part":      "closed local:sfx own '/api' '/api/v2'",
+		"null-interp":    "closed local:sfx own '/api' '/api/v2'",
+		"out-local":      "open unknown_binding local:u",
+		"ref-local":      "open unknown_binding local:u",
+		"out-field":      "open unknown_binding field:of",
+		"out-this-field": "open unknown_binding field:thf",
+		"tuple-local":    "open unknown_binding local:u",
+		"tuple-field":    "open unknown_binding field:tf",
+		"other-aug":      "open unknown_binding field:af",
+	})
+}
+
+const libApiCs = `using System.Net.Http;
+
+namespace Lib
+{
+    public class Api
+    {
+        private readonly HttpClient http;
+        public string Url = "/a";
+        public string Path = "/p";
+
+        public void Get()
+        {
+            http.GetAsync(Url); // q:owner-other
+        }
+
+        public void GetPath()
+        {
+            http.GetAsync(Path); // q:outside-other
+        }
+    }
+}
+`
+
+const appUseCs = `namespace App
+{
+    public class Use
+    {
+        public void Make(string u) { var a = new Lib.Api { Url = u }; }
+
+        public void Set(Lib.Api a) { a.Path = "/x"; }
+    }
+}
+`
+
+// FR-003's scope is the member: a field bound from another project of the
+// member, by an object initializer or through another object, opens the set.
+func TestValueSetsMultiProject(t *testing.T) {
+	fs := extractAll(t, []srcFile{
+		{rel: "src/Lib/Api.cs", project: "src/Lib", src: libApiCs},
+		{rel: "src/App/Use.cs", project: "src/App", src: appUseCs},
+	})
+	runValues(t, fs, "src/Lib/Api.cs", libApiCs, map[string]string{
+		"owner-other":   "open unknown_binding field:Url",
+		"outside-other": "open unknown_binding field:Path",
+	})
+	runValues(t, fs[:1], "src/Lib/Api.cs", libApiCs, map[string]string{
+		"owner-other":   "closed field:Url '/a'",
+		"outside-other": "closed field:Path '/p'",
+	})
+}

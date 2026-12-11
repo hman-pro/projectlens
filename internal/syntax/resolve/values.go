@@ -94,14 +94,25 @@ type ValueIndex struct {
 	built  bool
 	byPath map[string]int
 	args   []map[syntax.Pos][]argAt // by file: the call arguments starting at a position
-	// Augmented bindings, which the binder leaves out (receiver typing
-	// ignores them): of a name in a scope, of a field of a type, and of a
-	// field through another object.
-	augName    []map[int]map[string]bool // by file, FromSymbol, then name
-	augField   map[classKey]map[string]bool
-	augOutside map[outsideKey]bool
-	consts     map[constKey]string // class-body string constants
+	// Writes of no recorded value, which the binder leaves out (receiver
+	// typing ignores them): augmented assignments and C# out/ref and
+	// deconstruction writes of a name in a scope (written) or of a field of
+	// a type (unvalued).
+	written  []map[int]map[string]bool // by file, FromSymbol, then name
+	unvalued map[classKey]map[string]bool
+	// escaped: by file, the Python names a function declares `global` or
+	// `nonlocal`, written from a scope the evaluator does not follow.
+	escaped []map[string]bool
+	// outside: fields of any type of the member that may be bound through
+	// another object (an Outside field, an object initializer of a type of
+	// another project or outside the member), by language and name. The
+	// binder's own set is per project.
+	outside map[langName]bool
+	consts  map[constKey]string // class-body string constants
 }
+
+// langName names a field by language and name, member-wide.
+type langName struct{ lang, name string }
 
 // argAt is argument arg of call call of a file.
 type argAt struct{ call, arg int }
@@ -119,9 +130,10 @@ func (v *ValueIndex) build() {
 	files := v.r.files
 	v.byPath = make(map[string]int, len(files))
 	v.args = make([]map[syntax.Pos][]argAt, len(files))
-	v.augName = make([]map[int]map[string]bool, len(files))
-	v.augField = map[classKey]map[string]bool{}
-	v.augOutside = map[outsideKey]bool{}
+	v.written = make([]map[int]map[string]bool, len(files))
+	v.escaped = make([]map[string]bool, len(files))
+	v.unvalued = map[classKey]map[string]bool{}
+	v.outside = map[langName]bool{}
 	v.consts = map[constKey]string{}
 	for fi := range files {
 		f := &files[fi]
@@ -137,31 +149,36 @@ func (v *ValueIndex) build() {
 			}
 		}
 		proj := v.b.fileProject(fi)
-		v.augName[fi] = map[int]map[string]bool{}
+		v.written[fi] = map[int]map[string]bool{}
+		v.escaped[fi] = map[string]bool{}
 		for _, a := range f.Assigns {
-			if !a.Aug {
-				continue
+			if a.Aug {
+				v.write(fi, a.FromSymbol, a.Target)
 			}
-			if v.augName[fi][a.FromSymbol] == nil {
-				v.augName[fi][a.FromSymbol] = map[string]bool{}
-			}
-			v.augName[fi][a.FromSymbol][a.Target] = true
-			// C#: `x += v` in a member that declares no x augments a field,
-			// as the binder takes `x = v` there.
-			if f.Language == "csharp" && a.FromSymbol >= 0 && len(v.b.locals[fi][a.FromSymbol][a.Target]) == 0 {
-				if k, ok := v.b.owner(fi, a.FromSymbol); ok {
-					v.markAugField(k, a.Target)
-				}
+		}
+		for _, l := range f.Locals {
+			switch {
+			case !l.Ref:
+			case f.Language == "python":
+				v.escaped[fi][l.Name] = true
+			default:
+				v.write(fi, l.FromSymbol, l.Name)
 			}
 		}
 		for _, fd := range f.Fields {
 			switch {
-			case !fd.Aug:
 			case fd.Outside:
-				v.augOutside[outsideKey{f.Language, proj, fd.Name}] = true
-			default:
+				v.outside[langName{f.Language, fd.Name}] = true
+			case fd.Aug || fd.Ref:
 				if k, ok := v.b.owner(fi, fd.FromSymbol); ok {
-					v.markAugField(k, fd.Name)
+					v.markUnvalued(k, fd.Name)
+				}
+			case fd.Owner != "":
+				// `new T { X = v }` with T no type of this project: another
+				// project's or the member's outside (the binder drops it).
+				t := boundType{file: fi, name: fd.Owner, origin: originCtor}
+				if len(v.b.projectTypes(v.b.fileCtx(fi, fd.FromSymbol), t)) == 0 {
+					v.outside[langName{f.Language, fd.Name}] = true
 				}
 			}
 		}
@@ -174,11 +191,26 @@ func (v *ValueIndex) build() {
 	}
 }
 
-func (v *ValueIndex) markAugField(k classKey, name string) {
-	if v.augField[k] == nil {
-		v.augField[k] = map[string]bool{}
+// write records a write of no recorded value to name in scope sym of file
+// fi. In C# a member that does not declare the name writes a field, as the
+// binder takes `x = v` there.
+func (v *ValueIndex) write(fi, sym int, name string) {
+	if v.written[fi][sym] == nil {
+		v.written[fi][sym] = map[string]bool{}
 	}
-	v.augField[k][name] = true
+	v.written[fi][sym][name] = true
+	if v.r.files[fi].Language == "csharp" && sym >= 0 && !v.b.isLocal(fi, sym, name) {
+		if k, ok := v.b.owner(fi, sym); ok {
+			v.markUnvalued(k, name)
+		}
+	}
+}
+
+func (v *ValueIndex) markUnvalued(k classKey, name string) {
+	if v.unvalued[k] == nil {
+		v.unvalued[k] = map[string]bool{}
+	}
+	v.unvalued[k][name] = true
 }
 
 // ValueSets returns one value set per query, in the same order (research
@@ -230,10 +262,12 @@ type at struct {
 
 // val is one value under evaluation. bare marks a literal or other
 // expression that is the whole value: opaque as a part of a value, open as
-// a whole.
+// a whole. null marks null or None: no value as a whole, and as a part
+// (nullPart) the empty string in C# and opaque in Python.
 type val struct {
 	parts []Part
 	bare  bool
+	null  bool
 }
 
 // result is a set of values under evaluation, or an open set.
@@ -280,6 +314,14 @@ func (ev *evaluator) query(q ValueQuery) ValueSet {
 	s := at{fi, c.FromSymbol, v.b.fieldDeclarator(fi, c.FromSymbol)}
 	r := ev.expr(s, c.Expr.Args[hit.arg])
 	if !r.open {
+		// A null whole value adds no value.
+		kept := r.vals[:0:0]
+		for _, x := range r.vals {
+			if !x.null {
+				kept = append(kept, x)
+			}
+		}
+		r.vals = kept
 		if len(r.vals) == 0 {
 			r.open, r.reason = true, ReasonUnknownBinding // an empty set is open
 		}
@@ -309,7 +351,7 @@ func (ev *evaluator) expr(s at, e syntax.Expr) result {
 	case syntax.ExprString:
 		return litResult(e.Text)
 	case syntax.ExprNull:
-		return result{} // adds no value
+		return result{vals: []val{{null: true}}}
 	case syntax.ExprCond:
 		if len(e.Args) == 0 {
 			return bareResult()
@@ -324,7 +366,7 @@ func (ev *evaluator) expr(s at, e syntax.Expr) result {
 		for i, p := range e.Args {
 			rs[i] = ev.expr(s, p)
 		}
-		return product(rs)
+		return product(rs, lang)
 	case syntax.ExprName:
 		return ev.name(s, e)
 	case syntax.ExprAttr:
@@ -368,26 +410,79 @@ func (ev *evaluator) parameter(_ at, l syntax.Local) result {
 	return r
 }
 
-// name evaluates a bare name at s: a local of the function, else (Python) a
-// module-level name of the file, else (C#) a constant or field of the
-// enclosing type, else a leaf.
+// name evaluates a bare name at s: a local of the function, else (Python)
+// open when an enclosing function binds it, else a module-level name of the
+// file; (C#) a setter's `value`, else a constant or field of the enclosing
+// type; else a leaf.
 func (ev *evaluator) name(s at, e syntax.Expr) result {
-	b, n := ev.v.b, e.Text
-	py := ev.v.r.files[s.file].Language == "python"
+	v, b, n := ev.v, ev.v.b, e.Text
+	py := v.r.files[s.file].Language == "python"
 	// A Python function that augments a name binds it.
-	if s.sym >= 0 && (b.isLocalIn(s.file, s.sym, n, s.init) || (py && ev.v.augName[s.file][s.sym][n])) {
+	local := s.sym >= 0 && (b.isLocalIn(s.file, s.sym, n, s.init) || (py && v.written[s.file][s.sym][n]))
+	if py && v.escaped[s.file][n] {
+		// `global n` or `nonlocal n` somewhere in the file: written from a
+		// scope not followed.
+		r := openResult(ReasonUnknownBinding)
+		if local {
+			r = r.withForm(formLocal, n)
+		}
+		return r
+	}
+	if local {
 		return ev.scoped(s, n, true)
 	}
 	if py {
-		if b.assigned(s.file, -1, n) || b.declaredAt(s.file, -1, n) || ev.v.augName[s.file][-1][n] {
+		if ev.enclosingBinds(s, n) {
+			return openResult(ReasonUnknownBinding) // a closure's variable
+		}
+		if b.assigned(s.file, -1, n) || b.declaredAt(s.file, -1, n) || v.written[s.file][-1][n] {
+			if v.outside[langName{"python", n}] {
+				return openResult(ReasonUnknownBinding) // `m.n = v` from another module
+			}
 			return ev.scoped(at{s.file, -1, false}, n, false)
 		}
 		return leafResult(e, false)
+	}
+	if n == "value" && ev.accessor(s) {
+		// The implicit parameter of a set, init, add or remove accessor.
+		return ev.parameter(s, syntax.Local{FromSymbol: s.sym, Name: n, Param: 0})
 	}
 	if k, ok := b.owner(s.file, s.sym); ok && ev.inHierarchy(k, n) {
 		return ev.member(k, n)
 	}
 	return leafResult(e, false)
+}
+
+// accessor reports whether C# code at s may sit in an accessor with an
+// implicit `value` parameter: a property's or event's body, or a type's
+// (indexer accessors carry the type as their symbol).
+func (ev *evaluator) accessor(s at) bool {
+	f := &ev.v.r.files[s.file]
+	if s.sym < 0 || s.sym >= len(f.Symbols) {
+		return false
+	}
+	k := f.Symbols[s.sym].Kind
+	return k == "property" || k == "event" || typeKinds[k]
+}
+
+// enclosingBinds reports whether a Python function enclosing the function
+// at s binds n.
+func (ev *evaluator) enclosingBinds(s at, n string) bool {
+	f := &ev.v.r.files[s.file]
+	if s.sym < 0 || s.sym >= len(f.Symbols) {
+		return false
+	}
+	in := &f.Symbols[s.sym]
+	for i := range f.Symbols {
+		o := &f.Symbols[i]
+		if i == s.sym || (o.Kind != "func" && o.Kind != "method") || o.LineStart > in.LineStart || o.LineEnd < in.LineEnd {
+			continue
+		}
+		if ev.v.b.isLocal(s.file, i, n) || ev.v.written[s.file][i][n] {
+			return true
+		}
+	}
+	return false
 }
 
 // scoped evaluates the bindings of name n in scope s: a function's
@@ -446,7 +541,7 @@ func (ev *evaluator) bindings(s at, n string) (r result, param bool) {
 			addLocals(at{p.file, p.sym, false}, b.locals[p.file][p.sym][n])
 		}
 	}
-	if ev.v.augName[s.file][s.sym][n] {
+	if ev.v.written[s.file][s.sym][n] {
 		return openResult(ReasonUnknownBinding), param
 	}
 	return nonEmpty(union(rs)), param
@@ -468,7 +563,7 @@ func (ev *evaluator) inHierarchy(k classKey, n string) bool {
 		return true
 	}
 	for _, ck := range b.hierarchy(k) {
-		if ev.v.augField[ck][n] {
+		if ev.v.unvalued[ck][n] {
 			return true
 		}
 		for _, fb := range b.fields[ck] {
@@ -509,12 +604,12 @@ func (ev *evaluator) constant(k classKey, n string) (result, bool) {
 		}
 		level = next
 	}
-	if len(owners) == 0 || b.outside[outsideKey{k.lang, k.project, n}] || v.augOutside[outsideKey{k.lang, k.project, n}] {
+	if len(owners) == 0 || v.outside[langName{k.lang, n}] {
 		return result{}, false
 	}
 	var rs []result
 	for _, ck := range b.hierarchy(k) {
-		if v.augField[ck][n] {
+		if v.unvalued[ck][n] {
 			return result{}, false
 		}
 		for _, fb := range b.fields[ck] {
@@ -564,13 +659,12 @@ func (ev *evaluator) field(k classKey, n string) result {
 
 func (ev *evaluator) fieldBindings(k classKey, n string) result {
 	v, b := ev.v, ev.v.b
-	ok := outsideKey{k.lang, k.project, n}
-	if b.outside[ok] || v.augOutside[ok] {
+	if v.outside[langName{k.lang, n}] {
 		return openResult(ReasonUnknownBinding)
 	}
 	hier := b.hierarchy(k)
 	for _, ck := range hier {
-		if v.augField[ck][n] {
+		if v.unvalued[ck][n] {
 			return openResult(ReasonUnknownBinding)
 		}
 	}
@@ -614,8 +708,9 @@ func union(rs []result) result {
 }
 
 // product is the concatenation of rs: every combination of one value of
-// each, in order, open when one is or when more than MaxValues result.
-func product(rs []result) result {
+// each, in order, open when one is or when more than MaxValues result. A
+// null part is nullPart(lang).
+func product(rs []result, lang string) result {
 	out := result{vals: []val{{}}}
 	for _, r := range rs {
 		if out.form == "" {
@@ -634,8 +729,12 @@ func product(rs []result) result {
 		next := make([]val, 0, len(out.vals)*len(r.vals))
 		for _, a := range out.vals {
 			for _, p := range r.vals {
-				parts := make([]Part, 0, len(a.parts)+len(p.parts))
-				parts = append(append(parts, a.parts...), p.parts...)
+				pp := p.parts
+				if p.null {
+					pp = []Part{nullPart(lang)}
+				}
+				parts := make([]Part, 0, len(a.parts)+len(pp))
+				parts = append(append(parts, a.parts...), pp...)
 				next = append(next, val{parts: parts})
 			}
 		}
@@ -648,6 +747,15 @@ func product(rs []result) result {
 	return out
 }
 
+// nullPart is null as a part of a string: C# concatenation and
+// interpolation give "", Python an error or "None".
+func nullPart(lang string) Part {
+	if lang == "csharp" {
+		return Part{Kind: PartLit}
+	}
+	return Part{Kind: PartOpaque}
+}
+
 // normalize merges adjacent literal parts of each value (an empty literal
 // stays only as a value's single part), then sorts and deduplicates the
 // values.
@@ -655,7 +763,9 @@ func normalize(vs []val) []val {
 	seen := map[string]bool{}
 	out := make([]val, 0, len(vs))
 	for _, x := range vs {
-		x.parts = mergeLits(x.parts)
+		if !x.null {
+			x.parts = mergeLits(x.parts)
+		}
 		k := valKey(x)
 		if !seen[k] {
 			seen[k] = true
@@ -700,14 +810,18 @@ func valKey(x val) string {
 	if x.bare {
 		b.WriteByte('#')
 	}
+	if x.null {
+		b.WriteByte('~')
+	}
 	return b.String()
 }
 
 // formatConcat interprets Python `"...".format(args)` and C#
 // `string.Format("...", args)` as a concatenation: each `{}`, `{0}` or
 // `{name}` placeholder (a format spec or alignment dropped) becomes its
-// argument, or an opaque part when no argument matches; `{{` and `}}` are
-// braces. ok is false for any other call or a malformed template.
+// argument, or an opaque part when no argument matches or a `*x` argument
+// comes at or before its position; `{{` and `}}` are braces. ok is false
+// for any other call, a malformed template or C# named arguments.
 func formatConcat(lang string, e syntax.Expr) (syntax.Expr, bool) {
 	var tmpl string
 	var args []syntax.Expr
@@ -722,12 +836,31 @@ func formatConcat(lang string, e syntax.Expr) (syntax.Expr, bool) {
 	}
 	var pos []syntax.Expr
 	kw := map[string]syntax.Expr{}
+	splat := -1 // the position of the first `*x` argument
 	for _, a := range args {
-		if a.Key != "" {
+		switch {
+		case lang == "csharp" && a.Key != "":
+			return syntax.Expr{}, false // named arguments: not interpreted
+		case a.Key != "":
 			kw[a.Key] = a
-		} else {
+		case a.Kind == syntax.ExprOther && a.Text == "**":
+			// keywords only; an explicit keyword cannot also come from it
+		case a.Kind == syntax.ExprOther && a.Text == "*":
+			if splat < 0 {
+				splat = len(pos)
+			}
+			pos = append(pos, a)
+		default:
 			pos = append(pos, a)
 		}
+	}
+	// positional returns the argument at position i: opaque from a `*x`
+	// argument on, whose length is unknown.
+	positional := func(i int) (syntax.Expr, bool) {
+		if i >= len(pos) || (splat >= 0 && i >= splat) {
+			return syntax.Expr{}, false
+		}
+		return pos[i], true
 	}
 	opaque := syntax.Expr{Kind: syntax.ExprOther}
 	out := syntax.Expr{Kind: syntax.ExprConcat}
@@ -761,13 +894,13 @@ func formatConcat(lang string, e syntax.Expr) (syntax.Expr, bool) {
 			arg := opaque
 			switch {
 			case field == "":
-				if next < len(pos) {
-					arg = pos[next]
+				if a, ok := positional(next); ok {
+					arg = a
 				}
 				next++
 			case isDigits(field):
-				if n := atoi(field); n < len(pos) {
-					arg = pos[n]
+				if a, ok := positional(atoi(field)); ok {
+					arg = a
 				}
 			default:
 				if a, ok := kw[field]; ok {
