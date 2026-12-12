@@ -265,6 +265,12 @@ Full details in [`agent/skills/use-projectlens/SKILL.md`](../agent/skills/use-pr
 > optional host map narrows it further: see
 > [`operations.md`](operations.md#cross-service-http-links).
 
+> **Changed with caller value sets (spec 011).** The skill now explains
+> `several` calls with `path_patterns`, `path_open_reason`, and the
+> `not_fit` part (follow up with `not_fit_repo`). Run `lens agent install
+> <claude|codex>` again, run `lens migrate` (catalog migration `c004`) and
+> re-index each member once to get value sets.
+
 ### `capture-knowledge` at a glance
 
 The skill defines **9 trigger signals** that mean "this is worth

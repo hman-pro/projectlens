@@ -232,8 +232,8 @@ These are the recurring shapes. Follow them — don't reinvent.
 4. `unresolved_capped: true` means only 50 of `unresolved_total` are shown;
    pass `unresolved_repo` (a member, or `"*"`) for that member's full list.
    **The answer is not closed while `not_ruled_out` is non-empty.** That part
-   lists calls whose URL path is not fully known (`path_state` `partial` or
-   `unresolved`) and that the known part of the path does not rule out, plus
+   lists calls whose URL path is not fully known (`path_state` `partial`,
+   `unresolved` or `several`) and that the known part of the path does not rule out, plus
    model links elsewhere that list this endpoint as a candidate. Any of them
    may be a caller. Do not say a change is safe, or that an endpoint has no
    callers, before you have dealt with them:
@@ -256,6 +256,30 @@ These are the recurring shapes. Follow them — don't reinvent.
      (`docs/operations.md`). `members_without_path_state` lists members whose
      facts predate path sources; their calls cannot be narrowed until they
      are re-indexed.
+   - **`several` and `path_patterns`.** A call with `path_state: several`
+     has a closed value set: its own member's code shows every value the path
+     can take (`path_values` of them), listed in `path_patterns` (`*` is an
+     unknown part). Read the patterns instead of following the code: if one
+     can be this endpoint's route, the call may be a caller, and it is in
+     `not_ruled_out`. A closed set is what that member's code shows, not a
+     proof: a value can still arrive from outside it.
+   - **`path_open_reason`** says why an open (`partial`/`unresolved`) call
+     has no list: `unknown_binding` (loop variable, reassigned in place, a
+     field set elsewhere: read the code), `no_call_site` (nothing in the
+     member passes this parameter: look at other members and entry points),
+     `library_call` (a library builds the value), `too_many_values` (more than
+     16), `ambiguous_call`, `go` (Go members have no value sets). `no_value_sets`
+     (the member is in `members_without_value_sets`) means its facts predate
+     value sets: it needs a re-index, and its calls are never in `not_fit`.
+   - **`not_fit_total` and `not_fit_by_member`** count calls whose visible
+     values cannot reach this endpoint: by the member's own values they
+     cannot call it, so they are not shown as callers. That is not proof of
+     absence: another value may reach them from outside the member's code. When this endpoint's change could matter to a
+     member's counted calls, call again with `not_fit_repo=<member>` (or
+     `"*"`) and check the calls whose `path_patterns` look close. A call
+     with a closed set can also appear in `unresolved` for an endpoint its
+     values cannot reach; treat that as a shortlist candidate to check, as
+     for any `unresolved` call.
    - Every caller has `path_state`; `resolved` means the path text is known
      from the code, starting at `/` or a host. A link on a resolved call can
      still be wrong (a lookalike route), so weigh `measured`.
@@ -464,7 +488,7 @@ payload — text is for humans, fields are for you.
 | `get_package_summary` | `PackageSummaryListPayload` | `packages[]` (each: `repo`, `generated_at`, `age_minutes`, `stale`, `exported_symbols[]`), home first; `scope` |
 | `get_data_context` | `DataContextPayload` | `name`, `kind`, `database`, `not_found`, `ambiguous` + `candidates[]` (`kind`, `database`, `repo` for SQL tables), `columns[]` (SQL tables), `repos[]` (`repo`, `readers`, `writers`, `references` (full counts), `lines[]`, `reference_lines[]`: `direction` ∈ `read\|write\|both\|reference`, `symbol`, `kind`, `scip_symbol`, `file_path`, `line`, `confidence_class`, `provenance` ∈ `data_access\|sql_scanner`, `via`, `via_scip`, `calls`, `via_repo`, `hops`, `candidate_databases`), `unresolved[]` + `unresolved_count`, `unresolved_calls[]` (`repo`, `symbol`, `file_path`, `line`, `name`, `candidates`) + `unresolved_call_count`, `truncated` (lines capped at 200), `trust.worst_class`, `scope` |
 | `list_data_containers` | `DataListPayload` | `databases[]` (`kind`, `database`, `containers[]`: `name`, `repo` (SQL tables only), `readers`, `writers`, `references`, `repos[]`), `unresolved_count`, `unresolved_call_count`, `scope` |
-| `get_http_links` | `HTTPCallersPayload` (callers), `HTTPDependenciesPayload`, `HTTPDependentsPayload`, `HTTPMapPayload` | `mode`, `endpoint{identity,repo,methods,route,handler,scip_symbol}`, `callers{matched,model_linked,possible}[]`, `unresolved[]`, `unresolved_total`, `unresolved_capped`, `ambiguous`, `candidates[]`, `not_found`; `not_ruled_out[]`, `not_ruled_out_total`, `not_ruled_out_by_member`, `not_ruled_out_capped`, `host_map_declared`, `members_without_path_state[]`; callers carry `label`, `provenance`, `confidence_class`, `confidence`, `endpoint`, `evidence`, `rank`, `external_host`, `path_state`, `path_source`, `path_source_name`, `measured`; `members_without_facts[]`, `link_run` |
+| `get_http_links` | `HTTPCallersPayload` (callers), `HTTPDependenciesPayload`, `HTTPDependentsPayload`, `HTTPMapPayload` | `mode`, `endpoint{identity,repo,methods,route,handler,scip_symbol}`, `callers{matched,model_linked,possible}[]`, `unresolved[]`, `unresolved_total`, `unresolved_capped`, `ambiguous`, `candidates[]`, `not_found`; `not_ruled_out[]`, `not_ruled_out_total`, `not_ruled_out_by_member`, `not_ruled_out_capped`, `not_fit[]` (empty unless `not_fit_repo` is given), `not_fit_total`, `not_fit_by_member`, `host_map_declared`, `members_without_path_state[]`, `members_without_value_sets[]`; callers carry `label`, `provenance`, `confidence_class`, `confidence`, `endpoint`, `evidence`, `rank`, `external_host`, `path_state`, `path_source`, `path_source_name`, `path_values`, `path_patterns`, `path_open_reason`, `measured`; `members_without_facts[]`, `link_run` |
 | `get_change_history` | `ChangeHistoryPayload` | `repo`, `target_kind` ∈ `file\|symbol`, `evidence` (set when symbol), `records[]`; or `ambiguous`, `candidates[]`, `candidate_count` |
 | `get_coupling` | `CouplingPayload` | `repo`, `coupled[].strength`, `min_strength` |
 | `index_status` | `IndexStatusPayload` | `workspace`, `home?`, `members[]` (`repo`, `state` ∈ `ready\|missing\|not_indexed\|not_ready`, `indexed_commit`, `head`, `dirty`, `stale` (ready only), `last_run`, `stages`, `languages`, `data?` (when the workspace declares data: `accesses`, `extracted`, `inferred`, `ambiguous`, `references`, `unresolved`; stage `metrics.data` also has `outbound_calls`, `reexports`)), `data_declarations_unmatched?` (declared entries no member matched, judged over every member whatever the scope; `[]` when all match, absent when it cannot be judged), `workspace_run?`, `providers[].state` ∈ `reachable\|configured\|not_configured\|error`, `scope`; `repo: "*"` or no home lists every member |

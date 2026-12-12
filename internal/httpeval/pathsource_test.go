@@ -9,7 +9,7 @@ import (
 // sites for wrappers) and returns them by line.
 func callersOf(files []FileText, sites map[symKey][]CallSite, cfg []ConfigValue) map[string]Caller {
 	c := &Corpus{Files: files, Redactor: NewRedactor(), sites: sites, Config: cfg}
-	_, _, _, callers := extractAll(c)
+	_, _, _, callers := extractAll(c, nil)
 	out := map[string]Caller{}
 	for _, cl := range callers {
 		out[cl.File+":"+itoa(cl.Line)] = cl

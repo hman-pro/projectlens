@@ -118,9 +118,23 @@ func catchAllMayBeEmpty(s string) bool {
 // by glob, or a run of segments whose first starts with its literal prefix and
 // whose last ends with its literal suffix. fold compares literals
 // case-insensitively (C#). It is exact for this token model and never rules a
-// call out on a guess; an empty pattern is "*" and contradicts nothing.
+// call out on a guess; an empty pattern is "*" and contradicts nothing. The
+// stored route may lack a mount prefix the extractor did not compose (an
+// app-level include_router prefix, a router mounted from another file), so
+// MayReach asks whether some prefix M (any run of zero or more segments)
+// makes M + route fit the pattern: the route side starts with an any-run.
 func MayReach(pattern, template string, fold bool) bool {
-	p, t := patternTokens(pattern), templateTokens(template)
+	return reach(patternTokens(pattern), append([]tok{{kind: tokAny}}, templateTokens(template)...), fold)
+}
+
+// anchoredReach is MayReach with the route taken as the whole path (no
+// mount prefix).
+func anchoredReach(pattern, template string, fold bool) bool {
+	return reach(patternTokens(pattern), templateTokens(template), fold)
+}
+
+// reach runs the dynamic program over pattern tokens p and template tokens t.
+func reach(p, t []tok, fold bool) bool {
 	// reach[i][j]: the first i pattern tokens and first j template tokens can
 	// be matched against each other.
 	reach := make([][]bool, len(p)+1)
@@ -144,6 +158,16 @@ func MayReach(pattern, template string, fold bool) bool {
 				reach[i][j+1] = true // the run takes no more pattern
 				if i < len(p) {
 					reach[i+1][j] = true // the run takes pattern token i
+				}
+				if i < len(p) && p[i].kind == tokMix {
+					// A mixed segment may start inside the run (its prefix is
+					// there) and end in a later template segment.
+					_, suf := mixAffixes(p[i].text)
+					for k := j + 1; k < len(t); k++ {
+						if edgeFits(t[k], suf, fold, false) {
+							reach[i+1][k+1] = true
+						}
+					}
 				}
 				continue
 			}

@@ -30,8 +30,12 @@ type binder struct {
 // of a member to a name it does not declare. sym is the symbol that binds
 // it, whose parameters a value may name.
 type fieldBinding struct {
-	file  int
-	sym   int
+	file int
+	sym  int
+	// at is the symbol the binding sits in (its fact's FromSymbol), where
+	// the value's names are evaluated (spec 011); sym is -1 for an object
+	// initializer's binding, whose value names no parameter of the type.
+	at    int
 	name  string
 	value *syntax.Expr
 	union []string
@@ -81,10 +85,16 @@ func newBinder(r *resolver, order []int) *binder {
 		f := &r.files[fi]
 		b.assigns[fi] = map[int][]syntax.Assign{}
 		for _, a := range f.Assigns {
+			if a.Aug {
+				continue // spec 011 fact; receiver typing ignores it
+			}
 			b.assigns[fi][a.FromSymbol] = append(b.assigns[fi][a.FromSymbol], a)
 		}
 		b.locals[fi] = map[int]map[string][]syntax.Local{}
 		for _, v := range f.Locals {
+			if v.Ref || v.FromSymbol < 0 && !v.Declared {
+				continue // spec 011 facts; receiver typing ignores them
+			}
 			if b.locals[fi][v.FromSymbol] == nil {
 				b.locals[fi][v.FromSymbol] = map[string][]syntax.Local{}
 			}
@@ -100,7 +110,10 @@ func newBinder(r *resolver, order []int) *binder {
 			}
 		}
 		for _, fd := range f.Fields {
-			fb := fieldBinding{file: fi, sym: fd.FromSymbol, name: fd.Name, value: fd.Value, union: fd.Union, typ: fd.Type,
+			if fd.Aug || fd.Ref {
+				continue // spec 011 fact; receiver typing ignores it
+			}
+			fb := fieldBinding{file: fi, sym: fd.FromSymbol, at: fd.FromSymbol, name: fd.Name, value: fd.Value, union: fd.Union, typ: fd.Type,
 				declares: fd.Owner == "", init: fd.Owner == "" && b.declarator(fi, fd.FromSymbol, fd.Name)}
 			switch {
 			case fd.Outside:
@@ -122,12 +135,12 @@ func newBinder(r *resolver, order []int) *binder {
 		if f.Language == "csharp" {
 			// `x = v` in a member that declares no x sets a field.
 			for _, a := range f.Assigns {
-				if a.FromSymbol < 0 || len(b.locals[fi][a.FromSymbol][a.Target]) > 0 {
+				if a.Aug || a.FromSymbol < 0 || len(b.locals[fi][a.FromSymbol][a.Target]) > 0 {
 					continue
 				}
 				if k, ok := b.owner(fi, a.FromSymbol); ok {
 					v := a.Value
-					b.fields[k] = append(b.fields[k], fieldBinding{file: fi, sym: a.FromSymbol, name: a.Target, value: &v})
+					b.fields[k] = append(b.fields[k], fieldBinding{file: fi, sym: a.FromSymbol, at: a.FromSymbol, name: a.Target, value: &v})
 				}
 			}
 		}
@@ -400,7 +413,7 @@ func (s *bound) addValue(lang string, fi int, v syntax.Expr, decl string) {
 			s.addValue(lang, fi, br, decl)
 		}
 		return
-	case syntax.ExprLiteral, syntax.ExprString:
+	case syntax.ExprLiteral, syntax.ExprConcat, syntax.ExprString:
 		s.literal = true
 		return
 	case syntax.ExprCall:

@@ -63,18 +63,29 @@ func ExtractCalls(f FileText) []RawCall {
 }
 
 // callAt builds a call from the argument at index urlIdx of the call whose "("
-// is at open. It returns false when the argument is missing.
-func callAt(s srcText, start, open, urlIdx int, method string) (RawCall, bool) {
+// is at open. It returns false when the argument is missing. The call's urlPos
+// is where the URL value starts, past any url=/uri= keyword.
+func callAt(s srcText, start, open, urlIdx int, method string, csharp bool) (RawCall, bool) {
 	args, _ := parseArgs(s.text, open, urlIdx+1)
 	if len(args) <= urlIdx || args[urlIdx].text == "" {
 		return RawCall{}, false
 	}
 	u := args[urlIdx].text
+	skip := 0
 	if k := strings.TrimSpace(strings.SplitN(u, "=", 2)[0]); (k == "url" || k == "uri") && strings.Contains(u, "=") && !strings.HasPrefix(u, "=") {
-		u = strings.TrimSpace(strings.SplitN(u, "=", 2)[1])
+		rest := strings.SplitN(u, "=", 2)[1]
+		skip = strings.Index(u, "=") + 1 + len(rest) - len(strings.TrimLeft(rest, " \t\r\n"))
+		u = strings.TrimSpace(rest)
+	} else if m := csNamedArgRe.FindString(u); csharp && m != "" && !strings.HasPrefix(u[strings.Index(u, ":")+1:], ":") {
+		skip = len(m) // a C# "name:" argument, not "global::X"
 	}
-	return RawCall{Ref: Ref{Line: s.line(start)}, Method: method, URLExpr: collapse(u)}, true
+	return RawCall{Ref: Ref{Line: s.line(start)}, Method: method, URLExpr: collapse(u),
+		urlPos: s.pos(args[urlIdx].start + skip)}, true
 }
+
+// csNamedArgRe matches the "name:" prefix of a C# named argument and the
+// spaces after it.
+var csNamedArgRe = regexp.MustCompile(`^[A-Za-z_]\w*\s*:\s*`)
 
 var (
 	pyCallRe    = regexp.MustCompile(`\b(requests|httpx|(?i:\w*(?:session|client)\w*))\.(get|post|put|patch|delete|head|options|request)\(`)
@@ -166,12 +177,12 @@ func pythonCalls(s srcText) []RawCall {
 			if ok {
 				method = strings.ToUpper(lit)
 			}
-			if c, ok := callAt(s, m[0], m[1]-1, 1, method); ok {
+			if c, ok := callAt(s, m[0], m[1]-1, 1, method, false); ok {
 				out = keepCall(out, c)
 			}
 			continue
 		}
-		if c, ok := callAt(s, m[0], m[1]-1, 0, strings.ToUpper(verb)); ok {
+		if c, ok := callAt(s, m[0], m[1]-1, 0, strings.ToUpper(verb), false); ok {
 			out = keepCall(out, c)
 		}
 	}
@@ -192,7 +203,7 @@ func csharpCalls(s srcText) []RawCall {
 				method = strings.ToUpper(v)
 			}
 		}
-		if c, ok := callAt(s, m[0], m[1]-1, 0, method); ok {
+		if c, ok := callAt(s, m[0], m[1]-1, 0, method, true); ok {
 			// On an HTTP-like receiver or through an HttpClient-only *JsonAsync
 			// extension, a slash-less literal is a relative URL against the
 			// client's base address ("health"), not a key.
@@ -205,7 +216,7 @@ func csharpCalls(s srcText) []RawCall {
 	}
 	for _, m := range csRequestRe.FindAllStringSubmatchIndex(s.text, -1) {
 		open := strings.IndexByte(s.text[m[0]:], '(') + m[0]
-		if c, ok := callAt(s, m[0], open, 1, strings.ToUpper(s.text[m[2]:m[3]])); ok {
+		if c, ok := callAt(s, m[0], open, 1, strings.ToUpper(s.text[m[2]:m[3]]), true); ok {
 			out = append(out, c) // an HttpRequestMessage URI is a URL even without "/"
 		}
 	}
@@ -217,7 +228,7 @@ func goCalls(s srcText) []RawCall {
 	var out []RawCall
 	for _, m := range goCallRe.FindAllStringSubmatchIndex(s.text, -1) {
 		method := map[string]string{"Get": "GET", "Post": "POST", "PostForm": "POST", "Head": "HEAD"}[s.text[m[2]:m[3]]]
-		if c, ok := callAt(s, m[0], m[1]-1, 0, method); ok {
+		if c, ok := callAt(s, m[0], m[1]-1, 0, method, false); ok {
 			out = append(out, c)
 		}
 	}
@@ -236,7 +247,7 @@ func goCalls(s srcText) []RawCall {
 				method = strings.ToUpper(v)
 			}
 		}
-		if c, ok := callAt(s, m[0], m[1]-1, off+1, method); ok {
+		if c, ok := callAt(s, m[0], m[1]-1, off+1, method, false); ok {
 			out = append(out, c)
 		}
 	}

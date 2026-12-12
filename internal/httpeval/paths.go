@@ -2,6 +2,7 @@ package httpeval
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -171,6 +172,9 @@ func (c Caller) partScope(p part) nameScope {
 }
 
 func rawCallerParts(c Caller) ([]part, bool) {
+	if c.valParts != nil {
+		return slices.Clone(c.valParts), true
+	}
 	if c.Wrapper == nil {
 		return parseExpr(strings.TrimSpace(c.URLExpr)), true
 	}

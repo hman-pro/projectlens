@@ -30,6 +30,13 @@ type jsonCase struct {
 	NotRuledOut int    `json:"not_ruled_out"`
 	// WrongRuleMatch: rules linked the call to another endpoint on a resolved path.
 	WrongRuleMatch bool `json:"wrong_rule_match_resolved"`
+	// Spec 011: the stored value set's patterns and open reason, and whether
+	// the call is in the labelled endpoint's not-fit part.
+	PathValues     []string `json:"path_values"`
+	PathOpenReason string   `json:"path_open_reason"`
+	NotFit         bool     `json:"not_fit"`
+	// WrongRuleMatchSeveral: rules linked another endpoint on a several path.
+	WrongRuleMatchSeveral bool `json:"wrong_rule_match_several"`
 }
 
 type jsonDecider struct {
@@ -59,21 +66,26 @@ type jsonDecider struct {
 }
 
 type jsonTotals struct {
-	Cases               int     `json:"cases"`
-	Stale               int     `json:"stale"`
-	ShortlistRecall     float64 `json:"shortlist_recall"`
-	FilesSkippedChanged int     `json:"files_skipped_changed"`
-	FilesSkippedMissing int     `json:"files_skipped_missing"`
-	ConfigDropped       int     `json:"config_dropped"`
-	URLsStripped        int     `json:"urls_stripped"`
-	ExcerptRedactions   int     `json:"excerpt_redactions"`
-	Oracle              bool    `json:"oracle"`
-	OraclePlaced        int     `json:"oracle_placed"`
-	LinkCases           int     `json:"link_cases"`
-	Covered             int     `json:"covered"`
-	NotRuledOutMedian   int     `json:"not_ruled_out_median"`
-	NotRuledOutP90      int     `json:"not_ruled_out_p90"`
-	WrongRuleMatches    int     `json:"wrong_rule_match_resolved"`
+	Cases               int            `json:"cases"`
+	Stale               int            `json:"stale"`
+	ShortlistRecall     float64        `json:"shortlist_recall"`
+	FilesSkippedChanged int            `json:"files_skipped_changed"`
+	FilesSkippedMissing int            `json:"files_skipped_missing"`
+	ConfigDropped       int            `json:"config_dropped"`
+	URLsStripped        int            `json:"urls_stripped"`
+	ExcerptRedactions   int            `json:"excerpt_redactions"`
+	Oracle              bool           `json:"oracle"`
+	OraclePlaced        int            `json:"oracle_placed"`
+	LinkCases           int            `json:"link_cases"`
+	Covered             int            `json:"covered"`
+	NotRuledOutMedian   int            `json:"not_ruled_out_median"`
+	NotRuledOutP90      int            `json:"not_ruled_out_p90"`
+	WrongRuleMatches    int            `json:"wrong_rule_match_resolved"`
+	ValueSets           bool           `json:"value_sets"`
+	PathStates          map[string]int `json:"path_states"`
+	OpenReasons         map[string]int `json:"open_reasons"`
+	NotFitLinkCases     int            `json:"not_fit_link_cases"`
+	WrongRuleSeveral    int            `json:"wrong_rule_match_several"`
 }
 
 type jsonReport struct {
@@ -92,6 +104,7 @@ func (r Report) toJSON() jsonReport {
 			ConfigDropped: t.ConfigDropped, URLsStripped: t.URLsStripped, ExcerptRedactions: t.ExcerptRedactions,
 			Oracle: t.Oracle, OraclePlaced: t.OraclePlaced,
 			LinkCases: t.LinkCases, Covered: t.Covered, NotRuledOutMedian: t.NotRuledOutMedian, NotRuledOutP90: t.NotRuledOutP90, WrongRuleMatches: t.WrongRuleMatches,
+			ValueSets: t.ValueSets, PathStates: nonNil(t.PathStates), OpenReasons: nonNil(t.OpenReasons), NotFitLinkCases: t.NotFitLinkCases, WrongRuleSeveral: t.WrongRuleMatchesSeveral,
 		},
 		Deciders: []jsonDecider{},
 	}
@@ -114,7 +127,11 @@ func (r Report) toJSON() jsonReport {
 			if tags == nil {
 				tags = []string{}
 			}
-			cases = append(cases, jsonCase{Caller: c.Caller, Expect: c.Expect, Choice: c.Choice, Score: c.Score, Outcome: c.Outcome, Tags: tags,
+			vals := c.PathValues
+			if vals == nil {
+				vals = []string{}
+			}
+			cases = append(cases, jsonCase{PathValues: vals, PathOpenReason: c.OpenReason, NotFit: c.NotFit, WrongRuleMatchSeveral: c.WrongRuleMatchSeveral, Caller: c.Caller, Expect: c.Expect, Choice: c.Choice, Score: c.Score, Outcome: c.Outcome, Tags: tags,
 				PathState: c.PathState, PathSource: c.PathSource, Covered: c.Covered, NotRuledOut: c.NotRuledOut, WrongRuleMatch: c.WrongRuleMatch})
 		}
 		out.Deciders = append(out.Deciders, jsonDecider{
@@ -131,6 +148,13 @@ func (r Report) toJSON() jsonReport {
 		})
 	}
 	return out
+}
+
+func nonNil(m map[string]int) map[string]int {
+	if m == nil {
+		return map[string]int{}
+	}
+	return m
 }
 
 // WriteJSON writes the report as indented JSON with the contract's keys.
@@ -160,6 +184,8 @@ func (r Report) WriteText(w io.Writer) error {
 	if t.LinkCases > 0 {
 		pf("Covered: %d of %d link cases  cannot be ruled out per endpoint: median %d, p90 %d\n",
 			t.Covered, t.LinkCases, t.NotRuledOutMedian, t.NotRuledOutP90)
+		pf("Value sets: %v  path states: %s  open reasons: %s  not fit link cases: %d  wrong rule matches on several: %d\n",
+			t.ValueSets, countList(t.PathStates), countList(t.OpenReasons), t.NotFitLinkCases, t.WrongRuleMatchesSeveral)
 	}
 	pf("Files skipped: %d changed, %d missing  config dropped: %d  URLs stripped: %d  excerpt redactions: %d\n",
 		t.FilesSkippedChanged, t.FilesSkippedMissing, t.ConfigDropped, t.URLsStripped, t.ExcerptRedactions)
@@ -238,4 +264,21 @@ func parenthesized(parts []string) string {
 		return ""
 	}
 	return " (" + strings.Join(parts, ", ") + ")"
+}
+
+// countList is "a=1 b=2" in key order, "none" for an empty map.
+func countList(m map[string]int) string {
+	if len(m) == 0 {
+		return "none"
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = fmt.Sprintf("%s=%d", k, m[k])
+	}
+	return strings.Join(parts, " ")
 }

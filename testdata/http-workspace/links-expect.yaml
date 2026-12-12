@@ -3,6 +3,9 @@
 # member:file:line of the call. Every call the extractor finds in the fixture is listed once.
 # With no cutoff recorded for the stand-in model's digest, a scripted choice is `possible`, and a
 # call the model answers none (the stand-in's default) is `unresolved`.
+# Outcomes are with the value sets the indexer records (spec 011); patterns: lists a call's closed
+# value set (state several), sorted. internal/indexer's TestLinksExpectMatchesExtraction checks the
+# rule outcomes and the value sets over the indexed members.
 model:
   - match: storefront:shop/catalog_client.py:9      # wrapper-chain: rules cannot settle
     choose: catalog-api:main.go:10
@@ -12,6 +15,7 @@ model:
     prob: 0.95
 calls:
   - caller: storefront:shop/catalog_client.py:9     # wrapper-chain, settled by the model only
+    patterns: ["/items/7"]
     outcome: possible
     endpoint: catalog-api:main.go:10
   - caller: storefront:shop/catalog_client.py:13    # direct
@@ -44,9 +48,37 @@ calls:
   - caller: storefront:shop/dynamic_client.py:13    # contradict: */orders/bulk/refunds cannot reach GET /items/{id}
     outcome: unresolved
   - caller: storefront:shop/dynamic_client.py:18    # local: the path is a local assigned from a call
+    patterns: ["*/bulk"]
     outcome: unresolved
   - caller: storefront:shop/dynamic_client.py:22    # item-reviews: linked possible to the reviews route while its path is unresolved
     outcome: possible
     endpoint: catalog-api:main.go:11
   - caller: storefront:shop/dynamic_client.py:26    # parameter: the path is the parameter base
+    outcome: unresolved
+  - caller: storefront:shop/value_sets.py:10    # local: two literal paths assigned in if/else
+    patterns: ["/api/archive/1", "/api/reports/1"]
+    outcome: unresolved
+  - caller: storefront:shop/value_sets.py:21    # field: archive path in the constructor, reaching path in one method
+    patterns: ["/api/archive/2", "/api/reports/2"]
+    outcome: unresolved
+  - caller: storefront:shop/value_sets.py:29    # ctor-param: a constructor parameter passed by two call sites
+    patterns: ["/api/archive/3", "/api/reports/3"]
+    outcome: unresolved
+  - caller: storefront:shop/value_sets.py:49    # fstring-return: wrapper call site, bound to its own argument
+    patterns: ["/api/reports/4"]
+    outcome: unresolved
+  - caller: storefront:shop/value_sets.py:53    # fstring-return: wrapper call site
+    patterns: ["/api/archive/4"]
+    outcome: unresolved
+  - caller: storefront:shop/value_sets.py:61    # two-hops: a parameter passed through load_section and get_json
+    patterns: ["/api/archive/5", "/api/reports/5"]
+    outcome: unresolved
+  - caller: billing-api:Clients/StockClient.cs:23    # field: archive path in the constructor, reaching path in one method
+    patterns: ["/archive/1", "/items/1"]
+    outcome: unresolved
+  - caller: billing-api:Clients/StockClient.cs:33    # interpolation-return: PathFor over its parameters, bound to this call's arguments
+    patterns: ["/items/2"]
+    outcome: unresolved
+  - caller: billing-api:Clients/StockClient.cs:38    # interpolation-return: second call site
+    patterns: ["/archive/2"]
     outcome: unresolved

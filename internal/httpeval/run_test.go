@@ -227,7 +227,7 @@ func TestShortlistsListEveryCaller(t *testing.T) {
 	c := twoMemberCorpus()
 	c.Files = append(c.Files, memFile("storefront", "shop/top.py", "python",
 		"import requests\nrequests.get(\"http://catalog-api:8080/items/7\")\n"))
-	callers, short := Shortlists(c, ShortlistSize)
+	callers, short := Shortlists(c, ShortlistSize, nil)
 	got := callerIDs(callers)
 	if want := []string{"storefront:shop/c.py:5", "storefront:shop/top.py:2"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("callers %v, want %v", got, want)

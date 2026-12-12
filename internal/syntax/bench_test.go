@@ -110,9 +110,8 @@ type pipelineStats struct {
 }
 
 // runPipeline extracts every file with one extractor per language, then
-// canonicalizes partials and resolves references. facts sets
-// FileContext.Facts (data-access facts, spec 003).
-func runPipeline(tb testing.TB, corpus []benchFile, facts bool) pipelineStats {
+// canonicalizes partials and resolves references.
+func runPipeline(tb testing.TB, corpus []benchFile) pipelineStats {
 	tb.Helper()
 	cs, err := csharp.New()
 	if err != nil {
@@ -134,7 +133,6 @@ func runPipeline(tb testing.TB, corpus []benchFile, facts bool) pipelineStats {
 			ex = py
 		}
 		fc := f.fc
-		fc.Facts = facts
 		res, err := ex.Extract(fc, f.src)
 		if err != nil {
 			tb.Fatalf("extract %s: %v", f.fc.RelPath, err)
@@ -160,7 +158,7 @@ func TestSC006Budget(t *testing.T) {
 		t.Skip("SC-006 budget test skipped in -short mode")
 	}
 	corpus := genCorpus()
-	st := runPipeline(t, corpus, false)
+	st := runPipeline(t, corpus)
 	total := st.extract + st.resolve
 	t.Logf("files=%d lines=%d symbols=%d refs=%d edges=%d errorNodes=%d", st.files, st.lines, st.symbols, st.refs, st.edges, st.errorNodes)
 	t.Logf("extract=%s resolve=%s total=%s (budget %s)", st.extract, st.resolve, total, sc006Budget)
@@ -172,18 +170,12 @@ func TestSC006Budget(t *testing.T) {
 	}
 }
 
-func BenchmarkExtractAndResolve3000(b *testing.B) { benchPipeline(b, false) }
-
-// BenchmarkExtractAndResolve3000Facts is the same run with data-access facts
-// collected, as for a workspace with a data declaration.
-func BenchmarkExtractAndResolve3000Facts(b *testing.B) { benchPipeline(b, true) }
-
-func benchPipeline(b *testing.B, facts bool) {
+func BenchmarkExtractAndResolve3000(b *testing.B) {
 	corpus := genCorpus()
 	b.ResetTimer()
 	var st pipelineStats
 	for i := 0; i < b.N; i++ {
-		st = runPipeline(b, corpus, facts)
+		st = runPipeline(b, corpus)
 	}
 	b.ReportMetric(float64(st.symbols), "symbols")
 	b.ReportMetric(float64(st.edges), "edges")

@@ -58,6 +58,20 @@ func TestExternalHost(t *testing.T) {
 		{"member host", httpeval.Caller{Res: &httpeval.Resolution{Full: "http://orders.internal/x", Host: "orders.internal"}}, ""},
 		{"relative", httpeval.Caller{Res: &httpeval.Resolution{Full: "/x"}}, ""},
 		{"unknown host", httpeval.Caller{Res: &httpeval.Resolution{Full: "https://other.org/x", Host: "other.org"}}, "other.org"},
+		{"several mixed hosts", httpeval.Caller{Res: &httpeval.Resolution{Full: "http://ext.example/x", Host: "ext.example", State: httpeval.StateSeveral, Closed: true,
+			Values: []httpeval.ValueRes{{Host: "ext.example"}, {Host: "orders.internal"}}}}, ""},
+		{"several value without host", httpeval.Caller{Res: &httpeval.Resolution{Full: "http://ext.example/x", Host: "ext.example", State: httpeval.StateSeveral, Closed: true,
+			Values: []httpeval.ValueRes{{Host: "ext.example"}, {}}}}, ""},
+		{"several shared external host", httpeval.Caller{Res: &httpeval.Resolution{Full: "http://ext.example/x", Host: "ext.example", State: httpeval.StateSeveral, Closed: true,
+			Values: []httpeval.ValueRes{{Host: "ext.example"}, {Host: "ext.example"}}}}, "ext.example"},
+		{"several shared member host", httpeval.Caller{Res: &httpeval.Resolution{State: httpeval.StateSeveral, Closed: true,
+			Values: []httpeval.ValueRes{{Host: "orders.internal"}, {Host: "orders.internal"}}}}, ""},
+		// Hosts compare case-insensitively, as the host map's Place does.
+		{"several external host in two cases", httpeval.Caller{Res: &httpeval.Resolution{State: httpeval.StateSeveral, Closed: true,
+			Values: []httpeval.ValueRes{{Host: "Ext.Example"}, {Host: "ext.example"}}}}, "ext.example"},
+		{"several member host in another case", httpeval.Caller{Res: &httpeval.Resolution{State: httpeval.StateSeveral, Closed: true,
+			Values: []httpeval.ValueRes{{Host: "Orders.Internal"}, {Host: "orders.internal"}}}}, ""},
+		{"member host in another case", httpeval.Caller{Res: &httpeval.Resolution{Full: "http://Orders.Internal/x", Host: "Orders.Internal"}}, ""},
 	}
 	for _, tc := range cases {
 		if got := ExternalHost(tc.c, hosts); got != tc.want {

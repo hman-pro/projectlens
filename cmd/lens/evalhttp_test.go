@@ -24,7 +24,7 @@ func TestEvalHTTPFlags(t *testing.T) {
 	}
 	for name, want := range map[string]string{
 		"deciders": "rules", "qwen-model": "qwen3-coder:30b", "autotrust-model": "autotrust-jev:9b",
-		"timeout": (120 * time.Second).String(), "json": "false", "cases": "", "oracle": "false",
+		"timeout": (120 * time.Second).String(), "json": "false", "cases": "", "oracle": "false", "reextract": "false",
 	} {
 		f := cmd.Flags().Lookup(name)
 		if f == nil {

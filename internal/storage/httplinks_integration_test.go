@@ -385,9 +385,12 @@ func TestHTTPLinkPathFactsRoundTrip(t *testing.T) {
 			Method: "GET", URLExpr: "/q", Outcome: "unresolved", FactsCommit: "c", DecidedAt: time.Now()}
 	}
 	full := call(1)
-	full.PathState, full.PathSource, full.PathSourceName, full.PathPattern, full.PlacedRepo = "partial", "parameter", "base", "/x/*", "api"
+	full.PathState, full.PathSource, full.PathSourceName, full.PlacedRepo = "partial", "parameter", "base", "api"
+	full.PathPatterns, full.PathOpenReason = []string{"/x/*"}, "unknown_binding"
+	several := call(3)
+	several.PathState, several.PathPatterns, several.PathValues = "several", []string{"/x/a", "/x/b"}, 2
 	bare := call(2) // as written by a producer that sets none
-	set := storage.HTTPLinkSet{Endpoints: []storage.HTTPLinkEndpointRow{ep, linkEndpoints(2)[1]}, Calls: []storage.HTTPLinkCallRow{full, bare}}
+	set := storage.HTTPLinkSet{Endpoints: []storage.HTTPLinkEndpointRow{ep, linkEndpoints(2)[1]}, Calls: []storage.HTTPLinkCallRow{full, bare, several}}
 	if _, err := db.ReplaceHTTPLinks(ctx, set, run("t")); err != nil {
 		t.Fatal(err)
 	}
@@ -403,12 +406,15 @@ func TestHTTPLinkPathFactsRoundTrip(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if len(calls) != 2 || calls[0].PathState != "partial" || calls[0].PathSource != "parameter" || calls[0].PathSourceName != "base" ||
-		calls[0].PathPattern != "/x/*" || calls[0].PlacedRepo != "api" {
+	if len(calls) != 3 || calls[0].PathState != "partial" || calls[0].PathSource != "parameter" || calls[0].PathSourceName != "base" ||
+		!slices.Equal(calls[0].PathPatterns, []string{"/x/*"}) || calls[0].PathOpenReason != "unknown_binding" || calls[0].PathValues != 0 || calls[0].PlacedRepo != "api" {
 		t.Errorf("full call %+v", calls)
 	}
-	if calls[1].PathState != "unresolved" || calls[1].PathSource != "unknown" || calls[1].PathPattern != "" || calls[1].PlacedRepo != "" {
+	if calls[1].PathState != "unresolved" || calls[1].PathSource != "unknown" || len(calls[1].PathPatterns) != 0 || calls[1].PathValues != 0 || calls[1].PathOpenReason != "" || calls[1].PlacedRepo != "" {
 		t.Errorf("bare call reads %+v", calls[1])
+	}
+	if calls[2].PathState != "several" || !slices.Equal(calls[2].PathPatterns, []string{"/x/a", "/x/b"}) || calls[2].PathValues != 2 {
+		t.Errorf("closed call reads %+v", calls[2])
 	}
 	if len(eps) != 2 || eps[0].Template != "/x/{a:path}" || eps[1].Template != "" {
 		t.Errorf("endpoint templates %+v", eps)
@@ -425,7 +431,7 @@ func TestHTTPLinkPathFactsRoundTrip(t *testing.T) {
 	}); err != nil || old[0].PathState != "unresolved" || old[0].PathSource != "unknown" {
 		t.Errorf("NULL reads %+v err %v", old, err)
 	}
-	for _, bad := range []string{`path_state = 'bogus'`, `path_source = 'bogus'`} {
+	for _, bad := range []string{`path_state = 'bogus'`, `path_source = 'bogus'`, `path_open_reason = 'bogus'`} {
 		if _, err := db.Pool.Exec(ctx, `UPDATE http_link_calls SET `+bad); err == nil {
 			t.Errorf("%s accepted", bad)
 		}
@@ -446,7 +452,7 @@ func TestNotRuledOutCandidates(t *testing.T) {
 	call := func(repo string, line int, method, outcome, state, placed, ident string, cands ...string) storage.HTTPLinkCallRow {
 		c := storage.HTTPLinkCallRow{Repo: repo, FilePath: "c.py", Line: line, SymbolName: "f", Language: "python",
 			Method: method, URLExpr: "x", Outcome: outcome, EndpointIdentity: ident, FactsCommit: "c",
-			DecidedAt: time.Now(), Candidates: cands, PathState: state, PathPattern: "*", PlacedRepo: placed}
+			DecidedAt: time.Now(), Candidates: cands, PathState: state, PathPatterns: []string{"*"}, PlacedRepo: placed}
 		if outcome != "unresolved" {
 			c.Provenance, c.ConfidenceClass = "http_rule", "inferred"
 		}
@@ -518,7 +524,7 @@ func TestNotRuledOutCandidates(t *testing.T) {
 					t.Fatal(err)
 				}
 				for _, c := range all {
-					call := httpeval.NotRuledOutCall{State: c.PathState, Pattern: c.PathPattern, Method: c.Method, Outcome: c.Outcome,
+					call := httpeval.NotRuledOutCall{State: c.PathState, Patterns: c.PathPatterns, Closed: c.PathValues > 0, Method: c.Method, Outcome: c.Outcome,
 						Endpoint: c.EndpointIdentity, Listed: slices.Contains(c.Candidates, e.Identity), Placed: c.PlacedRepo}
 					if httpeval.CannotRuleOut(call, ne) {
 						want = append(want, c.Line)
@@ -530,7 +536,7 @@ func TestNotRuledOutCandidates(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, c := range cands {
-				call := httpeval.NotRuledOutCall{State: c.PathState, Pattern: c.PathPattern, Method: c.Method, Outcome: c.Outcome,
+				call := httpeval.NotRuledOutCall{State: c.PathState, Patterns: c.PathPatterns, Closed: c.PathValues > 0, Method: c.Method, Outcome: c.Outcome,
 					Endpoint: c.EndpointIdentity, Listed: c.ListsEndpoint, Placed: c.PlacedRepo}
 				if httpeval.CannotRuleOut(call, ne) {
 					got = append(got, c.Line)
@@ -565,6 +571,30 @@ func TestHTTPLinkRunMembersWithoutPathState(t *testing.T) {
 		got, err := r.HTTPLinkRunMembersWithoutPathState(ctx)
 		if err != nil || !reflect.DeepEqual(got, []string{"old", "v1"}) {
 			t.Errorf("members without path state = %v %v, want old and v1", got, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHTTPLinkRunMembersWithoutValueSets(t *testing.T) {
+	_, db := migrateScratchCatalog(t)
+	ctx := context.Background()
+	sum := json.RawMessage(`{"members":{
+		"v3":{"facts_commit":"c","path_states":{},"open_reasons":{},"path_sources":true,"value_sets":true},
+		"v2":{"facts_commit":"c","path_states":{},"open_reasons":{},"path_sources":true,"value_sets":false},
+		"old":{"facts_commit":"c"},
+		"none":{"no_facts":true}}}`)
+	if _, err := db.ReplaceHTTPLinks(ctx, storage.HTTPLinkSet{}, storage.HTTPLinkRun{StartedAt: time.Now(),
+		CompletedAt: time.Now(), Trigger: "t", Status: "completed", Summary: sum}); err != nil {
+		t.Fatal(err)
+	}
+	err := db.HTTPLinkSnapshot(ctx, func(r *storage.HTTPLinkReader) error {
+		got, err := r.HTTPLinkRunMembersWithoutValueSets(ctx)
+		if err != nil || !reflect.DeepEqual(got, []string{"old", "v2"}) {
+			t.Errorf("members without value sets = %v %v, want old and v2", got, err)
 		}
 		return nil
 	})

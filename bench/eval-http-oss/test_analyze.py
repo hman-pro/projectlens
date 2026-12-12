@@ -278,5 +278,72 @@ class Spec010(unittest.TestCase):
         self.assertIn("### Recall by shortlist depth", text)
 
 
+class Spec011(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = self.tmp.name
+        os.makedirs(os.path.join(self.base, "cases"))
+        os.makedirs(os.path.join(self.base, "results", "reextract"))
+        with open(os.path.join(self.base, "cases", "eshop.yaml"), "w") as f:
+            f.write(CASES["eshop"])
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def rep(self, entries, **totals):
+        r = report({})
+        r["deciders"][0]["cases"] = entries
+        t = {"value_sets": True, "link_cases": 3, "covered": 3, "not_fit_link_cases": 1,
+             "wrong_rule_match_several": 0, "wrong_rule_match_resolved": 0}
+        t.update(totals)
+        r["totals"].update(t)
+        return r
+
+    def entry(self, state, choice="none", values=None, reason=None):
+        e = case_entry("m:a.cs:1", "m:r.cs:10", state, "", True, 0)
+        e.update({"choice": choice, "path_values": values or [], "path_open_reason": reason or ""})
+        return e
+
+    def test_counts_and_before_after(self):
+        after = self.rep([self.entry("resolved", "m:r.cs:10", ["/a"]), self.entry("several", "none", ["/a", "/b"]),
+                          self.entry("unresolved", "none", None, "parameter")])
+        before = self.rep([self.entry("resolved", "m:r.cs:10"), self.entry("partial", "m:r.cs:20")], value_sets=False)
+        write(self.base, "rules-eshop.json", after)
+        write(self.base, os.path.join("reextract", "rules-eshop.json"), before)
+        runs = analyze.load_runs(self.base)
+        text = "\n".join(analyze.section_value_sets(runs, analyze.load_cases(self.base),
+                                                     analyze.load_reextract(self.base)))
+        self.assertIn("| eshop | yes | 1 | 1 | 0 | 1 | 2/3 | 1 | 1 | 0 | 0 |", text)
+        self.assertIn("| eshop | 1 |", text)
+        self.assertIn("| eshop | 2 | 1 |", text)
+        self.assertIn("| all | 2 | 1 |", text)
+
+    def test_ranks_use_the_stored_representative_endpoint(self):
+        os.makedirs(os.path.join(self.base, "results", "logs"))
+        with open(os.path.join(self.base, "results", "logs", "candidates-eshop.yaml"), "w") as f:
+            f.write("cases:\n  # m:r.cs:9 GET /a A\n  - caller: m:a.cs:1\n")
+        rep = self.rep([self.entry("resolved")])
+        rep["deciders"][0]["cases"][0].update({"caller": "m:a.cs:1", "expect": "m:r.cs:9"})
+        write(self.base, "rules-eshop.json", rep)
+        ranks = analyze.compute_ranks(self.base, analyze.load_cases(self.base))
+        self.assertEqual(ranks["e001"], "0")
+
+    def test_success_section(self):
+        write(self.base, "rules-eshop.json", self.rep([self.entry("resolved", "m:r.cs:10", ["/a"])]))
+        write(self.base, "perf-spec011.json", {"member": "m", "runs": 1, "method": "x", "main": [[10.0, 1, 1048576]],
+                                               "branch": [[10.5, 1, 2097152]], "latency_ms": {"e": [3.0, 4.0]}})
+        runs = analyze.load_runs(self.base)
+        text = "\n".join(analyze.section_success(runs, analyze.load_cases(self.base), {"e001": "3"}, self.base))
+        self.assertIn("+5.0%", text)
+        self.assertIn("worst 4.0 ms of 2 calls", text)
+        self.assertIn("(2.0x)", text)
+
+    def test_old_reports_skip(self):
+        write(self.base, "rules-eshop.json", report({}))
+        runs = analyze.load_runs(self.base)
+        self.assertIn("No rules report carries the spec 011 keys",
+                      "\n".join(analyze.section_value_sets(runs, {}, {})))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -100,15 +100,15 @@ func TestAssembleCoverageExternal(t *testing.T) {
 
 // TestShortlistSizeZeroListsEveryEndpoint: Shortlists with size 0 is not capped.
 func TestShortlistSizeZeroListsEveryEndpoint(t *testing.T) {
-	_, short := Shortlists(coverageCorpus(), 0)
+	_, short := Shortlists(coverageCorpus(), 0, nil)
 	if got := len(short["web:shop/c.py:5"]); got != 25 {
 		t.Errorf("size 0 lists %d, want 25", got)
 	}
-	_, short = Shortlists(coverageCorpus(), 3)
+	_, short = Shortlists(coverageCorpus(), 3, nil)
 	if got := len(short["web:shop/c.py:5"]); got != 3 {
 		t.Errorf("size 3 lists %d, want 3", got)
 	}
-	_, short = Shortlists(coverageCorpus(), ShortlistSize)
+	_, short = Shortlists(coverageCorpus(), ShortlistSize, nil)
 	if got := len(short["web:shop/c.py:5"]); got != 20 {
 		t.Errorf("default lists %d, want 20", got)
 	}

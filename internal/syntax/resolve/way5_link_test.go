@@ -44,7 +44,7 @@ func extractAll(t *testing.T, srcs []srcFile) []syntax.FileResult {
 		if strings.HasSuffix(s.rel, ".py") {
 			ex, lang = py, "python"
 		}
-		fr, err := ex.Extract(syntax.FileContext{RelPath: s.rel, Module: s.module, Project: syntax.Project{Language: lang, Key: s.project}, Facts: true}, []byte(s.src))
+		fr, err := ex.Extract(syntax.FileContext{RelPath: s.rel, Module: s.module, Project: syntax.Project{Language: lang, Key: s.project}}, []byte(s.src))
 		if err != nil {
 			t.Fatalf("extract %s: %v", s.rel, err)
 		}

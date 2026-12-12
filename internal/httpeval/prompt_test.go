@@ -214,3 +214,20 @@ func TestCallerMaterialIsPromptPrefix(t *testing.T) {
 		}
 	}
 }
+
+// TestPromptUnchangedBySeveral: the template is the same for a prepared
+// several call as for the text-rule resolution (FR-014); only Res.Full, which
+// feeds the "resolved path" line, changes the text.
+func TestPromptUnchangedBySeveral(t *testing.T) {
+	q := promptQuestion()
+	q.Caller.Res = &Resolution{State: StatePartial, Segments: []string{"api", "invoices", "pay"}, Pattern: "/api/invoices/*/pay"}
+	before := PromptMaterial(q)
+	q.Caller.Res = &Resolution{
+		State: StateSeveral, Segments: []string{"api", "invoices", "pay"}, Pattern: "/api/invoices/*/pay",
+		Closed: true, ValueSets: true, OwnLocal: true, Patterns: []string{"/api/invoices/1/pay", "/api/invoices/2/pay"},
+		Values: []ValueRes{{Full: "/api/invoices/1/pay", Pattern: "/api/invoices/1/pay"}, {Full: "/api/invoices/2/pay", Pattern: "/api/invoices/2/pay"}},
+	}
+	if after := PromptMaterial(q); after != before {
+		t.Errorf("prompt changed by value-set fields:\n--- before\n%s\n--- after\n%s", before, after)
+	}
+}

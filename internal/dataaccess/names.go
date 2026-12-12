@@ -34,6 +34,9 @@ func newFileCtx(f *syntax.FileResult) *fileCtx {
 		}
 	}
 	for _, a := range f.Assigns {
+		if a.Aug {
+			continue
+		}
 		fc.assigns[a.FromSymbol] = append(fc.assigns[a.FromSymbol], a)
 	}
 	return fc
@@ -207,6 +210,9 @@ func newPyReexports(files []syntax.FileResult) *pyReexports {
 			}
 		}
 		for _, a := range f.Assigns {
+			if a.Aug {
+				continue
+			}
 			if a.FromSymbol < 0 {
 				rx.defined[[3]string{f.Project, f.Package, a.Target}] = true
 			}

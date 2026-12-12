@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -59,6 +60,14 @@ func TestSummaryJSONKeys(t *testing.T) {
 	assertKeys(t, "redaction", s.Redaction, "config_dropped", "stripped", "masked")
 	assertKeys(t, "member with facts", s.Members["storefront"], "facts_commit")
 	assertKeys(t, "member without facts", s.Members["legacy"], "no_facts")
+	counted := MemberSummary{FactsCommit: "c", PathStates: &PathStates{}, OpenReasons: &OpenReasons{}}
+	assertKeys(t, "counted member", counted, "facts_commit", "path_states", "open_reasons", "path_sources", "value_sets")
+	assertKeys(t, "path states", PathStates{}, "resolved", "several", "partial", "unresolved")
+	assertKeys(t, "open reasons", OpenReasons{}, "unknown_binding", "library_call", "no_call_site", "too_many_values", "ambiguous_call", "go")
+	if raw, _ := json.Marshal(counted); !strings.Contains(string(raw), `"open_reasons":{"unknown_binding":0,"library_call":0,"no_call_site":0,"too_many_values":0,"ambiguous_call":0,"go":0}`) ||
+		!strings.Contains(string(raw), `"value_sets":false`) {
+		t.Errorf("counted member JSON %s", raw)
+	}
 
 	failed := s
 	failed.Error = "boom"
@@ -100,14 +109,17 @@ func TestSummaryWriteText(t *testing.T) {
 	}
 	// A declared map and member path states add their lines (spec 010 FR-015).
 	s.HostMap = HostMapSummary{Declared: true, Entries: 2}
-	s.Members["storefront"] = MemberSummary{FactsCommit: "abc", PathStates: &PathStates{Resolved: 4, Partial: 1, Unresolved: 2}, PathSources: true}
-	s.Members["v1"] = MemberSummary{FactsCommit: "d", PathStates: &PathStates{Resolved: 1}}
+	s.Members["storefront"] = MemberSummary{FactsCommit: "abc", PathStates: &PathStates{Resolved: 4, Several: 3, Partial: 1, Unresolved: 2},
+		OpenReasons: &OpenReasons{UnknownBinding: 2, LibraryCall: 1}, PathSources: true, ValueSets: true}
+	s.Members["v1"] = MemberSummary{FactsCommit: "d", PathStates: &PathStates{Resolved: 1}, OpenReasons: &OpenReasons{}}
+	s.Members["v2"] = MemberSummary{FactsCommit: "e", PathStates: &PathStates{Resolved: 1}, OpenReasons: &OpenReasons{}, PathSources: true}
 	b.Reset()
 	if err := s.WriteText(&b); err != nil {
 		t.Fatal(err)
 	}
-	for _, line := range []string{"host map: declared, 2 entries\n", "storefront: paths 4 resolved, 1 partial, 2 unresolved\n",
-		"v1: paths 1 resolved, 0 partial, 0 unresolved; no path sources, re-index\n"} {
+	for _, line := range []string{"host map: declared, 2 entries\n", "storefront: paths 4 resolved, 3 several, 1 partial, 2 unresolved; open: 2 unknown_binding, 1 library_call\n",
+		"v1: paths 1 resolved, 0 several, 0 partial, 0 unresolved; no path sources, re-index\n",
+		"v2: paths 1 resolved, 0 several, 0 partial, 0 unresolved; no value sets, re-index\n"} {
 		if !strings.Contains(b.String(), line) {
 			t.Errorf("text lacks %q:\n%s", line, b.String())
 		}
@@ -360,11 +372,14 @@ func TestComputePathFacts(t *testing.T) {
 	for _, c := range set.Calls {
 		by[c.Line] = c
 	}
-	if c := by[3]; c.PathState != "resolved" || c.PathSource != "" || c.PathPattern != "" {
+	if c := by[3]; c.PathState != "resolved" || c.PathSource != "" || len(c.PathPatterns) != 0 || c.PathValues != 0 {
 		t.Errorf("resolved call %+v", c)
 	}
-	if c := by[5]; c.PathState != "partial" || c.PathPattern != "/nowhere/*" {
+	if c := by[5]; c.PathState != "partial" || len(c.PathPatterns) != 1 || c.PathPatterns[0] != "/nowhere/*" {
 		t.Errorf("partial call %+v", c)
+	}
+	if c := by[5]; c.PathValues != 0 {
+		t.Errorf("open call stores a value count: %+v", c)
 	}
 	if c := by[7]; c.PathState != "unresolved" || c.PathSource != "parameter" || c.PathSourceName != "base" {
 		t.Errorf("unresolved call %+v", c)
@@ -380,7 +395,7 @@ func TestComputePathFacts(t *testing.T) {
 		t.Errorf("member b (version 1) %+v", b)
 	}
 	raw, _ := json.Marshal(a)
-	if !strings.Contains(string(raw), `"path_states":{"resolved":1,"partial":1,"unresolved":1}`) || !strings.Contains(string(raw), `"path_sources":true`) {
+	if !strings.Contains(string(raw), `"path_states":{"resolved":1,"several":0,"partial":1,"unresolved":1}`) || !strings.Contains(string(raw), `"path_sources":true`) {
 		t.Errorf("member JSON %s", raw)
 	}
 }
@@ -471,6 +486,124 @@ func TestHasPathSources(t *testing.T) {
 	for version, want := range map[string]bool{"1.1": false, "2.1": true, "10.3": true, "": false, "x.1": false, "garbage": false} {
 		if got := hasPathSources(version); got != want {
 			t.Errorf("hasPathSources(%q) = %v, want %v", version, got, want)
+		}
+	}
+}
+
+// TestComputeResolvedByTextIsNotOpen: a call the text rules resolve while its
+// value set stayed open is not open: the summary counts no open reason for
+// it, its row stores no open reason, and no stored pattern is empty.
+func TestComputeResolvedByTextIsNotOpen(t *testing.T) {
+	ms := unitMembers()
+	ms[0].version = "4.1"
+	for i := range ms[0].facts.Calls {
+		ms[0].facts.Calls[i].Res.ValueSets = true
+	}
+	ms[0].facts.Calls[0].Res.State = httpeval.StateResolved
+	ms[0].facts.Calls[0].Res.OpenReason = httpeval.ReasonUnknownBinding
+	ms[0].facts.Calls[1].Res.State = httpeval.StatePartial
+	ms[0].facts.Calls[1].Res.Pattern = ""
+	ms[0].facts.Calls[1].Res.OpenReason = httpeval.ReasonLibraryCall
+	ms[0].facts.Calls[2].Res.State = httpeval.StateResolved
+	set, sum, err := compute(context.Background(), Input{Workspace: "w", Trigger: "index-links"}, ms, nil, nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := sum.Members["a"].OpenReasons; r == nil || *r != (OpenReasons{LibraryCall: 1}) {
+		t.Errorf("open reasons %+v, want only the partial call's", r)
+	}
+	for _, c := range set.Calls {
+		if slices.Contains(c.PathPatterns, "") {
+			t.Errorf("line %d stores an empty pattern: %q", c.Line, c.PathPatterns)
+		}
+		if c.PathState == httpeval.StateResolved && c.PathOpenReason != "" {
+			t.Errorf("resolved line %d stores open reason %q", c.Line, c.PathOpenReason)
+		}
+	}
+}
+
+// TestComputeValueSetColumns: a closed set stores every pattern and its value
+// count; an open call stores its one pattern and its open reason.
+func TestComputeValueSetColumns(t *testing.T) {
+	ms := unitMembers()
+	ms[0].version = "2.1"
+	ms[0].facts.Calls[0].Res = &httpeval.Resolution{State: httpeval.StateSeveral, Closed: true,
+		Patterns: []string{"/a", "/b"}, Values: []httpeval.ValueRes{{}, {}}}
+	ms[0].facts.Calls[1].Res = &httpeval.Resolution{State: httpeval.StatePartial, Pattern: "*/x",
+		OpenReason: httpeval.ReasonUnknownBinding}
+	set, _, err := compute(context.Background(), Input{Workspace: "w", Trigger: "index-links"}, ms, nil, nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	by := map[int]storage.HTTPLinkCallRow{}
+	for _, c := range set.Calls {
+		by[c.Line] = c
+	}
+	closed, open := by[3], by[5]
+	if closed.PathState != "several" || !slices.Equal(closed.PathPatterns, []string{"/a", "/b"}) || closed.PathValues != 2 || closed.PathOpenReason != "" {
+		t.Errorf("closed call %+v", closed)
+	}
+	if !slices.Equal(open.PathPatterns, []string{"*/x"}) || open.PathValues != 0 || open.PathOpenReason != "unknown_binding" {
+		t.Errorf("open call %+v", open)
+	}
+}
+
+// TestComputeOpenReasonCounts (T037): a member's summary counts several and
+// every open reason (zeros included) and says whether its facts carry value
+// sets (extractor version 3 or later).
+func TestComputeOpenReasonCounts(t *testing.T) {
+	ms := unitMembers()
+	ms[0].version = "3.1"
+	for i := range ms[0].facts.Calls {
+		ms[0].facts.Calls[i].Res.ValueSets = true
+	}
+	ms[0].facts.Calls[0].Res.State = httpeval.StateSeveral
+	ms[0].facts.Calls[0].Res.Closed = true
+	ms[0].facts.Calls[1].Res.State = httpeval.StateUnresolved
+	ms[0].facts.Calls[1].Res.OpenReason = httpeval.ReasonUnknownBinding
+	ms[0].facts.Calls[2].Res.State = httpeval.StatePartial
+	ms[0].facts.Calls[2].Res.OpenReason = httpeval.ReasonLibraryCall
+	ms[1].version = "2.1"
+	_, sum, err := compute(context.Background(), Input{Workspace: "w", Trigger: "index-links"}, ms, nil, nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := sum.Members["a"], sum.Members["b"]
+	if a.PathStates == nil || *a.PathStates != (PathStates{Several: 1, Partial: 1, Unresolved: 1}) {
+		t.Errorf("member a path states %+v", a.PathStates)
+	}
+	if a.OpenReasons == nil || *a.OpenReasons != (OpenReasons{UnknownBinding: 1, LibraryCall: 1}) || !a.ValueSets {
+		t.Errorf("member a %+v reasons %+v", a, a.OpenReasons)
+	}
+	if b.OpenReasons == nil || *b.OpenReasons != (OpenReasons{}) || b.ValueSets {
+		t.Errorf("version-2 member b %+v", b)
+	}
+	openCalls := 0
+	for _, c := range ms[0].facts.Calls {
+		if c.Res.OpenReason != "" {
+			openCalls++
+		}
+	}
+	if r := a.OpenReasons; r.UnknownBinding+r.LibraryCall+r.NoCallSite+r.TooManyValues+r.AmbiguousCall+r.Go != openCalls {
+		t.Errorf("reason counts %+v do not sum to %d open calls", r, openCalls)
+	}
+	raw, _ := json.Marshal(a)
+	if !strings.Contains(string(raw), `"open_reasons":{"unknown_binding":1,"library_call":1,"no_call_site":0,"too_many_values":0,"ambiguous_call":0,"go":0}`) ||
+		!strings.Contains(string(raw), `"value_sets":true`) {
+		t.Errorf("member JSON %s", raw)
+	}
+	withSets := []httpeval.Caller{{Res: &httpeval.Resolution{ValueSets: true}}}
+	without := []httpeval.Caller{{Res: &httpeval.Resolution{}}, {}}
+	for _, tc := range []struct {
+		version string
+		calls   []httpeval.Caller
+		want    bool
+	}{
+		{"2.1", withSets, false}, {"x", withSets, false}, {"3.1", withSets, true},
+		{"3.1", without, false}, {"3.1", nil, true}, {"2.1", nil, false},
+	} {
+		if got := hasValueSets(tc.version, tc.calls); got != tc.want {
+			t.Errorf("hasValueSets(%q, %d calls) = %v, want %v", tc.version, len(tc.calls), got, tc.want)
 		}
 	}
 }

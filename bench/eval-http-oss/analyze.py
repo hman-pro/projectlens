@@ -33,6 +33,9 @@ RESULTS.md sections, in order:
                      results/depth.tsv, written by `python3 analyze.py ranks` from the depth candidates).
        Miss causes by path state   link cases per path state and source: linked by rules, shortlisted,
                      covered, and not covered.
+ 10. Spec 011: caller value sets   (rules run, plus results/reextract/rules-<workspace>.json for the
+                     text path) path states incl. several, open reasons, closed sets, not_fit, wrong
+                     rule matches and rules-matched links before (--reextract) and after.
 """
 import collections
 import glob
@@ -40,6 +43,7 @@ import json
 import math
 import os
 import re
+import statistics
 import sys
 from math import comb
 
@@ -197,6 +201,23 @@ def parse_candidates(path):
     return out
 
 
+def stored_expects(base):
+    """{(workspace, caller): expected endpoint as scored} from results/rules-<ws>.json (stored-facts runs only)."""
+    out = {}
+    for ws in WORKSPACES:
+        path = os.path.join(base, "results", f"rules-{ws}.json")
+        if not os.path.exists(path):
+            continue
+        with open(path) as f:
+            rep = json.load(f)
+        if not rep.get("totals", {}).get("value_sets") or not rep.get("deciders"):
+            continue
+        for e in rep["deciders"][0].get("cases") or []:
+            if e.get("expect") not in (None, "", "none"):
+                out[(ws, e["caller"])] = e["expect"]
+    return out
+
+
 def compute_ranks(base, cases, prefix="candidates"):
     """{case id: rank} where rank is a 0-based position, '-' when absent, 'n/a' for none cases.
 
@@ -206,6 +227,7 @@ def compute_ranks(base, cases, prefix="candidates"):
         path = os.path.join(base, "results", "logs", f"{prefix}-{ws}.yaml")
         if os.path.exists(path):
             shortlists[ws] = parse_candidates(path)
+    aliased = stored_expects(base)
     ranks = {}
     for cid, c in cases.items():
         if c["workspace"] not in shortlists:
@@ -214,7 +236,10 @@ def compute_ranks(base, cases, prefix="candidates"):
             ranks[cid] = "n/a"
             continue
         sl = shortlists.get(c["workspace"], {}).get(c["caller"], [])
-        ranks[cid] = str(sl.index(c["expect"])) if c["expect"] in sl else "-"
+        # Stored facts fold endpoints by identity: a case labelled on a later line of a fold group is scored
+        # against the stored representative, which is the `expect` its rules report carries.
+        expect = aliased.get((c["workspace"], c["caller"]), c["expect"])
+        ranks[cid] = str(sl.index(expect)) if expect in sl else "-"
     return ranks
 
 
@@ -302,7 +327,7 @@ def section_header(base, runs, cases):
     lines += [f"ProjectLens commit: `{', '.join(commits) or 'unknown'}`", "",
              "| workspace | cases | stale | shortlist recall |", "|---|---|---|---|"]
     for ws in WORKSPACES:
-        reps = [runs[k][ws] for k in sorted(runs) if ws in runs[k]]
+        reps = [runs[k][ws] for k in sorted(runs, key=lambda k: (k != ("rules", False), k)) if ws in runs[k]]
         if reps:
             t = reps[0]["totals"]
             lines.append(f"| {ws} | {t['cases']} | {t['stale']} | {t['shortlist_recall']:.2f} |")
@@ -624,6 +649,153 @@ def section_path_states(runs, cases, ranks):
     return lines
 
 
+# ---- spec 011: caller value sets ----------------------------------------------------------------
+
+STATES = ["resolved", "several", "partial", "unresolved"]
+
+
+def load_reextract(base):
+    """{workspace: report} of rules runs made with --reextract (the text path): results/reextract/rules-<ws>.json."""
+    out = {}
+    for ws in WORKSPACES:
+        path = os.path.join(base, "results", "reextract", f"rules-{ws}.json")
+        if os.path.exists(path):
+            with open(path) as f:
+                out[ws] = json.load(f)
+    return out
+
+
+def rules_matched(rep):
+    """Cases the rules decider linked to some endpoint (any choice but none), all scored cases."""
+    return sum(1 for e in rep["deciders"][0].get("cases") or [] if e.get("choice") not in (None, "", "none"))
+
+
+def value_set_stats(rep):
+    """Counts of one rules report: path states, open reasons, closed sets, not-fit, wrong matches."""
+    cases = [e for e in rep["deciders"][0].get("cases") or [] if "path_state" in e]
+    t = rep["totals"]
+    sizes = [len(e["path_values"]) for e in cases if e.get("path_values")]
+    return {"value_sets": t.get("value_sets"), "states": collections.Counter(e["path_state"] for e in cases),
+            "reasons": collections.Counter(e["path_open_reason"] for e in cases if e.get("path_open_reason")),
+            "link_cases": t.get("link_cases", 0), "closed": len(sizes), "cases": len(cases), "sizes": sizes,
+            "not_fit": t.get("not_fit_link_cases", 0), "wrong_resolved": t.get("wrong_rule_match_resolved", 0),
+            "wrong_several": t.get("wrong_rule_match_several", 0), "matched": rules_matched(rep),
+            "covered": t.get("covered", 0), "median": t.get("not_ruled_out_median", 0),
+            "p90": t.get("not_ruled_out_p90", 0), "recall": t.get("shortlist_recall", 0.0)}
+
+
+def merge_stats(parts):
+    out = {"value_sets": all(p["value_sets"] for p in parts), "states": collections.Counter(),
+           "reasons": collections.Counter(), "sizes": []}
+    for k in ("link_cases", "closed", "cases", "not_fit", "wrong_resolved", "wrong_several", "matched", "covered"):
+        out[k] = sum(p[k] for p in parts)
+    for p in parts:
+        out["states"].update(p["states"])
+        out["reasons"].update(p["reasons"])
+        out["sizes"] += p["sizes"]
+    return out
+
+
+def section_value_sets(runs, cases, reextract):
+    lines = ["", "## Spec 011: caller value sets", ""]
+    by_ws = runs.get(("rules", False), {})
+    have = {ws: rep for ws, rep in by_ws.items() if usable(rep) and "value_sets" in rep["totals"]}
+    if not have:
+        return lines + ["No rules report carries the spec 011 keys; regenerate with `./run.sh rules`."]
+    lines += ["Stored facts with value sets (`./run.sh rules`), as scored by the rules decider. "
+              "States count every scored case, link or none. The model deciders' rows above (qwen3c30, nimble, "
+              "nimble-mac) come from earlier runs and were not repeated for spec 011; the rules rows, the "
+              "spec 010 tables and this section are from the commit named at the top.", ""]
+    stats = {ws: value_set_stats(have[ws]) for ws in WORKSPACES if ws in have}
+    stats["all"] = merge_stats([stats[ws] for ws in WORKSPACES if ws in have])
+    lines += ["| workspace | value sets | " + " | ".join(STATES) + " | closed set | median values per closed set "
+              "| not_fit link cases | wrong rule match, resolved | wrong rule match, several |",
+              "|---|---|" + "---|" * (len(STATES) + 5)]
+    for ws, s in stats.items():
+        vs = s["value_sets"]
+        lines.append(f"| {ws} | {'yes' if vs else 'no'} | " + " | ".join(str(s["states"].get(k, 0)) for k in STATES)
+                     + f" | {s['closed']}/{s['cases']} | {percentile(s['sizes'], 0.5) if s['sizes'] else '-'} | "
+                     f"{s['not_fit']} | {s['wrong_resolved']} | {s['wrong_several']} |")
+    reasons = sorted({r for s in stats.values() for r in s["reasons"]})
+    if reasons:
+        lines += ["", "Open reasons (cases whose set is open), by workspace:", "",
+                  "| workspace | " + " | ".join(reasons) + " |", "|---|" + "---|" * len(reasons)]
+        for ws, s in stats.items():
+            lines.append(f"| {ws} | " + " | ".join(str(s["reasons"].get(r, 0)) for r in reasons) + " |")
+    old = {ws: value_set_stats(rep) for ws, rep in reextract.items() if usable(rep) and ws in have}
+    lines += ["", "### Rules matched, before and after", ""]
+    if not old:
+        return lines + ["No `--reextract` rules reports (results/reextract/); run `./run.sh rules-reextract`."]
+    lines += ["Before = the text path (`--reextract`, no value sets); after = stored facts with value sets. "
+              "Rules matched = cases the rules decider linked to an endpoint. Endpoint aliasing already "
+              "matches between the two paths, so the difference is the value-set effect (research R9: a field "
+              "resolved by config key name becomes `several` when its set is not own-local, and is no longer "
+              "matched), plus two rule changes that only the stored path feels: a `several` value relative to an unknown "
+              "base, or a catch-all route, never decides a match.", "",
+              "| workspace | matched before | matched after | covered before | covered after | median before "
+              "| median after | p90 before | p90 after | shortlist recall before | shortlist recall after |",
+              "|---|---|---|---|---|---|---|---|---|---|---|"]
+    tb = ta = 0
+    for ws in WORKSPACES:
+        if ws not in old:
+            continue
+        b, a = old[ws], stats[ws]
+        tb += b["matched"]
+        ta += a["matched"]
+        lines.append(f"| {ws} | {b['matched']} | {a['matched']} | {b['covered']}/{b['link_cases']} | "
+                     f"{a['covered']}/{a['link_cases']} | {b['median']} | {a['median']} | {b['p90']} | {a['p90']} | "
+                     f"{b['recall']:.2f} | {a['recall']:.2f} |")
+    lines.append(f"| all | {tb} | {ta} | | | | | | | | |")
+    return lines
+
+
+def section_success(runs, cases, depth, base):
+    """Spec 011 success criteria SC-001, SC-002, SC-004 (from the rules run) and SC-005 (results/perf-spec011.json)."""
+    lines = ["", "### Spec 011 success criteria (public set)", ""]
+    per = spec010_runs(runs, cases)
+    if not per:
+        return lines + ["No rules report; skipped."]
+    rows = ["| criterion | target | measured | met |", "|---|---|---|---|"]
+    ids = [t for d in per.values() for t in d if t in (depth or {})]
+    if ids:
+        hit = sum(1 for t in ids if depth[t] not in ("-", "n/a") and int(depth[t]) < 20)
+        rows.append(f"| SC-001 shortlist recall at 20 | 0.79 (68/86) to at least 0.85 | {hit}/{len(ids)} = "
+                    f"{hit / len(ids):.2f} | {'yes' if ids and hit / len(ids) >= 0.85 else 'NO'} |")
+    air = [e["not_ruled_out"] for e in per.get("airflow", {}).values()]
+    if air:
+        med, p90 = percentile(air, 0.5), percentile(air, 0.9)
+        rows.append(f"| SC-002 Airflow cannot-be-ruled-out median | 35 to at most 17 | {med} | "
+                    f"{'yes' if med <= 17 else 'NO'} |")
+        rows.append(f"| SC-002 Airflow p90 | 194 to below 194 | {p90} | {'yes' if p90 < 194 else 'NO'} |")
+    meas = cov = wr = ws = 0
+    for ws_name, d in per.items():
+        meas += len(d)
+        cov += sum(1 for e in d.values() if e["covered"])
+        wr += sum(1 for e in d.values() if e.get("wrong_rule_match_resolved"))
+        ws += sum(1 for e in d.values() if e.get("wrong_rule_match_several"))
+    rows.append(f"| SC-004 coverage | 85/86 does not drop | {cov}/{meas} | {'yes' if cov >= 85 else 'NO'} |")
+    rows.append(f"| SC-004 wrong rule matches, resolved + several | 0 | {wr} + {ws} | {'yes' if wr + ws == 0 else 'NO'} |")
+    path = os.path.join(base, "results", "perf-spec011.json")
+    if os.path.exists(path):
+        with open(path) as f:
+            p = json.load(f)
+        mw = statistics.median(r[0] for r in p["main"])
+        bw = statistics.median(r[0] for r in p["branch"])
+        mm = statistics.median(r[2] for r in p["main"]) / 2 ** 20
+        bm = statistics.median(r[2] for r in p["branch"]) / 2 ** 20
+        worst = max(max(v) for v in p["latency_ms"].values())
+        rows.append(f"| SC-005 reindex time, {p['member']} | at most +10% | {mw:.1f} s to {bw:.1f} s "
+                    f"({100 * (bw / mw - 1):+.1f}%), median of {p['runs']} | {'yes' if bw <= 1.1 * mw else 'NO'} |")
+        rows.append(f"| SC-005 callers answer | under 200 ms | worst {worst:.1f} ms of "
+                    f"{sum(len(v) for v in p['latency_ms'].values())} calls on {len(p['latency_ms'])} endpoints | "
+                    f"{'yes' if worst < 200 else 'NO'} |")
+        rows.append(f"| SC-005 peak memory of that reindex (no target) | | {mm:.0f} MB to {bm:.0f} MB "
+                    f"({bm / mm:.1f}x), median | |")
+        lines = lines[:3] + rows + ["", f"Performance method: {p['method']}.", p.get("note", "")] + [""]
+        return lines
+    return lines[:3] + rows
+
+
 def write_results(base):
     cases = load_cases(base)
     runs = load_runs(base)
@@ -641,6 +813,8 @@ def write_results(base):
     lines += section_not_ruled_out(runs, cases, load_mapped(base))
     lines += section_depth(runs, cases, read_ranks(base, "depth.tsv"))
     lines += section_path_states(runs, cases, read_ranks(base))
+    lines += section_value_sets(runs, cases, load_reextract(base))
+    lines += section_success(runs, cases, read_ranks(base, "depth.tsv"), base)
     path = os.path.join(base, "RESULTS.md")
     with open(path, "w") as f:
         f.write("\n".join(lines) + "\n")

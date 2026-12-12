@@ -223,7 +223,7 @@ func TestPathConstsConflictingBindings(t *testing.T) {
 // scopedCaller runs the corpus through extractAll and returns the caller at id.
 func scopedCaller(t *testing.T, c *Corpus, id string) Caller {
 	t.Helper()
-	_, _, _, callers := extractAll(c)
+	_, _, _, callers := extractAll(c, nil)
 	for _, cl := range callers {
 		if cl.ID() == id {
 			return cl

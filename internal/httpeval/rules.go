@@ -37,14 +37,71 @@ func (r *Rules) Decide(_ context.Context, q Question) Answer {
 	for h := range r.hosts {
 		hosts[h] = true
 	}
+	if res := q.Caller.Res; res != nil && res.State == StateSeveral {
+		return decideSeveral(q, res, hosts)
+	}
 	path, ok := resolvePath(q.Caller, q.Config, hosts)
 	if !ok {
 		return Answer{Choice: "none"}
 	}
+	if e, ok := matchEndpoint(q, path); ok {
+		return Answer{Choice: e.ID()}
+	}
+	return Answer{Choice: "none"}
+}
+
+// decideSeveral links a call with a closed set of several values (spec 011
+// FR-010) only when its values are own-local, share one host, every one
+// resolves to a path known from the root (no value relative to an unknown
+// base) and every path reaches the same one endpoint. Res.Full
+// holds the text rule's value and is never matched.
+func decideSeveral(q Question, res *Resolution, hosts map[string]bool) Answer {
+	none := Answer{Choice: "none"}
+	if !res.Closed || !res.OwnLocal || len(res.Values) == 0 {
+		return none
+	}
+	var chosen Endpoint
+	for i, v := range res.Values {
+		if !strings.EqualFold(v.Host, res.Values[0].Host) {
+			return none
+		}
+		if relativeFull(v.Full) || strings.HasPrefix(v.Pattern, "*") {
+			// Relative to a base the rules do not know (`jobs` may be
+			// /api/v2/jobs): its path from the root is unknown.
+			return none
+		}
+		path, ok := finishPath(v.Full, hosts)
+		if !ok {
+			return none
+		}
+		e, ok := matchEndpoint(q, path)
+		if !ok || i > 0 && e.ID() != chosen.ID() {
+			return none
+		}
+		chosen = e
+	}
+	return Answer{Choice: chosen.ID()}
+}
+
+// catchAllRoute reports whether a raw route template has a catch-all
+// segment ({x:path}, {*x}, {**x}, {x...}, <path:x>).
+func catchAllRoute(tmpl string) bool {
+	for _, s := range strings.Split(tmpl, "/") {
+		if isCatchAll(s) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchEndpoint returns the one method-compatible candidate a resolved path
+// matches (an outright equal one wins a tie); false for none or a tie. A
+// catch-all route is never a match.
+func matchEndpoint(q Question, path string) (Endpoint, bool) {
 	var matches, exact []Endpoint
 	for _, e := range q.Candidates {
-		if IsTestDouble(e.File) {
-			continue
+		if IsTestDouble(e.File) || catchAllRoute(e.Template) {
+			continue // a catch-all fits any path, so it never decides
 		}
 		if !methodsCompatible(q.Caller.Method, e.Method) {
 			continue
@@ -65,9 +122,9 @@ func (r *Rules) Decide(_ context.Context, q Question) Answer {
 		matches = exact
 	}
 	if len(matches) == 1 {
-		return Answer{Choice: matches[0].ID()}
+		return matches[0], true
 	}
-	return Answer{Choice: "none"}
+	return Endpoint{}, false
 }
 
 // segmentsMatch compares a resolved caller path with a normalised template;

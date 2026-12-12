@@ -78,8 +78,8 @@ func TestToHTTPCallerPathState(t *testing.T) {
 		state, source, srcNam string
 		text                  string
 	}{
-		{"parameter", row("unresolved", "parameter", "base"), "unresolved", "parameter", "base", "web/a.py:3 f GET u [unresolved; parameter base]"},
-		{"no name", row("partial", "call_result", ""), "partial", "call_result", "", "web/a.py:3 f GET u [partial; call_result]"},
+		{"parameter", row("unresolved", "parameter", "base"), "unresolved", "parameter", "base", "web/a.py:3 f GET u [unresolved; parameter base; no_value_sets]"},
+		{"no name", row("partial", "call_result", ""), "partial", "call_result", "", "web/a.py:3 f GET u [partial; call_result; no_value_sets]"},
 		{"resolved reads back unknown", row("resolved", "unknown", ""), "resolved", "", "", "web/a.py:3 f GET u [resolved]"},
 	}
 	for _, c := range cases {
@@ -175,5 +175,108 @@ func TestRenderSymbolHTTPNotRuledOut(t *testing.T) {
 	h.Serves[0].Counts.NotRuledOut = 0
 	if got := renderSymbolHTTP(h); strings.Contains(got, "cannot be ruled out") {
 		t.Errorf("text mentions not-ruled-out with none:\n%s", got)
+	}
+}
+
+// TestRenderHTTPCallersNotFit pins the "Visible values do not fit" block (spec
+// 011 contracts/mcp-tools.md): shown only with a count, listing only on request.
+func TestRenderHTTPCallersNotFit(t *testing.T) {
+	ep := HTTPEndpoint{Identity: "api|/items/{}|Get", Repo: "api", Methods: []string{"GET"}, Route: "/items/{id}", Handler: "Get", File: "h.go", Line: 7}
+	base := HTTPCallersPayload{Mode: "callers", Endpoint: &ep, NotRuledOutByMember: map[string]int{}, NotFit: []HTTPCaller{}, NotFitByMember: map[string]int{}}
+	t.Run("counts only", func(t *testing.T) {
+		p := base
+		p.NotFitTotal, p.NotFitByMember = 37, map[string]int{"storefront": 30, "billing-api": 7}
+		got := renderHTTPCallers(p)
+		want := `
+Visible values do not fit (37: storefront 30, billing-api 7):
+  These calls' values in their own member's code cannot reach this endpoint; they could still
+  reach it through a value set outside that code. Pass not_fit_repo=<member> to list them.
+`
+		if !strings.Contains(got, want) {
+			t.Errorf("text lacks the block:\n%s", got)
+		}
+	})
+	t.Run("listed", func(t *testing.T) {
+		p := base
+		p.NotFitTotal, p.NotFitByMember = 1, map[string]int{"web": 1}
+		p.NotFit = []HTTPCaller{{Repo: "web", File: "a.py", Line: 4, Symbol: "f", Method: "GET", URLExpr: "p", Label: "unresolved", PathState: "several"}}
+		got := renderHTTPCallers(p)
+		if !strings.Contains(got, "Visible values do not fit (1: web 1):\n") || !strings.Contains(got, "  - web/a.py:4 f GET p [several]\n") {
+			t.Errorf("text:\n%s", got)
+		}
+	})
+	t.Run("none has no block", func(t *testing.T) {
+		if got := renderHTTPCallers(base); strings.Contains(got, "do not fit") {
+			t.Errorf("empty part rendered:\n%s", got)
+		}
+	})
+}
+
+func TestRenderSymbolHTTPNotFit(t *testing.T) {
+	ep := HTTPEndpoint{Identity: "api|/items/{}|Get", Repo: "api", Methods: []string{"GET"}, Route: "/items/{id}", Handler: "Get", File: "h.go", Line: 7}
+	h := &SymbolHTTP{Serves: []HTTPServed{{Endpoint: ep, Counts: HTTPServedCounts{NotFit: 5}}}}
+	if got := renderSymbolHTTP(h); !strings.Contains(got, "5 visible values do not fit") {
+		t.Errorf("text lacks the not-fit count:\n%s", got)
+	}
+	h.Serves[0].Counts.NotFit = 0
+	if got := renderSymbolHTTP(h); strings.Contains(got, "do not fit") {
+		t.Errorf("text mentions not-fit with none:\n%s", got)
+	}
+}
+
+// TestToHTTPCallerValueSets pins the value-set keys and their text form.
+func TestToHTTPCallerValueSets(t *testing.T) {
+	base := storage.HTTPLinkCallRow{Repo: "web", FilePath: "a.py", Line: 3, SymbolName: "f", Method: "GET", URLExpr: "u", Outcome: "unresolved"}
+	with := func(f func(*storage.HTTPLinkCallRow)) storage.HTTPLinkCallRow { r := base; f(&r); return r }
+	cases := []struct {
+		name     string
+		row      storage.HTTPLinkCallRow
+		values   int
+		patterns []string
+		reason   string
+		text     string
+	}{
+		{"several", with(func(r *storage.HTTPLinkCallRow) {
+			r.PathState, r.PathSource, r.PathSourceName, r.PathValues, r.PathPatterns = "several", "field", "orders_path", 2, []string{"/b/*", "/a/*"}
+		}), 2, []string{"/a/*", "/b/*"}, "", "web/a.py:3 f GET u [several 2; field orders_path] /a/*, /b/*"},
+		{"resolved from set", with(func(r *storage.HTTPLinkCallRow) {
+			r.PathState, r.PathValues, r.PathPatterns = "resolved", 1, []string{"/a/*"}
+		}), 1, []string{"/a/*"}, "", "web/a.py:3 f GET u [resolved 1] /a/*"},
+		{"resolved plain", with(func(r *storage.HTTPLinkCallRow) {
+			r.PathState, r.PathPatterns = "resolved", []string{"/a/*"}
+		}), 0, nil, "", "web/a.py:3 f GET u [resolved]"},
+		{"open with reason", with(func(r *storage.HTTPLinkCallRow) {
+			r.PathState, r.PathSource, r.PathSourceName, r.PathOpenReason = "unresolved", "parameter", "url", "no_call_site"
+		}), 0, nil, "no_call_site", "web/a.py:3 f GET u [unresolved; parameter url; no_call_site]"},
+		{"open partial with pattern", with(func(r *storage.HTTPLinkCallRow) {
+			r.PathState, r.PathSource, r.PathPatterns, r.PathOpenReason = "partial", "local", []string{"/a/*"}, "unknown_binding"
+		}), 0, []string{"/a/*"}, "unknown_binding", "web/a.py:3 f GET u [partial; local; unknown_binding] /a/*"},
+		{"open older facts", with(func(r *storage.HTTPLinkCallRow) { r.PathState = "partial" }), 0, nil, "no_value_sets", "web/a.py:3 f GET u [partial; no_value_sets]"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := toHTTPCaller(c.row)
+			if got.PathValues != c.values || got.PathOpenReason != c.reason || strings.Join(got.PathPatterns, ",") != strings.Join(c.patterns, ",") {
+				t.Errorf("values %d patterns %v reason %q, want %d %v %q", got.PathValues, got.PathPatterns, got.PathOpenReason, c.values, c.patterns, c.reason)
+			}
+			if text := callerText(got); text != c.text {
+				t.Errorf("text %q, want %q", text, c.text)
+			}
+		})
+	}
+}
+
+// TestListedPartsShowPatterns pins that the listed not_fit and not_ruled_out
+// lines carry the call's patterns.
+func TestListedPartsShowPatterns(t *testing.T) {
+	c := HTTPCaller{Repo: "web", File: "a.py", Line: 3, Symbol: "f", Method: "GET", URLExpr: "u", Label: "unresolved",
+		PathState: "several", PathValues: 2, PathSource: "field", PathSourceName: "p", PathPatterns: []string{"/a/*", "/b/*"}}
+	p := HTTPCallersPayload{NotFit: []HTTPCaller{c}, NotFitTotal: 1, NotFitByMember: map[string]int{"web": 1},
+		NotRuledOut: []HTTPCaller{c}, NotRuledOutTotal: 1, NotRuledOutByMember: map[string]int{"web": 1}}
+	want := "[several 2; field p] /a/*, /b/*"
+	for name, text := range map[string]string{"not_fit": notFitText(p), "not_ruled_out": notRuledOutText(p)} {
+		if !strings.Contains(text, want) {
+			t.Errorf("%s block lacks %q:\n%s", name, want, text)
+		}
 	}
 }

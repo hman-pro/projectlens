@@ -2,6 +2,8 @@
 # Run the eval-http OSS benchmark matrix.
 # Usage: ./run.sh <target>...
 #   targets: candidates rules qwen3c30 nimble nimble-mac all-gpu (= qwen3c30 nimble)
+#            rules-reextract (the rules decider on the text path, `--reextract`, no value sets; reports go to
+#              results/reextract/ and are the "before" side of RESULTS.md's spec 011 section)
 #            all (= rules + all-gpu; nimble-mac is left out, it needs a local Ollama)
 # Each decider target runs a normal and an --oracle run for eshop, airflow and sentry.
 # Env: LENS (binary, default ../../bin/lens), PROJECTLENS_REGISTRY (default ./workspaces.yaml),
@@ -65,6 +67,24 @@ run_matrix() {
   done
 }
 
+# run_reextract: the rules decider on the text path, one normal run per workspace, into results/reextract/.
+run_reextract() {
+  local ws start code=0
+  mkdir -p "$RESULTS/reextract"
+  for ws in $WORKSPACES; do
+    start="$(date +%s)"
+    "$LENS" eval-http --workspace "$ws" --cases "$DIR/cases/$ws.yaml" --timeout 5m --json --deciders rules --reextract \
+      >"$RESULTS/reextract/rules-$ws.json" 2>"$LOGS/rules-reextract-$ws.stderr" || code=$?
+    echo "rules-reextract-$ws exit $code $(($(date +%s) - start))s" >>"$LOGS/runs.log"
+    if [ "$code" -ne 0 ]; then
+      echo "FAILED: rules-reextract-$ws (exit $code), see results/logs/rules-reextract-$ws.stderr" >&2
+      rm -f "$RESULTS/reextract/rules-$ws.json"
+      FAILED=1
+      code=0
+    fi
+  done
+}
+
 run_candidates() {
   local ws code=0
   for ws in $WORKSPACES; do
@@ -86,6 +106,7 @@ run_candidates() {
 run_target() {
   case "$1" in
     candidates) run_candidates ;;
+    rules-reextract) run_reextract ;;
     rules) run_matrix rules --deciders rules ;;
     qwen3c30) run_matrix qwen3c30 --deciders qwen --qwen-model qwen3-coder:30b --qwen-endpoint "$QWEN_ENDPOINT" ;;
     nimble) run_matrix nimble --deciders autotrust --autotrust-model nimble:9b --autotrust-endpoint "$AUTOTRUST_ENDPOINT" ;;
@@ -97,13 +118,13 @@ run_target() {
 }
 
 if [ "$#" -eq 0 ]; then
-  echo "usage: $0 <candidates|rules|qwen3c30|nimble|nimble-mac|all-gpu|all>..." >&2
+  echo "usage: $0 <candidates|rules|rules-reextract|qwen3c30|nimble|nimble-mac|all-gpu|all>..." >&2
   exit 2
 fi
 
 for target in "$@"; do
   case "$target" in
-    candidates | rules | qwen3c30 | nimble | nimble-mac | all-gpu | all) ;;
+    candidates | rules | rules-reextract | qwen3c30 | nimble | nimble-mac | all-gpu | all) ;;
     *) echo "unknown target: $target" >&2; exit 2 ;;
   esac
 done

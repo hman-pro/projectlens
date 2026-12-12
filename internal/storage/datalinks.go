@@ -70,7 +70,10 @@ type CallEdgeRow struct {
 	SourceID int64
 	TargetID int64
 	Line     int // properties.line, 0 when absent
-	Other    DefinitionRow
+	// ConfidenceClass is the edge's confidence class (inferred, ambiguous,
+	// ...).
+	ConfidenceClass string
+	Other           DefinitionRow
 }
 
 // dataLinksCopyChunk bounds the rows sent per COPY so a huge member does not build one
@@ -373,7 +376,7 @@ func (db *DB) callEdgesWhere(ctx context.Context, what, askCol, otherCol, trust 
 		return nil, nil
 	}
 	rows, err := db.Pool.Query(ctx, `
-		SELECT e.source_id, e.target_id, COALESCE((e.properties->>'line')::int, 0), `+definitionColumns+`
+		SELECT e.source_id, e.target_id, COALESCE((e.properties->>'line')::int, 0), COALESCE(e.confidence_class, ''), `+definitionColumns+`
 		FROM edges e
 		JOIN symbols s ON s.id = `+otherCol+`
 		JOIN files f ON f.id = s.file_id
@@ -388,7 +391,7 @@ func (db *DB) callEdgesWhere(ctx context.Context, what, askCol, otherCol, trust 
 	var out []CallEdgeRow
 	for rows.Next() {
 		var c CallEdgeRow
-		if err := scanDefinition(rows, &c.Other, &c.SourceID, &c.TargetID, &c.Line); err != nil {
+		if err := scanDefinition(rows, &c.Other, &c.SourceID, &c.TargetID, &c.Line, &c.ConfidenceClass); err != nil {
 			return nil, fmt.Errorf("storage: %s: scan: %w", what, err)
 		}
 		out = append(out, c)

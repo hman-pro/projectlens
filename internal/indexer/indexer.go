@@ -237,7 +237,9 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 	if len(candidates) == 0 {
 		return idx.completeWithoutSources(ctx, stats, deleted)
 	}
-	dropUnusedBodies(syntaxFiles, work)
+	// Every file keeps its symbol bodies until the HTTP facts step: value
+	// sets read them to find functions named as values (spec 011), so an
+	// unchanged file's body counts as much as a changed one's.
 
 	// The no-op shortcut is only safe when the previous code run left a
 	// healthy index. After an interrupted run or a degraded language, run
@@ -252,9 +254,11 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 		// A declaration change takes effect without a file change: recognise
 		// again, with hop edges from an in-memory resolution (research R9).
 		var links dataLinks
+		var values *resolve.ValueIndex // the value index of an in-memory resolution, when one ran
 		if idx.data != nil && len(syntaxFiles) > 0 {
-			edges, outbound, reexports, _ := resolve.ResolveLinks(syntaxFiles, idx.ambiguityCap)
-			links = dataLinks{hops: hopCalls(edges, sharedScips(syntaxFiles)), outbound: outbound, reexports: reexports}
+			res := resolve.ResolveAll(syntaxFiles, idx.ambiguityCap, true)
+			links = dataLinks{hops: hopCalls(res.Edges, sharedScips(syntaxFiles)), outbound: res.Outbound, reexports: res.Reexports}
+			values = res.Values
 		}
 		dataMetrics, err := idx.dataStep(ctx, syntaxFiles, links)
 		if err != nil {
@@ -272,7 +276,12 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 			if herr != nil {
 				logger.Warn("HTTP facts: git rev-parse HEAD failed; step skipped", "error", herr)
 			} else {
-				idx.httpFactsStep(ctx, commitSHA)
+				// Value sets need a resolution pass (spec 011 research R7):
+				// reuse the data step's, else run one only now.
+				if values == nil && len(syntaxFiles) > 0 {
+					values = resolve.ResolveAll(syntaxFiles, idx.ambiguityCap, false).Values
+				}
+				idx.httpFactsStep(ctx, commitSHA, valueSource{values: values})
 			}
 		}
 		// Record a zero-work completed run so the Pipeline view
@@ -526,15 +535,16 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 	}
 
 	// ── Step 9: Resolve C# and Python ───────────────────────────────────
-	var links dataLinks // this run's hop edges, outbound calls and re-exports for the data step
+	var links dataLinks            // this run's hop edges, outbound calls and re-exports for the data step
+	var values *resolve.ValueIndex // the same pass's value index, for the HTTP facts step
 	if len(syntaxFiles) > 0 {
 		logger.Step("Step 9: Resolve C# and Python")
 		stepStart = time.Now()
-		n, dropped, dl, err := idx.resolveSyntaxEdges(ctx, syntaxFiles)
+		n, dropped, dl, vi, err := idx.resolveSyntaxEdges(ctx, syntaxFiles)
 		if err != nil {
 			return nil, err
 		}
-		links = dl
+		links, values = dl, vi
 		for lang, d := range dropped {
 			if r := langs[lang]; r != nil {
 				r.DroppedEdges = d
@@ -554,7 +564,7 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 	}
 
 	// ── Step 9c: HTTP facts ─────────────────────────────────────────────
-	idx.httpFactsStep(ctx, commitSHA)
+	idx.httpFactsStep(ctx, commitSHA, valueSource{values: values})
 
 	// ── Step 10: Summarize packages ─────────────────────────────────────
 	logger.Step("Step 10: Summarize packages")
@@ -728,7 +738,7 @@ func (idx *Indexer) completeWithoutSources(ctx context.Context, stats *Stats, de
 	// Tracked config still counts: store (empty) HTTP facts so the member is
 	// not reported as never indexed.
 	if commitSHA != "" {
-		idx.httpFactsStep(ctx, commitSHA)
+		idx.httpFactsStep(ctx, commitSHA, nil)
 	}
 	now := time.Now()
 	if err := idx.db.RecordStageRun(ctx, commitSHA, "code", "completed", now, now,
@@ -795,7 +805,7 @@ func (idx *Indexer) parseSyntax(candidates []census.FileEntry, projects *syntax.
 			continue
 		}
 		rel := filepath.ToSlash(c.RelPath)
-		fc := syntax.FileContext{RelPath: rel, Project: c.Project, Facts: idx.data != nil}
+		fc := syntax.FileContext{RelPath: rel, Project: c.Project}
 		if c.Language == classifier.LangPython && projects != nil {
 			fc.Module = projects.PythonModulePath(rel)
 		}
@@ -968,24 +978,6 @@ func (idx *Indexer) workList(ctx context.Context, full bool, candidates []census
 	return work, deleted, nil
 }
 
-// dropUnusedBodies clears Symbol.Body for C#/Python files outside the work
-// list. Only work files are stored and chunked; resolution needs names and
-// references, not bodies, so this frees most of the parse early on large repos.
-func dropUnusedBodies(files []syntax.FileResult, work []workItem) {
-	inWork := make(map[string]bool, len(work))
-	for _, w := range work {
-		inWork[filepath.ToSlash(w.entry.RelPath)] = true
-	}
-	for i := range files {
-		if inWork[files[i].Path] {
-			continue
-		}
-		for j := range files[i].Symbols {
-			files[i].Symbols[j].Body = ""
-		}
-	}
-}
-
 // definitionScips returns the sorted SCIP ids of fr's roles = 1 symbols, the
 // set GetScipsByFilePaths returns for the stored file.
 func definitionScips(fr *syntax.FileResult) []string {
@@ -1122,19 +1114,20 @@ func logResolveStats(stats []resolve.Stats) {
 // change (FR-027). SCIP ids are mapped to stored definition rows per
 // language; an edge whose endpoint has no row, or whose SCIP id is declared
 // by more than one file, is skipped. Returns the number of edges stored, per
-// language the number skipped for a shared SCIP id, and, when the workspace
-// declares data, the data step's inputs from the same resolver pass: the hop
-// edges (hopCalls), outbound calls and Python re-exports.
-func (idx *Indexer) resolveSyntaxEdges(ctx context.Context, files []syntax.FileResult) (int, map[string]int, dataLinks, error) {
+// language the number skipped for a shared SCIP id, when the workspace
+// declares data, the data step's inputs from the same resolver pass (the hop
+// edges (hopCalls), outbound calls and Python re-exports), and the pass's
+// value index for the HTTP facts step (spec 011 research R7).
+func (idx *Indexer) resolveSyntaxEdges(ctx context.Context, files []syntax.FileResult) (int, map[string]int, dataLinks, *resolve.ValueIndex, error) {
 	if _, err := idx.db.DeleteEdgesByProvenance(ctx, "syntax"); err != nil {
-		return 0, nil, dataLinks{}, fmt.Errorf("indexer: delete syntax edges: %w", err)
+		return 0, nil, dataLinks{}, nil, fmt.Errorf("indexer: delete syntax edges: %w", err)
 	}
 
 	ids := map[string]map[string]int64{}
 	for _, lang := range []string{classifier.LangCSharp, classifier.LangPython} {
 		m, err := idx.db.GetSymbolIDsByLanguage(ctx, lang)
 		if err != nil {
-			return 0, nil, dataLinks{}, fmt.Errorf("indexer: symbol ids for %s: %w", lang, err)
+			return 0, nil, dataLinks{}, nil, fmt.Errorf("indexer: symbol ids for %s: %w", lang, err)
 		}
 		ids[lang] = m
 	}
@@ -1143,19 +1136,13 @@ func (idx *Indexer) resolveSyntaxEdges(ctx context.Context, files []syntax.FileR
 	var records []storage.EdgeRecord
 	unmapped, collided := 0, 0
 	dropped := map[string]int{}
-	var resolved []resolve.Edge
-	var resolveStats []resolve.Stats
+	res := resolve.ResolveAll(files, idx.ambiguityCap, idx.data != nil)
 	var links dataLinks
 	if idx.data != nil {
-		var outbound []resolve.Outbound
-		var reexports []resolve.Reexport
-		resolved, outbound, reexports, resolveStats = resolve.ResolveLinks(files, idx.ambiguityCap)
-		links = dataLinks{hops: hopCalls(resolved, shared), outbound: outbound, reexports: reexports}
-	} else {
-		resolved, resolveStats = resolve.Resolve(files, idx.ambiguityCap)
+		links = dataLinks{hops: hopCalls(res.Edges, shared), outbound: res.Outbound, reexports: res.Reexports}
 	}
-	logResolveStats(resolveStats)
-	for _, e := range resolved {
+	logResolveStats(res.Stats)
+	for _, e := range res.Edges {
 		if shared[e.Language][e.SourceScip] || shared[e.Language][e.TargetScip] {
 			collided++
 			dropped[e.Language]++
@@ -1173,7 +1160,7 @@ func (idx *Indexer) resolveSyntaxEdges(ctx context.Context, files []syntax.FileR
 		}
 		props, err := json.Marshal(p)
 		if err != nil {
-			return 0, nil, dataLinks{}, fmt.Errorf("indexer: edge properties: %w", err)
+			return 0, nil, dataLinks{}, nil, fmt.Errorf("indexer: edge properties: %w", err)
 		}
 		conf := e.Confidence
 		records = append(records, storage.EdgeRecord{
@@ -1192,9 +1179,9 @@ func (idx *Indexer) resolveSyntaxEdges(ctx context.Context, files []syntax.FileR
 		logger.Info("skipped syntax edges", "no_symbol_row", unmapped, "shared_scip", collided)
 	}
 	if err := idx.db.InsertEdges(ctx, records); err != nil {
-		return 0, nil, dataLinks{}, fmt.Errorf("indexer: insert syntax edges: %w", err)
+		return 0, nil, dataLinks{}, nil, fmt.Errorf("indexer: insert syntax edges: %w", err)
 	}
-	return len(records), dropped, links, nil
+	return len(records), dropped, links, res.Values, nil
 }
 
 // sharedScips returns, per language, the SCIP ids that more than one file

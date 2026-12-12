@@ -85,12 +85,33 @@ func ShortlistN(c Caller, cfg []ConfigValue, all []Endpoint, n int) []Endpoint {
 	} else {
 		segs = callerSegments(c, cfg, resolved, resolvedOK)
 	}
-	folded := make(map[string]bool, len(segs))
-	for s := range segs {
-		folded[strings.ToLower(s)] = true
+	// Per-value Segments cover Res.Segments, so the set's own are not scored.
+	// A closed value set scores each value on its own segments and keeps the
+	// best; an open set scores the prepared caller's own segments.
+	segSets := []map[string]bool{segs}
+	var patterns []string
+	closed := c.Res != nil && c.Res.Closed && len(c.Res.Values) > 0
+	if closed {
+		segSets = segSets[:0]
+		for _, v := range c.Res.Values {
+			m := make(map[string]bool, len(v.Segments))
+			for _, s := range v.Segments {
+				m[s] = true
+			}
+			segSets = append(segSets, m)
+			patterns = append(patterns, v.Pattern)
+		}
+	}
+	foldedSets := make([]map[string]bool, len(segSets))
+	for i, set := range segSets {
+		foldedSets[i] = make(map[string]bool, len(set))
+		for s := range set {
+			foldedSets[i][strings.ToLower(s)] = true
+		}
 	}
 	type scored struct {
 		e     Endpoint
+		reach bool // closed set: some value's pattern may reach the route
 		match bool // template segment-matches the resolved path
 		score int
 		id    string
@@ -103,9 +124,25 @@ func ShortlistN(c Caller, cfg []ConfigValue, all []Endpoint, n int) []Endpoint {
 		}
 		s := scored{e: e, id: e.ID()}
 		fold := foldsCase(e)
-		for seg := range literalSegments(norm) {
-			if segs[seg] || fold && folded[strings.ToLower(seg)] {
-				s.score++
+		for i, set := range segSets {
+			n := 0
+			for seg := range literalSegments(norm) {
+				if set[seg] || fold && foldedSets[i][strings.ToLower(seg)] {
+					n++
+				}
+			}
+			s.score = max(s.score, n)
+		}
+		if closed {
+			tmpl := e.Template
+			if tmpl == "" {
+				tmpl = norm
+			}
+			for _, p := range patterns {
+				if MayReach(p, tmpl, fold) {
+					s.reach = true
+					break
+				}
 			}
 		}
 		s.match = resolvedOK && segmentsMatch(resolved, norm, fold)
@@ -117,6 +154,9 @@ func ShortlistN(c Caller, cfg []ConfigValue, all []Endpoint, n int) []Endpoint {
 	}
 	less := func(l []scored) func(i, j int) bool {
 		return func(i, j int) bool {
+			if l[i].reach != l[j].reach {
+				return l[i].reach
+			}
 			if l[i].match != l[j].match {
 				return l[i].match
 			}

@@ -1469,3 +1469,94 @@ func TestBinderDeclaredTypesPythonNested(t *testing.T) {
 		{name: "X.A.Session", file: 0},
 	})
 }
+
+// ---- per-reference call candidates (spec 011 research R7, T008) ------------
+
+// refTargets returns the SCIP ids of the candidates ResolveAll recorded for
+// the call of file fi named name on line line in symbol from.
+func refTargets(t *testing.T, res Resolution, fi, from, line int, name string) []string {
+	t.Helper()
+	c := syntax.Call{FromSymbol: from, Line: line, Expr: syntax.Expr{Kind: syntax.ExprCall, Text: name}}
+	refs := res.Values.callRefs(fi, c)
+	if refs == nil {
+		return nil
+	}
+	var out []string
+	for _, cr := range refs {
+		for _, e := range cr.cands {
+			out = append(out, e.sym.Scip)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func TestCallRefsKeepFinalCandidates(t *testing.T) {
+	// `Store s = ...; s.Save();` beside `x.Save()` (untyped), `new Store()`,
+	// and a module-level Python call.
+	f := cs("Svc.cs", "Acme", "app.csproj")
+	f.def("class", "", "Store")
+	save := f.def("method", "Store", "Save")
+	ctor := f.def("constructor", "Store", "Store")
+	f.def("class", "", "Other")
+	other := f.def("method", "Other", "Save")
+	f.def("class", "", "Svc")
+	run := f.def("method", "Svc", "Run")
+	f.localFact(syntax.Local{FromSymbol: run, Name: "s", Declared: true, Type: "Store", Param: -1})
+	f.ref(syntax.Reference{Kind: syntax.RefCall, FromSymbol: run, Qualifier: "s", Name: "Save", Line: 3})
+	f.ref(syntax.Reference{Kind: syntax.RefCall, FromSymbol: run, Qualifier: "x", Name: "Save", Line: 4})
+	f.ref(syntax.Reference{Kind: syntax.RefCall, FromSymbol: run, Name: "Store", IsConstructor: true, Line: 5})
+	// Two references of one name on one line: the union.
+	f.ref(syntax.Reference{Kind: syntax.RefCall, FromSymbol: run, Qualifier: "s", Name: "Save", Line: 6})
+	f.ref(syntax.Reference{Kind: syntax.RefCall, FromSymbol: run, Qualifier: "x", Name: "Save", Line: 6})
+	p := py("app/m.py", "app.m", "app")
+	mk := p.def("func", "", "make")
+	p.ref(syntax.Reference{Kind: syntax.RefCall, FromSymbol: -1, Name: "make", Line: 9})
+	fs := files(f, p)
+
+	edges := checkedResolve(t, fs, 0)
+	res := ResolveAll(fs, 0, false)
+	if !reflect.DeepEqual(res.Edges, edges) {
+		t.Fatalf("ResolveAll edges differ from Resolve")
+	}
+	wantEdges := []string{f.scip(ctor), f.scip(save), f.scip(other)}
+	sort.Strings(wantEdges)
+	if got := targets(from(edges, f.scip(run), EdgeCalls)); !reflect.DeepEqual(got, wantEdges) {
+		t.Errorf("edges from Run: got %v, want %v", got, wantEdges)
+	}
+
+	both := []string{f.scip(save), f.scip(other)}
+	sort.Strings(both)
+	for _, tc := range []struct {
+		what     string
+		fi, from int
+		line     int
+		name     string
+		want     []string
+	}{
+		{"typed receiver", 0, run, 3, "Save", []string{f.scip(save)}},
+		{"untyped receiver", 0, run, 4, "Save", both},
+		{"constructor", 0, run, 5, "Store", []string{f.scip(ctor)}},
+		{"two references, one line", 0, run, 6, "Save", both},
+		{"module level, no edge", 1, -1, 9, "make", []string{p.scip(mk)}},
+		{"no reference", 0, run, 7, "Save", nil},
+	} {
+		got := refTargets(t, res, tc.fi, tc.from, tc.line, tc.name)
+		if tc.what == "two references, one line" {
+			got = slicesCompactSorted(got)
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: got %v, want %v", tc.what, got, tc.want)
+		}
+	}
+}
+
+func slicesCompactSorted(xs []string) []string {
+	var out []string
+	for i, x := range xs {
+		if i == 0 || x != xs[i-1] {
+			out = append(out, x)
+		}
+	}
+	return out
+}

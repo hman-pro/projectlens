@@ -40,13 +40,14 @@ config file whose URL is `http://hidden-host:9999/never`. Untracked files are ne
 ## Links (spec 009)
 
 [`links-expect.yaml`](links-expect.yaml) lists the link outcome the workspace link step must record
-for every call the extractor finds here (fifteen, across all members), as the smoke test checks it. Its
+for every call the extractor finds here (twenty-four, across all members), as the smoke test checks it. Its
 `model:` section scripts the stand-in model (`internal/smoketest/fakeollama.go`, `SetChoice`): the
 wrapper-chain call, which the rules cannot settle, gets `catalog-api:main.go:10` at 0.95; every other
 call the model sees is answered none. The stand-in's digest has no recorded cutoff, so a scripted
 choice is `possible` and a none answer is `unresolved`. `matched` and `external` come from the rules
-alone. `TestLinksExpectMatchesExtraction` in `internal/httpeval` keeps the file in step with the
-extractor.
+alone. `TestLinksExpectMatchesExtraction` in `internal/indexer` (an integration test: value sets
+need the syntax parse and wrapper callers the stored call graph) keeps the file in step with the
+indexed members.
 
 Two additions serve this, both appended so the line numbers above hold:
 
@@ -66,11 +67,11 @@ eval case. They are asked about `GET /items/{id}` (`catalog-api:main.go:10`):
 |---|---|---|---|
 | `dynamic_client.py:9` (`field`) | `self.url + "/bulk"`, a field | unresolved | yes: `*/bulk` can reach `/items/{id}` (`bulk` may be the id) |
 | `dynamic_client.py:13` (`contradict`) | `gateway_url + "/orders/bulk/refunds"`, a parameter | unresolved | no: `orders/bulk/refunds` needs three segments after the base, the route has two |
-| `dynamic_client.py:18` (`local`) | `url + "/bulk"`, a local assigned from a call | unresolved | yes |
+| `dynamic_client.py:18` (`local`) | `url + "/bulk"`, a local assigned from a call | unresolved | listed in `unresolved` instead: its path is a closed set (`*/bulk`, spec 011), so its shortlist ranks `GET /items/{id}` first |
 | `dynamic_client.py:26` (`parameter`) | `base + "/bulk"`, a parameter its callers pass | unresolved | yes: `*/bulk` can reach `/items/{id}` and its candidates (the 20 bulk routes) do not hold it |
 | `dynamic_client.py:22` (`item-reviews`) | `gateway_url + "/items/" + key + "/reviews"`, a parameter | possible, to `catalog-api:main.go:11` (`GET /items/{id}/reviews`), scripted in `links-expect.yaml` | yes: linked elsewhere by the model while its path is unresolved, and its candidates include `/items/{id}` |
 
-The field, contradict, local and parameter calls do not list `GET /items/{id}` among their candidates, because
+The field, contradict and parameter calls do not list `GET /items/{id}` among their candidates, because
 `catalog-api/z_bulk.go` mounts 20 routes under `/bulk/` and a path with the literal `bulk` ranks all
 twenty ahead of it in a shortlist of 20 (`ShortlistSize`). Without them every unresolved call in this
 small workspace would list every endpoint and the part would stay empty. The file sorts last by id,
@@ -78,3 +79,28 @@ so the shortlists of the labelled cases above are unchanged (every answer stays 
 
 With these additions the link outcomes are 6 matched, 2 possible, 6 unresolved and 1 external (15
 calls); `storefront -> catalog-api` has 2 matched and 2 possible.
+
+## Caller value sets (spec 011)
+
+`storefront/shop/value_sets.py` (Python) and `billing-api/Clients/StockClient.cs` (C#) hold the
+shapes whose path is a closed set of two values, one reaching an endpoint of the fixture and one
+reaching none. The new endpoint is `GET api/reports/{id}` (`billing-api/Controllers/ReportsController.cs`);
+the other value is `/api/archive/...` (or, in C#, `/archive/...`), which no service serves.
+
+| Caller | Shape | Values | Reaches |
+|---|---|---|---|
+| `value_sets.py:10` | a local assigned two literal paths in if/else | `/api/archive/1`, `/api/reports/1` | `GET /api/reports/{id}` |
+| `value_sets.py:21` | a field: the constructor assigns the archive path, one method the reaching path | `/api/archive/2`, `/api/reports/2` | `GET /api/reports/{id}` |
+| `value_sets.py:29` | a constructor parameter passed by two call sites | `/api/reports/3`, `/api/archive/3` | `GET /api/reports/{id}` |
+| `value_sets.py:49` | a wrapper call site (`fetch_section`, f-string over its parameter) bound to its own argument | `/api/reports/4` | `GET /api/reports/{id}` |
+| `value_sets.py:53` | the other wrapper call site | `/api/archive/4` | nothing |
+| `value_sets.py:61` | a parameter passed through two hops | `/api/reports/5`, `/api/archive/5` | `GET /api/reports/{id}` |
+| `StockClient.cs:23` | a field: the constructor assigns the archive path, one method the reaching path | `/archive/1`, `/items/1` | `GET /items/{id}` |
+| `StockClient.cs:33` | a direct call, `PathFor`'s interpolation bound to this call's arguments | `/items/2` | `GET /items/{id}` |
+| `StockClient.cs:38` | the other direct call | `/archive/2` | nothing |
+
+Each call is expected under the endpoint it can reach (callers, unresolved or not_ruled_out) and
+either in `unresolved` (the endpoint is on its stored shortlist) or counted as "visible values do
+not fit" (`not_fit_repo` lists them) under every other one; the smoke test's "not fit" subtest
+checks that, reading the shortlists from `http_link_candidates`. `links-expect.yaml` lists the nine calls as `unresolved`:
+no value set links by rules (each has two values, or one bound through a parameter or call result).

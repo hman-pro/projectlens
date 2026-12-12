@@ -259,7 +259,8 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 	methods := map[string][]string{}
 	for i := range members {
 		m := &members[i]
-		sum.Members[m.slug] = MemberSummary{FactsCommit: m.commit, PathStates: &PathStates{}, PathSources: hasPathSources(m.version)}
+		sum.Members[m.slug] = MemberSummary{FactsCommit: m.commit, PathStates: &PathStates{}, OpenReasons: &OpenReasons{},
+			PathSources: hasPathSources(m.version), ValueSets: hasValueSets(m.version, m.facts.Calls)}
 		allCfg = append(allCfg, m.facts.Config...)
 		allEps = append(allEps, httpeval.ExpandEndpoints(m.slug, m.facts.Endpoints)...)
 		addMethods(methods, m.slug, m.facts.Endpoints)
@@ -410,8 +411,14 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 		if p.call.Res != nil {
 			res = *p.call.Res
 		}
+		if res.State == httpeval.StateResolved || res.Closed {
+			// The text rules may resolve a call whose value set stayed open:
+			// only an open call carries an open reason.
+			res.OpenReason = ""
+		}
 		if mem := sum.Members[p.m.slug]; mem.PathStates != nil {
 			mem.PathStates.add(res.State)
+			mem.OpenReasons.add(res.OpenReason)
 		}
 		row := storage.HTTPLinkCallRow{
 			Repo: p.m.slug, FilePath: p.call.File, Line: p.call.Line, SymbolName: p.call.Symbol, SymbolScip: p.call.SymbolScip,
@@ -419,7 +426,7 @@ func compute(ctx context.Context, in Input, members []loaded, noFacts []string, 
 			Outcome: string(o.Label), EndpointIdentity: o.EndpointIdentity, ExternalHost: o.ExternalHost,
 			Provenance: o.Provenance, ConfidenceClass: o.Class, Confidence: o.Confidence, ModelNote: o.Note,
 			FactsCommit: p.m.commit, DecidedAt: decidedAt, Candidates: p.ids,
-			PathState: res.State, PathSource: res.Source, PathSourceName: res.SourceName, PathPattern: res.Pattern,
+			PathState: res.State, PathSource: res.Source, PathSourceName: res.SourceName, PathPatterns: pathPatterns(res), PathValues: pathValues(res), PathOpenReason: res.OpenReason,
 			PlacedRepo: p.placed,
 		}
 		if dec != nil {
@@ -472,6 +479,27 @@ func hasPathSources(version string) bool {
 	return err == nil && n >= 2 // an unreadable version counts as old: the member is named for a re-index
 }
 
+// hasValueSets reports whether a member's facts carry value sets: the
+// extractor version is 3 or later and the member has no calls or at least one
+// call was extracted with a value source. Facts of version 3 from an indexer
+// without a value source have none.
+func hasValueSets(version string, calls []httpeval.Caller) bool {
+	major, _, _ := strings.Cut(version, ".")
+	n, err := strconv.Atoi(major)
+	if err != nil || n < 3 {
+		return false
+	}
+	if len(calls) == 0 {
+		return true
+	}
+	for _, c := range calls {
+		if c.Res != nil && c.Res.ValueSets {
+			return true
+		}
+	}
+	return false
+}
+
 // decide asks the decider one question within the per-decision timeout.
 func decide(ctx context.Context, d httpeval.Decider, q httpeval.Question, timeout time.Duration) httpeval.Answer {
 	if timeout > 0 {
@@ -480,4 +508,24 @@ func decide(ctx context.Context, d httpeval.Decider, q httpeval.Question, timeou
 		defer cancel()
 	}
 	return d.Decide(ctx, q)
+}
+
+// pathPatterns is the patterns stored for a call: every pattern of a closed
+// value set, else the one text-rule pattern.
+func pathPatterns(res httpeval.Resolution) []string {
+	if res.Closed {
+		return res.Patterns
+	}
+	if res.Pattern == "" {
+		return nil // a resolved call, or an open one whose pattern is all `*`
+	}
+	return []string{res.Pattern}
+}
+
+// pathValues is the value count of a closed set, 0 (stored NULL) when open.
+func pathValues(res httpeval.Resolution) int {
+	if res.Closed {
+		return len(res.Values)
+	}
+	return 0
 }

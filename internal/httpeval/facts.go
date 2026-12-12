@@ -10,7 +10,7 @@ import (
 // stored facts were built with; RedactorVersion the redaction rules. Bump
 // either when its rules change, so stored facts are re-extracted.
 const (
-	ExtractorVersion = "2"
+	ExtractorVersion = "4"
 	RedactorVersion  = "1"
 )
 
@@ -56,8 +56,8 @@ type MemberFacts struct {
 // could not be told apart). Endpoints fold by EndpointKey; callers are
 // prepared at extraction and sorted by id. Nothing depends on the member
 // slug, so a corpus loaded with slug "" gives the same facts.
-func ExtractFacts(c *Corpus) MemberFacts {
-	eps, _, _, callers := extractAll(c)
+func ExtractFacts(c *Corpus, src ValueSource) MemberFacts {
+	eps, _, _, callers := extractAll(c, src)
 	fs := MemberFacts{Endpoints: foldEndpoints(c.Files, eps), Calls: callers}
 	sort.SliceStable(fs.Calls, func(i, j int) bool { return fs.Calls[i].ID() < fs.Calls[j].ID() })
 	fs.Config = append([]ConfigValue(nil), c.Config...)

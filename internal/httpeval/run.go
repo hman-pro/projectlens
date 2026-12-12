@@ -41,6 +41,16 @@ type RunInput struct {
 	// Placement is the host map and external-host rule of the link step; the
 	// coverage figures use them exactly as the callers answer does.
 	Placement Placement
+	// Facts, when non-nil, are the members' stored HTTP facts (see
+	// LoadStoredFacts): the run scores their prepared callers (value sets
+	// included), endpoints and config instead of re-extracting from text.
+	Facts map[string]MemberFacts
+	// Aliased, when set, is called once with the number of cases whose
+	// expected endpoint was moved to its stored fold representative.
+	Aliased func(n int)
+	// Reextract is set by the command for the text path; it only selects
+	// whether Evaluate loads Facts.
+	Reextract bool
 }
 
 // capReporter is a decider that can say how often an option limit shortened a question.
@@ -64,7 +74,34 @@ func spanOf(f FileText, line int) Span {
 // scorer's: it gets every extracted caller and endpoint. A cancelled ctx is
 // an error and no report.
 func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
-	eps, epSpans, firstEP, callers := extractAll(c)
+	var eps []Endpoint
+	var epSpans map[string]Span
+	var firstEP map[string]Endpoint
+	var callers []Caller
+	valueSets := false
+	redaction := func() RedactionCounts { return c.Redactor.Counts() }
+	if in.Facts != nil {
+		// The corpus load redacted this run's config again; the stored facts
+		// carry the index-time counts, so add only what happens from here.
+		snap := c.Redactor.Counts()
+		var cc *Corpus
+		cc, eps, epSpans, firstEP, callers = extractStored(c, in.Facts)
+		var aliased int
+		in.Cases, aliased = aliasCases(c, in.Cases, firstEP)
+		if in.Aliased != nil && aliased > 0 {
+			in.Aliased(aliased)
+		}
+		c = cc
+		valueSets = anyValueSets(callers)
+		base := storedRedaction(in.Facts)
+		redaction = func() RedactionCounts {
+			r := c.Redactor.Counts()
+			return RedactionCounts{URLsStripped: base.URLsStripped + r.URLsStripped - snap.URLsStripped,
+				ExcerptRedactions: base.ExcerptRedactions + r.ExcerptRedactions - snap.ExcerptRedactions}
+		}
+	} else {
+		eps, epSpans, firstEP, callers = extractAll(c, nil)
+	}
 	if in.Oracle {
 		if err := oracleConflicts(in.Cases, epSpans, callers); err != nil {
 			return Report{}, err
@@ -187,8 +224,9 @@ func Assemble(ctx context.Context, c *Corpus, in RunInput) (Report, error) {
 
 	rep := Score(ScoreInput{
 		Workspace: in.Workspace, Cases: in.Cases.Cases, Callers: infos, Endpoints: epSpans,
-		Stats: c.Stats, Redaction: c.Redactor.Counts(), Deciders: inputs,
-		Coverage: measureCoverage(ctx, c, callers, eps, firstEP, in.Cases.Cases, in.Placement),
+		Stats: c.Stats, Redaction: redaction(), Deciders: inputs,
+		Coverage:  measureCoverage(ctx, c, callers, eps, firstEP, in.Cases.Cases, in.Placement),
+		ValueSets: valueSets,
 	})
 	rep.Totals.Oracle = in.Oracle
 	rep.Totals.OraclePlaced = placed
@@ -229,7 +267,7 @@ func questionPath(cl Caller, cfg []ConfigValue, hosts map[string]bool) (string, 
 // forms, redacted once per endpoint so the counts do not grow with every
 // prompt or file that shows it), each endpoint's span (the last extracted
 // wins), the first extracted endpoint per id, and every caller.
-func extractAll(c *Corpus) ([]Endpoint, map[string]Span, map[string]Endpoint, []Caller) {
+func extractAll(c *Corpus, src ValueSource) ([]Endpoint, map[string]Span, map[string]Endpoint, []Caller) {
 	var eps []Endpoint
 	first := map[string]Endpoint{}
 	var raw []RawCall
@@ -268,17 +306,31 @@ func extractAll(c *Corpus) ([]Endpoint, map[string]Span, map[string]Endpoint, []
 			cl.locals = localPathTexts(f, *cl)
 		}
 	}
-	PrepareCallers(callers, c.Config)
+	attachValueSets(callers, src)
+	PrepareCallers(callers, c.Config, c.Redactor)
 	return eps, epSpans, first, callers
 }
 
 // Shortlists lists every caller of the corpus in id order, each with its
 // shortlist of at most size endpoints (0: every endpoint; against the caller
 // member's own config values), for the candidates file. No decider runs.
-func Shortlists(c *Corpus, size int) ([]Caller, map[string][]Endpoint) {
-	eps, _, _, callers := extractAll(c)
+func Shortlists(c *Corpus, size int, src ValueSource) ([]Caller, map[string][]Endpoint) {
+	eps, _, _, callers := extractAll(c, src)
+	return shortlistsOf(callers, c.Config, eps, size)
+}
+
+// storedShortlists is Shortlists over each member's stored facts (spec 011
+// R12): the stored callers, endpoints and config the link step reads.
+func storedShortlists(c *Corpus, facts map[string]MemberFacts, size int) ([]Caller, map[string][]Endpoint) {
+	cc, eps, _, _, callers := extractStored(c, facts)
+	return shortlistsOf(callers, cc.Config, eps, size)
+}
+
+// shortlistsOf sorts callers by id and lists each one's shortlist of at most
+// size endpoints against its member's config values.
+func shortlistsOf(callers []Caller, cfg []ConfigValue, eps []Endpoint, size int) ([]Caller, map[string][]Endpoint) {
 	cfgOf := map[string][]ConfigValue{}
-	for _, v := range c.Config {
+	for _, v := range cfg {
 		cfgOf[v.Member] = append(cfgOf[v.Member], v)
 	}
 	sort.SliceStable(callers, func(i, j int) bool { return callers[i].ID() < callers[j].ID() })
@@ -289,14 +341,28 @@ func Shortlists(c *Corpus, size int) ([]Caller, map[string][]Endpoint) {
 	return callers, short
 }
 
-// LoadShortlists loads the corpus of every member and runs Shortlists. The
-// returned warnings come from the corpus load.
-func LoadShortlists(ctx context.Context, members []MemberSource, size int) ([]Caller, map[string][]Endpoint, []string, error) {
+// LoadShortlists loads the corpus of every member and lists every caller with
+// its shortlist: from the members' stored facts (as the link step reads
+// them; a member without current facts is an error), or, with reextract,
+// from the checkout text without value sets. The returned warnings come from
+// the corpus load.
+func LoadShortlists(ctx context.Context, members []MemberSource, size int, reextract bool) ([]Caller, map[string][]Endpoint, []string, error) {
+	var facts map[string]MemberFacts
+	if !reextract {
+		var err error
+		if facts, err = LoadStoredFacts(ctx, members); err != nil {
+			return nil, nil, nil, err
+		}
+	}
 	c, err := LoadCorpus(ctx, members, NewRedactor())
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("eval-http: %w", err)
 	}
-	callers, short := Shortlists(c, size)
+	if reextract {
+		callers, short := Shortlists(c, size, nil)
+		return callers, short, c.Warnings, nil
+	}
+	callers, short := storedShortlists(c, facts, size)
 	return callers, short, c.Warnings, nil
 }
 
@@ -390,6 +456,13 @@ type Kinded interface{ ConfidenceKind() string }
 // Evaluate loads the corpus of every member and runs Assemble. The returned
 // warnings come from the corpus load.
 func Evaluate(ctx context.Context, members []MemberSource, in RunInput) (Report, []string, error) {
+	if !in.Reextract && in.Facts == nil {
+		facts, err := LoadStoredFacts(ctx, members)
+		if err != nil {
+			return Report{}, nil, err
+		}
+		in.Facts = facts
+	}
 	c, err := LoadCorpus(ctx, members, NewRedactor())
 	if err != nil {
 		return Report{}, nil, fmt.Errorf("eval-http: %w", err)

@@ -40,6 +40,9 @@ type HTTPLinkHostMap = httplink.HostMapSummary
 // HTTPLinkPathStates counts a member's calls by path state.
 type HTTPLinkPathStates = httplink.PathStates
 
+// HTTPLinkOpenReasons counts a member's calls by open reason.
+type HTTPLinkOpenReasons = httplink.OpenReasons
+
 // HTTPLinkCounts are the calls per outcome.
 type HTTPLinkCounts struct {
 	Matched     int `json:"matched"`
@@ -66,7 +69,11 @@ type HTTPLinkMember struct {
 	FactsCommit string              `json:"facts_commit,omitempty"`
 	NoFacts     bool                `json:"no_facts,omitempty"`
 	PathStates  *HTTPLinkPathStates `json:"path_states,omitempty"`
-	PathSources bool                `json:"path_sources,omitempty"`
+	// OpenReasons and ValueSets are written with PathStates; ValueSets is
+	// false when the member's facts predate value sets.
+	OpenReasons *HTTPLinkOpenReasons `json:"open_reasons,omitempty"`
+	PathSources bool                 `json:"path_sources,omitempty"`
+	ValueSets   bool                 `json:"value_sets,omitempty"`
 }
 
 // MarshalJSON writes path_sources whenever path_states is present, false
@@ -80,11 +87,17 @@ func (m HTTPLinkMember) MarshalJSON() ([]byte, error) {
 			FactsCommit string `json:"facts_commit,omitempty"`
 		}{m.FactsCommit})
 	}
+	var reasons HTTPLinkOpenReasons
+	if m.OpenReasons != nil {
+		reasons = *m.OpenReasons
+	}
 	return json.Marshal(struct {
-		FactsCommit string             `json:"facts_commit,omitempty"`
-		PathStates  HTTPLinkPathStates `json:"path_states"`
-		PathSources bool               `json:"path_sources"`
-	}{m.FactsCommit, *m.PathStates, m.PathSources})
+		FactsCommit string              `json:"facts_commit,omitempty"`
+		PathStates  HTTPLinkPathStates  `json:"path_states"`
+		OpenReasons HTTPLinkOpenReasons `json:"open_reasons"`
+		PathSources bool                `json:"path_sources"`
+		ValueSets   bool                `json:"value_sets"`
+	}{m.FactsCommit, *m.PathStates, reasons, m.PathSources, m.ValueSets})
 }
 
 // NewHTTPLinkRunView combines the latest run row with the latest completed
@@ -197,7 +210,11 @@ func (v *HTTPLinkRunView) DetailLines() []string {
 	sort.Strings(slugs)
 	for _, slug := range slugs {
 		m := v.Members[slug]
-		out = append(out, httplink.PathStatesLine(slug, *m.PathStates, m.PathSources))
+		var reasons HTTPLinkOpenReasons
+		if m.OpenReasons != nil {
+			reasons = *m.OpenReasons
+		}
+		out = append(out, httplink.PathStatesLine(slug, *m.PathStates, reasons, m.PathSources, m.ValueSets))
 	}
 	return out
 }

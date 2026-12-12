@@ -146,3 +146,77 @@ func TestShortlistLocalVariableSegments(t *testing.T) {
 		t.Errorf("assignment after the call must not count: %v", ids(got))
 	}
 }
+
+func closedCaller(method string, vals ...ValueRes) Caller {
+	var pats []string
+	for _, v := range vals {
+		pats = append(pats, v.Pattern)
+	}
+	return Caller{Method: method, URLExpr: "url", Res: &Resolution{Closed: true, ValueSets: true, State: StateSeveral, Values: vals, Patterns: pats}}
+}
+
+// TestShortlistValueSetBestValueScores: a two-value call ranks by the best
+// score over its values, so the second value's endpoint leads.
+func TestShortlistValueSetBestValueScores(t *testing.T) {
+	all := []Endpoint{
+		ep("m", "a", 1, "GET", "/zzz"),
+		ep("m", "a", 2, "GET", "/items/{id}"),
+		ep("m", "a", 3, "GET", "/orders/recent/all"),
+	}
+	c := closedCaller("GET",
+		ValueRes{Segments: []string{"items"}, Pattern: "/items/*"},
+		ValueRes{Segments: []string{"orders", "recent", "all"}, Pattern: "/orders/recent/all"})
+	if got := ids(Shortlist(c, nil, all)); got[0] != "m:a:3" {
+		t.Errorf("got %v", got)
+	}
+}
+
+// TestShortlistClosedReachingFirst: an endpoint some value may reach leads
+// even when a non-reaching one shares more segments.
+func TestShortlistClosedReachingFirst(t *testing.T) {
+	all := []Endpoint{
+		ep("m", "a", 1, "GET", "/items/recent/old"),
+		ep("m", "a", 2, "GET", "/items/{id}"),
+	}
+	c := closedCaller("GET", ValueRes{Segments: []string{"items", "recent"}, Pattern: "/items/recent/*/x"},
+		ValueRes{Segments: []string{"items"}, Pattern: "/items/7"})
+	if got := ids(Shortlist(c, nil, all)); got[0] != "m:a:2" {
+		t.Errorf("reaching endpoint must lead: %v", got)
+	}
+	// open set: unchanged, the higher score leads
+	c.Res.Closed = false
+	c.Res.Segments = []string{"items", "recent"}
+	if got := ids(Shortlist(c, nil, all)); got[0] != "m:a:1" {
+		t.Errorf("open set must rank as today: %v", got)
+	}
+}
+
+// TestShortlistNClosedCap: under a cap the reaching endpoint stays even though
+// it scores lower than the endpoints that do not reach.
+func TestShortlistNClosedCap(t *testing.T) {
+	var all []Endpoint
+	for i := 1; i <= 4; i++ {
+		all = append(all, ep("m", "a", i, "GET", fmt.Sprintf("/a/b/{id}/d%d", i)))
+	}
+	all = append(all, ep("m", "a", 9, "GET", "/{x}/{y}/{z}"))
+	c := closedCaller("GET", ValueRes{Segments: []string{"a", "b"}, Pattern: "/a/b/c"})
+	got := ShortlistN(c, nil, all, 2)
+	if len(got) != 2 || got[0].ID() != "m:a:9" {
+		t.Errorf("got %v", ids(got))
+	}
+}
+
+// TestShortlistClosedCSharpFold: a C# endpoint whose casing differs from the
+// pattern is ranked as reaching.
+func TestShortlistClosedCSharpFold(t *testing.T) {
+	cs := ep("m", "a", 2, "GET", "/Items/{id}")
+	cs.Language = "csharp"
+	all := []Endpoint{ep("m", "a", 1, "GET", "/zzz/{id}"), cs}
+	c := closedCaller("GET", ValueRes{Pattern: "/items/7"})
+	if got := ids(Shortlist(c, nil, all)); got[0] != "m:a:2" {
+		t.Errorf("case-folded endpoint must lead: %v", got)
+	}
+	if MayReach("/items/7", "/Items/{id}", false) {
+		t.Error("a case-sensitive endpoint must not be reached by a differently cased pattern")
+	}
+}

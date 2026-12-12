@@ -44,11 +44,18 @@ type HTTPLinkCallRow struct {
 	FactsCommit                             string
 	DecidedAt                               time.Time
 	Candidates                              []string
-	// PathState (resolved, partial, unresolved), PathSource (parameter, local,
-	// field, call_result, unknown), PathSourceName, PathPattern and PlacedRepo
-	// are the path facts of c003. "" is stored NULL; on read a NULL state is
-	// "unresolved" and a NULL source "unknown" (rows from before c003).
-	PathState, PathSource, PathSourceName, PathPattern, PlacedRepo string
+	// PathState (resolved, several, partial, unresolved), PathSource
+	// (parameter, local, field, call_result, unknown), PathSourceName and
+	// PlacedRepo are the path facts of c003 and c004. "" is stored NULL; on
+	// read a NULL state is "unresolved" and a NULL source "unknown" (rows
+	// from before c003).
+	PathState, PathSource, PathSourceName, PlacedRepo string
+	// PathPatterns: one pattern for an open or single-value call, every pattern
+	// of a closed set. PathValues is the closed set's value count (0 stored
+	// NULL); PathOpenReason why an open call is open ("" stored NULL).
+	PathPatterns   []string
+	PathValues     int
+	PathOpenReason string
 	// Rank is the 1-based candidate rank, set only by HTTPUnresolvedForEndpoint.
 	Rank int
 	// ID is the row id, set only by HTTPLinkCallsByRepo (read-side only).
@@ -147,7 +154,7 @@ func (db *DB) ReplaceHTTPLinks(ctx context.Context, set HTTPLinkSet, run HTTPLin
 			c.Language, c.Method, c.URLExpr, c.Outcome, nullIfEmpty(c.EndpointIdentity), nullIfEmpty(c.ExternalHost),
 			nullIfEmpty(c.Provenance), nullIfEmpty(c.ConfidenceClass), c.Confidence, nullIfEmpty(c.Model),
 			nullIfEmpty(c.ModelDigest), nullIfEmpty(c.ModelNote), nullIfEmpty(c.Evidence), c.FactsCommit, c.DecidedAt,
-			nullIfEmpty(c.PathState), nullIfEmpty(c.PathSource), nullIfEmpty(c.PathSourceName), nullIfEmpty(c.PathPattern), nullIfEmpty(c.PlacedRepo)})
+			nullIfEmpty(c.PathState), nullIfEmpty(c.PathSource), nullIfEmpty(c.PathSourceName), pathPatternsArg(c.PathPatterns), nullIfZero(c.PathValues), nullIfEmpty(c.PathOpenReason), nullIfEmpty(c.PlacedRepo)})
 		for r, ep := range c.Candidates {
 			candRows = append(candRows, []any{ids[i], int16(r + 1), ep})
 		}
@@ -156,7 +163,7 @@ func (db *DB) ReplaceHTTPLinks(ctx context.Context, set HTTPLinkSet, run HTTPLin
 		[]string{"id", "repo", "file_path", "line", "symbol_name", "symbol_scip", "language", "method", "url_expr", "outcome",
 			"endpoint_identity", "external_host", "provenance", "confidence_class", "confidence", "model", "model_digest",
 			"model_note", "evidence", "facts_commit", "decided_at",
-			"path_state", "path_source", "path_source_name", "path_pattern", "placed_repo"},
+			"path_state", "path_source", "path_source_name", "path_patterns", "path_values", "path_open_reason", "placed_repo"},
 		pgx.CopyFromRows(crows)); err != nil {
 		return 0, fmt.Errorf("storage: replace http links: copy calls: %w", err)
 	}
@@ -327,4 +334,19 @@ func insertHTTPLinkRun(ctx context.Context, tx pgx.Tx, run HTTPLinkRun) (int64, 
 		return 0, fmt.Errorf("prune runs: %w", err)
 	}
 	return id, nil
+}
+
+// pathPatternsArg is the TEXT[] value of path_patterns, NULL when empty.
+func pathPatternsArg(p []string) any {
+	if len(p) == 0 {
+		return nil
+	}
+	return p
+}
+
+func nullIfZero(n int) any {
+	if n == 0 {
+		return nil
+	}
+	return n
 }

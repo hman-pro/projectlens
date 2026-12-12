@@ -163,15 +163,34 @@ type projKey struct{ lang, project string }
 // The statistics count every call reference with a source symbol once
 // (Stats); they are diagnostic only (FR-010, FR-013).
 func Resolve(files []syntax.FileResult, cap int) ([]Edge, []Stats) {
-	edges, _, _, stats := run(files, cap, false)
-	return edges, stats
+	res := ResolveAll(files, cap, false)
+	return res.Edges, res.Stats
 }
 
 // ResolveLinks returns Resolve's edges, plus the project's outbound calls
 // (calls whose target may be in another project, research R2) and its Python
 // re-exports (R3), in one pass. The edges are identical to Resolve's.
 func ResolveLinks(files []syntax.FileResult, cap int) ([]Edge, []Outbound, []Reexport, []Stats) {
-	return run(files, cap, true)
+	res := ResolveAll(files, cap, true)
+	return res.Edges, res.Outbound, res.Reexports, res.Stats
+}
+
+// Resolution is the result of one resolution pass: Resolve's edges and
+// statistics, ResolveLinks' outbound calls and re-exports when asked for,
+// and the value index of the same pass (spec 011 research R1).
+type Resolution struct {
+	Edges     []Edge
+	Outbound  []Outbound
+	Reexports []Reexport
+	Stats     []Stats
+	Values    *ValueIndex
+}
+
+// ResolveAll is Resolve (withLinks false) or ResolveLinks (true) plus the
+// value index of the same pass. Edges, outbound calls, re-exports and
+// statistics are identical to theirs.
+func ResolveAll(files []syntax.FileResult, cap int, withLinks bool) Resolution {
+	return run(files, cap, withLinks)
 }
 
 // newResolver indexes files, in path order (the order every later pass
@@ -236,7 +255,7 @@ func (r *resolver) resolveBases(order []int, out *[]Edge, seen map[[4]string]int
 	r.bases = bases
 }
 
-func run(files []syntax.FileResult, cap int, withLinks bool) ([]Edge, []Outbound, []Reexport, []Stats) {
+func run(files []syntax.FileResult, cap int, withLinks bool) Resolution {
 	r, order := newResolver(files, cap)
 	var out []Edge
 	seen := map[[4]string]int{} // edge key -> index in out
@@ -248,15 +267,25 @@ func run(files []syntax.FileResult, cap int, withLinks bool) ([]Edge, []Outbound
 		lk = newLinker(r, b, order)
 	}
 
-	// Phase 2: calls.
+	// Phase 2: calls. Every call reference's final candidates are kept for
+	// the value index (research R7), those of code with no edge included.
+	vi := &ValueIndex{r: r, b: b, calls: map[refKey][]callRef{}}
 	for _, fi := range order {
 		f := &files[fi]
-		for _, ref := range f.Refs {
+		for ri, ref := range f.Refs {
+			if ref.Kind != syntax.RefCall {
+				continue
+			}
 			c, ok := r.ctx(fi, ref)
+			linked := ok
 			if !ok && lk != nil {
 				c, ok = lk.moduleCtx(fi, ref) // module-level code: outbound only, no edge
+				linked = ok
 			}
-			if !ok || ref.Kind != syntax.RefCall {
+			if !ok {
+				c, ok = valueCtx(b, fi, ref) // value sets only
+			}
+			if !ok {
 				continue
 			}
 			cands, step := r.candidates(c, ref)
@@ -267,14 +296,15 @@ func run(files []syntax.FileResult, cap int, withLinks bool) ([]Edge, []Outbound
 					step = ""
 				}
 			}
-			if lk != nil {
+			if linked && lk != nil {
 				lk.call(c, ref, cands, step)
-			}
-			if c.src.Scip == "" {
-				continue
 			}
 			if ref.IsConstructor {
 				cands = r.toConstructors(cands)
+			}
+			vi.record(c, ri, ref, cands, step, outcome)
+			if c.src.Scip == "" {
+				continue
 			}
 			edge := r.emit(&out, seen, c, ref, cands, step)
 			r.count(c, outcome, edge)
@@ -294,11 +324,11 @@ func run(files []syntax.FileResult, cap int, withLinks bool) ([]Edge, []Outbound
 		}
 		return a.TargetScip < b.TargetScip
 	})
-	stats := r.statsList()
-	if lk == nil {
-		return out, nil, nil, stats
+	res := Resolution{Edges: out, Stats: r.statsList(), Values: vi}
+	if lk != nil {
+		res.Outbound, res.Reexports = lk.outbound(), lk.reexports()
 	}
-	return out, lk.outbound(), lk.reexports(), stats
+	return res
 }
 
 func appendKey(ks []classKey, k classKey) []classKey {

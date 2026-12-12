@@ -69,8 +69,8 @@ func TestStatusReportJSONKeys(t *testing.T) {
 	out.Reset()
 	renderStatusReport(&out, statusReport{Workspace: "w", HTTPLinks: &workspace.HTTPLinkRunView{RunID: 2, Status: "completed",
 		HostMap: &workspace.HTTPLinkHostMap{Declared: true, Entries: 2},
-		Members: map[string]workspace.HTTPLinkMember{"web": {FactsCommit: "a", PathSources: true, PathStates: &workspace.HTTPLinkPathStates{Resolved: 4, Partial: 1, Unresolved: 2}}}}})
-	for _, line := range []string{"  host map: declared, 2 entries\n", "  web: paths 4 resolved, 1 partial, 2 unresolved\n"} {
+		Members: map[string]workspace.HTTPLinkMember{"web": {FactsCommit: "a", PathSources: true, ValueSets: true, OpenReasons: &workspace.HTTPLinkOpenReasons{UnknownBinding: 2}, PathStates: &workspace.HTTPLinkPathStates{Resolved: 4, Several: 3, Partial: 1, Unresolved: 2}}}}})
+	for _, line := range []string{"  host map: declared, 2 entries\n", "  web: paths 4 resolved, 3 several, 1 partial, 2 unresolved; open: 2 unknown_binding\n"} {
 		if !strings.Contains(out.String(), line) {
 			t.Errorf("status text lacks %q:\n%s", line, out.String())
 		}

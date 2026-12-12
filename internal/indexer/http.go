@@ -15,12 +15,13 @@ type httpCorpusLoader func(context.Context, []httpeval.MemberSource, *httpeval.R
 
 // httpFactsStep extracts the member's HTTP endpoints, outbound calls and
 // tracked config values (spec 009 research R1) and replaces its stored facts.
-// A failure is logged and recorded as a failed http_facts stage run; it never
-// fails the code run, and the member keeps its previous facts.
-func (idx *Indexer) httpFactsStep(ctx context.Context, commitSHA string) {
+// src answers the callers' value queries (spec 011); nil extracts without
+// value sets. A failure is logged and recorded as a failed http_facts stage
+// run; it never fails the code run, and the member keeps its previous facts.
+func (idx *Indexer) httpFactsStep(ctx context.Context, commitSHA string, src httpeval.ValueSource) {
 	logger.Step("Step 9c: HTTP facts")
 	start := time.Now()
-	facts, err := idx.extractHTTPFacts(ctx, commitSHA)
+	facts, err := idx.extractHTTPFacts(ctx, commitSHA, src)
 	if err != nil {
 		logger.Warn("HTTP facts failed; previous facts kept", "error", err)
 		// The run's context may be cancelled; record on a fresh one.
@@ -51,7 +52,7 @@ func (idx *Indexer) httpFactsStep(ctx context.Context, commitSHA string) {
 		}, "")
 }
 
-func (idx *Indexer) extractHTTPFacts(ctx context.Context, commitSHA string) (httpeval.MemberFacts, error) {
+func (idx *Indexer) extractHTTPFacts(ctx context.Context, commitSHA string, src httpeval.ValueSource) (httpeval.MemberFacts, error) {
 	load := idx.httpFactsLoad
 	if load == nil {
 		load = httpeval.LoadCorpus
@@ -63,7 +64,7 @@ func (idx *Indexer) extractHTTPFacts(ctx context.Context, commitSHA string) (htt
 	if err := ctx.Err(); err != nil {
 		return httpeval.MemberFacts{}, wrapHTTP("extract", err)
 	}
-	facts := httpeval.ExtractFacts(corpus)
+	facts := httpeval.ExtractFacts(corpus, src)
 	rows, err := httpeval.FactsToRows(facts, commitSHA)
 	if err != nil {
 		return httpeval.MemberFacts{}, wrapHTTP("convert facts", err)

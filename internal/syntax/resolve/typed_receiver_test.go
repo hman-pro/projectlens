@@ -94,7 +94,7 @@ func extractTyped(t *testing.T, lang string, srcs []typedSrc) []syntax.FileResul
 				p.Root = path.Dir(s.proj)
 			}
 		}
-		fr, err := ex.Extract(syntax.FileContext{RelPath: s.rel, Project: p, Module: s.module, Facts: true}, []byte(s.code))
+		fr, err := ex.Extract(syntax.FileContext{RelPath: s.rel, Project: p, Module: s.module}, []byte(s.code))
 		if err != nil {
 			t.Fatalf("extract %s: %v", s.rel, err)
 		}
@@ -959,5 +959,198 @@ public class Svc { public void Run(Session s) { s.Flush(); } }
 public class Other { public void SaveTwice() {} }
 public class Svc { public void Run(UserStore p) { p.SaveTwice(); } }
 `}}, counts{noEdge: 1}),
+	})
+}
+
+// Spec 011: an augmented assignment is a fact for value sets only; it must
+// not change receiver typing.
+func TestAugmentedAssignmentKeepsTyping(t *testing.T) {
+	cases := []struct {
+		lang, rel, module, tmpl, op string
+		control                     *strings.Replacer
+	}{
+		{lang: "python", rel: "app/svc.py", module: "app.svc", tmpl: `
+class Foo:
+    def m(self): pass
+
+class Bar:
+    def m(self): pass
+
+class Box:
+    def __init__(self):
+        self.x = Foo()
+        self.x ADD Bar()
+
+    def run(self):
+        self.x.m()
+
+def run():
+    s = Foo()
+    s ADD Bar()
+    s.m()
+`, control: strings.NewReplacer("self.x ADD Bar()", "Bar()", "s ADD Bar()", "Bar()")},
+		{lang: "csharp", rel: "app/Svc.cs", tmpl: `
+class Foo { public void M() {} }
+class Bar { public void M() {} }
+class Box {
+    Foo x = new Foo();
+    Box() { this.x ADD new Bar(); }
+    void Run() { x.M(); }
+}
+class Other {
+    void Run() {
+        var s = new Foo();
+        s ADD new Bar();
+        s.M();
+    }
+}
+`, control: strings.NewReplacer("this.x ADD new Bar()", "new Bar()", "s ADD new Bar()", "new Bar()")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.lang, func(t *testing.T) {
+			edgesFor := func(op string) []resolve.Edge {
+				src := strings.ReplaceAll(tc.tmpl, "ADD", op)
+				if op == "" { // control: the same call, bound to nothing
+					src = tc.control.Replace(tc.tmpl)
+				}
+				fs := extractTyped(t, tc.lang, []typedSrc{{rel: tc.rel, module: tc.module, code: src}})
+				edges, _ := resolve.Resolve(fs, resolve.DefaultCap)
+				return edges
+			}
+			with, without := edgesFor("+="), edgesFor("")
+			if len(without) == 0 {
+				t.Fatal("control run has no edges")
+			}
+			if !reflect.DeepEqual(with, without) {
+				t.Errorf("edges with += differ:\n with    %v\n without %v", with, without)
+			}
+		})
+	}
+}
+
+// Spec 011: out/ref arguments, deconstruction targets and Python
+// global/nonlocal are facts for value sets only (Local.Ref, Field.Ref);
+// they must not change receiver typing.
+func TestRefWritesKeepTyping(t *testing.T) {
+	cases := []struct {
+		name, lang, rel, module, tmpl, ref string
+	}{
+		{name: "csharp out", lang: "csharp", rel: "app/Svc.cs", ref: `d.TryGetValue("k", out s); d.TryGetValue("k", out this.x);`, tmpl: `
+class Foo { public void M() {} }
+class Other {
+    Foo x = new Foo();
+    void Run(System.Collections.Generic.Dictionary<string, Foo> d) {
+        var s = new Foo();
+        REF
+        s.M();
+        x.M();
+    }
+}
+`},
+		{name: "csharp deconstruction", lang: "csharp", rel: "app/Svc.cs", ref: `(s, this.x) = (null, null);`, tmpl: `
+class Foo { public void M() {} }
+class Other {
+    Foo x = new Foo();
+    void Run() {
+        var s = new Foo();
+        REF
+        s.M();
+        x.M();
+    }
+}
+`},
+		{name: "python global", lang: "python", rel: "app/svc.py", module: "app.svc", ref: "global s", tmpl: `
+class Foo:
+    def m(self): pass
+
+s = Foo()
+
+def run():
+    REF
+    s.m()
+`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			edgesFor := func(ref string) []resolve.Edge {
+				src := strings.ReplaceAll(tc.tmpl, "REF", ref)
+				fs := extractTyped(t, tc.lang, []typedSrc{{rel: tc.rel, module: tc.module, code: src}})
+				edges, _ := resolve.Resolve(fs, resolve.DefaultCap)
+				return edges
+			}
+			control := "pass"
+			if tc.lang == "csharp" {
+				control = ""
+			}
+			with, without := edgesFor(tc.ref), edgesFor(control)
+			if len(without) == 0 {
+				t.Fatal("control run has no edges")
+			}
+			if !reflect.DeepEqual(with, without) {
+				t.Errorf("edges with %q differ:\n with    %v\n without %v", tc.ref, with, without)
+			}
+		})
+	}
+}
+
+// A receiver bound to a string-building expression (syntax.ExprConcat)
+// holds no library type, exactly as one bound to a number does (spec 011
+// R4): the call resolves as it does for an untyped receiver, and a
+// declaration still types it.
+func TestConcatBoundReceiverHoldsNoType(t *testing.T) {
+	pyBoth := []string{pyAudit, pyUser}
+	csBoth := []string{csAudit, csUser}
+	checkTyped(t, []typedCase{
+		pyCase("python number baseline", `
+def run(x):
+    v = 5
+    v.save(x)
+`, "run().", pyBoth, resolve.StepFile, true),
+		pyCase("python f-string", `
+def run(x):
+    v = f"a{x}"
+    v.save(x)
+`, "run().", pyBoth, resolve.StepFile, true),
+		pyCase("python plus concat", `
+def run(x):
+    v = "a" + x
+    v.save(x)
+`, "run().", pyBoth, resolve.StepFile, true),
+		pyCase("python declared concat", `
+def run(x):
+    v: AuditLog = f"a{x}"
+    v.save(x)
+`, "run().", []string{pyAudit}, resolve.StepClass, false),
+		pyCase("python concat and a constructor", `
+def run(x):
+    v = "a" + x
+    v = UserStore()
+    v.save(x)
+`, "run().", []string{pyUser}, resolve.StepClass, false),
+		csCase("csharp number baseline", `
+public class Svc {
+    public void Run(int x) { var v = 5; v.Save(x); }
+}
+`, "Svc#Run(int).", csBoth, resolve.StepFile, true),
+		csCase("csharp interpolated string", `
+public class Svc {
+    public void Run(int x) { var v = $"a{x}"; v.Save(x); }
+}
+`, "Svc#Run(int).", csBoth, resolve.StepFile, true),
+		csCase("csharp plus concat", `
+public class Svc {
+    public void Run(int x) { var v = "a" + x; v.Save(x); }
+}
+`, "Svc#Run(int).", csBoth, resolve.StepFile, true),
+		csCase("csharp raw string", `
+public class Svc {
+    public void Run(int x) { var v = """a"""; v.Save(x); }
+}
+`, "Svc#Run(int).", csBoth, resolve.StepFile, true),
+		csCase("csharp declared concat", `
+public class Svc {
+    public void Run(int x) { AuditLog v = $"a{x}"; v.Save(x); }
+}
+`, "Svc#Run(int).", []string{csAudit}, resolve.StepClass, false),
 	})
 }

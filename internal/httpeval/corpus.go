@@ -162,6 +162,14 @@ func (c *Corpus) loadCallSites(ctx context.Context, m MemberSource, files []File
 	for _, f := range files {
 		byPath[f.Path] = f
 	}
+	// One site per (wrapper, caller symbol). A site is ambiguous when any of
+	// its edges is: the first row's class alone would depend on row order.
+	ambiguous := map[[2]int64]bool{}
+	for _, r := range rows {
+		if r.ConfidenceClass == "ambiguous" {
+			ambiguous[[2]int64{r.TargetID, r.Other.ID}] = true
+		}
+	}
 	seen := map[[2]int64]bool{}
 	for _, r := range rows {
 		f, ok := byPath[r.Other.FilePath]
@@ -181,7 +189,8 @@ func (c *Corpus) loadCallSites(ctx context.Context, m MemberSource, files []File
 		}
 		seen[[2]int64{r.TargetID, r.Other.ID}] = true
 		k := symKey{m.Slug, r.TargetID}
-		c.sites[k] = append(c.sites[k], CallSite{Member: m.Slug, Caller: span, File: f.Path, Line: r.Line})
+		c.sites[k] = append(c.sites[k], CallSite{Member: m.Slug, Caller: span, File: f.Path, Line: r.Line,
+			Ambiguous: ambiguous[[2]int64{r.TargetID, r.Other.ID}]})
 	}
 	for _, s := range c.sites {
 		sort.SliceStable(s, func(i, j int) bool {

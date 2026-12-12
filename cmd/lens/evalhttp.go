@@ -26,6 +26,7 @@ func newEvalHTTPCmd() *cobra.Command {
 		cases, deciders string
 		mf              modelFlags
 		asJSON, oracle  bool
+		reextract       bool
 	)
 	cmd := &cobra.Command{
 		Use:    "eval-http",
@@ -102,10 +103,10 @@ func newEvalHTTPCmd() *cobra.Command {
 			if err := wcfg.HTTPLinks.Validate(); err != nil {
 				return err
 			}
-			in := httpeval.RunInput{Workspace: rt.Workspace.Slug, Cases: cf, Timeout: mf.timeout, Oracle: oracle,
+			in := httpeval.RunInput{Workspace: rt.Workspace.Slug, Cases: cf, Timeout: mf.timeout, Oracle: oracle, Reextract: reextract,
 				Placement: placementFor(wcfg.HTTPLinks.Members),
 				UseRules:  useRules, Extra: extra, Unavailable: reportUnavailable(cmd.ErrOrStderr()),
-				Errors: reportErrors(cmd.ErrOrStderr()), Capped: reportCap(cmd.ErrOrStderr()), Fitted: reportFit(cmd.ErrOrStderr())}
+				Errors: reportErrors(cmd.ErrOrStderr()), Capped: reportCap(cmd.ErrOrStderr()), Fitted: reportFit(cmd.ErrOrStderr()), Aliased: reportAliased(cmd.ErrOrStderr())}
 			rep, warnings, err := httpeval.Evaluate(ctx, members, in)
 			if err != nil {
 				return err
@@ -130,6 +131,7 @@ func newEvalHTTPCmd() *cobra.Command {
 	f.IntVar(&mf.autotrustInputLimit, "autotrust-input-limit", 0, "token limit autotrust fits each question to (default: the model table; must be > 0 when given)")
 	f.DurationVar(&mf.timeout, "timeout", 120*time.Second, "time limit per decision")
 	f.BoolVar(&oracle, "oracle", false, "oracle shortlist: put each case's expected endpoint among the first 15 candidates (measures deciders apart from retrieval)")
+	f.BoolVar(&reextract, "reextract", false, "re-extract calls from the checkout text instead of scoring the stored facts (no value sets)")
 	f.BoolVar(&asJSON, "json", false, "print the report as JSON")
 	_ = cmd.MarkFlagRequired("cases")
 	cmd.AddCommand(newEvalHTTPCandidatesCmd())
@@ -175,15 +177,17 @@ func readyMembers(cmd *cobra.Command, rt *workspace.Runtime) ([]httpeval.MemberS
 }
 
 // newEvalHTTPCandidatesCmd is `lens eval-http candidates`: it writes a
-// labelling file listing every caller with its shortlist and an empty expect.
-// No decider runs and no model request is made. The file holds only text
+// labelling file listing every caller with its shortlist and an empty expect,
+// from the members' stored facts (--reextract: the checkout text). No decider
+// runs and no model request is made. The file holds only text
 // redacted upstream and the endpoints' display forms.
 func newEvalHTTPCandidatesCmd() *cobra.Command {
 	var (
-		out    string
-		sample int
-		seed   int64
-		size   int
+		out       string
+		sample    int
+		seed      int64
+		size      int
+		reextract bool
 	)
 	cmd := &cobra.Command{
 		Use:   "candidates",
@@ -233,7 +237,7 @@ func newEvalHTTPCandidatesCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			callers, shortlists, warnings, err := httpeval.LoadShortlists(ctx, members, size)
+			callers, shortlists, warnings, err := httpeval.LoadShortlists(ctx, members, size, reextract)
 			if err != nil {
 				return err
 			}
@@ -263,6 +267,7 @@ func newEvalHTTPCandidatesCmd() *cobra.Command {
 	f.StringVar(&out, "out", "", "candidates file to write (required; must not exist; outside every member repository)")
 	f.IntVar(&sample, "sample", 0, "list only N callers, drawn at random, spread across repositories (0 = all)")
 	f.Int64Var(&seed, "seed", 0, "sampling seed (default: random, written into the file); needs --sample")
+	f.BoolVar(&reextract, "reextract", false, "list shortlists from the checkout text instead of the stored facts (no value sets)")
 	f.IntVar(&size, "shortlist-size", httpeval.ShortlistSize, "candidates listed per caller (0 = every endpoint; the depth curve of the benchmark)")
 	_ = f.MarkHidden("shortlist-size")
 	_ = cmd.MarkFlagRequired("out")
@@ -549,5 +554,13 @@ func reportFit(w io.Writer) func(name string, s httpeval.DeciderSettings) {
 		}
 		fmt.Fprintf(w, "%s: fitted %d of %d questions to the input limit (%s); refitted %d; too large %d\n",
 			name, s.Fitted, s.Asked, limit, s.Refitted, s.TooLarge)
+	}
+}
+
+// reportAliased returns the RunInput.Aliased callback: one stderr line with
+// the number of cases moved to their stored fold representative.
+func reportAliased(w io.Writer) func(n int) {
+	return func(n int) {
+		fmt.Fprintf(w, "%d cases aliased to the stored endpoint of their fold group\n", n)
 	}
 }

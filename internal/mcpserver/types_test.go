@@ -359,6 +359,7 @@ func fullHTTPCaller() HTTPCaller {
 		Label: "possible", Provenance: "http_model", ConfidenceClass: "ambiguous", Confidence: &c, Model: "m",
 		ModelDigest: "d", Evidence: "e", ModelNote: "n", Rank: 2, ExternalHost: "h", FactsCommit: "c", Endpoint: "api|/x|h",
 		PathState: "unresolved", PathSource: "parameter", PathSourceName: "base",
+		PathValues: 2, PathPatterns: []string{"/x/*"}, PathOpenReason: "no_call_site",
 		Measured: &HTTPMeasured{Precision: &c, N: 19, Low: &c, High: &c, Source: "s"}}
 }
 
@@ -366,7 +367,7 @@ func TestHTTPPayloadJSONKeys(t *testing.T) {
 	assertKeys(t, "full HTTPCaller", fullHTTPCaller(),
 		"repo", "file", "line", "symbol", "scip_symbol", "method", "url_expr", "label", "provenance", "confidence_class",
 		"confidence", "model", "model_digest", "evidence", "model_note", "rank", "external_host", "facts_commit", "endpoint",
-		"path_state", "path_source", "path_source_name", "measured")
+		"path_state", "path_source", "path_source_name", "path_values", "path_patterns", "path_open_reason", "measured")
 	assertKeys(t, "minimal HTTPCaller", HTTPCaller{Repo: "web", File: "a.py", Line: 1, Symbol: "f", Method: "GET", URLExpr: "/x", Label: "unresolved", FactsCommit: "c", PathState: "resolved"},
 		"repo", "file", "line", "symbol", "method", "url_expr", "label", "facts_commit", "path_state")
 	assertKeys(t, "HTTPMeasured", *fullHTTPCaller().Measured, "precision", "n", "low", "high", "source")
@@ -377,9 +378,9 @@ func TestHTTPPayloadJSONKeys(t *testing.T) {
 		"identity", "repo", "methods", "route", "handler", "file", "line", "facts_commit")
 	assertKeys(t, "HTTPCallersPayload", HTTPCallersPayload{Mode: "callers", Endpoint: &HTTPEndpoint{}, Candidates: []HTTPEndpoint{{}}, LinkRun: &LinkRunView{}},
 		"mode", "endpoint", "ambiguous", "candidates", "callers", "unresolved", "unresolved_total", "unresolved_capped",
-		"members_without_facts", "link_run", "not_ruled_out", "not_ruled_out_total", "not_ruled_out_by_member", "not_ruled_out_capped", "host_map_declared", "members_without_path_state")
+		"members_without_facts", "link_run", "not_ruled_out", "not_ruled_out_total", "not_ruled_out_by_member", "not_ruled_out_capped", "not_fit", "not_fit_total", "not_fit_by_member", "host_map_declared", "members_without_path_state", "members_without_value_sets")
 	assertKeys(t, "not-found HTTPCallersPayload", HTTPCallersPayload{Mode: "callers", NotFound: true},
-		"mode", "not_found", "ambiguous", "callers", "unresolved", "unresolved_total", "unresolved_capped", "members_without_facts", "not_ruled_out", "not_ruled_out_total", "not_ruled_out_by_member", "not_ruled_out_capped", "host_map_declared", "members_without_path_state")
+		"mode", "not_found", "ambiguous", "callers", "unresolved", "unresolved_total", "unresolved_capped", "members_without_facts", "not_ruled_out", "not_ruled_out_total", "not_ruled_out_by_member", "not_ruled_out_capped", "not_fit", "not_fit_total", "not_fit_by_member", "host_map_declared", "members_without_path_state", "members_without_value_sets")
 	assertKeys(t, "HTTPDependenciesPayload", HTTPDependenciesPayload{Mode: "dependencies", LinkRun: &LinkRunView{}},
 		"mode", "repo", "endpoints", "external", "unresolved", "members_without_facts", "link_run")
 	assertKeys(t, "HTTPDependencyEndpoint", HTTPDependencyEndpoint{}, "endpoint", "calls")
@@ -399,7 +400,7 @@ func TestHTTPPayloadJSONKeys(t *testing.T) {
 	assertKeys(t, "SymbolHTTP", SymbolHTTP{}, "serves", "calls")
 	assertKeys(t, "SymbolHTTP with members", SymbolHTTP{MembersWithoutFacts: []string{"x"}}, "serves", "calls", "members_without_facts")
 	assertKeys(t, "HTTPServed", HTTPServed{}, "endpoint", "counts", "callers")
-	assertKeys(t, "HTTPServedCounts", HTTPServedCounts{}, "matched", "model_linked", "possible", "unresolved", "not_ruled_out")
+	assertKeys(t, "HTTPServedCounts", HTTPServedCounts{}, "matched", "model_linked", "possible", "unresolved", "not_ruled_out", "not_fit")
 	assertKeys(t, "full LinkRunView", LinkRunView{Error: "x", Counts: &LinkCounts{}, Model: &LinkModel{}, Members: map[string]LinkMember{"a": {}}},
 		"run_id", "trigger", "status", "error", "started_at", "completed_at", "counts", "model", "members")
 	assertKeys(t, "LinkRunView with host map", LinkRunView{HostMap: &workspace.HTTPLinkHostMap{Declared: true, Entries: 2}},
@@ -410,9 +411,10 @@ func TestHTTPPayloadJSONKeys(t *testing.T) {
 	assertKeys(t, "LinkModel", LinkModel{}, "name", "digest", "available", "enabled", "cutoff")
 	assertKeys(t, "LinkMember", LinkMember{FactsCommit: "c"}, "facts_commit")
 	assertKeys(t, "LinkMember with path states", LinkMember{FactsCommit: "c", PathStates: &workspace.HTTPLinkPathStates{}},
-		"facts_commit", "path_states", "path_sources")
+		"facts_commit", "path_states", "open_reasons", "path_sources", "value_sets")
 	assertKeys(t, "LinkMember with path states and sources", LinkMember{FactsCommit: "c", PathStates: &workspace.HTTPLinkPathStates{}, PathSources: true},
-		"facts_commit", "path_states", "path_sources")
-	assertKeys(t, "path states", workspace.HTTPLinkPathStates{}, "resolved", "partial", "unresolved")
+		"facts_commit", "path_states", "open_reasons", "path_sources", "value_sets")
+	assertKeys(t, "path states", workspace.HTTPLinkPathStates{}, "resolved", "several", "partial", "unresolved")
+	assertKeys(t, "open reasons", workspace.HTTPLinkOpenReasons{}, "unknown_binding", "library_call", "no_call_site", "too_many_values", "ambiguous_call", "go")
 	assertKeys(t, "LinkMember no facts", LinkMember{NoFacts: true}, "no_facts")
 }

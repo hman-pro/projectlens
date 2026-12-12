@@ -143,6 +143,9 @@ func getHTTPLinksTool() mcp.Tool {
 		mcp.WithString("unresolved_repo",
 			mcp.Description("callers: list the unresolved and not_ruled_out callers from this member only, without the cap of 50"),
 		),
+		mcp.WithString("not_fit_repo",
+			mcp.Description("callers: list the not_fit callers (values that cannot reach the endpoint) of this member, or of every member with \"*\"; without it only the counts are given"),
+		),
 	)
 }
 
