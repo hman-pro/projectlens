@@ -118,8 +118,11 @@ func TestReplaceDataLinksRoundTripAndClear(t *testing.T) {
 	if err != nil || !had {
 		t.Fatalf("clear = %v, %v", had, err)
 	}
-	if n := count(t, f.db, `SELECT count(*) FROM outbound_calls`) + count(t, f.db, `SELECT count(*) FROM python_reexports`) + count(t, f.db, `SELECT count(*) FROM symbols WHERE data_excluded`); n != 0 {
+	if n := count(t, f.db, `SELECT count(*) FROM outbound_calls`) + count(t, f.db, `SELECT count(*) FROM symbols WHERE data_excluded`); n != 0 {
 		t.Fatalf("clear left %d rows", n)
+	}
+	if n := count(t, f.db, `SELECT count(*) FROM python_reexports`); n != 1 {
+		t.Fatalf("clear left %d re-exports, want them kept for dispatch (spec 012)", n)
 	}
 	// Excluded flags alone count as something to clear.
 	if err := f.db.ReplaceDataLinks(f.ctx, nil, nil, []int64{f.helper}); err != nil {

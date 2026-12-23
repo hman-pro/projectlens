@@ -92,9 +92,6 @@ func (db *DB) ReplaceDataLinks(ctx context.Context, outbound []OutboundCall, ree
 	if _, err := tx.Exec(ctx, `DELETE FROM outbound_calls`); err != nil {
 		return fmt.Errorf("storage: replace data links: delete outbound calls: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM python_reexports`); err != nil {
-		return fmt.Errorf("storage: replace data links: delete re-exports: %w", err)
-	}
 	if _, err := tx.Exec(ctx, `UPDATE symbols SET data_excluded = false WHERE data_excluded`); err != nil {
 		return fmt.Errorf("storage: replace data links: reset excluded: %w", err)
 	}
@@ -116,24 +113,8 @@ func (db *DB) ReplaceDataLinks(ctx context.Context, outbound []OutboundCall, ree
 		}
 	}
 
-	// The table is UNIQUE on the first four fields; keep the first of any
-	// duplicate so COPY cannot fail on a repeated re-export.
-	seen := make(map[[4]string]bool, len(reexports))
-	rrows := make([][]any, 0, len(reexports))
-	for _, r := range reexports {
-		k := [4]string{r.Module, r.Name, r.TargetModule, r.TargetName}
-		if seen[k] {
-			continue
-		}
-		seen[k] = true
-		rrows = append(rrows, []any{r.Module, r.Name, r.TargetModule, r.TargetName, r.FilePath, r.Line})
-	}
-	if len(rrows) > 0 {
-		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"python_reexports"},
-			[]string{"module", "name", "target_module", "target_name", "file_path", "line"},
-			pgx.CopyFromRows(rrows)); err != nil {
-			return fmt.Errorf("storage: replace data links: copy re-exports: %w", err)
-		}
+	if err := replaceReexports(ctx, tx, reexports); err != nil {
+		return fmt.Errorf("storage: replace data links: %w", err)
 	}
 
 	if len(excludedSymbolIDs) > 0 {
@@ -147,8 +128,37 @@ func (db *DB) ReplaceDataLinks(ctx context.Context, outbound []OutboundCall, ree
 	return nil
 }
 
-// ClearDataLinks removes every outbound call and re-export, resets the
-// data_excluded flags, and reports whether any of them existed.
+// replaceReexports replaces the member's Python re-exports. The table is
+// UNIQUE on the first four fields; the first of any duplicate is kept so COPY
+// cannot fail on a repeated re-export.
+func replaceReexports(ctx context.Context, tx pgx.Tx, reexports []PythonReexport) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM python_reexports`); err != nil {
+		return fmt.Errorf("delete re-exports: %w", err)
+	}
+	seen := make(map[[4]string]bool, len(reexports))
+	rows := make([][]any, 0, len(reexports))
+	for _, r := range reexports {
+		k := [4]string{r.Module, r.Name, r.TargetModule, r.TargetName}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		rows = append(rows, []any{r.Module, r.Name, r.TargetModule, r.TargetName, r.FilePath, r.Line})
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"python_reexports"},
+		[]string{"module", "name", "target_module", "target_name", "file_path", "line"},
+		pgx.CopyFromRows(rows)); err != nil {
+		return fmt.Errorf("copy re-exports: %w", err)
+	}
+	return nil
+}
+
+// ClearDataLinks removes every outbound call, resets the data_excluded
+// flags, and reports whether any of them existed. The re-exports stay: every
+// workspace stores them for dispatch (spec 012).
 func (db *DB) ClearDataLinks(ctx context.Context) (bool, error) {
 	tx, err := db.Pool.Begin(ctx)
 	if err != nil {

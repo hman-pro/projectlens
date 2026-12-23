@@ -535,10 +535,9 @@ func TestIndexer_NoSupportedFiles(t *testing.T) {
 // TestIndexer_IncrementalReresolves is FR-027 (T041): after an incremental
 // run, edges equal those of a full run over the same tree. A second
 // build_rows in reports turns the inferred make_report → build_rows edge
-// ambiguous; a new Save on another Acme.Billing class turns the unchanged
-// InvoiceService.cs's Charge → Save edges (an interface-typed field keeps
-// the name-based answer, spec 005 FR-008) ambiguous over one more target,
-// while Charge → Post stays on the declared field's type, Ledger (spec 005
+// ambiguous; a new Save on another Acme.Billing class leaves the unchanged
+// InvoiceService.cs's Charge → IRepo.Save edge alone (an interface-typed
+// field calls the interface's method, spec 012; it was the name match), while Charge → Post stays on the declared field's type, Ledger (spec 005
 // US1), despite a new Post there too; deleting Views.cs drops
 // every edge of its symbols. Deleting the canonical part of the partial
 // Ledger promotes the remaining, unchanged part, and a new part that sorts
@@ -556,8 +555,8 @@ func TestIndexer_IncrementalReresolves(t *testing.T) {
 	if got := edgesFrom(before, charge, "calls"); !contains(got, csBilling+"Ledger#Post(Invoice,decimal). calls inferred 1 class") {
 		t.Fatalf("baseline Charge → Post not inferred through the field's type: %v", got)
 	}
-	if got := edgesFrom(before, charge, "calls"); !contains(got, csBilling+"SqlRepo#Save(Invoice). calls ambiguous 3 module") {
-		t.Fatalf("baseline Charge → Save not ambiguous over IRepo's: %v", got)
+	if got := edgesFrom(before, charge, "calls"); !contains(got, csBilling+"IRepo#Save(Invoice). calls inferred 1 declared") {
+		t.Fatalf("baseline Charge → Save is not IRepo's: %v", got)
 	}
 
 	// Step 1: change service.py, add a C# file, delete Views.cs.
@@ -596,11 +595,8 @@ func TestIndexer_IncrementalReresolves(t *testing.T) {
 		}
 	}
 	wantPost := []string{
-		csBilling + "IRepo#Save(Invoice). calls ambiguous 4 module",
-		csBilling + "Journal#Save(Invoice). calls ambiguous 4 module",
+		csBilling + "IRepo#Save(Invoice). calls inferred 1 declared",
 		csBilling + "Ledger#Post(Invoice,decimal). calls inferred 1 class",
-		csBilling + "MemRepo#Save(Invoice). calls ambiguous 4 module",
-		csBilling + "SqlRepo#Save(Invoice). calls ambiguous 4 module",
 	}
 	if !reflect.DeepEqual(gotPost, wantPost) {
 		t.Errorf("unchanged Charge → Post, Save after change = %v, want %v", gotPost, wantPost)

@@ -445,7 +445,45 @@ func (db *DB) CountByLanguage(ctx context.Context) (map[string]LanguageCount, er
 
 // CallSitesInto returns every calls edge into the given symbols, whatever its
 // provenance or confidence class (Go callgraph, C#/Python syntax inferred and
-// ambiguous). Other is the caller; Line is properties.line, 0 when absent.
+// ambiguous), plus the calls through an interface whose name match reaches
+// them (dispatch_calls.name_candidates, spec 012 research R5): those have no
+// edge, and an HTTP wrapper called only through its interface must keep its
+// callers. Other is the caller; Line is properties.line, 0 when absent.
 func (db *DB) CallSitesInto(ctx context.Context, ids []int64) ([]CallEdgeRow, error) {
-	return db.callEdgesWhere(ctx, "call sites into", "e.target_id", "e.source_id", "", ids)
+	out, err := db.callEdgesWhere(ctx, "call sites into", "e.target_id", "e.source_id", "", ids)
+	if err != nil || len(ids) == 0 {
+		return out, err
+	}
+	type pair struct{ source, target int64 }
+	seen := map[pair]bool{}
+	for _, r := range out {
+		seen[pair{r.SourceID, r.TargetID}] = true
+	}
+	rows, err := db.Pool.Query(ctx, `
+		SELECT c.source_id, t.id, min(c.line),
+		       CASE WHEN bool_or(cardinality(c.name_candidates) = 1) THEN 'inferred' ELSE 'ambiguous' END, `+definitionColumns+`
+		FROM dispatch_calls c
+		CROSS JOIN LATERAL unnest(c.name_candidates) AS t(id)
+		JOIN symbols s ON s.id = c.source_id
+		JOIN files f ON f.id = s.file_id
+		WHERE c.source_type = 'symbol' AND c.name_candidates && $1 AND t.id = ANY($1)
+		GROUP BY c.source_id, t.id, s.id, f.path
+		ORDER BY f.path COLLATE "C", s.id, t.id`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("storage: call sites into: name candidates: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var c CallEdgeRow
+		if err := scanDefinition(rows, &c.Other, &c.SourceID, &c.TargetID, &c.Line, &c.ConfidenceClass); err != nil {
+			return nil, fmt.Errorf("storage: call sites into: name candidates: scan: %w", err)
+		}
+		if !seen[pair{c.SourceID, c.TargetID}] {
+			out = append(out, c)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: call sites into: name candidates: %w", err)
+	}
+	return out, nil
 }

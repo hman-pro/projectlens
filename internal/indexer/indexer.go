@@ -249,12 +249,27 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 	if len(work) == 0 && deleted == 0 && !healthy {
 		logger.Info("no file changed, but the previous code run was interrupted or degraded; re-resolving edges")
 	}
+	// A member indexed before spec 012 has edges to name-matched methods and
+	// no dispatch facts: both come from a new resolution.
+	dispatchOK, err := idx.dispatchCurrent(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(work) == 0 && deleted == 0 && healthy && !dispatchOK && len(syntaxFiles) > 0 {
+		logger.Info("no file changed, but the dispatch facts are missing or old; re-resolving edges")
+		healthy = false
+	}
 	if len(work) == 0 && deleted == 0 && healthy {
 		logger.Info("nothing to do — index is up to date")
 		// A declaration change takes effect without a file change: recognise
 		// again, with hop edges from an in-memory resolution (research R9).
 		var links dataLinks
 		var values *resolve.ValueIndex // the value index of an in-memory resolution, when one ran
+		if !dispatchOK {               // no C# or Python source: empty facts
+			if err := idx.dispatchStep(ctx, nil, resolve.Resolution{}); err != nil {
+				return nil, err
+			}
+		}
 		if idx.data != nil && len(syntaxFiles) > 0 {
 			res := resolve.ResolveAll(syntaxFiles, idx.ambiguityCap, true)
 			links = dataLinks{hops: hopCalls(res.Edges, sharedScips(syntaxFiles)), outbound: res.Outbound, reexports: res.Reexports}
@@ -552,6 +567,8 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 		}
 		stats.EdgesCreated += n
 		logger.Info("created syntax edges", "count", n, "elapsed", time.Since(stepStart).Round(time.Millisecond))
+	} else if err := idx.dispatchStep(ctx, nil, resolve.Resolution{}); err != nil {
+		return nil, err // no C# or Python source: empty facts, so the member needs no re-index
 	}
 
 	// ── Step 9b: Data access ────────────────────────────────────────────
@@ -731,6 +748,9 @@ func (idx *Indexer) completeWithoutSources(ctx context.Context, stats *Stats, de
 		return nil, fmt.Errorf("indexer: clear data access: %w", err)
 	} else if had {
 		logger.Info("data access: cleared, no source files")
+	}
+	if err := idx.dispatchStep(ctx, nil, resolve.Resolution{}); err != nil {
+		return nil, err
 	}
 	logger.Warn(OutcomeNoSupportedFiles+": nothing to index (looked for .go, .cs and .py files)", "repo", idx.repo)
 	stats.Outcome = OutcomeNoSupportedFiles
@@ -1142,6 +1162,9 @@ func (idx *Indexer) resolveSyntaxEdges(ctx context.Context, files []syntax.FileR
 		links = dataLinks{hops: hopCalls(res.Edges, shared), outbound: res.Outbound, reexports: res.Reexports}
 	}
 	logResolveStats(res.Stats)
+	if err := idx.dispatchStep(ctx, files, res); err != nil {
+		return 0, nil, dataLinks{}, nil, err
+	}
 	for _, e := range res.Edges {
 		if shared[e.Language][e.SourceScip] || shared[e.Language][e.TargetScip] {
 			collided++
@@ -1432,8 +1455,6 @@ func toSymbolRecord(fileID int64, rp string, s parser.Symbol) storage.SymbolReco
 		Language:    s.Language,
 		Exported:    s.Exported,
 		Abstract:    s.Abstract,
-
-		ExplicitInterface: s.ExplicitInterface,
 	}
 }
 
