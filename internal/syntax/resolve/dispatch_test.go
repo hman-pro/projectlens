@@ -182,6 +182,41 @@ namespace Acme;
 public class Other { public void Save() {} }
 public class Svc { public void Run(IRepo r) { r.Save(); } }
 `), targets: []string{"Lib:IRepo"}, count: 1},
+		{name: "method of a base interface outside the project", lang: "csharp", caller: "Svc#Run(IUserRepo).", call: "Replace", files: cs(`
+using Lib;
+namespace Acme;
+public interface IUserRepo : IRepo<string> { void Find(); }
+public interface IGroupRepo { void Replace(object o); }
+public class Svc { public void Run(IUserRepo r) { r.Replace(null); } }
+`), types: []string{"IUserRepo#"}, count: 1, cands: []string{"IGroupRepo#Replace(object)."}},
+		{name: "extension method on an interface with an outside base", lang: "csharp", caller: "Svc#Run(IUserRepo).", call: "Dump", files: cs(`
+using Lib;
+namespace Acme;
+public interface IUserRepo : IRepo<string> { void Find(); }
+public static class Ext { public static void Dump(this IUserRepo r) {} }
+public class Svc { public void Run(IUserRepo r) { r.Dump(); } }
+`), edges: []string{"Ext#Dump(IUserRepo)."}, inferred: true, step: resolve.StepFile},
+		{name: "method of an abstract base class outside the project", lang: "python", caller: "run().", call: "save", files: py(`
+from lib.base import Repo
+
+class UserRepo(Repo):
+    def find(self): pass
+
+class Log:
+    def save(self): pass
+
+def run(r: UserRepo):
+    r.save()
+`), types: []string{"UserRepo#"}, count: 1},
+		{name: "missing method, no outside base", lang: "python", caller: "run().", call: "save", files: py(`
+from abc import ABC
+
+class UserRepo(ABC):
+    def find(self): pass
+
+def run(r: UserRepo):
+    r.save()
+`)},
 		{name: "keyword type has no row", lang: "csharp", caller: "Svc#Run(string).", call: "Trim", files: cs(`
 using Lib;
 namespace Acme;
@@ -280,6 +315,25 @@ def run(r: Repo | Log):
 			}
 		})
 	}
+}
+
+// The exact edge wins over an earlier name match to the same method.
+func TestDeclaredEdgeReplacesNameMatch(t *testing.T) {
+	res := dispatchFacts(t, "csharp", []typedSrc{{rel: "app/Svc.cs", code: `
+namespace Acme;
+public interface IRepo { void Save(); }
+public class SqlRepo : IRepo { public void Save() {} }
+public class Svc { public void Run(IRepo r, object x) { x.Inner.Save(); r.Save(); } }
+`}})
+	for _, e := range callsFrom(res.Edges, "Svc#Run(IRepo,object).") {
+		if desc(e.TargetScip) == "IRepo#Save()." {
+			if e.NarrowedBy != resolve.StepDeclared || e.ConfidenceClass != resolve.ClassInferred || e.Candidates != 1 {
+				t.Errorf("edge = %+v, want inferred by declared", e)
+			}
+			return
+		}
+	}
+	t.Errorf("no edge to IRepo.Save in %+v", res.Edges)
 }
 
 // A module-level call has the file as its source.

@@ -144,6 +144,8 @@ type resolver struct {
 	// the base references phase 1 resolved to no project type: types
 	// outside the project that a project type derives from (research R5).
 	outsideBases map[projKey]map[string]bool
+	// openTypes are the types with a base that may lie outside the project.
+	openTypes map[classKey]bool
 	// levelCache caches levels per type once the bases are set (phase 2).
 	levelCache map[classKey][][][]*entry
 }
@@ -212,6 +214,7 @@ func newResolver(files []syntax.FileResult, cap int) (*resolver, []int) {
 		stats:   map[projKey]*Stats{},
 
 		outsideBases: map[projKey]map[string]bool{},
+		openTypes:    map[classKey]bool{},
 	}
 	order := make([]int, len(files))
 	for i := range files {
@@ -245,6 +248,9 @@ func (r *resolver) resolveBases(order []int, out *[]Edge, seen map[[4]string]int
 					r.outsideBases[k] = map[string]bool{}
 				}
 				r.outsideBases[k][ref.Name] = true
+			}
+			if (len(cands) == 0 || len(cands) > r.cap || step == StepProject) && !inertBases[c.lang][ref.Name] {
+				r.openTypes[typeKey(c.lang, c.src)] = true
 			}
 			if !r.emit(out, seen, c, ref, cands, step) {
 				continue
@@ -320,7 +326,9 @@ func run(files []syntax.FileResult, cap int, withLinks bool) Resolution {
 			switch {
 			case dispatches && len(x.types) > 0:
 				edge = r.emitDeclared(&out, seen, c, ref, x)
-				outcome = outDispatch
+				if len(x.methods) > 0 {
+					outcome = outDispatch
+				}
 			case dispatches && x.noEdge:
 				// Kept as candidates of the dispatch row, never as an edge.
 			default:
@@ -779,6 +787,10 @@ func (r *resolver) emitAs(out *[]Edge, seen map[[4]string]int, c refCtx, ref syn
 		if i, ok := seen[key]; ok {
 			if prev := &(*out)[i]; line > 0 && (prev.Line == 0 || line < prev.Line) {
 				prev.Line = line // the first call site of the pair
+			}
+			if prev := &(*out)[i]; step == StepDeclared && prev.NarrowedBy != StepDeclared {
+				// A name match reached the same method first: the declared type is exact.
+				prev.ConfidenceClass, prev.Confidence, prev.Candidates, prev.NarrowedBy = class, conf, n, step
 			}
 			continue
 		}

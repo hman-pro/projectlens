@@ -40,7 +40,7 @@ type AbstractCall struct {
 	File       string
 	Name       string
 	Line       int
-	Types      []string // SCIP ids of the declared abstract types in the project
+	Types      []string // SCIP ids of the declared types in the project: abstract ones, and those that may inherit the method from outside it
 	Targets    []string // declared types outside the project, as BaseFact.Targets
 	TypeCount  int      // distinct effective types of the receiver
 	Candidates []string // the name-matched candidates, none above the cap (research R5)
@@ -48,7 +48,7 @@ type AbstractCall struct {
 
 // dispatched is the dispatch side of one call reference.
 type dispatched struct {
-	types   []*entry // declared types whose method is abstract, or an interface's
+	types   []*entry // declared types whose method is abstract, an interface's, or inherited from outside the project
 	methods []*entry // the methods to link: the abstract ones, plus a union's concrete ones
 	targets []string
 	count   int
@@ -100,6 +100,7 @@ func (d *dispatcher) call(c refCtx, ref syntax.Reference, cands []*entry, step s
 		return dispatched{}, false
 	}
 	var out dispatched
+	inherited := false // a base outside the project may declare the method
 	keys := map[string]bool{}
 	for _, t := range ts {
 		types := d.b.declaredTypes(c, t)
@@ -121,8 +122,11 @@ func (d *dispatcher) call(c refCtx, ref syntax.Reference, cands []*entry, step s
 			case abstract:
 				out.types = append(out.types, e)
 				out.methods = append(out.methods, ms...)
+			case len(ms) == 0 && d.b.r.openAbove(typeKey(e.lang, e.sym)):
+				out.types = append(out.types, e)
+				inherited = true
 			case len(ms) == 0 && e.sym.Kind == "interface":
-				return dispatched{}, false // an extension method, or a base outside the project declares it
+				return dispatched{}, false // an extension method
 			default:
 				out.methods = append(out.methods, ms...)
 			}
@@ -130,8 +134,11 @@ func (d *dispatcher) call(c refCtx, ref syntax.Reference, cands []*entry, step s
 	}
 	out.count = len(keys)
 	out.types, out.methods, out.targets = dedupe(out.types), dedupe(out.methods), sortedUnique(out.targets)
-	if allExtension(cands) {
-		out.noEdge = false // C# binds the call to the extension method
+	if allExtension(cands) { // C# binds the call to the extension method
+		if inherited {
+			return dispatched{}, false
+		}
+		out.noEdge = false
 	}
 	if len(out.types) == 0 && len(out.targets) == 0 && !out.noEdge {
 		return dispatched{}, false
@@ -192,6 +199,26 @@ func (r *resolver) declaredMethods(t *entry, name string, f filter) ([]*entry, b
 	}
 	ms = dedupe(ms)
 	return ms, len(ms) > 0
+}
+
+// openAbove reports whether k or a type up from it has a base that may lie
+// outside the project, so that a method k lacks here may be inherited.
+func (r *resolver) openAbove(k classKey) bool {
+	seen := map[classKey]bool{}
+	for level := []classKey{k}; len(level) > 0; {
+		var next []classKey
+		for _, k := range level {
+			if r.openTypes[k] {
+				return true
+			}
+			if !seen[k] {
+				seen[k] = true
+				next = append(next, r.bases[k]...)
+			}
+		}
+		level = next
+	}
+	return false
 }
 
 // targets are where a type name outside the project may be declared

@@ -252,8 +252,9 @@ func (d *dispatcher) methodsOf(lang, name string, data bool) dispatch.Methods {
 // resolvedCall is what one stored call can run.
 type resolvedCall struct {
 	dispatch.Result
-	// defined: some member defines the receiver's declared type. When none
-	// does, today's name match stands (FR-005).
+	// defined: some member defines the receiver's declared type and, when
+	// that is a type of the caller's project, the method. When none does,
+	// today's name match stands (FR-005).
 	defined bool
 	// one: the receiver has exactly one declared type.
 	one bool
@@ -284,6 +285,11 @@ func (d *dispatcher) resolve(repo string, c storage.DispatchCallRow, data bool) 
 	if out.defined {
 		out.Result = d.h.Implementations(declared, c.Types == 1, d.methodsOf(c.Language, c.Name, data))
 		out.Certain = out.Certain && len(d.reindex) == 0
+		if len(out.Abstract) == 0 && len(c.Targets) == 0 {
+			// A type of the project inherits the method from a base no member
+			// defines (or a concrete one, which has no name match).
+			out.defined = false
+		}
 	}
 	return out
 }

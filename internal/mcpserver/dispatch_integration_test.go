@@ -454,6 +454,37 @@ func TestDispatch_MemberWithoutFacts(t *testing.T) {
 	}
 }
 
+// TestDispatch_InheritedFromAnotherProject: the called method is declared by
+// a generic base interface in another project; a namesake on an unrelated
+// interface of the caller's project is no target. A method no member defines
+// keeps its name match (FR-005).
+func TestDispatch_InheritedFromAnotherProject(t *testing.T) {
+	files := map[string]string{
+		"one/data/Data.csproj": csproj,
+		"one/data/Data.cs":     "namespace Shop.Core;\npublic interface IRepo<T> { void Replace(T item); }\n",
+		"one/core/Core.csproj": csproj,
+		"one/core/Core.cs": `namespace Shop.Core;
+public interface IUserRepo : IRepo<object> { void Find(); }
+public interface IGroupRepo { void Replace(object item, int n); }
+public class Users { private readonly IUserRepo _r; public void Rename(object o) { _r.Replace(o); } }
+public interface IJob : IVendorJob { }
+public class Job : IJob { public void Execute() { } }
+public class Jobs { private readonly IJob _j; public void Go() { _j.Execute(); } }
+`,
+		"one/sql/Sql.csproj": csproj,
+		"one/sql/Sql.cs":     "using Shop.Core;\nnamespace Shop.Sql;\npublic class Repo<T> : IRepo<T> { public void Replace(T item) { } }\npublic class UserRepo : Repo<object>, IUserRepo { public void Find() { } }\n",
+	}
+	ws := newDispatchWorkspace(t, false, files, "one").serve(0)
+	rename, _ := symbolCtx(t, ws, "one", "Users#Rename(")
+	checkHits(t, "Users.Rename callees", rename.Callees, "one:Replace inferred", "one:Replace inferred through one:IRepo.Replace/1")
+	impl, _ := symbolCtx(t, ws, "one", "Repo`1#Replace(")
+	checkHits(t, "Repo.Replace callers", impl.Callers, "one:Rename inferred through one:IRepo.Replace/1")
+	group, _ := symbolCtx(t, ws, "one", "IGroupRepo#Replace(")
+	checkHits(t, "IGroupRepo.Replace callers", group.Callers)
+	jobs, _ := symbolCtx(t, ws, "one", "Jobs#Go(")
+	checkHits(t, "Jobs.Go callees", jobs.Callees, "one:Execute inferred")
+}
+
 // TestDispatch_ThirdPartyAndConcrete keeps today's answers: an interface no
 // member defines matches by name (FR-005); a concrete type another project
 // defines never makes a local namesake an inferred callee (FR-004).

@@ -38,8 +38,15 @@ Code references are to `main` at 6e0aa7b.
   workspace. The row keeps the possible targets. Concrete types stay the business of
   `outbound_calls`; a type no member defines falls back to R5.
 - A receiver with several effective types records how many; its dispatch is always `ambiguous`.
-- An interface receiver whose hierarchy has no such method keeps today's answer (extension methods,
-  a base outside the project).
+- A project type whose hierarchy lacks the method and has a base that may lie outside the project
+  (`IUserRepository : IRepository<User, Guid>`, the base in another project) is (a) with no edge: the
+  row names the declared type, and the reader finds the method above it. Found on Bitwarden, where
+  the name match gave three unrelated interfaces. When no member defines the method, the name match
+  stands (R5).
+- An interface receiver whose hierarchy has no such method and no outside base keeps today's answer
+  (extension methods).
+- When a name match and a dispatched call of one caller reach the same method, the stored edge is
+  the declared one.
 
 ## R4. Targets of a type outside the project
 
