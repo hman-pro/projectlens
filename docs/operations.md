@@ -351,6 +351,8 @@ Raw equivalents:
 
 After upgrading to a build with receiver types from declarations (migration 014), run `lens reindex --full` once per workspace member. The migration's defaults are today's behaviour; typed answers and `symbols.abstract` need a re-index, and a re-indexed consumer whose library is still stale can lose a fallback link until the library is re-indexed too.
 
+After upgrading to a build with interface dispatch (migration 016), the next code run of each member rebuilds its C#/Python edges and stores its dispatch facts, changed files or not. Until every member of the workspace has run, answers name the others in `reindex_needed` and call no dispatch certain.
+
 After upgrading to a build with exact Go edge matching, run `lens reindex --full` once per member. A run that finds no changed files exits early and never rebuilds the Go edges, and methods on receivers with several type parameters in unchanged files keep their old symbol ids until a full reindex.
 
 Mutating indexer commands acquire the member's writer lock: `bootstrap`, `reindex`, `index-datastore`, `index-history`, `index-embed`, `index-summarize`, `index-all`, and `index-backfill-provenance`. Each member has its own lock, so two members can index at the same time.
@@ -360,7 +362,7 @@ One code index run covers Go, C#, and Python files together. Go keeps its type-c
 The code stage logs one info line per language and project that has C#/Python symbols, sizing what the resolver could not type ([Typed receivers](internals.md#typed-receivers)). It is diagnostic: not stored, not in `index_status`, and free to change.
 
 ```text
-INFO syntax resolution language=python project=<key> typed=<n> typed_outside=<n> kept=<n> by_name=<n> no_edge=<n>
+INFO syntax resolution language=python project=<key> typed=<n> typed_outside=<n> kept=<n> dispatch=<n> by_name=<n> no_edge=<n>
 ```
 
 (The logger prefixes a timestamp.)
@@ -371,7 +373,8 @@ Each call with a source symbol counts in exactly one field:
 |---|---|
 | `typed` | Resolved through the receiver's type (declaration or constructor), with an edge. |
 | `typed_outside` | Typed, no edge because the type is outside the project. |
-| `kept` | Typed, but today's answer was kept: a project interface or abstract member, an outside type a project type derives from, or a C# call whose candidates are all extension methods. |
+| `kept` | Typed, but the name-based answer was kept: a C# call whose candidates are all extension methods, or an outside type a project type derives from. |
+| `dispatch` | Typed as an interface or abstract class: resolved to the declared type's own method ([Interface dispatch](#interface-dispatch)). |
 | `by_name` | Not typed (untyped receiver, bare or constructor call) and resolved by the name-based steps. |
 | `no_edge` | Every other call left with no edge: untyped with no candidate or more than the ambiguity cap, typed but over the ambiguity cap, or typed with the method missing from the project type. |
 
@@ -447,7 +450,7 @@ Full contract and rules: [`contracts/config.md`](../specs/003-shared-data-contai
 - **Catalogs across repositories.** A member stores the catalog values it defines; consumers store the catalog member, and answers map it to its value when asked. Re-indexing the repository that defines a catalog changes every consumer's answer without re-indexing them.
 - **Linked consumers (spec 004).** A consumer in one member that reaches a container only through a helper defined in **another** member is listed too, as `inferred` (`hops` counts across the boundary). The join runs when a tool answers, so indexing order does not matter and re-indexing the library alone updates every consumer's answer. It needs the same `datastore.data` declaration and no extra config. A call is linked only when exactly one definition in the workspace matches it:
   - *What links:* a name imported from another project (Python `from m import x`, an alias, or a re-export through a library package or module, a wildcard `from .m import *` included), a C# `Type.Method(...)` resolved through `using` or `using static`, a local or module-level name built with `T(...)` / `new T(...)`, a parameter, function-local or module-level name with a declared type, and a method on a field, `self.x` / `this.x` or module-level name the file's imports can type, a declared field included (rules and fallback: [Typed receivers](internals.md#typed-receivers)). Parameters and function-local names with neither a declared type nor a constructor are neither linked nor counted, and a consumer's own `from m import *` binds no bare name. Same-named C# overloads count as one helper when they reach the same containers and directions.
-  - *What does not:* a call with several candidate helpers (including a receiver bound to two or more types: conditional constructors, unions, reassignment), a method on a field or name bound only to a literal, a builtin collection, the consumer's own class or a third-party type, a helper in an excluded path, module or class, an `ambiguous` access, a `reference`, and a second library (consumer, library A, library B).
+  - *What does not:* a call with several candidate helpers (including a receiver bound to two or more types: conditional constructors, unions, reassignment), a call on an interface or abstract method that several types implement ([Interface dispatch](#interface-dispatch)), a method on a field or name bound only to a literal, a builtin collection, the consumer's own class or a third-party type, a helper in an excluded path, module or class, an `ambiguous` access, a `reference`, and a second library (consumer, library A, library B).
   - *Reading a linked line.* It means the consumer **may** access the container: lines are flow-insensitive, so a helper that reads a container only under a flag still links its callers. `via` is the method that touches the container, `via_scip` its id, `via_repo` the member that defines it, and `calls` the function the consumer calls when that is not `via`. Callers of the consumer's symbol inside its own project get the line too, up to 3 hops in all.
   - *Unresolved calls.* `unresolved_calls[]` (at most 20, `unresolved_call_count` the total) lists calls that several candidate helpers match, one of which reaches this container: `repo`, `symbol`, `file_path`, `line`, `name`, `candidates`. None is attributed. `list_data_containers` returns `unresolved_call_count` for the whole workspace, also counting a call that matches no definition when a member defines the type or module it names, and only without a `kind` or `database` filter. This is **not** `unresolved` / `unresolved_count`, which count catalog members no member gives a value.
   - *Cost.* With a declaration, each code run also stores the member's outbound calls and Python re-exports, and `metrics.data` gains `outbound_calls` and `reexports`; without one they are cleared. The speed check is under [Build And Test](#build-and-test). Design: [`specs/004-cross-repo-data-consumers/`](../specs/004-cross-repo-data-consumers/).
@@ -875,7 +878,7 @@ MCP tools, from `internal/mcpserver/tools.go` and `internal/mcpserver/knowledge_
 |---|---|
 | `find_symbol` | Find a symbol (Go, C#, or Python) by name, optionally filtered by kind and language. |
 | `search_code` | Natural-language search for relevant code in any indexed language, optionally filtered by language. Renamed from `search_go_context` in 0.1. |
-| `get_symbol_context` | Symbol, callers, callees, implementors, bases, and derived types. Takes `name` or `scip_symbol` (below). `data_access[]` lists the containers and tables the symbol reads, writes, or references (`direction`, `kind`, `database`, `name`, `line`, `confidence_class`, `provenance`, `via`, `candidate_databases`; `catalog`/`member` when no member defines the value; `hops`, `via_scip`, `calls`, `via_repo` for a container reached through a helper in another member), sorted by kind, database, name; the key is absent when there are none. |
+| `get_symbol_context` | Symbol, callers, callees, implementors, bases, and derived types. Calls through an interface or abstract class are followed to the implementations ([Interface dispatch](#interface-dispatch)). Takes `name` or `scip_symbol` (below). `data_access[]` lists the containers and tables the symbol reads, writes, or references (`direction`, `kind`, `database`, `name`, `line`, `confidence_class`, `provenance`, `via`, `candidate_databases`; `catalog`/`member` when no member defines the value; `hops`, `via_scip`, `calls`, `via_repo` for a container reached through a helper in another member; `through` for one reached through an interface), sorted by kind, database, name; the key is absent when there are none. |
 | `get_http_links` | Cross-service HTTP links read from the workspace catalog: `mode` `callers`, `dependencies`, `dependents` or `map`. Args, payload keys and labels: [Cross-service HTTP links](#cross-service-http-links). `get_symbol_context` also returns an `http` block. |
 | `get_package_summary` | Purpose, exports, and dependencies of a Go package, C# namespace, or Python module. |
 | `get_data_context` | Who reads and writes one data container or SQL table, across every member by default. Args: `name` (container or table name; `edges` or `public.edges`), optional `database`, `kind`, `repo`. Lines are grouped by `repos[]` (`readers`, `writers`, `references` are full counts; `lines[]` and `reference_lines[]` capped at 200 in all, `truncated` then true); each line has `direction` (`read`, `write`, `both`, `reference`), `symbol` (empty for module-level code), `scip_symbol`, `file_path`, `line`, `confidence_class`, `provenance` (`data_access` or `sql_scanner`), plus `via`/`hops` when inferred and `candidate_databases` when ambiguous. SQL tables also return `columns`. A name in several databases returns `ambiguous: true` with `candidates[]` (`kind`, `database`, and `repo` for a SQL table) and no lines: call again with `database`, or with `repo` when the same SQL table name exists in several members. For SQL names, an exact table name in any member wins over `.<name>` suffix matches. `unresolved[]` (capped at 20, `unresolved_count` the total) lists catalog-named accesses whose catalog member no indexed member defines: they might be the container. It is also returned with `not_found` and `ambiguous` answers (of `kind` when given, else any kind). Consumers that reach the container through a helper in another member are listed too, with optional `via_scip`, `calls` and `via_repo` beside `via` and `hops`, and `unresolved_calls[]` + `unresolved_call_count` list calls that several helpers match ([Linked consumers](#data-containers)). A call with `repo` set answers for the containers that repo's linked lines reach. SQL readers and writers come from the SQL scanner (`datastore.sql_scan_paths`); C#/Python SQL or ORM access is not detected. Contract: [`contracts/mcp-tools.md`](../specs/003-shared-data-containers/contracts/mcp-tools.md). |
@@ -899,6 +902,26 @@ MCP tools, from `internal/mcpserver/tools.go` and `internal/mcpserver/knowledge_
 
 Across members (`repo: "*"` or no home), an ambiguous member answer counts as a match, so the [`repo` rules](#the-repo-argument) apply.
 
+#### Interface dispatch
+
+A C#/Python call whose receiver is declared as an interface or abstract class is stored as a call to that type's own method. When a tool answers, ProjectLens works out which methods implement it, across every member of the workspace, so indexing order does not matter ([how](internals.md#interface-dispatch)).
+
+| Answer | Rule |
+|---|---|
+| One implementation, and nothing hidden | The hit is `inferred`. |
+| Several, or one that may not be the only one | Each hit is `ambiguous`, up to `resolution.ambiguity_cap`. |
+| More than the cap | None is listed; `dispatch_over_cap[]` names the interface method and the count. |
+
+| Tool or field | Meaning |
+|---|---|
+| `callers[]`, `callees[]` hits: `dispatch` | `through`, `through_scip`, `through_repo` (the interface method and its member) and `implementations`. Absent on a direct call. A callee may be in another member (`repo`); a caller never is. |
+| `get_symbol_context`: `dispatch_over_cap[]` | Same four keys, one entry per interface method above the cap, for the symbol's calls and for the symbol as an implementation. |
+| Data lines (`get_data_context`, `data_access[]`): `through` | The access passes this interface method. Only a certain dispatch gives a line. |
+| `unresolved_calls[]`: `through` | The candidates are implementations of this method, so none is attributed. |
+| `reindex_needed[]` | Members without current dispatch facts: run `lens reindex` for each. |
+
+Not followed: overrides of a concrete virtual method, interfaces no member defines, and dependency-injection registration (it does not pick among several). Generic arguments are ignored: `IHandler<OrderPaid>` counts every `IHandler` implementation. The `lens` CLI and `search_code` read stored edges only, so they show the call to the interface method and no implementation. Contract: [`contracts/mcp-tools.md`](../specs/012-interface-dispatch/contracts/mcp-tools.md).
+
 Shared data container changes (breaking; contract: [`contracts/mcp-tools.md`](../specs/003-shared-data-containers/contracts/mcp-tools.md)):
 
 | Tool or field | Change |
@@ -909,6 +932,8 @@ Shared data container changes (breaking; contract: [`contracts/mcp-tools.md`](..
 | `get_symbol_context` | Additive: `data_access[]`. |
 | `index_status` | Additive: `members[].data` and `data_declarations_unmatched` when the workspace declares `datastore.data`. |
 | Edges | New `provenance: data_access` on `reads_table`, `writes_table`, and the new `references_table`. |
+
+Interface dispatch (spec 012): the keys above are additive. **Behavior correction:** a call on a declared interface or abstract type no longer lists same-named methods of unrelated types, and a data line that rested on such a name match with several implementations is now an unresolved call.
 
 Cross-repository data consumers (additive, spec 004; contract: [`contracts/mcp-tools.md`](../specs/004-cross-repo-data-consumers/contracts/mcp-tools.md)):
 

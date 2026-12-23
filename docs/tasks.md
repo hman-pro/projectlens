@@ -46,7 +46,7 @@ Set 2026-12-10; every new feature follows it.
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
-| — | None. Interface dispatch and SQL/ORM data access are next. | — | — | — |
+| — | None. SQL/ORM data access and inherited library helpers are next. | — | — | — |
 
 ## Planned Tasks
 
@@ -65,7 +65,13 @@ Set 2026-12-10; every new feature follows it.
 | `P2` | `lens eval-http` reading stored facts | Planned | Today `eval-http` re-extracts from the checkouts; read the stored member facts (`http_endpoints`, `http_calls`, `http_config_values`) so an evaluation matches what the link step saw, and a cutoff can be re-measured without re-reading checkouts. | `eval-http` on a workspace uses stored facts, with the same report keys. |
 | `P2` | A coding-agent decider for HTTP links | Planned | The privacy rule allows a coding agent the operator already uses on that code. Add a second decider behind `http_links.decider`, with its own cutoff entry and the same redacted prompt. | A workspace can pick a coding agent as the decider, with measured precision recorded per decider. |
 | `P3` | Python docstring and `'''` handling in comment blanking | Planned | `blankPyComments` (`internal/httpeval/consts.go`) blanks `#` comments and skips string literals by single-quote rules; it has no explicit handling of Python docstrings and `'''` strings, so a `#` or quote inside one may be misread. Handle them in the blanking step, with tests. | A `#` or quote inside a docstring or `'''` string neither blanks real code nor hides a following call or route. |
-| `P1` | Interface and abstract-base dispatch, and inherited library helpers | Planned | Write the Spec Kit spec. A call on an interface or abstract method reaches its single implementation in the workspace (several: unresolved); `self`/`this` in a subclass of a library class reaches the inherited helper. C# consumers that inject interfaces mostly link only after this. | A C# service calling an injected `IStore` method is listed as a consumer of the container its single implementation reaches. |
+| `P1` | Inherited library helpers | Planned | Split from spec 012. `self`/`this` in a subclass of a library class in another member reaches the helper the library class defines. The base links are stored now (`type_bases.targets`). | A consumer that subclasses a library's repository class and calls `self.save()` is listed for the container the library method reaches. |
+| `P2` | Calls with several implementations as `ambiguous` readers and writers | Planned | Spec 012 lists them only in `unresolved_calls`. Listing each candidate reverses a spec 004 rule and needs a ranking change so they never outrank certain lines. | A call whose implementations reach different containers is listed under each, `ambiguous`, below the certain lines. |
+| `P2` | Generic arguments in interface dispatch | Planned | Spec 012 ignores them: a call on `IHandler<OrderPaid>` counts every `IHandler` implementation, usually above the cap; `IFoo` and `IFoo<T>` in one namespace make a base link a guess, so the answer is `ambiguous`. Store the arity and arguments of base references and declared types. | A call on `IHandler<OrderPaid>` lists only that handler. |
+| `P2` | Callers in other members in `get_symbol_context` | Planned | Spec 012 lists dispatched callers of the symbol's own member only. Needs outbound call facts without a data declaration. | A library method's context lists its callers in other members, with `repo`. |
+| `P3` | Dependency-injection registration picks the implementation | Planned | `services.AddScoped<IStore, SqlStore>()` and Python equivalents say which implementation runs. Read them as facts and narrow a several-implementation dispatch. | A call on an interface with two implementations and one registration is `inferred`. |
+| `P3` | Overrides of a concrete virtual method | Planned | Spec 012 follows abstract methods only; a call on a base class with a body stays on that body. | A call on a virtual method lists its overrides, `ambiguous`. |
+| `P3` | Implementations of interfaces no member defines | Planned | A call on a third-party interface (`IHostedService`) keeps the name match. | Workspace types that implement the same outside interface are dispatched to. |
 | `P2` | Receiver types from function return types (`db = get_db()`, `var s = Factory.Create()`) | Planned | Follow-on of spec 005, which types a receiver only from declarations and constructor values. Use a project function's declared return type (C# return type, Python return annotation), through the same lookup as declared types; an unannotated return stays untyped. | A call on a name assigned from a project function with a declared return type resolves to that type's method. |
 | `P2` | Element types of collections and generics (`for u in users` with `users: list[User]`, `List<User>`) | Planned | Follow-on of spec 005, which treats a collection receiver as its outside collection type. Type a loop variable or an indexer result from the declared element type. | A call on a loop variable over a declared `list[User]` / `List<User>` resolves to `User`'s method. |
 | `P2` | Receiver typing through attribute chains (`self.repo.session.query()`, `this._h.Bar.Baz()`) | Planned | Spec 005 types one level (`self.x`, `this.x`, a bare field). Longer chains stay untyped; in C# their empty qualifier still takes the enclosing-class step, a guess (`this._h.Bar.Baz()` can reach the enclosing class's own `Baz`). Type each link from field declarations, and stop guessing on an untyped chain. | A two-level chain over declared fields resolves to the last field type's method; an untyped C# chain gets no enclosing-class edge. |
@@ -158,7 +164,7 @@ Additional future-spec inputs:
 
 ## Suggested Sequence
 
-1. Now: interface dispatch and SQL/ORM data access from C#/Python; the HTTP value-set
+1. Now: SQL/ORM data access from C#/Python, then inherited library helpers; the HTTP value-set
    follow-ups (memory, list size, residuals) when callers work resumes.
 2. Revisit Confluence only if external document/context ingestion becomes
    a product priority again.

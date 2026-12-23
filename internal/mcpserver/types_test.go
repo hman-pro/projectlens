@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -207,6 +208,39 @@ func TestSymbolContextPayloadJSONKeys(t *testing.T) {
 		"repo", "query", "not_found", "target")
 	assertKeys(t, "workspace not-found SymbolContextPayload", SymbolContextPayload{Query: "Nope", NotFound: true, Scope: fullScope()},
 		"query", "not_found", "target", "scope")
+}
+
+// Spec 012: every dispatch key is additive and absent when empty.
+func TestDispatchJSONKeys(t *testing.T) {
+	d := DispatchHit{Through: "IStore.Save", ThroughScip: "s", ThroughRepo: "shop", Implementations: 14}
+	hit := fullHit()
+	hit.Dispatch = &d
+	assertKeys(t, "dispatched SymbolHit", hit,
+		"repo", "kind", "name", "signature", "package_name", "language", "score", "doc_comment", "evidence", "provenance", "confidence_class", "dispatch")
+	assertKeys(t, "DispatchHit", d, "through", "through_scip", "through_repo", "implementations")
+	assertKeys(t, "DispatchOverCap", DispatchOverCap(d), "through", "through_scip", "through_repo", "implementations")
+	assertKeys(t, "dispatched SymbolContextPayload",
+		SymbolContextPayload{Repo: "alpha", Query: "Save", Target: fullHit(), DispatchOverCap: []DispatchOverCap{DispatchOverCap(d)}, ReindexNeeded: []string{"shop"}},
+		"repo", "query", "target", "dispatch_over_cap", "reindex_needed")
+	for name, v := range map[string]any{
+		"DataLine": DataLine{Through: "IStore.Save"}, "DataAccessHit": DataAccessHit{Through: "IStore.Save"}, "UnresolvedCall": UnresolvedCall{Through: "IStore.Save"},
+	} {
+		if !slices.Contains(jsonKeys(t, v), "through") {
+			t.Errorf("%s has no through key", name)
+		}
+	}
+	for name, v := range map[string]any{"DataLine": DataLine{}, "DataAccessHit": DataAccessHit{}, "UnresolvedCall": UnresolvedCall{}} {
+		if slices.Contains(jsonKeys(t, v), "through") {
+			t.Errorf("empty %s has a through key", name)
+		}
+	}
+	for name, v := range map[string]any{
+		"DataContextPayload": DataContextPayload{ReindexNeeded: []string{"shop"}}, "DataListPayload": DataListPayload{ReindexNeeded: []string{"shop"}},
+	} {
+		if !slices.Contains(jsonKeys(t, v), "reindex_needed") {
+			t.Errorf("%s has no reindex_needed key", name)
+		}
+	}
 }
 
 func TestChangeHistoryPayloadJSONKeys(t *testing.T) {
