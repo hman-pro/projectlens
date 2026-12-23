@@ -222,7 +222,7 @@ called through its interface and for an implementation inherited from a base.
 - **FR-004**: When the declared type is outside the caller's project but defined in the workspace,
   no answer may present a name-matched local method as `inferred`.
 - **FR-005**: Receivers of a concrete type, untyped receivers, extension-method calls and types no
-  member defines MUST keep today's answers. Go MUST be unchanged.
+  member defines MUST keep today's MCP answers. Go MUST be unchanged.
 
 **Inheritance facts**
 
