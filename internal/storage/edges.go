@@ -236,7 +236,11 @@ func (db *DB) CallLevel(ctx context.Context, symbolIDs []int64, names map[string
 	default:
 		batch.Queue(dispatchCalls+`source_id = ANY($1) ORDER BY id`, symbolIDs).Query(scan)
 	}
-	if err := db.Pool.SendBatch(ctx, batch).Close(); err != nil {
+	err := db.Pool.SendBatch(ctx, batch).Close()
+	if isUndefinedTable(err) && len(names) > 0 {
+		return db.CallLevel(ctx, symbolIDs, nil, callers) // no migration 016 yet: the edges alone
+	}
+	if err != nil {
 		return out, fmt.Errorf("storage: call level: %w", err)
 	}
 	return out, nil

@@ -454,6 +454,38 @@ func TestDispatch_MemberWithoutFacts(t *testing.T) {
 	}
 }
 
+// TestDispatch_MemberNotMigrated is FR-019 for a member whose schema has not
+// had migration 016 yet: a code run of one member migrates only that one.
+func TestDispatch_MemberNotMigrated(t *testing.T) {
+	w := newDispatchWorkspace(t, true, layouts["members"], "app", "core", "sql")
+	ws := w.serve(0)
+	unmigrate := func(member string) {
+		for _, q := range []string{`DROP TABLE dispatch_meta, type_bases, dispatch_calls`, `ALTER TABLE symbols DROP COLUMN explicit_interface`} {
+			if _, err := w.dbs[member].Pool.Exec(context.Background(), q); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	unmigrate("sql")
+	reg, _ := symbolCtx(t, ws, "app", "Service#Register(")
+	if !reflect.DeepEqual(reg.ReindexNeeded, []string{"sql"}) || reg.Scope != nil {
+		t.Errorf("reindex_needed = %v, scope %+v; want sql named and not skipped", reg.ReindexNeeded, reg.Scope)
+	}
+	for _, h := range reg.Callees {
+		if h.Dispatch != nil && h.ConfidenceClass == "inferred" {
+			t.Errorf("inferred dispatch to %s:%s", h.Repo, h.Name)
+		}
+	}
+	if _, _, p, _ := usersLines(t, ws); !reflect.DeepEqual(p.ReindexNeeded, []string{"sql"}) || len(p.Repos) == 0 {
+		t.Errorf("data answer: reindex %v repos %+v", p.ReindexNeeded, p.Repos)
+	}
+	// Its own stored edges are still answered.
+	save, _ := symbolCtx(t, ws, "sql", "SqlStore#Save(")
+	if len(save.Callees) == 0 || !slices.Contains(save.ReindexNeeded, "sql") {
+		t.Errorf("SqlStore.Save callees %q, reindex %v", hitText(save.Callees), save.ReindexNeeded)
+	}
+}
+
 // TestDispatch_InheritedFromAnotherProject: the called method is declared by
 // a generic base interface in another project; a namesake on an unrelated
 // interface of the caller's project is no target. A method no member defines

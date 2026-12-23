@@ -336,6 +336,36 @@ public class Svc { public void Run(IRepo r, object x) { x.Inner.Save(); r.Save()
 	t.Errorf("no edge to IRepo.Save in %+v", res.Edges)
 }
 
+// A union call never hides the certain call of the same method beside it.
+func TestUnionCallKeepsCertainEdge(t *testing.T) {
+	for _, body := range []string{"    a.save()\n    b.save()\n", "    b.save()\n    a.save()\n"} {
+		res := dispatchFacts(t, "python", []typedSrc{{rel: "app/svc.py", module: "app.svc", code: `
+from abc import ABC, abstractmethod
+
+class IStore(ABC):
+    @abstractmethod
+    def save(self): ...
+
+class SqlStore:
+    def save(self): pass
+
+def run(a: SqlStore, b: IStore | SqlStore):
+` + body}})
+		found := false
+		for _, e := range callsFrom(res.Edges, "run().") {
+			if desc(e.TargetScip) == "SqlStore#save()." {
+				found = true
+				if e.ConfidenceClass != resolve.ClassInferred || e.NarrowedBy != resolve.StepClass || e.Line != 12 {
+					t.Errorf("%q: edge = %+v, want inferred by class", body, e)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%q: no edge to SqlStore.save", body)
+		}
+	}
+}
+
 // A module-level call has the file as its source.
 func TestAbstractCallModuleLevel(t *testing.T) {
 	res := dispatchFacts(t, "python", []typedSrc{{rel: "app/main.py", module: "app.main", code: `

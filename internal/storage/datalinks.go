@@ -116,6 +116,10 @@ func (db *DB) ReplaceDataLinks(ctx context.Context, outbound []OutboundCall, ree
 	if err := replaceReexports(ctx, tx, reexports); err != nil {
 		return fmt.Errorf("storage: replace data links: %w", err)
 	}
+	// Readers cache the re-exports with the dispatch facts, by this token.
+	if _, err := tx.Exec(ctx, `UPDATE dispatch_meta SET token = token + 1`); err != nil {
+		return fmt.Errorf("storage: replace data links: token: %w", err)
+	}
 
 	if len(excludedSymbolIDs) > 0 {
 		if _, err := tx.Exec(ctx, `UPDATE symbols SET data_excluded = true WHERE id = ANY($1)`, excludedSymbolIDs); err != nil {

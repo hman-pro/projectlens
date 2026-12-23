@@ -132,7 +132,7 @@ func (w *walk) guessed(only *node) bool {
 func (w *walk) called(t *node) ([]Method, map[string]bool, bool) {
 	if !t.iface() {
 		b := w.body(t, nil)
-		return b.methods, nil, len(b.methods) > 0 && b.abstract
+		return b.abstract, nil, len(b.abstract) > 0 && len(b.concrete) == 0
 	}
 	var out []Method
 	ifaces := map[string]bool{}
@@ -184,11 +184,11 @@ func (w *walk) below(t *node, ifaces map[string]bool) {
 			continue
 		}
 		b := w.body(n, ifaces)
-		switch {
-		case len(b.methods) == 0:
+		if len(b.concrete) == 0 {
 			w.unseen = w.unseen || b.opaque
-		case !b.abstract:
-			w.found(b.owner, b.methods, tr, b.sure)
+		}
+		for _, c := range b.concrete {
+			w.found(c.owner, c.methods, tr, c.sure && !b.opaque && len(b.concrete) == 1)
 		}
 	}
 }
@@ -206,54 +206,83 @@ func (w *walk) add(owner *node, ms []Method, isSure bool) {
 	w.sure[owner] = w.sure[owner] || isSure
 }
 
+// body is one definition of the name that an object may run.
 type body struct {
-	owner    *node
-	methods  []Method
-	abstract bool
-	sure     bool
-	opaque   bool // a base no member defines may hold a nearer definition
+	owner   *node
+	methods []Method
+	sure    bool // reached by sure links only
 }
 
-// body is the nearest definition of the name from class d up through its
-// base classes.
-func (w *walk) body(d *node, ifaces map[string]bool) body {
-	seen := map[*node]bool{d: true}
-	opaque := false
-	for level := []link{{d, sure}}; len(level) > 0; {
-		var hits []body
-		var next []link
-		hidden := false
-		for _, l := range level {
-			n := l.to
-			if own := explicitOr(w.ms[n], ifaces); len(own) > 0 {
-				hits = append(hits, body{owner: n, methods: own, abstract: !hasBody(own), sure: l.trust == sure && !opaque})
+// classBodies are what a class runs for the name.
+type classBodies struct {
+	concrete []body
+	abstract []Method // the nearest definitions without a body
+	// opaque: a base no member defines may hold a nearer definition.
+	opaque bool
+}
+
+// body finds the nearest definitions of the name from class d up through
+// its base classes. Every branch of the bases is followed to its own
+// nearest one: a Python class runs a mixin's inherited body although
+// another base, nearer in levels, declares the method abstract. A
+// definition above another one found is overridden by it. The order of the
+// bases is not stored, so several bodies are all possible.
+func (w *walk) body(d *node, ifaces map[string]bool) classBodies {
+	var out classBodies
+	best := map[*node]trust{d: sure}
+	hits := map[*node][]Method{}
+	for queue := []*node{d}; len(queue) > 0; queue = queue[1:] {
+		n := queue[0]
+		if own := explicitOr(w.ms[n], ifaces); len(own) > 0 {
+			hits[n] = own
+			continue
+		}
+		out.opaque = out.opaque || n.opaque
+		for _, u := range n.up {
+			if u.trust == guess || u.to.iface() {
 				continue
 			}
-			hidden = hidden || n.opaque
-			for _, u := range n.up {
-				if u.trust != guess && !u.to.iface() && !seen[u.to] {
-					seen[u.to] = true
-					next = append(next, link{u.to, min(l.trust, u.trust)})
-				}
+			tr := min(best[n], u.trust)
+			if was, ok := best[u.to]; !ok || tr > was {
+				best[u.to] = tr
+				queue = append(queue, u.to)
 			}
 		}
-		if len(hits) > 0 {
-			best := hits[0]
-			for _, b := range hits { // several bases on one level: a body beats none
-				if best.abstract && !b.abstract {
-					best = b
-				}
-			}
-			if !best.abstract {
-				best.methods = bodies(best.methods)
-				best.sure = best.sure && !slices.ContainsFunc(hits, func(b body) bool { return b.owner != best.owner && !b.abstract })
-			}
-			return best
-		}
-		opaque = opaque || hidden
-		level = next
 	}
-	return body{opaque: opaque}
+	owners := make([]*node, 0, len(hits))
+	for n := range hits {
+		owners = append(owners, n)
+	}
+	slices.SortFunc(owners, compareNodes)
+	for _, n := range owners {
+		if slices.ContainsFunc(owners, func(o *node) bool { return o != n && above(o, n) }) {
+			continue
+		}
+		if own := hits[n]; hasBody(own) {
+			out.concrete = append(out.concrete, body{n, bodies(own), best[n] == sure})
+		} else {
+			out.abstract = append(out.abstract, own...)
+		}
+	}
+	return out
+}
+
+// above reports whether b is a base class of n, at any distance.
+func above(n, b *node) bool {
+	seen := map[*node]bool{n: true}
+	for queue := []*node{n}; len(queue) > 0; queue = queue[1:] {
+		for _, u := range queue[0].up {
+			if u.trust == guess || seen[u.to] {
+				continue
+			}
+			if u.to == b {
+				return true
+			}
+			seen[u.to] = true
+			queue = append(queue, u.to)
+		}
+	}
+	return false
 }
 
 // explicitOr are a type's methods for a call through the interfaces: its

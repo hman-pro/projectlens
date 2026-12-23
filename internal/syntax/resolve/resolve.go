@@ -788,8 +788,10 @@ func (r *resolver) emitAs(out *[]Edge, seen map[[4]string]int, c refCtx, ref syn
 			if prev := &(*out)[i]; line > 0 && (prev.Line == 0 || line < prev.Line) {
 				prev.Line = line // the first call site of the pair
 			}
-			if prev := &(*out)[i]; step == StepDeclared && prev.NarrowedBy != StepDeclared {
-				// A name match reached the same method first: the declared type is exact.
+			if prev := &(*out)[i]; (step == StepDeclared) != (prev.NarrowedBy == StepDeclared) &&
+				(class == ClassInferred && prev.ConfidenceClass != ClassInferred || class == prev.ConfidenceClass && step == StepDeclared) {
+				// A name match and a declared type reached the same method: the
+				// surer one is kept, the declared one when they are equal.
 				prev.ConfidenceClass, prev.Confidence, prev.Candidates, prev.NarrowedBy = class, conf, n, step
 			}
 			continue

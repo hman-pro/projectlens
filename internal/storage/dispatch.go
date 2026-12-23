@@ -138,7 +138,7 @@ func notNil[T any](xs []T) []T {
 // no code run has stored any.
 func (db *DB) DispatchMeta(ctx context.Context) (m DispatchMeta, ok bool, err error) {
 	err = db.Pool.QueryRow(ctx, `SELECT version, token FROM dispatch_meta WHERE id = 1`).Scan(&m.Version, &m.Token)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgx.ErrNoRows) || isUndefinedTable(err) { // no run yet, or not even migration 016
 		return DispatchMeta{}, false, nil
 	}
 	if err != nil {
@@ -180,9 +180,12 @@ func (db *DB) TypeDefinitions(ctx context.Context) ([]SymbolRecord, error) {
 	return out, nil
 }
 
-// TypeBases returns every stored base reference.
+// TypeBases returns every stored base reference, none before migration 016.
 func (db *DB) TypeBases(ctx context.Context) ([]TypeBase, error) {
 	rows, err := db.Pool.Query(ctx, `SELECT source_id, language, name, base_ids, targets, guessed FROM type_bases ORDER BY id`)
+	if isUndefinedTable(err) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("storage: type bases: %w", err)
 	}
@@ -191,6 +194,9 @@ func (db *DB) TypeBases(ctx context.Context) ([]TypeBase, error) {
 		err := r.Scan(&b.SourceID, &b.Language, &b.Name, &b.BaseIDs, &b.Targets, &b.Guessed)
 		return b, err
 	})
+	if isUndefinedTable(err) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("storage: type bases: %w", err)
 	}
@@ -221,7 +227,8 @@ func (db *DB) DispatchCallsBySources(ctx context.Context, symbolIDs []int64) ([]
 	return db.dispatchCalls(ctx, "by sources", `c.source_type = 'symbol' AND c.source_id = ANY($1)`, symbolIDs)
 }
 
-// dispatchCalls runs the query with a constant SQL filter.
+// dispatchCalls runs the query with a constant SQL filter. A member without
+// migration 016 has no dispatch calls.
 func (db *DB) dispatchCalls(ctx context.Context, what, where string, args ...any) ([]DispatchCallRow, error) {
 	rows, err := db.Pool.Query(ctx, `
 		SELECT c.source_type, c.source_id, c.language, c.name, c.line, c.type_ids, c.targets, c.types, c.name_candidates,
@@ -233,6 +240,9 @@ func (db *DB) dispatchCalls(ctx context.Context, what, where string, args ...any
 		LEFT JOIN files f ON f.id = CASE WHEN c.source_type = 'file' THEN c.source_id ELSE s.file_id END
 		WHERE `+where+` AND f.id IS NOT NULL
 		ORDER BY f.path COLLATE "C", c.line, c.id`, args...)
+	if isUndefinedTable(err) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("storage: dispatch calls %s: %w", what, err)
 	}
@@ -246,7 +256,9 @@ func (db *DB) dispatchCalls(ctx context.Context, what, where string, args ...any
 		}
 		out = append(out, c)
 	}
-	if err := rows.Err(); err != nil {
+	if err := rows.Err(); isUndefinedTable(err) {
+		return nil, nil
+	} else if err != nil {
 		return nil, fmt.Errorf("storage: dispatch calls %s: %w", what, err)
 	}
 	return out, nil
@@ -277,27 +289,37 @@ func (db *DB) MethodsByIDs(ctx context.Context, ids []int64) ([]MethodRow, error
 	return db.methods(ctx, "by ids", `s.id = ANY($1)`, ids)
 }
 
+// methods runs the query with a constant SQL filter. A member without
+// migration 016 answers with no explicit interfaces.
 func (db *DB) methods(ctx context.Context, what, where string, args ...any) ([]MethodRow, error) {
+	out, err := db.methodRows(ctx, `COALESCE(s.explicit_interface, '')`, where, args)
+	if isUndefinedColumn(err) {
+		out, err = db.methodRows(ctx, `''`, where, args)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("storage: methods %s: %w", what, err)
+	}
+	return out, nil
+}
+
+func (db *DB) methodRows(ctx context.Context, explicit, where string, args []any) ([]MethodRow, error) {
 	rows, err := db.Pool.Query(ctx, `
-		SELECT s.language, s.signature, COALESCE(s.explicit_interface, ''), s.line_end, `+definitionColumns+`
+		SELECT s.language, s.signature, `+explicit+`, s.line_end, `+definitionColumns+`
 		FROM symbols s
 		JOIN files f ON f.id = s.file_id
 		WHERE `+where+`
 		ORDER BY f.path COLLATE "C", s.id`, args...)
 	if err != nil {
-		return nil, fmt.Errorf("storage: methods %s: %w", what, err)
+		return nil, err
 	}
 	defer rows.Close()
 	var out []MethodRow
 	for rows.Next() {
 		var m MethodRow
 		if err := scanDefinition(rows, &m.DefinitionRow, &m.Language, &m.Signature, &m.Explicit, &m.LineEnd); err != nil {
-			return nil, fmt.Errorf("storage: methods %s: scan: %w", what, err)
+			return nil, err
 		}
 		out = append(out, m)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("storage: methods %s: %w", what, err)
-	}
-	return out, nil
+	return out, rows.Err()
 }

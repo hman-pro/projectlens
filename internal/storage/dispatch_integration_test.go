@@ -71,6 +71,24 @@ func TestDispatchFactsRoundTrip(t *testing.T) {
 	}
 }
 
+// Re-exports are part of what readers cache under the token.
+func TestDataLinksChangeDispatchToken(t *testing.T) {
+	f := newLinksFixture(t)
+	if err := f.db.ReplaceDispatchFacts(f.ctx, storage.DispatchFacts{Version: "1", KeepReexports: true}); err != nil {
+		t.Fatal(err)
+	}
+	before, _, err := f.db.DispatchMeta(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.ReplaceDataLinks(f.ctx, nil, []storage.PythonReexport{{Module: "lib", Name: "x", TargetModule: "lib.util", TargetName: "x", FilePath: "lib/__init__.py", Line: 1}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if after, _, err := f.db.DispatchMeta(f.ctx); err != nil || after.Token <= before.Token {
+		t.Errorf("token %d then %d, %v; want a new one", before.Token, after.Token, err)
+	}
+}
+
 // A call through an interface has no edge to the method its name matches,
 // but is still a call site of it (research R5): HTTP wrappers keep their
 // callers. A stored edge of the same pair wins.

@@ -16,9 +16,14 @@ import (
 // 42P01 undefined_table. HTTPLinkSnapshot wraps every such failure with it.
 var ErrHTTPLinkTablesMissing = errors.New("storage: the catalog has no HTTP link tables; run lens migrate")
 
-func isUndefinedTable(err error) bool {
+func isUndefinedTable(err error) bool { return hasPgCode(err, "42P01") }
+
+// isUndefinedColumn reports a column a later migration adds: 42703.
+func isUndefinedColumn(err error) bool { return hasPgCode(err, "42703") }
+
+func hasPgCode(err error, code string) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "42P01"
+	return errors.As(err, &pgErr) && pgErr.Code == code
 }
 
 // callExtra is the optional extra column a calls query selects after

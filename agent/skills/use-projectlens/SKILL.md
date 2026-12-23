@@ -157,8 +157,9 @@ A hit with `dispatch` was reached through an interface or abstract class
 types implement it. `inferred` means it is the only implementation in the
 workspace; `ambiguous` means any of them may run, so open the call site or the
 service registration before you name one. `dispatch_over_cap[]` names interface
-methods with too many implementations to list: look them up with
-`get_symbol_context` on the interface (`implementors`). `reindex_needed[]`
+methods with too many implementations to list: find them with `find_symbol` on
+the method name and `repo: "*"`. `implementors` and `derived` show only types of
+the same project, so an empty list there does not mean there are none. `reindex_needed[]`
 names repositories whose index is too old for certain answers: tell the user.
 Callers in other repositories are not listed.
 Type hierarchy lives in `implementors` (types that implement this one),

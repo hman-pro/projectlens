@@ -87,7 +87,7 @@ fixture.
 - [X] T021 [P] docs/tasks.md: move the row to done, add a row per Out of Scope item
 - [X] T022 `make fmt`, `make build`, `make test`, `make vet`, vet with the `integration` and `smoke` tags, integration tests, `lens-mcp` built with `CGO_ENABLED=0`
 - [X] T023 Public validation (quickstart.md 3 to 5): re-index eShop and Bitwarden, SC-001, blind sample for SC-003, ten interfaces for SC-004, SC-005 and SC-006 against T001; fix what fails
-- [ ] T024 Fresh code review of the whole branch, fix confirmed findings, re-run T022
+- [X] T024 Fresh code review of the whole branch, fix confirmed findings, re-run T022
 
 ## Dependencies
 
