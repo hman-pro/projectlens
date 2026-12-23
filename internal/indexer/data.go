@@ -30,8 +30,8 @@ const (
 func hopCalls(edges []resolve.Edge, shared map[string]map[string]bool) []resolve.Edge {
 	var out []resolve.Edge
 	for _, e := range edges {
-		if e.EdgeType != resolve.EdgeCalls || e.ConfidenceClass != resolve.ClassInferred {
-			continue
+		if e.EdgeType != resolve.EdgeCalls || e.ConfidenceClass != resolve.ClassInferred || e.NarrowedBy == resolve.StepDeclared {
+			continue // a declared call may run another body: the query-time join follows it
 		}
 		if shared[e.Language][e.SourceScip] || shared[e.Language][e.TargetScip] {
 			continue

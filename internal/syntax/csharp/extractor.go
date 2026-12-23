@@ -249,6 +249,7 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 		partial := hasModifier(n, w.src, "partial")
 		idx := w.addSymbol(n, sc, name.Utf8Text(w.src), "method", sc.scipPrefix()+desc, partial)
 		w.symbols[idx].Extension = w.isExtension(n)
+		w.symbols[idx].ExplicitInterface = w.explicitInterface(n)
 		sc.from = idx
 		sc = sc.withTypeParams(w, typeParams(n))
 		w.walkChildren(n, sc)
@@ -272,6 +273,7 @@ func (w *walker) walk(n *sitter.Node, sc scope) {
 		}
 		partial := hasModifier(n, w.src, "partial") // C# 13 partial property
 		idx := w.addSymbol(n, sc, name.Utf8Text(w.src), symKind, sc.scipPrefix()+name.Utf8Text(w.src)+".", partial)
+		w.symbols[idx].ExplicitInterface = w.explicitInterface(n)
 		if v := n.ChildByFieldName("value"); v != nil && len(sc.types) > 0 {
 			// `T P { get; set; } = v;` binds the property (T027).
 			e := w.expr(v, 1)
@@ -552,6 +554,17 @@ func (w *walker) isAbstract(n *sitter.Node, sc scope, kind string) bool {
 		return true
 	}
 	return sc.inInterface() && !hasBody(n)
+}
+
+// explicitInterface is the simple name of the interface member n implements
+// explicitly (`void Ns.IStore<T>.Save()` gives "IStore"), or "".
+func (w *walker) explicitInterface(n *sitter.Node) string {
+	spec := firstNamedOfKind(n, "explicit_interface_specifier")
+	if spec == nil || spec.NamedChildCount() == 0 {
+		return ""
+	}
+	name, _, _ := w.typeName(spec.NamedChild(0))
+	return name
 }
 
 // isExtension reports an extension method: static, its first parameter

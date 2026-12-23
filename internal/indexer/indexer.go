@@ -1103,7 +1103,7 @@ func logResolveStats(stats []resolve.Stats) {
 	for _, s := range stats {
 		logger.Info("syntax resolution",
 			"language", s.Language, "project", s.Project,
-			"typed", s.Typed, "typed_outside", s.TypedOutside, "kept", s.Kept,
+			"typed", s.Typed, "typed_outside", s.TypedOutside, "kept", s.Kept, "dispatch", s.Dispatch,
 			"by_name", s.ByName, "no_edge", s.NoEdge)
 	}
 }
@@ -1432,6 +1432,8 @@ func toSymbolRecord(fileID int64, rp string, s parser.Symbol) storage.SymbolReco
 		Language:    s.Language,
 		Exported:    s.Exported,
 		Abstract:    s.Abstract,
+
+		ExplicitInterface: s.ExplicitInterface,
 	}
 }
 

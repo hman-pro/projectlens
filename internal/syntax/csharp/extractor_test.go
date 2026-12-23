@@ -1611,6 +1611,30 @@ public class Impl : Base { public override void Step() { } }
 	}
 }
 
+// Symbol.ExplicitInterface names the interface a member implements
+// explicitly; name and SCIP id stay the plain member's (spec 012 R8).
+func TestExtract_ExplicitInterface(t *testing.T) {
+	src := `namespace N;
+public class Store : IStore, Data.IRepo<int> {
+  void IStore.Save() { }
+  void Data.IRepo<int>.Load() { }
+  int IStore.Count => 1;
+  event System.EventHandler IStore.Changed { add { } remove { } }
+  public void Plain() { }
+}
+`
+	res := extract(t, "a.cs", src)
+	want := map[string]string{
+		"Store#Save().": "IStore", "Store#Load().": "IRepo", "Store#Count.": "IStore",
+		"Store#Changed.": "IStore", "Store#Plain().": "",
+	}
+	for suffix, iface := range want {
+		if got := byScip(t, res, "csharp src/App/App.csproj N . "+suffix).ExplicitInterface; got != iface {
+			t.Errorf("%s ExplicitInterface = %q, want %q", suffix, got, iface)
+		}
+	}
+}
+
 // Symbol.Extension marks a C# extension method: a static method whose first
 // parameter has the `this` modifier (spec 005 final review I-1).
 func TestExtract_ExtensionFlag(t *testing.T) {

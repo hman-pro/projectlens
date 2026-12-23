@@ -21,14 +21,14 @@ func TestLogResolveStats(t *testing.T) {
 	defer func() { logger.L = prev }()
 
 	logResolveStats([]resolve.Stats{
-		{Language: "csharp", Project: "src/App.csproj", Typed: 4, TypedOutside: 3, Kept: 2, ByName: 1, NoEdge: 0},
-		{Language: "python", Project: "app", Typed: 9, TypedOutside: 8, Kept: 7, ByName: 6, NoEdge: 5},
+		{Language: "csharp", Project: "src/App.csproj", Typed: 4, TypedOutside: 3, Kept: 2, Dispatch: 6, ByName: 1, NoEdge: 0},
+		{Language: "python", Project: "app", Typed: 9, TypedOutside: 8, Kept: 7, Dispatch: 0, ByName: 6, NoEdge: 5},
 	})
 
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
 	want := []string{
-		"INFO syntax resolution language=csharp project=src/App.csproj typed=4 typed_outside=3 kept=2 by_name=1 no_edge=0",
-		"INFO syntax resolution language=python project=app typed=9 typed_outside=8 kept=7 by_name=6 no_edge=5",
+		"INFO syntax resolution language=csharp project=src/App.csproj typed=4 typed_outside=3 kept=2 dispatch=6 by_name=1 no_edge=0",
+		"INFO syntax resolution language=python project=app typed=9 typed_outside=8 kept=7 dispatch=0 by_name=6 no_edge=5",
 	}
 	if len(lines) != len(want) {
 		t.Fatalf("got %d lines, want %d:\n%s", len(lines), len(want), buf.String())

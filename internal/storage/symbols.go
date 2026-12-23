@@ -36,6 +36,9 @@ type SymbolRecord struct {
 	// spec 005 research R6). Write-only here: the data-link queries read it,
 	// so it is never marshalled (symbol reads leave it false).
 	Abstract bool `json:"-"`
+	// ExplicitInterface is the interface a C# member implements explicitly
+	// (symbols.explicit_interface; spec 012). Write-only here, like Abstract.
+	ExplicitInterface string `json:"-"`
 }
 
 // symbolColumns is the SELECT list scanSymbols expects, in order.
@@ -50,8 +53,8 @@ func (db *DB) InsertSymbols(ctx context.Context, symbols []SymbolRecord) error {
 		return nil
 	}
 
-	const cols = 15               // number of columns per row
-	const maxBatch = 65535 / cols // 4681 symbols per batch
+	const cols = 16               // number of columns per row
+	const maxBatch = 65535 / cols // 4095 symbols per batch
 
 	for start := 0; start < len(symbols); start += maxBatch {
 		end := start + maxBatch
@@ -66,10 +69,11 @@ func (db *DB) InsertSymbols(ctx context.Context, symbols []SymbolRecord) error {
 		for i, s := range batch {
 			base := i * cols
 			valueStrings = append(valueStrings, fmt.Sprintf(
-				"($%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d)",
+				"($%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d)",
 				base+1, base+2, base+3, base+4, base+5,
 				base+6, base+7, base+8, base+9, base+10,
 				base+11, base+12, base+13, base+14, base+15,
+				base+16,
 			))
 			lang := s.Language
 			if lang == "" {
@@ -79,11 +83,12 @@ func (db *DB) InsertSymbols(ctx context.Context, symbols []SymbolRecord) error {
 				s.FileID, s.Name, s.Kind, s.PackageName, s.Receiver,
 				s.Signature, s.DocComment, s.LineStart, s.LineEnd, s.Checksum,
 				s.ScipSymbol, s.Roles, lang, s.Exported, s.Abstract,
+				nullIfEmpty(s.ExplicitInterface),
 			)
 		}
 
 		query := fmt.Sprintf(`
-			INSERT INTO symbols (file_id, name, kind, package_name, receiver, signature, doc_comment, line_start, line_end, checksum, scip_symbol, roles, language, exported, abstract)
+			INSERT INTO symbols (file_id, name, kind, package_name, receiver, signature, doc_comment, line_start, line_end, checksum, scip_symbol, roles, language, exported, abstract, explicit_interface)
 			VALUES %s
 		`, strings.Join(valueStrings, ", "))
 

@@ -159,7 +159,6 @@ func (db *DB) ClearDataLinks(ctx context.Context) (bool, error) {
 	had := false
 	for _, q := range []string{
 		`DELETE FROM outbound_calls`,
-		`DELETE FROM python_reexports`,
 		`UPDATE symbols SET data_excluded = false WHERE data_excluded`,
 	} {
 		tag, err := tx.Exec(ctx, q)

@@ -176,14 +176,17 @@ func ResolveLinks(files []syntax.FileResult, cap int) ([]Edge, []Outbound, []Ree
 }
 
 // Resolution is the result of one resolution pass: Resolve's edges and
-// statistics, ResolveLinks' outbound calls and re-exports when asked for,
-// and the value index of the same pass (spec 011 research R1).
+// statistics, the Python re-exports, ResolveLinks' outbound calls when asked
+// for, and the value index of the same pass (spec 011 research R1).
 type Resolution struct {
 	Edges     []Edge
 	Outbound  []Outbound
 	Reexports []Reexport
 	Stats     []Stats
 	Values    *ValueIndex
+	// Bases and AbstractCalls are the dispatch facts (spec 012).
+	Bases         []BaseFact
+	AbstractCalls []AbstractCall
 }
 
 // ResolveAll is Resolve (withLinks false) or ResolveLinks (true) plus the
@@ -262,10 +265,8 @@ func run(files []syntax.FileResult, cap int, withLinks bool) Resolution {
 	r.resolveBases(order, &out, seen)
 
 	b := newBinder(r, order)
-	var lk *linker
-	if withLinks {
-		lk = newLinker(r, b, order)
-	}
+	lk := newLinker(r, b, order) // targets for every run; outbound rows only withLinks
+	dp := &dispatcher{b: b, l: lk}
 
 	// Phase 2: calls. Every call reference's final candidates are kept for
 	// the value index (research R7), those of code with no edge included.
@@ -278,7 +279,7 @@ func run(files []syntax.FileResult, cap int, withLinks bool) Resolution {
 			}
 			c, ok := r.ctx(fi, ref)
 			linked := ok
-			if !ok && lk != nil {
+			if !ok {
 				c, ok = lk.moduleCtx(fi, ref) // module-level code: outbound only, no edge
 				linked = ok
 			}
@@ -296,17 +297,32 @@ func run(files []syntax.FileResult, cap int, withLinks bool) Resolution {
 					step = ""
 				}
 			}
-			if linked && lk != nil {
+			if linked && withLinks {
 				lk.call(c, ref, cands, step)
 			}
 			if ref.IsConstructor {
 				cands = r.toConstructors(cands)
 			}
+			// The value index and the outbound calls keep the name-matched
+			// candidates (spec 012 research R5); only the edges narrow.
 			vi.record(c, ri, ref, cands, step, outcome)
+			x, dispatches := dp.call(c, ref, cands, step)
+			if linked && dispatches {
+				dp.record(c, ref, x, cands)
+			}
 			if c.src.Scip == "" {
 				continue
 			}
-			edge := r.emit(&out, seen, c, ref, cands, step)
+			var edge bool
+			switch {
+			case dispatches && len(x.types) > 0:
+				edge = r.emitDeclared(&out, seen, c, ref, x)
+				outcome = outDispatch
+			case dispatches && x.noEdge:
+				// Kept as candidates of the dispatch row, never as an edge.
+			default:
+				edge = r.emit(&out, seen, c, ref, cands, step)
+			}
 			r.count(c, outcome, edge)
 		}
 	}
@@ -324,9 +340,9 @@ func run(files []syntax.FileResult, cap int, withLinks bool) Resolution {
 		}
 		return a.TargetScip < b.TargetScip
 	})
-	res := Resolution{Edges: out, Stats: r.statsList(), Values: vi}
-	if lk != nil {
-		res.Outbound, res.Reexports = lk.outbound(), lk.reexports()
+	res := Resolution{Edges: out, Stats: r.statsList(), Values: vi, Bases: dp.bases(order), AbstractCalls: dp.abstractCalls(), Reexports: lk.reexports()}
+	if withLinks {
+		res.Outbound = lk.outbound()
 	}
 	return res
 }
@@ -721,8 +737,23 @@ func (r *resolver) toConstructors(cands []*entry) []*entry {
 // emit appends the edges of one reference's outcome and reports whether the
 // candidate set was within the cap.
 func (r *resolver) emit(out *[]Edge, seen map[[4]string]int, c refCtx, ref syntax.Reference, cands []*entry, step string) bool {
-	n := len(cands)
-	if n == 0 || n > r.cap {
+	return r.emitAs(out, seen, c, ref, cands, step, len(cands))
+}
+
+// emitDeclared appends the edges of a dispatched call to the methods of the
+// receiver's declared types. The overloads of one declared type are one
+// target, so each edge is inferred; several types are ambiguous.
+func (r *resolver) emitDeclared(out *[]Edge, seen map[[4]string]int, c refCtx, ref syntax.Reference, x dispatched) bool {
+	n := 1
+	if x.count > 1 || len(x.types) > 1 {
+		n = max(len(x.methods), 2)
+	}
+	return r.emitAs(out, seen, c, ref, x.methods, StepDeclared, n)
+}
+
+// emitAs is emit with n, the number of alternatives cands stand for.
+func (r *resolver) emitAs(out *[]Edge, seen map[[4]string]int, c refCtx, ref syntax.Reference, cands []*entry, step string, n int) bool {
+	if len(cands) == 0 || n > r.cap {
 		return false
 	}
 	class, conf := ClassInferred, float32(inferredConfidence)

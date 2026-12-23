@@ -27,10 +27,10 @@ func callRefs(fs []syntax.FileResult) int {
 }
 
 // counts is the bucket part of a Stats.
-type counts struct{ typed, typedOutside, kept, byName, noEdge int }
+type counts struct{ typed, typedOutside, kept, dispatch, byName, noEdge int }
 
 func countsOf(s resolve.Stats) counts {
-	return counts{s.Typed, s.TypedOutside, s.Kept, s.ByName, s.NoEdge}
+	return counts{s.Typed, s.TypedOutside, s.Kept, s.Dispatch, s.ByName, s.NoEdge}
 }
 
 type statsCase struct {
@@ -53,7 +53,7 @@ func checkStats(t *testing.T, cases []statsCase) {
 			if got := countsOf(stats[0]); got != tc.want {
 				t.Errorf("counts = %+v, want %+v", got, tc.want)
 			}
-			total := tc.want.typed + tc.want.typedOutside + tc.want.kept + tc.want.byName + tc.want.noEdge
+			total := tc.want.typed + tc.want.typedOutside + tc.want.kept + tc.want.dispatch + tc.want.byName + tc.want.noEdge
 			if n := callRefs(fs); n != total {
 				t.Errorf("%d call references with a source symbol, buckets sum to %d", n, total)
 			}
@@ -107,7 +107,7 @@ def run(u):
     s = Session()
     s.save(u)
 `, counts{typedOutside: 1, byName: 1, noEdge: 1}), // UserStore() by name, Session() has no project class
-		py("kept", pyAbstract+"\ndef run(r: Repo):\n    r.get()\n", counts{kept: 1}),
+		py("dispatch", pyAbstract+"\ndef run(r: Repo):\n    r.get()\n", counts{dispatch: 1}), // spec 012: was kept
 		py("by name", "def run(x):\n    x.save(1)\n", counts{byName: 1}),
 		py("no edge: method missing in the type", "def run(store: UserStore):\n    store.purge()\n", counts{noEdge: 1}),
 		py("no edge: untyped without candidate", "def run(x):\n    x.nothing()\n", counts{noEdge: 1}),
@@ -128,7 +128,7 @@ def run(store: UserStore, r: Repo, x):
     helper()
 
 def helper(): pass
-`, counts{typed: 1, kept: 1, byName: 2, noEdge: 2}),
+`, counts{typed: 1, dispatch: 1, byName: 2, noEdge: 2}),
 	})
 }
 
@@ -138,7 +138,11 @@ func TestStatsBucketsCSharp(t *testing.T) {
 		cs("typed outside", `
 public class Svc { public void Run() { var s = new UserStore(); s = new Session(); s.Save(1); } }
 `, counts{typedOutside: 1, byName: 1, noEdge: 1}), // new UserStore() by name; new Session() has no project class
-		cs("kept", csAbstract+"public class Svc { public void Run(IRepo r) { r.Get(); } }\n", counts{kept: 1}),
+		cs("dispatch", csAbstract+"public class Svc { public void Run(IRepo r) { r.Get(); } }\n", counts{dispatch: 1}), // spec 012: was kept
+		cs("kept", `
+public class Lib : IOut { public void Get() {} }
+public class Svc { public void Run(IOut r) { r.Get(); } }
+`, counts{kept: 1}), // an outside base: the name match stays a candidate
 		cs("by name", "public class Svc { public void Run(dynamic x) { x.Save(1); } }\n", counts{byName: 1}),
 		cs("no edge: method missing in the type", "public class Svc { public void Run(UserStore s) { s.Purge(); } }\n", counts{noEdge: 1}),
 		cs("no edge: untyped without candidate", "public class Svc { public void Run(dynamic x) { x.Nothing(); } }\n", counts{noEdge: 1}),
@@ -154,6 +158,6 @@ public class Svc {
     }
     void Help() {}
 }
-`, counts{typed: 1, kept: 1, byName: 2, noEdge: 2}),
+`, counts{typed: 1, dispatch: 1, byName: 2, noEdge: 2}),
 	})
 }

@@ -153,26 +153,11 @@ type ValueIndex struct {
 // no using sits inside a namespace declaration of the file (such a using
 // is looked at before the outer namespaces).
 func (v *ValueIndex) enclosingNamespace(fi int, ns string, cands []*entry) bool {
-	if v.r.files[fi].Language != "csharp" {
-		return false
-	}
 	nested := false
-	for _, imp := range v.r.files[fi].Refs {
-		if imp.Kind == syntax.RefImport && imp.Nested {
-			nested = true
-		}
+	for _, imp := range v.r.imports[fi] {
+		nested = nested || imp.Nested
 	}
-	for n, own := ns, true; ; own = false {
-		for _, e := range cands {
-			if e.sym.Package == n {
-				return own || !nested
-			}
-		}
-		if n == "" {
-			return false
-		}
-		_, n = splitLast(n)
-	}
+	return innerNamespace(v.r.files[fi].Language, nested, ns, cands)
 }
 
 // refKey finds the references of a syntax.Call: same file, enclosing
