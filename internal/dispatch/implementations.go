@@ -10,7 +10,6 @@ type Method struct {
 	Ref
 	Scip     string
 	Abstract bool
-	Excluded bool
 	Explicit string // the interface a C# member implements explicitly
 }
 
@@ -112,18 +111,6 @@ func (h *Hierarchy) Implementations(declared []Ref, single bool, ms Methods) Res
 	}
 	res.Certain = certain && len(owners) == 1 && w.sure[owners[0]] && !w.unseen && !w.guessed(owners[0])
 	return res
-}
-
-// WithoutExcluded drops the implementations that data exclusions cover.
-func (r Result) WithoutExcluded(complete bool) Result {
-	out := Result{Abstract: r.Abstract, Certain: r.Certain && complete}
-	for _, g := range r.Groups {
-		kept := slices.DeleteFunc(slices.Clone(g.Methods), func(m Method) bool { return m.Excluded })
-		if len(kept) > 0 {
-			out.Groups = append(out.Groups, Group{Type: g.Type, Methods: kept})
-		}
-	}
-	return out
 }
 
 type walk struct {

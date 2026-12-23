@@ -295,3 +295,71 @@ repo.save()
 		t.Errorf("rows = %+v", res.AbstractCalls)
 	}
 }
+
+const dispatchHTTPIfaceCs = `namespace Shop.Core
+{
+    public interface IApi { void Get(string path); }
+    public class Near { private readonly IApi api; public void Go() { api.Get("/near"); } }
+}
+`
+
+const dispatchHTTPImplCs = `using System.Net.Http;
+using Shop.Core;
+namespace Shop.Http
+{
+    public class ApiBase
+    {
+        private readonly HttpClient http;
+        public void Get(string path) { http.GetAsync(path); } // q:inherited
+    }
+    public class Api : ApiBase, IApi { }
+    public class Own : IOwn
+    {
+        private readonly HttpClient http;
+        public void Fetch(string path) { http.GetAsync(path); } // q:own
+    }
+    public interface IOwn { void Fetch(string path); }
+    public class Here { private readonly IOwn own; public void Go() { own.Fetch("/here"); } }
+}
+`
+
+const dispatchHTTPFarCs = `using Shop.Http;
+namespace Shop.Web
+{
+    public class Far { private readonly IOwn own; public void Go() { own.Fetch("/far"); } }
+}
+`
+
+const dispatchHTTPDirectCs = `namespace Shop.Http
+{
+    public class Direct { public void Go() { var a = new ApiBase(); a.Get("/direct"); } }
+}
+`
+
+// Spec 012 FR-017, US4 scenario 2 (research R6): a value set never claims to
+// be complete while a call through an interface passes another value: the
+// call is one of its sites, or, made in another project, opens the set.
+func TestValueSetsThroughInterfaces(t *testing.T) {
+	core := srcFile{rel: "core/IApi.cs", project: "core", src: dispatchHTTPIfaceCs}
+	impl := srcFile{rel: "http/Api.cs", project: "http", src: dispatchHTTPImplCs}
+	far := srcFile{rel: "web/Far.cs", project: "web", src: dispatchHTTPFarCs}
+	runValues(t, extractAll(t, []srcFile{impl}), "http/Api.cs", dispatchHTTPImplCs, map[string]string{
+		"own": "closed parameter:path '/here'",
+	})
+	runValues(t, extractAll(t, []srcFile{core, impl, far}), "http/Api.cs", dispatchHTTPImplCs, map[string]string{
+		"own":       "open unknown_binding parameter:path",
+		"inherited": "open unknown_binding parameter:path",
+	})
+	// In one project the base's method is what the interface call runs: its
+	// value is there or the set is open.
+	one := core
+	one.rel, one.project = "http/IApi.cs", "http"
+	runValues(t, extractAll(t, []srcFile{one, impl}), "http/Api.cs", dispatchHTTPImplCs, map[string]string{
+		"inherited": "open unknown_binding parameter:path",
+	})
+	// A direct call beside it must not close the set over its value alone.
+	direct := srcFile{rel: "http/Direct.cs", project: "http", src: dispatchHTTPDirectCs}
+	runValues(t, extractAll(t, []srcFile{one, impl, direct}), "http/Api.cs", dispatchHTTPImplCs, map[string]string{
+		"inherited": "open unknown_binding parameter:path",
+	})
+}

@@ -1578,11 +1578,12 @@ func TestIntegration_SameRepoProjects_Links(t *testing.T) {
 			t.Fatalf("symbol %s: %v", c.name, err)
 		}
 		asked = 0
-		if _, _, err := mono.symbolLinks(context.Background(), mono.members["mono"], id, line); err != nil {
-			t.Fatalf("symbolLinks %s: %v", c.name, err)
+		join := &symbolJoin{w: mono, ctx: context.Background(), m: mono.members["mono"]}
+		if _, err := join.links(id, line); err != nil {
+			t.Fatalf("links %s: %v", c.name, err)
 		}
 		if asked != c.asked {
-			t.Errorf("symbolLinks %s asked the other members %d times, want %d", c.name, asked, c.asked)
+			t.Errorf("links %s asked the other members %d times, want %d", c.name, asked, c.asked)
 		}
 	}
 }

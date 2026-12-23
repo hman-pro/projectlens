@@ -95,6 +95,10 @@ type ValueIndex struct {
 	r *resolver
 	b *binder
 
+	// through: the calls on interface, abstract and outside types, by
+	// language and called name (spec 012 research R6).
+	through map[langName][]throughCall
+
 	built  bool
 	byPath map[string]int
 	args   []map[syntax.Pos][]argAt // by file: the call arguments starting at a position
@@ -192,6 +196,26 @@ func valueCtx(b *binder, fi int, ref syntax.Reference) (refCtx, bool) {
 func (v *ValueIndex) record(c refCtx, ri int, ref syntax.Reference, cands []*entry, step string, outcome callOutcome) {
 	k := refKey{c.file, ref.FromSymbol, ref.Line, ref.Name}
 	v.calls[k] = append(v.calls[k], callRef{c: c, ref: ri, qual: ref.Qualifier, cands: cands, step: step, outcome: outcome})
+}
+
+// throughCall is one dispatched call: what a method below its declared types
+// may be run by, whatever candidates the name match gave.
+type throughCall struct {
+	types   []classKey
+	outside bool // a declared type lies outside the project
+	cands   []*entry
+}
+
+func (v *ValueIndex) recordThrough(ref syntax.Reference, lang string, x dispatched, cands []*entry) {
+	t := throughCall{outside: len(x.targets) > 0, cands: cands}
+	for _, e := range x.types {
+		t.types = append(t.types, typeKey(e.lang, e.sym))
+	}
+	if v.through == nil {
+		v.through = map[langName][]throughCall{}
+	}
+	k := langName{lang, ref.Name}
+	v.through[k] = append(v.through[k], t)
 }
 
 // callRefs returns the references of call c of file fi: nil when none

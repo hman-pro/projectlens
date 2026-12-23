@@ -12,18 +12,13 @@ import (
 	"github.com/hman-pro/projectlens/internal/syntax/resolve"
 )
 
-// DispatchFactsVersion names what the stored dispatch facts mean (spec 012).
-// A member with another version, or none, stores them again on its next code
-// run, changed files or not.
-const DispatchFactsVersion = "1"
-
 // dispatchCurrent reports whether the member's stored facts need no refresh.
 func (idx *Indexer) dispatchCurrent(ctx context.Context) (bool, error) {
 	m, ok, err := idx.db.DispatchMeta(ctx)
 	if err != nil {
 		return false, fmt.Errorf("indexer: %w", err)
 	}
-	return ok && m.Version == DispatchFactsVersion, nil
+	return ok && m.Version == storage.DispatchFactsVersion, nil
 }
 
 // dispatchStep replaces the member's dispatch facts with those of one
@@ -65,7 +60,7 @@ func (idx *Indexer) dispatchStep(ctx context.Context, files []syntax.FileResult,
 
 	// With a data declaration the data step stores the re-exports, without
 	// those of excluded files.
-	facts := storage.DispatchFacts{Version: DispatchFactsVersion, KeepReexports: idx.data != nil && len(files) > 0}
+	facts := storage.DispatchFacts{Version: storage.DispatchFactsVersion, KeepReexports: idx.data != nil && len(files) > 0}
 	for _, b := range res.Bases {
 		src, ok := id(b.Language, b.SourceScip)
 		if !ok {

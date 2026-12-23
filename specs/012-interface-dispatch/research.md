@@ -73,12 +73,12 @@ Code references are to `main` at 6e0aa7b.
 ## R6. Values passed through dispatch from another project
 
 - A value set must not be closed while a dispatched call passes another value (FR-017). A type whose
-  base is outside its project already opens the sets of its methods (`libraryAbove`), and today's
-  candidates cover calls inside the project. What remains is a caller in another project of an
-  interface declared in the implementation's own project. **Decision**: when a call row of kind (b)
-  names, by target, an interface of another project of the member, the methods of that name on types
-  below it get an open site. The value index sees every project of the member, so this is an
-  in-memory lookup.
+  base is outside its project already opens the sets of its methods (`libraryAbove`), and any call of
+  the name in another project of the member opens them too (`paramOpen`). What remained is a call in
+  the same project whose name match was narrowed past the implementation, such as one a class inherits
+  from a base that does not name the interface; `main` closes the set there. **Decision**: the value
+  index keeps every dispatched call, and `runThrough` opens the parameters of a method that such a
+  call can run without being one of its recorded sites.
 
 ## R7. Finding implementations
 

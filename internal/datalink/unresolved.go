@@ -20,6 +20,9 @@ type UnresolvedCall struct {
 	Candidates int
 	// Nodes are the containers in scope some candidate reaches, sorted.
 	Nodes []storage.DataNode
+	// Through is the interface or abstract method called, when the
+	// candidates are its implementations (spec 012).
+	Through string
 }
 
 // nodesOf returns the in-scope containers the groups' helpers reach, sorted.

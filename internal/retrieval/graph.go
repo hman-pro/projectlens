@@ -38,7 +38,7 @@ func bfsTraverse(ctx context.Context, db *storage.DB, rootID int64, maxDepth int
 	frontier := []int64{rootID}
 
 	for depth := 1; depth <= maxDepth && len(frontier) > 0; depth++ {
-		score := scoreForDepth(depth)
+		score := ScoreForDepth(depth)
 		var nextFrontier []int64
 
 		for _, symID := range frontier {
@@ -53,7 +53,7 @@ func bfsTraverse(ctx context.Context, db *storage.DB, rootID int64, maxDepth int
 				}
 				visited[e.SymbolID] = true
 
-				results = append(results, edgeResultToSearchResult(e, score, relationship))
+				results = append(results, EdgeHit(e, score, relationship))
 				nextFrontier = append(nextFrontier, e.SymbolID)
 			}
 		}
@@ -64,8 +64,8 @@ func bfsTraverse(ctx context.Context, db *storage.DB, rootID int64, maxDepth int
 	return results, nil
 }
 
-// scoreForDepth returns the score for a given BFS depth level.
-func scoreForDepth(depth int) float64 {
+// ScoreForDepth returns the score for a given BFS depth level.
+func ScoreForDepth(depth int) float64 {
 	switch depth {
 	case 1:
 		return 3.0
@@ -86,7 +86,7 @@ func GetImplementors(ctx context.Context, db *storage.DB, symbolID int64) ([]Sea
 
 	results := make([]SearchResult, 0, len(edges))
 	for _, e := range edges {
-		results = append(results, edgeResultToSearchResult(e, 5.0, "implements"))
+		results = append(results, EdgeHit(e, 5.0, "implements"))
 	}
 	return results, nil
 }
@@ -100,7 +100,7 @@ func GetBases(ctx context.Context, db *storage.DB, symbolID int64) ([]SearchResu
 	}
 	results := make([]SearchResult, 0, len(edges))
 	for _, e := range edges {
-		results = append(results, edgeResultToSearchResult(e, 5.0, e.EdgeType))
+		results = append(results, EdgeHit(e, 5.0, e.EdgeType))
 	}
 	return results, nil
 }
@@ -114,7 +114,7 @@ func GetDerived(ctx context.Context, db *storage.DB, symbolID int64) ([]SearchRe
 	}
 	results := make([]SearchResult, 0, len(edges))
 	for _, e := range edges {
-		results = append(results, edgeResultToSearchResult(e, 5.0, "inherits"))
+		results = append(results, EdgeHit(e, 5.0, "inherits"))
 	}
 	return results, nil
 }
@@ -143,15 +143,15 @@ func GetPackageDeps(ctx context.Context, db *storage.DB, packageName string) ([]
 				continue
 			}
 			seen[e.SymbolID] = true
-			results = append(results, edgeResultToSearchResult(e, 2.0, "depends_on"))
+			results = append(results, EdgeHit(e, 2.0, "depends_on"))
 		}
 	}
 
 	return results, nil
 }
 
-// edgeResultToSearchResult converts a storage.EdgeResult to a SearchResult.
-func edgeResultToSearchResult(e storage.EdgeResult, score float64, relationship string) SearchResult {
+// EdgeHit converts a storage.EdgeResult to a SearchResult.
+func EdgeHit(e storage.EdgeResult, score float64, relationship string) SearchResult {
 	return SearchResult{
 		SymbolID:        e.SymbolID,
 		SymbolName:      e.SymbolName,

@@ -32,9 +32,9 @@ public class UserLookups
         store.FindUser(id); // expect: read inferred main users repo=records-lib via=UserStore.FindUser hops=1
 }
 
-// A field of a library interface (scenario 3.4): IRecordCounter.CountAll is
-// abstract, so the answer is today's way-5 one (FR-008): by name, UserStore,
-// InvoiceArchive and IRecordCounter itself define CountAll.
+// A field of a library interface: IRecordCounter.CountAll dispatches to its
+// two implementations, UserStore and InvoiceArchive (spec 012; the name match
+// of spec 005 counted IRecordCounter itself as a third).
 public class RecordTotals
 {
     private readonly IRecordCounter _counter;
@@ -45,5 +45,5 @@ public class RecordTotals
     }
 
     public object Total() =>
-        _counter.CountAll(); // expect: unresolved 3 containers=main/users,main/invoices
+        _counter.CountAll(); // expect: unresolved 2 containers=main/users,main/invoices
 }

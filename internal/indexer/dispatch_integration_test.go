@@ -47,7 +47,7 @@ func TestDispatchFactsStoredByCodeRun(t *testing.T) {
 	repo := dispatchRepo(t)
 	runIndexer(t, db, repo, true)
 
-	if m, ok := dispatchToken(t, db); !ok || m.Version != DispatchFactsVersion {
+	if m, ok := dispatchToken(t, db); !ok || m.Version != storage.DispatchFactsVersion {
 		t.Fatalf("meta = %+v %v", m, ok)
 	}
 	// Checkout.Pay has an edge to the interface method only; Job.Run, whose
@@ -105,7 +105,7 @@ func TestDispatchFactsUpgradeWithoutChanges(t *testing.T) {
 		}
 	}
 	runIndexer(t, db, repo, false)
-	if m, ok := dispatchToken(t, db); !ok || m.Version != DispatchFactsVersion {
+	if m, ok := dispatchToken(t, db); !ok || m.Version != storage.DispatchFactsVersion {
 		t.Errorf("meta = %+v %v", m, ok)
 	}
 	for q, want := range map[string]int{
@@ -129,7 +129,7 @@ func TestDispatchFactsWithoutSyntaxSources(t *testing.T) {
 	runGit(t, dir, "init", "-q", "-b", "main")
 	commitAll(t, dir, "fixture")
 	runIndexer(t, db, dir, true)
-	if m, ok := dispatchToken(t, db); !ok || m.Version != DispatchFactsVersion {
+	if m, ok := dispatchToken(t, db); !ok || m.Version != storage.DispatchFactsVersion {
 		t.Errorf("meta = %+v %v", m, ok)
 	}
 }

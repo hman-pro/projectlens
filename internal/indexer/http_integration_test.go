@@ -243,3 +243,46 @@ func TestHTTPFacts_UpToDateNotReextracted(t *testing.T) {
 		t.Errorf("http_facts runs = %d, want 1", n)
 	}
 }
+
+// TestHTTPFacts_WrapperCalledThroughInterface is spec 012 US4 scenario 1: a
+// wrapper called only through its interface keeps its caller, although the
+// stored edge now names the interface method. The sites are those lens
+// eval-http reads too (storage.CallSitesInto).
+func TestHTTPFacts_WrapperCalledThroughInterface(t *testing.T) {
+	db := testdb.Scratch(t, "ix_httpfacts_iface")
+	repo := t.TempDir()
+	writeFile(t, filepath.Join(repo, "Api.csproj"), "<Project/>")
+	writeFile(t, filepath.Join(repo, "Api.cs"), `using System.Net.Http;
+namespace Shop;
+public interface IApi { void Fetch(string path); }
+public class Api : IApi
+{
+    private readonly HttpClient http = new HttpClient();
+    public void Fetch(string path) { http.GetAsync("http://orders:80" + path); }
+}
+public class Page
+{
+    private readonly IApi api;
+    public void Show() { api.Fetch("/api/orders"); }
+}
+`)
+	runGit(t, repo, "init", "-q", "-b", "main")
+	commitAll(t, repo, "fixture")
+	runIndexer(t, db, repo, true)
+
+	if n := count(t, db, `SELECT count(*) FROM edges e JOIN symbols s ON s.id = e.source_id JOIN symbols d ON d.id = e.target_id
+		WHERE e.edge_type = 'calls' AND s.name = 'Show' AND d.receiver = 'Api'`); n != 0 {
+		t.Fatalf("setup: %d edges to the implementation, want none", n)
+	}
+	var wrapper int64
+	if err := db.Pool.QueryRow(context.Background(), `SELECT id FROM symbols WHERE name = 'Fetch' AND receiver = 'Api'`).Scan(&wrapper); err != nil {
+		t.Fatal(err)
+	}
+	sites, err := db.CallSitesInto(context.Background(), []int64{wrapper})
+	if err != nil || len(sites) != 1 || sites[0].Other.Name != "Show" {
+		t.Errorf("call sites of the wrapper = %+v, %v", sites, err)
+	}
+	if n := count(t, db, `SELECT count(*) FROM http_calls WHERE file_path = 'Api.cs' AND line = 12`); n != 1 {
+		t.Errorf("stored HTTP callers at the wrapper's call = %d, want 1", n)
+	}
+}

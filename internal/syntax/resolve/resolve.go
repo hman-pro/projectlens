@@ -307,8 +307,11 @@ func run(files []syntax.FileResult, cap int, withLinks bool) Resolution {
 			// candidates (spec 012 research R5); only the edges narrow.
 			vi.record(c, ri, ref, cands, step, outcome)
 			x, dispatches := dp.call(c, ref, cands, step)
-			if linked && dispatches {
-				dp.record(c, ref, x, cands)
+			if dispatches {
+				vi.recordThrough(ref, c.lang, x, cands)
+				if linked {
+					dp.record(c, ref, x, cands)
+				}
 			}
 			if c.src.Scip == "" {
 				continue

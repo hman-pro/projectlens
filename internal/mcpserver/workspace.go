@@ -40,11 +40,15 @@ type Workspace struct {
 	// data is the workspace's data declaration, nil when it has none; it
 	// switches on the data block of index_status.
 	data *config.DataDeclaration
+	// ambiguityCap is resolution.ambiguity_cap: the most implementations a
+	// dispatched call lists (spec 012).
+	ambiguityCap int
+	dispatch     dispatchCache
 }
 
 // newWorkspace assembles a Workspace from built members.
 func newWorkspace(slug string, members []*member, catalogRepos func(context.Context) ([]string, error)) *Workspace {
-	w := &Workspace{slug: slug, members: map[string]*member{}, catalogRepos: catalogRepos}
+	w := &Workspace{slug: slug, members: map[string]*member{}, catalogRepos: catalogRepos, ambiguityCap: defaultAmbiguityCap}
 	for _, m := range members {
 		w.members[m.slug] = m
 		w.order = append(w.order, m.slug)
@@ -105,7 +109,14 @@ func NewWorkspace(rt *workspace.Runtime, embedder retrieval.QueryEmbedder, summa
 	// Every member's config carries the workspace's declaration
 	// (workspace.LoadMemberConfig), so any loaded one will do.
 	for _, slug := range rt.Order {
-		if cfg := rt.Members[slug].Config; cfg != nil && cfg.Datastore.Data != nil {
+		cfg := rt.Members[slug].Config
+		if cfg == nil {
+			continue
+		}
+		if cfg.Resolution.AmbiguityCap > 0 {
+			w.ambiguityCap = cfg.Resolution.AmbiguityCap
+		}
+		if cfg.Datastore.Data != nil {
 			w.data = cfg.Datastore.Data
 			break
 		}
@@ -496,7 +507,7 @@ func (w *Workspace) handleGetSymbolContext(ctx context.Context, req mcp.CallTool
 		}
 		return values, skipped
 	}
-	a.links = w.symbolLinks
+	a.join = func(ctx context.Context, m *member) *symbolJoin { return &symbolJoin{w: w, ctx: ctx, m: m} }
 	if w.catalog != nil {
 		a.http = w.symbolHTTP
 	}
@@ -575,8 +586,9 @@ func (w *Workspace) handleGetDataContext(ctx context.Context, req mcp.CallToolRe
 	sort.SliceStable(skipped, func(i, j int) bool { return skipped[i].Repo < skipped[j].Repo })
 
 	payload, counts := buildDataContext(q, answers, links)
+	payload.ReindexNeeded = links.reindex
 	payload.Scope = scopeFor(res, counts, skipped, payload.Truncated)
-	return mcp.NewToolResultStructured(payload, renderDataContext(payload, payload.Scope.Members)+scopeNote(payload.Scope)), nil
+	return mcp.NewToolResultStructured(payload, renderDataContext(payload, payload.Scope.Members)+reindexNote(payload.ReindexNeeded)+scopeNote(payload.Scope)), nil
 }
 
 // dataLinksFor joins consumers in the call's scope to helpers in other
@@ -620,7 +632,7 @@ func (w *Workspace) dataLinksFor(ctx context.Context, res resolution, q dataQuer
 			return dataLinks{}, skipped, nil
 		}
 	}
-	links, more, err := joinDataLinks(ctx, ready, consumers, linkScopeLines(helperMembers, groups))
+	links, more, err := w.joinDataLinks(ctx, ready, consumers, linkScopeLines(helperMembers, groups))
 	skipped = append(skipped, more...)
 	if err != nil || !viaLinks {
 		return links, skipped, err
@@ -629,7 +641,7 @@ func (w *Workspace) dataLinksFor(ctx context.Context, res resolution, q dataQuer
 	if len(reached) == 1 && len(groups) > 1 {
 		// One container reached: its lines and unresolved calls only, as
 		// an answer found by the repo's own matches would list them.
-		links, more, err = joinDataLinks(ctx, ready, consumers, linkScopeLines(helperMembers, reached))
+		links, more, err = w.joinDataLinks(ctx, ready, consumers, linkScopeLines(helperMembers, reached))
 		skipped = append(skipped, more...)
 	}
 	links.groups = reached
@@ -742,8 +754,9 @@ func (w *Workspace) handleListDataContainers(ctx context.Context, req mcp.CallTo
 	sort.SliceStable(skipped, func(i, j int) bool { return skipped[i].Repo < skipped[j].Repo })
 
 	payload, counts := buildDataList(answers, values, links)
+	payload.ReindexNeeded = links.reindex
 	payload.Scope = scopeFor(res, counts, skipped, false)
-	return mcp.NewToolResultStructured(payload, renderDataList(payload)+scopeNote(payload.Scope)), nil
+	return mcp.NewToolResultStructured(payload, renderDataList(payload)+reindexNote(payload.ReindexNeeded)+scopeNote(payload.Scope)), nil
 }
 
 func (w *Workspace) handleGetChangeHistory(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {

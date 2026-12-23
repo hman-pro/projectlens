@@ -12,6 +12,11 @@ import (
 // references of its C# and Python types and its calls on interface, abstract
 // and outside types. Each code run replaces them whole.
 
+// DispatchFactsVersion names what the stored facts mean. A member with
+// another version, or none, stores them again on its next code run, changed
+// files or not, and until then no dispatch is certain (FR-019).
+const DispatchFactsVersion = "1"
+
 // TypeBase is one base reference (type_bases).
 type TypeBase struct {
 	SourceID int64
@@ -196,7 +201,8 @@ func (db *DB) TypeBases(ctx context.Context) ([]TypeBase, error) {
 // is set for a file source).
 type DispatchCallRow struct {
 	DispatchCall
-	Caller DefinitionRow
+	Caller  DefinitionRow
+	LineEnd int // the caller's last line
 }
 
 // DispatchCallsByNames returns the language's dispatch calls of the names,
@@ -219,7 +225,7 @@ func (db *DB) DispatchCallsBySources(ctx context.Context, symbolIDs []int64) ([]
 // dispatchCalls runs the query with a constant SQL filter.
 func (db *DB) dispatchCalls(ctx context.Context, what, where string, args ...any) ([]DispatchCallRow, error) {
 	rows, err := db.Pool.Query(ctx, `
-		SELECT c.source_type, c.source_id, c.language, c.name, c.line, c.type_ids, c.targets, c.types, c.name_candidates,
+		SELECT c.source_type, c.source_id, c.language, c.name, c.line, c.type_ids, c.targets, c.types, c.name_candidates, COALESCE(s.line_end, 0),
 		       COALESCE(s.id, 0), COALESCE(s.scip_symbol, ''), COALESCE(s.name, ''), COALESCE(s.receiver, ''),
 		       COALESCE(s.package_name, ''), COALESCE(s.kind, ''), COALESCE(f.path, ''), COALESCE(s.data_excluded, false),
 		       COALESCE(s.exported, false), COALESCE(s.line_start, 0), COALESCE(s.abstract, false)
@@ -236,7 +242,7 @@ func (db *DB) dispatchCalls(ctx context.Context, what, where string, args ...any
 	for rows.Next() {
 		var c DispatchCallRow
 		if err := scanDefinition(rows, &c.Caller, &c.SourceType, &c.SourceID, &c.Language, &c.Name, &c.Line,
-			&c.TypeIDs, &c.Targets, &c.Types, &c.NameCandidates); err != nil {
+			&c.TypeIDs, &c.Targets, &c.Types, &c.NameCandidates, &c.LineEnd); err != nil {
 			return nil, fmt.Errorf("storage: dispatch calls %s: scan: %w", what, err)
 		}
 		out = append(out, c)
@@ -250,8 +256,10 @@ func (db *DB) dispatchCalls(ctx context.Context, what, where string, args ...any
 // MethodRow is a method definition with what dispatch needs of it.
 type MethodRow struct {
 	DefinitionRow
+	Language  string
 	Signature string
 	Explicit  string // symbols.explicit_interface
+	LineEnd   int
 }
 
 // MethodsByNames returns the language's method definitions of the names.
@@ -272,7 +280,7 @@ func (db *DB) MethodsByIDs(ctx context.Context, ids []int64) ([]MethodRow, error
 
 func (db *DB) methods(ctx context.Context, what, where string, args ...any) ([]MethodRow, error) {
 	rows, err := db.Pool.Query(ctx, `
-		SELECT s.signature, COALESCE(s.explicit_interface, ''), `+definitionColumns+`
+		SELECT s.language, s.signature, COALESCE(s.explicit_interface, ''), s.line_end, `+definitionColumns+`
 		FROM symbols s
 		JOIN files f ON f.id = s.file_id
 		WHERE `+where+`
@@ -284,7 +292,7 @@ func (db *DB) methods(ctx context.Context, what, where string, args ...any) ([]M
 	var out []MethodRow
 	for rows.Next() {
 		var m MethodRow
-		if err := scanDefinition(rows, &m.DefinitionRow, &m.Signature, &m.Explicit); err != nil {
+		if err := scanDefinition(rows, &m.DefinitionRow, &m.Language, &m.Signature, &m.Explicit, &m.LineEnd); err != nil {
 			return nil, fmt.Errorf("storage: methods %s: scan: %w", what, err)
 		}
 		out = append(out, m)

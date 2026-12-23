@@ -99,7 +99,7 @@ func storedAccess(s storage.DataAccessLine) dataaccess.Access {
 // AccessLine renders a linked line as a data-access line of the consumer's
 // repo, so lens-mcp folds it with the stored ones: inferred, provenance
 // data_access, properties line, via, via_scip, hops, via_repo and (when
-// set) calls, numbers as a JSON round trip gives them. NodeID is left 0:
+// set) calls and through, numbers as a JSON round trip gives them. NodeID is left 0:
 // the node's row lives in ViaRepo's schema (Linked.NodeID).
 func (l Linked) AccessLine() storage.DataAccessLine {
 	edge := edgeReads
@@ -112,6 +112,9 @@ func (l Linked) AccessLine() storage.DataAccessLine {
 	}
 	if l.Calls != "" {
 		props["calls"] = l.Calls
+	}
+	if l.Through != "" {
+		props["through"] = l.Through
 	}
 	return storage.DataAccessLine{
 		Node: l.Node, EdgeType: edge, Provenance: "data_access",

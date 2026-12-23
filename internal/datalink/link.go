@@ -11,7 +11,8 @@
 //  3. Optionally Match(in).Overloaded: definitions whose every access line
 //     the FR-005 comparison needs (Input.Reach).
 //  4. Link(in): level-0 consumer lines, unresolved calls, unmatched count.
-//  5. Callers(lines, fetch): the consumers' own callers within the budget.
+//  5. Callers(lines, helpers, fetch, dispatch): the callers of the consumers
+//     and, through interfaces, of the helpers, within the budget.
 //  6. Merge(stored, linked): one line per (repo, source, direction).
 //
 // Forward (a symbol answer): Forward walks the symbol's callees, Link links
@@ -49,6 +50,9 @@ type Input struct {
 	Reach     []Helper
 	Reexports []storage.PythonReexport
 	Members   map[string]Member // repo slug -> facts
+	// Dispatches reports whether dispatch found an implementation for the
+	// call at c's site (spec 012); nil when it was not asked.
+	Dispatches func(repo string, c storage.OutboundCallRow) bool
 }
 
 // Linked is one consumer line: a symbol (or file) in Repo that reaches Node
@@ -67,6 +71,7 @@ type Linked struct {
 	Via, ViaScip                                                        string // the method that touches the container
 	Calls                                                               string // the library function called, when not Via
 	ViaRepo                                                             string
+	Through                                                             string // the interface or abstract method the path crosses (spec 012)
 }
 
 // Result is what Link found.
@@ -356,7 +361,9 @@ func (ix *index) pinned(in Input) map[string]map[site]bool {
 			if c.Declared {
 				// R7: only a concrete match pins a declared row; the type being
 				// defined (an extension method) or an abstract member does not.
-				pins = hasConcrete(m)
+				// Neither does an abstract one, unless dispatch answers for the
+				// call (spec 012 R9).
+				pins = hasConcrete(m) || (allAbstract(m) && in.Dispatches != nil && in.Dispatches(repo, c))
 			}
 			if pins {
 				if out[repo] == nil {

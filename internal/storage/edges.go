@@ -154,6 +154,49 @@ func (db *DB) GetCallees(ctx context.Context, symbolID int64) ([]EdgeResult, err
 	return db.scanEdgeResults(ctx, query, symbolID)
 }
 
+// CallNeighbors returns, for each of the symbols, its callers (or its
+// callees) over stored calls edges of any trust, each list by name and id:
+// GetCallers and GetCallees for a whole level of a walk in one query.
+func (db *DB) CallNeighbors(ctx context.Context, symbolIDs []int64, callers bool) (map[int64][]EdgeResult, error) {
+	if len(symbolIDs) == 0 {
+		return nil, nil
+	}
+	ask, other := "source", "target"
+	if callers {
+		ask, other = other, ask
+	}
+	rows, err := db.Pool.Query(ctx, fmt.Sprintf(`
+		SELECT e.%[1]s_id, e.id, e.edge_type, s.id, s.name, s.kind, s.package_name,
+		       f.path, s.line_start, s.line_end,
+		       COALESCE(e.provenance, ''), COALESCE(e.confidence_class, ''),
+		       s.language, COALESCE(s.scip_symbol, '')
+		FROM edges e
+		JOIN symbols s ON s.id = e.%[2]s_id
+		JOIN files f ON f.id = s.file_id
+		WHERE e.%[1]s_type = 'symbol' AND e.%[1]s_id = ANY($1)
+		  AND e.%[2]s_type = 'symbol'
+		  AND e.edge_type = 'calls'
+		ORDER BY s.name, s.id`, ask, other), symbolIDs)
+	if err != nil {
+		return nil, fmt.Errorf("storage: call neighbors: %w", err)
+	}
+	defer rows.Close()
+	out := map[int64][]EdgeResult{}
+	for rows.Next() {
+		var asked int64
+		var r EdgeResult
+		if err := rows.Scan(&asked, &r.EdgeID, &r.EdgeType, &r.SymbolID, &r.SymbolName, &r.SymbolKind, &r.PackageName,
+			&r.FilePath, &r.LineStart, &r.LineEnd, &r.Provenance, &r.ConfidenceClass, &r.Language, &r.ScipSymbol); err != nil {
+			return nil, fmt.Errorf("storage: call neighbors: scan: %w", err)
+		}
+		out[asked] = append(out[asked], r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: call neighbors: %w", err)
+	}
+	return out, nil
+}
+
 // GetImplementors returns symbols that implement the given symbol: the
 // sources of incoming edge_type = 'implements' edges. It makes no
 // assumption about the target's kind (a Go or C# interface, or any other

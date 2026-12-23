@@ -42,9 +42,10 @@ type (
 		// edge needs them; nil maps none.
 		// It also returns the members whose values could not be read.
 		values func(context.Context) (catalogValues, []SkippedMember)
-		// links joins the symbol's outbound calls to the helpers of other
-		// members (spec 004); nil in a single-project server.
-		links func(ctx context.Context, m *member, symbolID int64, startLine int) ([]datalink.Linked, []SkippedMember, error)
+		// join opens the view of the other members that calls through
+		// interfaces (spec 012) and data links across projects (spec 004)
+		// need.
+		join func(context.Context, *member) *symbolJoin
 		// http reads the HTTP endpoints the symbol serves and the calls it
 		// makes from the workspace catalog (spec 009); nil without a
 		// catalog, nil result when there are none.
@@ -253,20 +254,27 @@ func (m *member) symbolContext(ctx context.Context, a symbolContextArgs) (Symbol
 		fmt.Fprintf(&b, "SCIP: %s\n", target.ScipSymbol)
 	}
 
-	if callers, err := retrieval.GetCallers(ctx, m.db, target.SymbolID, 2); err == nil && len(callers) > 0 {
-		b.WriteString("\nCallers:\n")
-		for _, c := range callers {
-			payload.Callers = append(payload.Callers, toSymbolHit(m.slug, c))
-			fmt.Fprintf(&b, "  - %s %s (%s:%d)\n", c.Kind, c.SymbolName, c.FilePath, c.LineStart)
-		}
+	// Only C# and Python calls dispatch; the other members are asked once a
+	// call needs them.
+	join := a.join(ctx, m)
+	dispatches := target.SymbolID > 0 && (target.Language == "python" || target.Language == "csharp")
+	if dispatches {
+		join.checkOwn()
 	}
-
-	if callees, err := retrieval.GetCallees(ctx, m.db, target.SymbolID, 2); err == nil && len(callees) > 0 {
-		b.WriteString("\nCallees:\n")
-		for _, c := range callees {
-			payload.Callees = append(payload.Callees, toSymbolHit(m.slug, c))
-			fmt.Fprintf(&b, "  - %s %s (%s:%d)\n", c.Kind, c.SymbolName, c.FilePath, c.LineStart)
-		}
+	callers, err := join.walk(target, true)
+	if err != nil {
+		slog.Warn("get_symbol_context: callers lookup failed", "member", m.slug, "error", err)
+	}
+	callees, err := join.walk(target, false)
+	if err != nil {
+		slog.Warn("get_symbol_context: callees lookup failed", "member", m.slug, "error", err)
+	}
+	payload.Callers, payload.Callees = callers.hits, callees.hits
+	writeCallHits(&b, "Callers", m.slug, callers.hits)
+	writeCallHits(&b, "Callees", m.slug, callees.hits)
+	payload.DispatchOverCap = joinOverCap(callers.over, callees.over)
+	for _, o := range payload.DispatchOverCap {
+		fmt.Fprintf(&b, "\n%s has %d implementations; none listed\n", o.Through, o.Implementations)
 	}
 
 	// Hierarchy for any type kind (US3): implementors (incoming implements),
@@ -300,13 +308,13 @@ func (m *member) symbolContext(ctx context.Context, a symbolContextArgs) (Symbol
 		slog.Warn("get_symbol_context: data access lookup failed", "member", m.slug, "error", err)
 	}
 	var linked []datalink.Linked
-	var linkSkipped []SkippedMember
-	if a.links != nil && target.SymbolID > 0 && (target.Language == "python" || target.Language == "csharp") {
-		if linked, linkSkipped, err = a.links(ctx, m, target.SymbolID, target.LineStart); err != nil {
+	if dispatches {
+		if linked, err = join.links(target.SymbolID, target.LineStart); err != nil {
 			slog.Warn("get_symbol_context: cross-project data links failed", "member", m.slug, "error", err)
 			linked = nil
 		}
 	}
+	linkSkipped := uniqueSkipped(join.skippedMembers())
 	if len(lines) > 0 || len(linked) > 0 || len(linkSkipped) > 0 {
 		values := catalogValues{}
 		skipped := linkSkipped
@@ -333,6 +341,9 @@ func (m *member) symbolContext(ctx context.Context, a symbolContextArgs) (Symbol
 		}
 	}
 
+	payload.ReindexNeeded = join.reindexNeeded()
+	b.WriteString(reindexNote(payload.ReindexNeeded))
+
 	if a.http != nil && target.ScipSymbol != "" {
 		if h := a.http(ctx, m.slug, target.ScipSymbol); h != nil {
 			payload.HTTP = h
@@ -352,6 +363,36 @@ func (m *member) symbolContext(ctx context.Context, a symbolContextArgs) (Symbol
 	}
 
 	return payload, b.String(), nil
+}
+
+// writeCallHits lists callers or callees; a hit in another member names it.
+func writeCallHits(b *strings.Builder, title, home string, hits []SymbolHit) {
+	if len(hits) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "\n%s:\n", title)
+	for _, h := range hits {
+		fmt.Fprintf(b, "  - %s %s (%s:%d)", h.Kind, h.Name, h.Evidence.FilePath, h.Evidence.LineStart)
+		if h.Repo != home {
+			fmt.Fprintf(b, " [%s]", h.Repo)
+		}
+		if h.Dispatch != nil {
+			b.WriteString(throughText(h.Dispatch.Through))
+			if h.ConfidenceClass == "ambiguous" {
+				b.WriteString(" ambiguous")
+			}
+		}
+		b.WriteString("\n")
+	}
+}
+
+// uniqueSkipped keeps each member's first reason.
+func uniqueSkipped(list []SkippedMember) []SkippedMember {
+	var s skipList
+	for _, m := range list {
+		s.add(m.Repo, m.Reason)
+	}
+	return s.list
 }
 
 // packageResult is one member's get_package_summary answer. found is false

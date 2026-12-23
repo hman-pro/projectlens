@@ -41,8 +41,8 @@ implementations) is a rule of the same logic, so its phase covers what the answe
 
 **Independent Test**: the HTTP fixtures and the public benchmark give the counts of T001.
 
-- [ ] T011 [US4] `CallSitesInto` in internal/storage/edges.go also returns `dispatch_calls.name_candidates` (data-model.md) with today's class; tests in internal/storage/dispatch_integration_test.go and a wrapper called only through its interface in internal/indexer/http_integration_test.go
-- [ ] T012 [US4] Open the value sets of methods that a caller in another project reaches through an interface (research R6) in internal/syntax/resolve/params.go; tests in internal/syntax/resolve/values_test.go, the implementation inherited from a base included
+- [X] T011 [US4] `CallSitesInto` in internal/storage/edges.go also returns `dispatch_calls.name_candidates` (data-model.md) with today's class; tests in internal/storage/dispatch_integration_test.go and a wrapper called only through its interface in internal/indexer/http_integration_test.go
+- [X] T012 [US4] Open the value sets of methods that a caller in another project reaches through an interface (research R6) in internal/syntax/resolve/params.go; tests in internal/syntax/resolve/values_test.go, the implementation inherited from a base included
 
 ---
 
@@ -53,9 +53,9 @@ implementations) is a rule of the same logic, so its phase covers what the answe
 **Independent Test**: context of the implementation, the interface method and the caller in the
 fixture.
 
-- [ ] T013 [US2] Per-workspace hierarchy cache in internal/mcpserver/dispatch.go keyed by `dispatch_meta.token` (data-model.md), safe for concurrent requests, with the list of members that need a re-index (FR-019); tests in internal/mcpserver/dispatch_test.go
-- [ ] T014 [US2] Two-level batched walk for callers and callees in internal/mcpserver/dispatch.go: stored edges, calls to an interface of another project of the member, dispatch, and the third-party name fallback; direct beats dispatched; other members' symbols are not expanded; integration tests for each acceptance scenario of US2 in internal/mcpserver/dispatch_integration_test.go
-- [ ] T015 [US2] Payload and text of contracts/mcp-tools.md in internal/mcpserver/{types,handlers}.go with key-set tests
+- [X] T013 [US2] Per-workspace hierarchy cache in internal/mcpserver/dispatch.go keyed by `dispatch_meta.token` (data-model.md), safe for concurrent requests, with the list of members that need a re-index (FR-019); tests in internal/mcpserver/dispatch_test.go
+- [X] T014 [US2] Two-level batched walk for callers and callees in internal/mcpserver/dispatch.go: stored edges, calls to an interface of another project of the member, dispatch, and the third-party name fallback; direct beats dispatched; other members' symbols are not expanded; integration tests for each acceptance scenario of US2 in internal/mcpserver/dispatch_integration_test.go
+- [X] T015 [US2] Payload and text of contracts/mcp-tools.md in internal/mcpserver/{types,handlers}.go with key-set tests
 
 ---
 
@@ -65,9 +65,9 @@ fixture.
 
 **Independent Test**: the three layouts, in every indexing order.
 
-- [ ] T016 [US1] Member-crossing walk replacing `Callers` in internal/datalink/hops.go (research R9): certain dispatch steps, uncertain ones as unresolved calls, budget and `Preferred` kept; unit tests in internal/datalink/hops_test.go
-- [ ] T017 [US1] `Forward` follows certain dispatches and adds the implementations' own lines in internal/datalink/hops.go; `Link` pins an all-abstract declared row whose dispatch found an implementation in internal/datalink/link.go; unit tests
-- [ ] T018 [US1] Wire both into `get_data_context`, `list_data_containers` and symbol context in internal/mcpserver/{datalinks,data,dispatch}.go with `through` and `reindex_needed`; integration tests for each acceptance scenario of US1, every indexing order, a two-interface chain, and all existing data-link tests (SC-007 exceptions listed in the test)
+- [X] T016 [US1] Member-crossing walk replacing `Callers` in internal/datalink/hops.go (research R9): certain dispatch steps, uncertain ones as unresolved calls, budget and `Preferred` kept; unit tests in internal/datalink/hops_test.go
+- [X] T017 [US1] `Forward` follows certain dispatches and adds the implementations' own lines in internal/datalink/hops.go; `Link` pins an all-abstract declared row whose dispatch found an implementation in internal/datalink/link.go; unit tests
+- [X] T018 [US1] Wire both into `get_data_context`, `list_data_containers` and symbol context in internal/mcpserver/{datalinks,data,dispatch}.go with `through` and `reindex_needed`; integration tests for each acceptance scenario of US1, every indexing order, a two-interface chain, and all existing data-link tests (SC-007 exceptions listed in the test)
 
 ---
 
@@ -77,7 +77,7 @@ fixture.
 
 **Independent Test**: fixtures with two, above the cap, and one plus an uncertain base.
 
-- [ ] T019 [US3] Integration tests for each acceptance scenario of US3 in symbol context and data answers in internal/mcpserver/dispatch_integration_test.go, `dispatch_over_cap` included; fix what they find
+- [X] T019 [US3] Integration tests for each acceptance scenario of US3 in symbol context and data answers in internal/mcpserver/dispatch_integration_test.go, `dispatch_over_cap` included; fix what they find
 
 ---
 

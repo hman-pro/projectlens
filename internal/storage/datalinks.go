@@ -362,20 +362,24 @@ func (db *DB) DefinedPackages(ctx context.Context, lang string) ([]string, error
 	return out, nil
 }
 
-// CallersOf returns the inferred syntax call edges into the given symbols;
+// CallersOf returns the inferred syntax call edges into the given symbols,
+// except calls to a declared interface or abstract method (spec 012): what
+// those run is worked out by dispatch, a default body included.
 // Other is the caller.
 func (db *DB) CallersOf(ctx context.Context, symbolIDs []int64) ([]CallEdgeRow, error) {
 	return db.callEdges(ctx, "callers of", "e.target_id", "e.source_id", symbolIDs)
 }
 
-// CalleesOf returns the inferred syntax call edges out of the given symbols;
+// CalleesOf returns the inferred syntax call edges out of the given symbols,
+// with CallersOf's exception;
 // Other is the callee.
 func (db *DB) CalleesOf(ctx context.Context, symbolIDs []int64) ([]CallEdgeRow, error) {
 	return db.callEdges(ctx, "callees of", "e.source_id", "e.target_id", symbolIDs)
 }
 
 func (db *DB) callEdges(ctx context.Context, what, askCol, otherCol string, ids []int64) ([]CallEdgeRow, error) {
-	return db.callEdgesWhere(ctx, what, askCol, otherCol, `e.provenance = 'syntax' AND e.confidence_class = 'inferred'`, ids)
+	return db.callEdgesWhere(ctx, what, askCol, otherCol, `e.provenance = 'syntax' AND e.confidence_class = 'inferred'
+		  AND e.properties->>'narrowed_by' IS DISTINCT FROM 'declared'`, ids)
 }
 
 // callEdgesWhere runs the call-edge query with a caller-supplied trust filter
