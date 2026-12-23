@@ -3,7 +3,11 @@ package storage
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // EdgeRecord maps to a row in the edges table.
@@ -154,18 +158,33 @@ func (db *DB) GetCallees(ctx context.Context, symbolID int64) ([]EdgeResult, err
 	return db.scanEdgeResults(ctx, query, symbolID)
 }
 
-// CallNeighbors returns, for each of the symbols, its callers (or its
-// callees) over stored calls edges of any trust, each list by name and id:
-// GetCallers and GetCallees for a whole level of a walk in one query.
-func (db *DB) CallNeighbors(ctx context.Context, symbolIDs []int64, callers bool) (map[int64][]EdgeResult, error) {
+// CallLevel is one level of a walk over calls.
+type CallLevel struct {
+	// Near are each asked symbol's callers (or callees) over stored calls
+	// edges of any trust, by name and id, as GetCallers and GetCallees.
+	Near map[int64][]EdgeResult
+	// Dispatch are the dispatch calls that may add to them: those of the
+	// asked names (callers), or made by the asked symbols (callees). Only
+	// symbol sources, and Caller is not read: most calls of a common name
+	// turn out to be of another type.
+	Dispatch []DispatchCallRow
+	// Current: the member's dispatch facts are of this build's version.
+	Current bool
+}
+
+// CallLevel reads one level of a walk in one round trip. names are the asked
+// symbols' names by language, for the languages that dispatch.
+func (db *DB) CallLevel(ctx context.Context, symbolIDs []int64, names map[string][]string, callers bool) (CallLevel, error) {
+	out := CallLevel{Near: map[int64][]EdgeResult{}}
 	if len(symbolIDs) == 0 {
-		return nil, nil
+		return out, nil
 	}
 	ask, other := "source", "target"
 	if callers {
 		ask, other = other, ask
 	}
-	rows, err := db.Pool.Query(ctx, fmt.Sprintf(`
+	batch := &pgx.Batch{}
+	batch.Queue(fmt.Sprintf(`
 		SELECT e.%[1]s_id, e.id, e.edge_type, s.id, s.name, s.kind, s.package_name,
 		       f.path, s.line_start, s.line_end,
 		       COALESCE(e.provenance, ''), COALESCE(e.confidence_class, ''),
@@ -176,23 +195,49 @@ func (db *DB) CallNeighbors(ctx context.Context, symbolIDs []int64, callers bool
 		WHERE e.%[1]s_type = 'symbol' AND e.%[1]s_id = ANY($1)
 		  AND e.%[2]s_type = 'symbol'
 		  AND e.edge_type = 'calls'
-		ORDER BY s.name, s.id`, ask, other), symbolIDs)
-	if err != nil {
-		return nil, fmt.Errorf("storage: call neighbors: %w", err)
-	}
-	defer rows.Close()
-	out := map[int64][]EdgeResult{}
-	for rows.Next() {
-		var asked int64
-		var r EdgeResult
-		if err := rows.Scan(&asked, &r.EdgeID, &r.EdgeType, &r.SymbolID, &r.SymbolName, &r.SymbolKind, &r.PackageName,
-			&r.FilePath, &r.LineStart, &r.LineEnd, &r.Provenance, &r.ConfidenceClass, &r.Language, &r.ScipSymbol); err != nil {
-			return nil, fmt.Errorf("storage: call neighbors: scan: %w", err)
+		ORDER BY s.name, s.id`, ask, other), symbolIDs).Query(func(rows pgx.Rows) error {
+		for rows.Next() {
+			var asked int64
+			var r EdgeResult
+			if err := rows.Scan(&asked, &r.EdgeID, &r.EdgeType, &r.SymbolID, &r.SymbolName, &r.SymbolKind, &r.PackageName,
+				&r.FilePath, &r.LineStart, &r.LineEnd, &r.Provenance, &r.ConfidenceClass, &r.Language, &r.ScipSymbol); err != nil {
+				return err
+			}
+			out.Near[asked] = append(out.Near[asked], r)
 		}
-		out[asked] = append(out[asked], r)
+		return rows.Err()
+	})
+	const dispatchCalls = `
+		SELECT source_type, source_id, language, name, line, type_ids, targets, types, name_candidates
+		FROM dispatch_calls WHERE source_type = 'symbol' AND `
+	scan := func(rows pgx.Rows) error {
+		for rows.Next() {
+			var c DispatchCallRow
+			if err := rows.Scan(&c.SourceType, &c.SourceID, &c.Language, &c.Name, &c.Line, &c.TypeIDs, &c.Targets, &c.Types, &c.NameCandidates); err != nil {
+				return err
+			}
+			out.Dispatch = append(out.Dispatch, c)
+		}
+		return rows.Err()
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("storage: call neighbors: %w", err)
+	if len(names) > 0 {
+		batch.Queue(`SELECT version FROM dispatch_meta WHERE id = 1`).Query(func(rows pgx.Rows) error {
+			version, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			out.Current = len(version) == 1 && version[0] == DispatchFactsVersion
+			return err
+		})
+	}
+	switch {
+	case len(names) == 0:
+	case callers:
+		for _, lang := range slices.Sorted(maps.Keys(names)) {
+			batch.Queue(dispatchCalls+`language = $1 AND name = ANY($2) ORDER BY id`, lang, names[lang]).Query(scan)
+		}
+	default:
+		batch.Queue(dispatchCalls+`source_id = ANY($1) ORDER BY id`, symbolIDs).Query(scan)
+	}
+	if err := db.Pool.SendBatch(ctx, batch).Close(); err != nil {
+		return out, fmt.Errorf("storage: call level: %w", err)
 	}
 	return out, nil
 }

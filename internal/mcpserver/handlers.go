@@ -258,9 +258,6 @@ func (m *member) symbolContext(ctx context.Context, a symbolContextArgs) (Symbol
 	// call needs them.
 	join := a.join(ctx, m)
 	dispatches := target.SymbolID > 0 && (target.Language == "python" || target.Language == "csharp")
-	if dispatches {
-		join.checkOwn()
-	}
 	callers, err := join.walk(target, true)
 	if err != nil {
 		slog.Warn("get_symbol_context: callers lookup failed", "member", m.slug, "error", err)
@@ -279,27 +276,30 @@ func (m *member) symbolContext(ctx context.Context, a symbolContextArgs) (Symbol
 
 	// Hierarchy for any type kind (US3): implementors (incoming implements),
 	// bases (outgoing inherits + implements) and derived (incoming inherits).
-	if implementors, err := retrieval.GetImplementors(ctx, m.db, target.SymbolID); err == nil && len(implementors) > 0 {
-		b.WriteString("\nImplementors:\n")
-		for _, impl := range implementors {
-			payload.Implementors = append(payload.Implementors, toSymbolHit(m.slug, impl))
-			fmt.Fprintf(&b, "  - %s %s (%s:%d)\n", impl.Kind, impl.SymbolName, impl.FilePath, impl.LineStart)
+	// A C#/Python hierarchy edge always joins two types, so their callables skip it.
+	if !dispatches || !(target.Kind == "method" || target.Kind == "func" || target.Kind == "constructor") {
+		if implementors, err := retrieval.GetImplementors(ctx, m.db, target.SymbolID); err == nil && len(implementors) > 0 {
+			b.WriteString("\nImplementors:\n")
+			for _, impl := range implementors {
+				payload.Implementors = append(payload.Implementors, toSymbolHit(m.slug, impl))
+				fmt.Fprintf(&b, "  - %s %s (%s:%d)\n", impl.Kind, impl.SymbolName, impl.FilePath, impl.LineStart)
+			}
 		}
-	}
 
-	if bases, err := retrieval.GetBases(ctx, m.db, target.SymbolID); err == nil && len(bases) > 0 {
-		b.WriteString("\nBases:\n")
-		for _, base := range bases {
-			payload.Bases = append(payload.Bases, toSymbolHit(m.slug, base))
-			fmt.Fprintf(&b, "  - %s %s [%s] (%s:%d)\n", base.Kind, base.SymbolName, base.Relationship, base.FilePath, base.LineStart)
+		if bases, err := retrieval.GetBases(ctx, m.db, target.SymbolID); err == nil && len(bases) > 0 {
+			b.WriteString("\nBases:\n")
+			for _, base := range bases {
+				payload.Bases = append(payload.Bases, toSymbolHit(m.slug, base))
+				fmt.Fprintf(&b, "  - %s %s [%s] (%s:%d)\n", base.Kind, base.SymbolName, base.Relationship, base.FilePath, base.LineStart)
+			}
 		}
-	}
 
-	if derived, err := retrieval.GetDerived(ctx, m.db, target.SymbolID); err == nil && len(derived) > 0 {
-		b.WriteString("\nDerived:\n")
-		for _, d := range derived {
-			payload.Derived = append(payload.Derived, toSymbolHit(m.slug, d))
-			fmt.Fprintf(&b, "  - %s %s (%s:%d)\n", d.Kind, d.SymbolName, d.FilePath, d.LineStart)
+		if derived, err := retrieval.GetDerived(ctx, m.db, target.SymbolID); err == nil && len(derived) > 0 {
+			b.WriteString("\nDerived:\n")
+			for _, d := range derived {
+				payload.Derived = append(payload.Derived, toSymbolHit(m.slug, d))
+				fmt.Fprintf(&b, "  - %s %s (%s:%d)\n", d.Kind, d.SymbolName, d.FilePath, d.LineStart)
+			}
 		}
 	}
 

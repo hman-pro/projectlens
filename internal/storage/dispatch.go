@@ -201,8 +201,7 @@ func (db *DB) TypeBases(ctx context.Context) ([]TypeBase, error) {
 // is set for a file source).
 type DispatchCallRow struct {
 	DispatchCall
-	Caller  DefinitionRow
-	LineEnd int // the caller's last line
+	Caller DefinitionRow
 }
 
 // DispatchCallsByNames returns the language's dispatch calls of the names,
@@ -225,7 +224,7 @@ func (db *DB) DispatchCallsBySources(ctx context.Context, symbolIDs []int64) ([]
 // dispatchCalls runs the query with a constant SQL filter.
 func (db *DB) dispatchCalls(ctx context.Context, what, where string, args ...any) ([]DispatchCallRow, error) {
 	rows, err := db.Pool.Query(ctx, `
-		SELECT c.source_type, c.source_id, c.language, c.name, c.line, c.type_ids, c.targets, c.types, c.name_candidates, COALESCE(s.line_end, 0),
+		SELECT c.source_type, c.source_id, c.language, c.name, c.line, c.type_ids, c.targets, c.types, c.name_candidates,
 		       COALESCE(s.id, 0), COALESCE(s.scip_symbol, ''), COALESCE(s.name, ''), COALESCE(s.receiver, ''),
 		       COALESCE(s.package_name, ''), COALESCE(s.kind, ''), COALESCE(f.path, ''), COALESCE(s.data_excluded, false),
 		       COALESCE(s.exported, false), COALESCE(s.line_start, 0), COALESCE(s.abstract, false)
@@ -242,7 +241,7 @@ func (db *DB) dispatchCalls(ctx context.Context, what, where string, args ...any
 	for rows.Next() {
 		var c DispatchCallRow
 		if err := scanDefinition(rows, &c.Caller, &c.SourceType, &c.SourceID, &c.Language, &c.Name, &c.Line,
-			&c.TypeIDs, &c.Targets, &c.Types, &c.NameCandidates, &c.LineEnd); err != nil {
+			&c.TypeIDs, &c.Targets, &c.Types, &c.NameCandidates); err != nil {
 			return nil, fmt.Errorf("storage: dispatch calls %s: scan: %w", what, err)
 		}
 		out = append(out, c)

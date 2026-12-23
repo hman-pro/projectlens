@@ -378,6 +378,9 @@ func (s *symbolJoin) links(symbolID int64, startLine int) ([]datalink.Linked, er
 		return map[string][]storage.CallEdgeRow{m.slug: rows}, err
 	}
 	reached, err := datalink.Forward(m.slug, symbolID, startLine, fetch, func(nodes []datalink.Node) ([]datalink.DispatchStep, error) {
+		if s.w.noData {
+			return nil, nil
+		}
 		if s.j == nil { // every node is still this member's
 			ids := make([]int64, 0, len(nodes))
 			for _, n := range nodes {

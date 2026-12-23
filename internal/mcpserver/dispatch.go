@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -562,18 +561,6 @@ func (s *symbolJoin) reindexNeeded() []string {
 	return slices.Compact(out)
 }
 
-// checkOwn notes the member itself when its facts are missing or old: its
-// calls then cannot show that a dispatch is missing.
-func (s *symbolJoin) checkOwn() {
-	meta, ok, err := s.m.db.DispatchMeta(s.ctx)
-	switch {
-	case err != nil:
-		slog.Warn("get_symbol_context: dispatch facts lookup failed", "member", s.m.slug, "error", err)
-	case !ok || meta.Version != storage.DispatchFactsVersion:
-		s.reindex = append(s.reindex, s.m.slug)
-	}
-}
-
 // callWalk is one direction of get_symbol_context's call graph.
 type callWalk struct {
 	hits []SymbolHit
@@ -633,33 +620,20 @@ func (s *symbolJoin) walk(target retrieval.SearchResult, callers bool) (callWalk
 				names[f.lang] = append(names[f.lang], f.name)
 			}
 		}
-		near, err := s.m.db.CallNeighbors(s.ctx, ids, callers)
+		found, err := s.m.db.CallLevel(s.ctx, ids, names, callers)
 		if err != nil {
 			return out, err
 		}
 		for _, id := range ids {
-			for _, e := range near[id] {
+			for _, e := range found.Near[id] {
 				add(s.m.slug, retrieval.EdgeHit(e, score, relationship), nil)
 			}
 		}
-		if len(names) == 0 {
-			frontier = next
-			continue
+		if depth == 1 && len(names) > 0 && !found.Current {
+			// The member's own calls then cannot show that a dispatch is missing.
+			s.reindex = append(s.reindex, s.m.slug)
 		}
-
-		var calls []storage.DispatchCallRow
-		if callers {
-			for _, lang := range slices.Sorted(maps.Keys(names)) {
-				rows, err := s.m.db.DispatchCallsByNames(s.ctx, lang, names[lang])
-				if err != nil {
-					return out, err
-				}
-				calls = append(calls, rows...)
-			}
-			calls = slices.DeleteFunc(calls, func(c storage.DispatchCallRow) bool { return c.SourceType != "symbol" })
-		} else if calls, err = s.m.db.DispatchCallsBySources(s.ctx, ids); err != nil {
-			return out, err
-		}
+		calls := found.Dispatch
 		if len(calls) == 0 || !s.open() {
 			frontier = next
 			continue
@@ -671,8 +645,11 @@ func (s *symbolJoin) walk(target retrieval.SearchResult, callers bool) (callWalk
 			resolved[i] = s.d.resolve(s.m.slug, c, false)
 		}
 		if callers {
-			s.callersOf(calls, resolved, ids, score, over, &out, add)
-		} else if err := s.calleesOf(calls, resolved, score, over, &out, add); err != nil {
+			err = s.callersOf(calls, resolved, ids, score, over, &out, add)
+		} else {
+			err = s.calleesOf(calls, resolved, score, over, &out, add)
+		}
+		if err != nil {
 			return out, err
 		}
 		frontier = next
@@ -699,18 +676,22 @@ func (r resolvedCall) nameClass(c storage.DispatchCallRow) string {
 // callersOf adds the callers among the calls: first those that call an
 // asked method itself, then those that reach it through dispatch.
 func (s *symbolJoin) callersOf(calls []storage.DispatchCallRow, resolved []resolvedCall, asked []int64, score float64,
-	over map[string]bool, out *callWalk, add addHit) {
-	caller := func(c storage.DispatchCallRow, class string) retrieval.SearchResult {
-		return definitionHit(c.Caller, c.Language, "", c.LineEnd, score, "caller", class)
+	over map[string]bool, out *callWalk, add addHit) error {
+	type hit struct {
+		caller int64
+		lang   string
+		class  string
+		via    *DispatchHit
 	}
+	var hits []hit
 	for i, c := range calls {
 		r := resolved[i]
 		for _, id := range asked {
 			switch {
 			case r.calls(dispatch.Ref{Repo: s.m.slug, ID: id}):
-				add(s.m.slug, caller(c, classOf(r.one)), nil)
+				hits = append(hits, hit{c.SourceID, c.Language, classOf(r.one), nil})
 			case len(r.Abstract) == 0 && slices.Contains(c.NameCandidates, id):
-				add(s.m.slug, caller(c, r.nameClass(c)), nil)
+				hits = append(hits, hit{c.SourceID, c.Language, r.nameClass(c), nil})
 			}
 		}
 	}
@@ -721,10 +702,38 @@ func (s *symbolJoin) callersOf(calls []storage.DispatchCallRow, resolved []resol
 				continue
 			}
 			if via, ok := s.via(r, over, out); ok {
-				add(s.m.slug, caller(c, classOf(r.Certain)), via)
+				hits = append(hits, hit{c.SourceID, c.Language, classOf(r.Certain), via})
 			}
 		}
 	}
+	ids := make([]int64, 0, len(hits))
+	for _, h := range hits {
+		ids = append(ids, h.caller)
+	}
+	byID, err := s.symbols(ids)
+	if err != nil {
+		return err
+	}
+	for _, h := range hits {
+		if m, ok := byID[h.caller]; ok {
+			add(s.m.slug, definitionHit(m.DefinitionRow, h.lang, "", m.LineEnd, score, "caller", h.class), h.via)
+		}
+	}
+	return nil
+}
+
+// symbols reads symbols of the member itself.
+func (s *symbolJoin) symbols(ids []int64) (map[int64]storage.MethodRow, error) {
+	slices.Sort(ids)
+	rows, err := s.m.db.MethodsByIDs(s.ctx, slices.Compact(ids))
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[int64]storage.MethodRow, len(rows))
+	for _, r := range rows {
+		byID[r.ID] = r
+	}
+	return byID, nil
 }
 
 // calleesOf adds what the calls name, then what they can run.
@@ -736,13 +745,9 @@ func (s *symbolJoin) calleesOf(calls []storage.DispatchCallRow, resolved []resol
 			ids = append(ids, c.NameCandidates...)
 		}
 	}
-	rows, err := s.m.db.MethodsByIDs(s.ctx, ids)
+	byID, err := s.symbols(ids)
 	if err != nil {
 		return err
-	}
-	byID := map[int64]storage.MethodRow{}
-	for _, r := range rows {
-		byID[r.ID] = r
 	}
 	callee := func(m storage.MethodRow, class string) retrieval.SearchResult {
 		return definitionHit(m.DefinitionRow, m.Language, m.Signature, m.LineEnd, score, "callee", class)

@@ -43,7 +43,10 @@ type Workspace struct {
 	// ambiguityCap is resolution.ambiguity_cap: the most implementations a
 	// dispatched call lists (spec 012).
 	ambiguityCap int
-	dispatch     dispatchCache
+	// noData: the configs were read and declare no data, so a dispatched
+	// call leads to no container.
+	noData   bool
+	dispatch dispatchCache
 }
 
 // newWorkspace assembles a Workspace from built members.
@@ -113,6 +116,7 @@ func NewWorkspace(rt *workspace.Runtime, embedder retrieval.QueryEmbedder, summa
 		if cfg == nil {
 			continue
 		}
+		w.noData = cfg.Datastore.Data == nil
 		if cfg.Resolution.AmbiguityCap > 0 {
 			w.ambiguityCap = cfg.Resolution.AmbiguityCap
 		}
