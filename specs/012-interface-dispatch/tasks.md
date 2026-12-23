@@ -15,7 +15,7 @@ implementations) is a rule of the same logic, so its phase covers what the answe
 
 ## Phase 1: Setup
 
-- [ ] T001 Baseline on `main` in a separate git worktree, results kept in the session scratchpad: `bench/eval-http-oss` coverage and wrong matches; `get_symbol_context` times for 100 fixed Bitwarden symbols; `get_data_context` times on spec 004's generated workspace (SC-005, SC-006); index time and peak memory of Bitwarden and Airflow (research R11)
+- [X] T001 Baseline on `main` in a separate git worktree, results kept in the session scratchpad: `bench/eval-http-oss` coverage and wrong matches; `get_symbol_context` times for 100 fixed Bitwarden symbols; `get_data_context` times on spec 004's generated workspace (SC-005, SC-006); index time and peak memory of Bitwarden and Airflow (research R11)
 
 ---
 
@@ -85,8 +85,8 @@ fixture.
 
 - [X] T020 [P] Docs: docs/operations.md (payload keys, log key, CLI limit), docs/internals.md (resolution rules, typed receivers, storage tables, join), docs/architecture.md if a component changed, agent/skills/use-projectlens/SKILL.md, AGENTS.md if a rule changed
 - [X] T021 [P] docs/tasks.md: move the row to done, add a row per Out of Scope item
-- [ ] T022 `make fmt`, `make build`, `make test`, `make vet`, vet with the `integration` and `smoke` tags, integration tests, `lens-mcp` built with `CGO_ENABLED=0`
-- [ ] T023 Public validation (quickstart.md 3 to 5): re-index eShop and Bitwarden, SC-001, blind sample for SC-003, ten interfaces for SC-004, SC-005 and SC-006 against T001; fix what fails
+- [X] T022 `make fmt`, `make build`, `make test`, `make vet`, vet with the `integration` and `smoke` tags, integration tests, `lens-mcp` built with `CGO_ENABLED=0`
+- [X] T023 Public validation (quickstart.md 3 to 5): re-index eShop and Bitwarden, SC-001, blind sample for SC-003, ten interfaces for SC-004, SC-005 and SC-006 against T001; fix what fails
 - [ ] T024 Fresh code review of the whole branch, fix confirmed findings, re-run T022
 
 ## Dependencies

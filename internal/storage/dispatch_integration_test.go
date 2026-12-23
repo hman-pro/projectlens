@@ -102,3 +102,62 @@ func TestCallSitesIntoNameCandidates(t *testing.T) {
 		t.Errorf("one of two candidates = %+v, %v", rows, err)
 	}
 }
+
+// One level of a walk: the stored edges beside the dispatch calls that may
+// add to them, callers by name and callees by source.
+func TestCallLevel(t *testing.T) {
+	f := newLinksFixture(t)
+	half := float32(0.5)
+	if err := f.db.InsertEdges(f.ctx, []storage.EdgeRecord{
+		{SourceType: "symbol", SourceID: f.save, TargetType: "symbol", TargetID: f.helper, EdgeType: "calls", Confidence: &half, Provenance: "syntax", ConfidenceClass: "inferred"},
+		{SourceType: "symbol", SourceID: f.load, TargetType: "symbol", TargetID: f.helper, EdgeType: "calls", Confidence: &half, Provenance: "syntax", ConfidenceClass: "ambiguous"},
+		{SourceType: "symbol", SourceID: f.load, TargetType: "symbol", TargetID: f.save, EdgeType: "references", Confidence: &half, Provenance: "syntax", ConfidenceClass: "inferred"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	call := storage.DispatchCall{SourceType: "symbol", SourceID: f.load, Language: "python", Name: "save", Line: 7, TypeIDs: []int64{f.helper}, Targets: []string{"lib:IRepo"}, Types: 1, NameCandidates: []int64{f.save}}
+	facts := storage.DispatchFacts{Version: storage.DispatchFactsVersion, Calls: []storage.DispatchCall{
+		call,
+		{SourceType: "file", SourceID: f.fileB, Language: "python", Name: "save", Line: 3, Types: 1}, // a file is no caller
+		{SourceType: "symbol", SourceID: f.save, Language: "python", Name: "other", Line: 9, Types: 1},
+	}}
+	if err := f.db.ReplaceDispatchFacts(f.ctx, facts); err != nil {
+		t.Fatal(err)
+	}
+	near := func(l storage.CallLevel, id int64) []int64 {
+		var out []int64
+		for _, e := range l.Near[id] {
+			out = append(out, e.SymbolID)
+		}
+		return out
+	}
+	names := map[string][]string{"python": {"helper", "save"}}
+	up, err := f.db.CallLevel(f.ctx, []int64{f.helper, f.save}, names, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := near(up, f.helper); !reflect.DeepEqual(got, []int64{f.load, f.save}) || len(up.Near[f.save]) != 0 {
+		t.Errorf("callers of helper = %v, of save = %v", got, up.Near[f.save])
+	}
+	if !up.Current || len(up.Dispatch) != 1 || !reflect.DeepEqual(up.Dispatch[0].DispatchCall, call) {
+		t.Errorf("callers' dispatch calls = %+v, current %v", up.Dispatch, up.Current)
+	}
+	down, err := f.db.CallLevel(f.ctx, []int64{f.load}, names, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := near(down, f.load); !reflect.DeepEqual(got, []int64{f.helper}) || len(down.Dispatch) != 1 || down.Dispatch[0].Name != "save" {
+		t.Errorf("callees of load = %v, dispatch %+v", got, down.Dispatch)
+	}
+	// Go symbols ask for no dispatch.
+	if l, err := f.db.CallLevel(f.ctx, []int64{f.load}, nil, false); err != nil || len(l.Dispatch) != 0 || len(l.Near[f.load]) != 1 {
+		t.Errorf("without names = %+v, %v", l, err)
+	}
+	facts.Version = "0"
+	if err := f.db.ReplaceDispatchFacts(f.ctx, facts); err != nil {
+		t.Fatal(err)
+	}
+	if l, err := f.db.CallLevel(f.ctx, []int64{f.load}, names, false); err != nil || l.Current {
+		t.Errorf("old facts are current: %+v, %v", l, err)
+	}
+}
