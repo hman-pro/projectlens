@@ -109,10 +109,11 @@ func TestDispatchFactsUpgradeWithoutChanges(t *testing.T) {
 		t.Errorf("meta = %+v %v", m, ok)
 	}
 	for q, want := range map[string]int{
-		`SELECT count(*) FROM dispatch_calls`:                                                                        2,
-		`SELECT count(*) FROM type_bases`:                                                                            1,
-		`SELECT count(*) FROM symbols WHERE explicit_interface = 'IStore'`:                                           1,
-		`SELECT count(*) FROM edges WHERE properties->>'narrowed_by' = 'declared' AND confidence_class = 'inferred'`: 1,
+		`SELECT count(*) FROM dispatch_calls`:                              2,
+		`SELECT count(*) FROM type_bases`:                                  1,
+		`SELECT count(*) FROM symbols WHERE explicit_interface = 'IStore'`: 1,
+		`SELECT count(*) FROM edges
+			WHERE properties->>'narrowed_by' = 'declared' AND confidence_class = 'inferred'`: 1,
 	} {
 		if n := count(t, db, q); n != want {
 			t.Errorf("%s = %d, want %d", q, n, want)
