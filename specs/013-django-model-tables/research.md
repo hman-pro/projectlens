@@ -66,15 +66,21 @@
 
 ## R5. What an instance is
 
-- **Decision:** a name holds an instance of model M when every binding in the function agrees: a call
-  of M; a chain on M's manager that ends in a step returning a row (`get`, `first`, `last`, `create`,
-  `earliest`, `latest`, or a project method whose
-  body returns such a row; a result nobody can read makes `save()` and `delete()` on it unattached); `iter` over a chain that returns rows (not `values`,
-  `values_list`, `aggregate`, `count`, `exists`, `dates`, `datetimes`, `in_bulk`); `first` of
-  `get_or_create` or `update_or_create`; a parameter or local whose declared type is M; `self` in a
-  method of a concrete model, `super().save()` and `super().delete()` there included. A variable of an
-  enclosing function counts when the inner function does not bind the name. Bindings to different models make the access `ambiguous`; one unknown
-  binding makes it unattached.
+- **Decision:** a name holds an instance of model M when every binding in the function agrees: a
+  call of M; a chain on M's manager that ends in a step returning a row (`get`, `first`, `last`,
+  `create`, `earliest`, `latest`, or a project method whose body returns such a row); `iter` over a
+  chain that returns rows (not `values`, `values_list`, `aggregate`, `count`, `exists`, `dates`,
+  `datetimes`, `in_bulk`); `first` of `get_or_create` or `update_or_create`; a parameter or local
+  whose declared type is M; `self` in a method of a concrete model, `super().save()` and
+  `super().delete()` there included. A variable of an enclosing function counts when the inner
+  function does not bind the name. Bindings to different models make the access `ambiguous`; one
+  unknown binding makes it unattached.
+- A project manager or query-set method is judged by its return statements, None aside. When one
+  shows something else (another model's row, a relation, a plain value, a literal), or nobody can
+  read it, the result is no instance, and `save()` and `delete()` on it are counted as
+  `unknown_instance`. The exception is an override of a Django method (`get`, `first`, `create`)
+  whose body nobody can read: it keeps Django's return kind, `inferred`, because an override keeps
+  its base's contract unless it shows otherwise.
 - **Alternative rejected:** module-wide or cross-function tracking of instances: a guess.
 
 ## R6. Trust and edges
