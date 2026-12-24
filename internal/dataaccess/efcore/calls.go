@@ -106,6 +106,8 @@ func (w *walker) invocation(n *syntax.Node) *value {
 		return w.callOn(w.eval(fn.Child("expression")), fn.Child("name"), n)
 	case fn.Is("member_binding_expression"):
 		return w.callOn(w.cond, fn.Child("name"), n)
+	case fn.Is("conditional_access_expression") && fn.Last().Is("member_binding_expression"): // a?.B()
+		return w.callOn(w.eval(fn.Child("condition")), fn.Last().Child("name"), n)
 	case !fn.Is("identifier", "generic_name"):
 		v := w.eval(fn)
 		w.args(n, nil)
@@ -429,14 +431,10 @@ func (w *walker) enter(m *member, in instance, recv *value, s scope, vals []*val
 
 // nameLine is the line of the method name of a call.
 func nameLine(call *syntax.Node) int {
-	fn := call.Child("function")
-	if n := fn.Child("name"); n != nil {
+	if n := calleeName(call); n != nil {
 		return n.Line
 	}
-	if fn == nil {
-		return call.Line
-	}
-	return fn.Line
+	return call.Line
 }
 
 func (w *walker) reads(q *value) {

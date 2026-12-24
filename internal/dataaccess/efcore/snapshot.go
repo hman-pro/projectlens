@@ -257,11 +257,18 @@ func namesBase(n *syntax.Node, name string) bool {
 
 // callName is the simple name of the method an invocation calls.
 func callName(call *syntax.Node) string {
-	d := call.Child("function")
-	if d.Is("member_access_expression", "member_binding_expression") {
-		d = d.Child("name")
+	return dotted(calleeName(call))
+}
+
+func calleeName(call *syntax.Node) *syntax.Node {
+	fn := call.Child("function")
+	if fn.Is("conditional_access_expression") {
+		fn = fn.Last()
 	}
-	return dotted(d)
+	if fn.Is("member_access_expression", "member_binding_expression") {
+		return fn.Child("name")
+	}
+	return fn
 }
 
 // chain is the calls of `a.F().G()`, first to last.

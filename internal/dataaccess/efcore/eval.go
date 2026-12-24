@@ -361,7 +361,7 @@ func (w *walker) memberOf(v *value, name string, n *syntax.Node) (*value, bool) 
 		return nil, false
 	}
 	if name == "Result" && v.kind != kParts {
-		if m, _ := w.r.c.memberIn(v.in, name); m == nil {
+		if m, _ := w.r.c.member(v.in, name); m == nil {
 			return v, true // of a task
 		}
 	}
@@ -377,7 +377,7 @@ func (w *walker) memberOf(v *value, name string, n *syntax.Node) (*value, bool) 
 		return w.declared(v, name, n)
 	case kObject, kType:
 		if v.kind == kType && name == "Name" && v.str != "" {
-			if m, _ := w.r.c.memberIn(v.in, name); m == nil {
+			if m, _ := w.r.c.member(v.in, name); m == nil {
 				return &value{kind: kString, str: v.str}, true
 			}
 		}
@@ -427,7 +427,7 @@ func setOf(ctxs []*dbContext, name string) (*set, []*dbContext) {
 // declared is a member of a type of the member, by its declaration.
 func (w *walker) declared(v *value, name string, n *syntax.Node) (*value, bool) {
 	c := w.r.c
-	m, in := c.memberIn(v.in, name)
+	m, in := c.member(v.in, name)
 	if m == nil {
 		if v.in.typ != nil && v.kind == kType {
 			if t := c.byFull[v.in.typ.full+"."+name]; len(t) > 0 {
@@ -678,12 +678,19 @@ func (w *walker) bind(p *syntax.Node, v *value) {
 			v = w.cast(v, t)
 		}
 		w.target(p.Child("name"), v)
+		for _, s := range p.Of("property_pattern_clause").Kids() {
+			m, _ := w.memberOf(v, dotted(s.Of("identifier")), s)
+			w.bind(s.Last(), m)
+		}
 	case p.Kind == "var_pattern":
 		w.target(p.Last(), v)
 	case p.Is("negated_pattern", "and_pattern", "or_pattern", "parenthesized_pattern"):
 		for _, c := range p.Children {
 			w.bind(c, v)
 		}
+	case p.Kind == "constant_pattern":
+		// The grammar reads `x is null || f()` as x tested for `null || f()`.
+		w.all(p.Children)
 	}
 }
 

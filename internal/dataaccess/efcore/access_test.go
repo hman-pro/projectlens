@@ -31,6 +31,8 @@ func TestDirections(t *testing.T) {
 		`var o = await _db.FindAsync<Order>(id);`:                                                       {"M shop_orders read extracted"},
 		`var o = await _db.Orders.FindAsync(id);`:                                                       {r},
 		`var o = _db.Orders.Include(x => x.Customer).ThenInclude(y => y.Name).AsSplitQuery().Single();`: {r},
+		`if (order is null || !await _db.Orders.AnyAsync(o => c)) { }`:                                  {r},
+		`if (order is not null && _db.Orders.Any()) { }`:                                                {r},
 		// several sets
 		`var q = from o in _db.Orders join u in _db.Customers on o.Id equals u.Id select new { o, u };`:            {r, cr},
 		`var q = from o in _db.Orders from u in _db.Customers.Where(u => u.Id == o.Id).DefaultIfEmpty() select o;`: {r, cr},
@@ -118,6 +120,7 @@ func TestWaysToHoldAContext(t *testing.T) {
 		"extension":            {`static class E { public static void M(this ShopContext db) { db.Orders.ToList(); } }`, []string{"M" + line}},
 		"type parameter":       {`class S<T> where T : DbContext { T _db; void M() { _db.Set<Order>().ToList(); } }`, []string{"M shop_orders read inferred"}},
 		"any context":          {`class S { void M(DbContext db) { db.Set<Order>().ToList(); } }`, []string{"M shop_orders read inferred"}},
+		"any context, written": {`class S { void M(DbContext db, Order o) { db.Add(o); db.Attach(o); o.Status = "x"; } }`, []string{"M shop_orders write inferred", "M shop_orders reference inferred"}},
 		"typed set":            {`class S { void M(DbSet<Order> set) { set.Add(null); } }`, []string{"M shop_orders write inferred"}},
 		"property gives a set": {`class S { ShopContext _db; DbSet<Order> Orders => _db.Orders; void M() { Orders.ToList(); } }`, []string{"M" + line}},
 		"another type's name":  {`class ShopContext2 { public List<Order> Orders; } class S { void M(ShopContext2 db) { db.Orders.ToList(); } }`, nil},

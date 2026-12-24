@@ -221,6 +221,7 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 	// Only handwritten, non-test, non-generated Go, C# and Python files are
 	// candidates.
 	candidates := supportedCandidates(censusResult.Files)
+	snapshots := modelSnapshots(censusResult.Files)
 	langs := languageResults(candidates)
 
 	// ── Step 2: Parse C# and Python ─────────────────────────────────────
@@ -241,7 +242,7 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 	}
 
 	if len(candidates) == 0 {
-		return idx.completeWithoutSources(ctx, stats, deleted)
+		return idx.completeWithoutSources(ctx, stats, deleted, snapshots)
 	}
 	// Every file keeps its symbol bodies until the HTTP facts step: value
 	// sets read them to find functions named as values (spec 011), so an
@@ -268,13 +269,14 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 	if len(work) == 0 && deleted == 0 && healthy {
 		logger.Info("nothing to do — index is up to date")
 		// Model facts are read from the parse alone: a member indexed before
-		// spec 013 needs no new resolution.
-		modelsOK, err := idx.modelTablesCurrent(ctx)
+		// spec 013 or 014, or with a new EF Core snapshot, needs no new
+		// resolution.
+		modelsOK, err := idx.modelTablesCurrent(ctx, snapshots)
 		if err != nil {
 			return nil, err
 		}
 		if !modelsOK {
-			if err := idx.modelTablesStep(ctx, syntaxFiles); err != nil {
+			if err := idx.modelTablesStep(ctx, syntaxFiles, snapshots); err != nil {
 				return nil, err
 			}
 		}
@@ -589,7 +591,7 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 	}
 
 	// ── Step 9a: Model tables ───────────────────────────────────────────
-	if err := idx.modelTablesStep(ctx, syntaxFiles); err != nil {
+	if err := idx.modelTablesStep(ctx, syntaxFiles, snapshots); err != nil {
 		return nil, err
 	}
 
@@ -759,7 +761,7 @@ func (idx *Indexer) lastCodeRunHealthy(ctx context.Context) bool {
 // logs it, instead of reporting a silent success (T027). Rows of files that
 // were deleted since the last run are already gone; their dangling edges are
 // dropped here.
-func (idx *Indexer) completeWithoutSources(ctx context.Context, stats *Stats, deleted int64) (*Stats, error) {
+func (idx *Indexer) completeWithoutSources(ctx context.Context, stats *Stats, deleted int64, snapshots []string) (*Stats, error) {
 	if deleted > 0 {
 		if _, err := idx.db.DeleteOrphanSymbolEdges(ctx); err != nil {
 			return nil, fmt.Errorf("indexer: delete orphan edges: %w", err)
@@ -774,7 +776,7 @@ func (idx *Indexer) completeWithoutSources(ctx context.Context, stats *Stats, de
 	if err := idx.dispatchStep(ctx, nil, resolve.Resolution{}); err != nil {
 		return nil, err
 	}
-	if err := idx.modelTablesStep(ctx, nil); err != nil {
+	if err := idx.modelTablesStep(ctx, nil, snapshots); err != nil {
 		return nil, err
 	}
 	logger.Warn(OutcomeNoSupportedFiles+": nothing to index (looked for .go, .cs and .py files)", "repo", idx.repo)

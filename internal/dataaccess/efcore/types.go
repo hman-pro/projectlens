@@ -695,10 +695,14 @@ func (c *code) ancestry(in instance, f func(instance, tref) bool) {
 }
 
 // member finds the member called name of in or its bases, and the instance
-// that declares it. The first of several overloads is returned.
+// that declares it. The first of several overloads is returned; nil for an
+// instance of a type the member does not define.
 func (c *code) member(in instance, name string) (*member, instance) {
 	var got *member
 	var owner instance
+	if in.typ == nil {
+		return nil, owner
+	}
 	c.ancestry(in, func(i instance, _ tref) bool {
 		if i.typ == nil || len(i.typ.members[name]) == 0 {
 			return true

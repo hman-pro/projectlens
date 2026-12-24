@@ -12,10 +12,12 @@ func TestLoadedRows(t *testing.T) {
 		load + `o.Id += 1;`:                                    {r, wi},
 		load + `if (o is null) return; o!.Status = "x";`:       {r, wi},
 		load + `(o.Status, o.Id) = ("x", 1);`:                  {r, wi},
-		load + `o.Cancel();`:                                   {r, wi + " via Cancel"},
-		load + `o.Touch();`:                                    {r},
-		load + `o.Customer.Name = "x";`:                        {r},
-		load + `var p = o; p.Status = "x";`:                    {r, wi},
+		load + `o?.Cancel();`:                                  {r, wi + " via Cancel"},
+		load + `if (o is { Status: { } st, Customer: Customer u }) { u.Name = st; }`: {r},
+		load + `o.Cancel();`:                {r, wi + " via Cancel"},
+		load + `o.Touch();`:                 {r},
+		load + `o.Customer.Name = "x";`:     {r},
+		load + `var p = o; p.Status = "x";`: {r, wi},
 		load + `if (o == null) { o = new Order(); _db.Orders.Add(o); } o.Status = "x";`:                                                                 {r, w, wi},
 		`Order o; if (c) { o = await _db.Orders.FindAsync(id); } else { o = new Order(); } o.Status = "x";`:                                             {r, wi},
 		`var o = c ? await _db.Orders.FindAsync(id) : new Order(); o.Status = "x";`:                                                                     {r, wi},
@@ -57,4 +59,13 @@ class S { void A(Db db) { db.Orders.First().Bump(); } void B(Db db) { db.Orders.
 	res, in := recognise(t, s)
 	diffLines(t, "accesses", accessLines(res, in), []string{
 		"A Orders read inferred", "A Orders write inferred via Bump", "B Orders read inferred", "B Orders write inferred via Set", "C Orders read inferred"})
+}
+
+func TestRowMethodWithThis(t *testing.T) {
+	s := sources{"All.cs": `using Microsoft.EntityFrameworkCore; namespace N;
+class Item { public int Stock { get; set; } public int Take(int n) { int removed = Math.Min(n, this.Stock); this.Stock -= removed; return removed; } }
+class Db : DbContext { public DbSet<Item> Items { get; set; } }
+class S(Db db) { async Task M(Event @event) { foreach (var x in @event.Lines) { var item = await db.Items.FindAsync(x.Id); item?.Take(x.Units); } await db.SaveChangesAsync(); } }`}
+	res, in := recognise(t, s)
+	diffLines(t, "accesses", accessLines(res, in), []string{"M Items read inferred", "M Items write inferred via Take"})
 }

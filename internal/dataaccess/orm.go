@@ -41,7 +41,8 @@ const (
 	MissTooManyModels = "too_many_models"
 )
 
-// ORMResult is what RecogniseModels found in one member (spec 013).
+// ORMResult is what the readers of ORM models found in one member (spec 013):
+// RecogniseModels for Django, efcore.Recognise for EF Core (spec 014).
 type ORMResult struct {
 	Models   []MappedModel // sorted by file and line
 	Accesses []TableAccess // sorted by file and line
@@ -52,7 +53,7 @@ type ORMResult struct {
 
 // MappedModel is a concrete model class and the table it maps.
 type MappedModel struct {
-	Framework  string // "django"
+	Framework  string // "django" or "efcore"
 	Model      string // qualified class name
 	Table      string // "" when NameSource is NameUnreadable
 	NameSource string // one of the Name* constants
@@ -94,6 +95,22 @@ func RecogniseModels(files []syntax.FileResult, ambiguityCap int) ORMResult {
 	}
 	slices.SortStableFunc(res.Models, CompareModels)
 	return res
+}
+
+// Merge joins what two readers found in one member. A model belongs to one
+// framework, so nothing is found twice.
+func (r ORMResult) Merge(o ORMResult) ORMResult {
+	out := ORMResult{Models: slices.Concat(r.Models, o.Models), Accesses: slices.Concat(r.Accesses, o.Accesses), Unattached: map[string]int{}}
+	slices.SortStableFunc(out.Models, CompareModels)
+	slices.SortStableFunc(out.Accesses, func(a, b TableAccess) int {
+		return cmp.Or(cmp.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line))
+	})
+	for _, m := range []map[string]int{r.Unattached, o.Unattached} {
+		for reason, n := range m {
+			out.Unattached[reason] += n
+		}
+	}
+	return out
 }
 
 // CompareModels orders models by file, line, name and table.

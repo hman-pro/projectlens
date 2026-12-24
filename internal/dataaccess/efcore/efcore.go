@@ -127,13 +127,6 @@ func (r *reader) instanceOf(t tref) instance {
 	return in
 }
 
-func (c *code) memberIn(in instance, name string) (*member, instance) {
-	if in.typ == nil {
-		return nil, instance{}
-	}
-	return c.member(in, name)
-}
-
 func (r *reader) object(in instance) *value {
 	return &value{kind: kObject, in: in, ent: r.entityOf(in.typ)}
 }
@@ -301,7 +294,7 @@ func (r *reader) mutates(in instance, m *member) bool {
 		default:
 			return false
 		}
-		x, _ := r.c.memberIn(in, name)
+		x, _ := r.c.member(in, name)
 		return x != nil && !x.static()
 	}
 	got := false
