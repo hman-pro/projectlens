@@ -54,6 +54,9 @@ type MemberStatus struct {
 	// Data is the data-access summary of the latest completed code run; nil
 	// unless the workspace declares data and the member has been indexed.
 	Data *MemberData `json:"data,omitempty"`
+	// ModelTables counts the SQL tables reached through ORM models (spec
+	// 013), with or without a data declaration.
+	ModelTables ModelTablesStatus `json:"model_tables,omitzero"`
 }
 
 // MemberData is a member's data-access summary (contracts/mcp-tools.md
@@ -275,7 +278,15 @@ func BuildMemberStatus(ctx context.Context, slug, path string, db *storage.DB, n
 			return MemberStatus{}, fmt.Errorf("member %s status: %w", slug, err)
 		}
 	}
-	return DeriveMemberStatus(in), nil
+	st := DeriveMemberStatus(in)
+	if st.State == StateReady {
+		meta, ok, err := db.ModelTablesMeta(ctx)
+		if err != nil {
+			return MemberStatus{}, fmt.Errorf("member %s status: %w", slug, err)
+		}
+		st.ModelTables = modelTablesFromMeta(meta, ok)
+	}
+	return st, nil
 }
 
 // MemberOutcomeView is one member's result in a workspace run.

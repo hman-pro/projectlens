@@ -55,6 +55,9 @@ func renderIndexStatus(p IndexStatusPayload) string {
 			fmt.Fprintf(&b, "  data: accesses=%d extracted=%d inferred=%d ambiguous=%d references=%d unresolved=%d\n",
 				d.Accesses, d.Extracted, d.Inferred, d.Ambiguous, d.References, d.Unresolved)
 		}
+		if line := m.ModelTables.Line(); line != "" {
+			fmt.Fprintf(&b, "  %s\n", line)
+		}
 		if len(m.Languages) > 0 {
 			renderLanguages(&b, m.Languages)
 		}

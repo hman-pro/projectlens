@@ -81,7 +81,7 @@ table name, asked for each.
 
 **Independent Test**: a model with a computed name and an access through an unknown model.
 
-- [ ] T013 [US5] `model_tables` in internal/workspace/status.go, cmd/lens/status.go and `index_status` from `model_tables_meta.metrics` (data-model.md), `null` when missing or old, with or without a data declaration; tests in internal/workspace and internal/mcpserver, key-set included
+- [X] T013 [US5] `model_tables` in internal/workspace/status.go, cmd/lens/status.go and `index_status` from `model_tables_meta.metrics` (data-model.md), `null` when missing or old, with or without a data declaration; tests in internal/workspace and internal/mcpserver, key-set included
 
 ---
 

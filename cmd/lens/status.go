@@ -193,6 +193,9 @@ func renderStatusReport(out io.Writer, r statusReport) {
 			fmt.Fprintf(out, "  data:          accesses=%d extracted=%d inferred=%d ambiguous=%d references=%d unresolved=%d\n",
 				d.Accesses, d.Extracted, d.Inferred, d.Ambiguous, d.References, d.Unresolved)
 		}
+		if line := m.ModelTables.Line(); line != "" {
+			fmt.Fprintf(out, "  %s\n", line)
+		}
 		if m.LastRun != nil {
 			fmt.Fprintf(out, "  last run:      %s %s", m.LastRun.Stage, m.LastRun.Status)
 			if m.LastRun.Error != "" {
