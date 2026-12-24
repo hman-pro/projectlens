@@ -1,0 +1,19 @@
+# Workspace index config for the Django fixture: shop-svc and billing-svc
+# (spec 013). Model tables need no declaration; this one is here to show that
+# declaring data changes nothing about them: billing-svc's call into shop-svc
+# is linked to the declared container and never to a model's table, and the
+# excluded module still counts for models.
+resolution:
+  ambiguity_cap: 5
+
+datastore:
+  data:
+    stores:
+      - kind: docstore
+        sdk_methods:
+          read: [find_one]
+          write: [insert_one]
+        container_getters:
+          - { call: collection, arg: 0 }
+    exclude:
+      modules: [shop.legacy]
