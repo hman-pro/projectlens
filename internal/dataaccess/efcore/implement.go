@@ -102,6 +102,13 @@ func (r *reader) implement(o, t *typ, args []tref) (in instance, leaves, ok bool
 			leaves = true
 		}
 	}
+	for name, a := range got { // `where T : ISoftDeleted` rules out other entities
+		for _, b := range self.binds[name].bounds {
+			if len(a.typs) > 0 && len(b.typs) > 0 && !r.c.derives(a.typs[0], b.typs[0]) {
+				return instance{}, false, false
+			}
+		}
+	}
 	ref := tref{typs: []*typ{o}}
 	for _, name := range o.params() {
 		a, ok := got[name]

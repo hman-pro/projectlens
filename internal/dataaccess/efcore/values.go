@@ -283,6 +283,7 @@ func (s *sink) at(k sinkKey, a access) *access {
 type env struct {
 	up    *env
 	names map[string]*value
+	types map[string]tref // of names that hold no value of the walk, such as an id
 	// cond marks a block that may not run, or runs later: what it assigns to a
 	// name outside is one of two values.
 	cond bool
@@ -297,6 +298,30 @@ func (e *env) get(name string) (*value, bool) {
 		}
 	}
 	return nil, false
+}
+
+// typeOf is the written type of a name that holds no value of the walk.
+func (e *env) typeOf(name string) tref {
+	for ; e != nil; e = e.up {
+		if v, ok := e.names[name]; ok {
+			if v != nil {
+				return tref{}
+			}
+			return e.types[name]
+		}
+	}
+	return tref{}
+}
+
+// declareAs is declare for a name with a written type.
+func (e *env) declareAs(name string, v *value, t tref) {
+	e.declare(name, v)
+	if v == nil && t.name != "" {
+		if e.types == nil {
+			e.types = map[string]tref{}
+		}
+		e.types[name] = t
+	}
 }
 
 func (e *env) declare(name string, v *value) {

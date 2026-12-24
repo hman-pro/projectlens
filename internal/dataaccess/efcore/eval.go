@@ -188,7 +188,7 @@ func (w *walker) eval(n *syntax.Node) *value {
 			w.callsBase(v.in, indexerName, nil, nil)
 		}
 		w.all(n.Child("subscript").Kids())
-		if got, ok := w.useMember(v, indexerName, n); ok {
+		if got, ok := w.useMember(v, indexerName, n, args(n.Child("subscript"))); ok {
 			return got
 		}
 		return item(v)
@@ -495,7 +495,7 @@ func (w *walker) declared(v *value, name string, n *syntax.Node) (*value, bool) 
 		}
 		return nil, false
 	}
-	if got, ok := w.useMember(v, name, n); ok {
+	if got, ok := w.useMember(v, name, n, nil); ok {
 		return got, true
 	}
 	switch m.kind {
@@ -669,7 +669,18 @@ func (w *walker) declaration(n *syntax.Node) {
 			v.elem = t.elem
 		}
 		w.target(name, v)
+		if v == nil && name.Is("identifier") {
+			w.env.declareAs(strings.TrimPrefix(name.Text, "@"), nil, w.writtenType(typ))
+		}
 	}
+}
+
+// writtenType is the type a declaration writes out; empty for `var` and none.
+func (w *walker) writtenType(n *syntax.Node) tref {
+	if n == nil || n.Kind == "implicit_type" {
+		return tref{}
+	}
+	return w.typeRef(n)
 }
 
 func (w *walker) localFunction(n *syntax.Node) {
@@ -703,7 +714,7 @@ func (w *walker) declareParams(l *syntax.Node, vals []*value) {
 		if v == nil {
 			v = w.typed(p.typeNode)
 		}
-		w.env.declare(p.name, v)
+		w.env.declareAs(p.name, v, w.writtenType(p.typeNode))
 	}
 }
 
@@ -769,6 +780,8 @@ func (w *walker) cast(v *value, typ *syntax.Node) *value {
 	case t == nil:
 		return v
 	case v == nil:
+		return t
+	case w.keepsType(t, v):
 		return t
 	case t.is(kObject) && v.is(kObject):
 		if t.ent == v.ent || t.ent == nil || w.r.c.isBase(t.ent.typ, v.ent) {

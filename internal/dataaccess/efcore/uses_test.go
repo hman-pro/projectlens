@@ -263,3 +263,84 @@ func TestDoublingTypeArguments(t *testing.T) {
 		t.Fatal("still running")
 	}
 }
+
+// What the independent review of spec 016 found.
+func TestUsesReviewed(t *testing.T) {
+	const i = `interface I<T> { void Remove(T x); IQueryable<T> Query(); } `
+	const s = ` class S(I<Order> r) { void M(Order o) { r.Remove(o); } } `
+	const a = `class A<T>(ShopContext db) where T : class { protected DbSet<T> Set => db.Set<T>(); public void Remove(T x) { Set.Remove(x); } public T Get(int id) => Set.Find(id); } `
+	const load = "M shop_orders read inferred via A.Get"
+	check := func(name, code string, want ...string) {
+		t.Helper()
+		t.Run(name, func(t *testing.T) {
+			res, in := recognise(t, shop(code))
+			var got []string
+			for _, l := range accessLines(res, in) {
+				if strings.HasPrefix(l, "M ") || strings.HasPrefix(l, "N ") || strings.HasPrefix(l, "Go ") {
+					got = append(got, l)
+				}
+			}
+			diffLines(t, "accesses", got, want)
+		})
+	}
+	const w = "M shop_orders write inferred via A.Remove"
+	check("a row held as its generic base", `class Base<K> { public K Key { get; set; } } class Item : Base<long> { public string Name { get; set; } }
+class ItemContext : DbContext { public DbSet<Item> Items { get; set; } } class R<T>(ItemContext db) where T : class { DbSet<T> S => db.Set<T>(); }
+class S(ItemContext db) { void M() { Base<long> e = db.Items.First(); e.Key = 1; } void N() { Base<long> e = null; e = db.Items.First(); e.Key = 1; } void Go() { Base<long> e = new Item(); db.Add(e); } }`,
+		"M Items read inferred", "M Items write inferred", "N Items read inferred", "N Items write inferred", "Go Items write inferred")
+	check("two classes up", i+a+`class B<T>(ShopContext db) : A<T>(db) where T : class { } class C<T>(ShopContext db) : B<T>(db), I<T> where T : class { }`+s, w)
+	check("an overload added below", a+`class C<T>(ShopContext db) : A<T>(db) where T : class { public void Remove(int id) { Set.Any(); } } class S(C<Order> r) { void M(Order o) { r.Remove(o); } void N(int id) { r.Remove(id); } }`,
+		w, "N shop_orders read inferred via C.Remove")
+	check("explicit for another interface", i+`interface J<T> { void Remove(T x); } class A<T>(ShopContext db) : I<T>, J<T> where T : class { void J<T>.Remove(T x) { db.Set<T>().Any(); } public void Remove(T x) { db.Set<T>().Remove(x); } }`+s, w)
+	const l = `interface L<A, B> { void Both(A a); } `
+	two := func(n string) string {
+		return `class ` + n + `<A, B>(ShopContext db) : L<A, B> where A : class where B : class { public void Both(A a) { db.Set<A>().Add(a); db.Set<B>().Any(); } } `
+	}
+	check("two entities, two classes", l+two("X")+two("Y")+`class S(L<Order, Customer> l) { void M(Order o) { l.Both(o); } }`,
+		"M shop_orders write inferred via X.Both", "M crm.Customers read inferred via X.Both")
+	check("one entity open", l+two("X")+`abstract class V<T>(L<Order, T> l) where T : class { public void Go() { l.Both(null); } } class VC(L<Order, Customer> l) : V<Customer>(l) { }`,
+		"Go shop_orders write inferred via X.Both", "Go crm.Customers read inferred via X.Both for VC")
+	const over = `class A<T>(ShopContext db) where T : class { DbSet<T> Set => db.Set<T>(); public void Delete(T x) { Set.Remove(x); } public void Delete(int id) { var e = Set.Find(id); Set.Remove(e); }
+ public T Get(int id) => Set.Find(id); public IQueryable<T> Get(Expression<Func<T, bool>> f) => Set.Where(f); } `
+	const both = "M shop_orders read inferred via A.Delete"
+	for name, arg := range map[string]string{"literal": "5", "parameter": "id", "local": "k", "member": "o.Id"} {
+		check("by id, "+name, over+`class S(A<Order> r) { void M(Order o, int id) { int k = id; r.Delete(`+arg+`); } }`, both, "M shop_orders write inferred via A.Delete")
+	}
+	check("by row", over+`class S(A<Order> r) { void M(Order o) { r.Delete(o); } void N(int id) { r.Delete(id); } }`,
+		"M shop_orders write inferred via A.Delete", "N shop_orders read inferred via A.Delete", "N shop_orders write inferred via A.Delete")
+	check("by id or lambda", over+`class S(A<Order> r) { void M(int id) { var x = r.Get(id); x.Status = "s"; } void N() { r.Get(o => o.Id > 1).ToList(); } }`,
+		load, "M shop_orders write inferred", "N shop_orders read inferred via A.Get")
+	check("lazy set", `class A<T>(ShopContext db) where T : class { DbSet<T> _s; public IQueryable<T> Query() => _s ??= db.Set<T>(); public DbSet<T> Table => _s ??= db.Set<T>(); }
+class S(A<Order> r) { void M() { r.Query().ToList(); } void N() { r.Table.ToList(); } }`, "M shop_orders read inferred via A.Query", "N shop_orders read inferred via A.Table")
+	check("constraint", i+`interface ISoft { } class A<T>(ShopContext db) : I<T> where T : class { public void Remove(T x) { db.Set<T>().Remove(x); } }
+class Soft<T>(ShopContext db) : I<T> where T : class, ISoft { public void Remove(T x) { db.Set<T>().Any(); } }`+s, w)
+	check("cast", i+strings.Replace(a, "(ShopContext db) where", "(ShopContext db) : I<T> where", 1)+`class O(ShopContext db) : A<Order>(db) { }
+class S(O r) { void M(Order o) { var k = (I<Order>)r; k.Remove(o); } void N(Order o) { ((I<Order>)r).Remove(o); (r as I<Order>).Remove(o); } void Go(Order o) { r.Remove(o); } }`,
+		w, "N shop_orders write inferred via A.Remove")
+	const hide = `class R<T>(ShopContext db) : A<T>(db) where T : class { public void Hide(string why, T x) { x.Status = why; } public void All(params T[] xs) { foreach (var x in xs) { x.Status = "s"; } }
+ public void Touch(Order x) { x.Status = "s"; } public void Any<U>(U x) where U : T { x.Status = "s"; } } `
+	for call, fn := range map[string]string{`r.Hide(x: a, why: "b")`: "Hide", `r.Hide("b", a)`: "Hide", `r.All(a)`: "All", `r.All(null, a)`: "All", `r.Touch(a)`: "Touch", `r.Any(a)`: "Any"} {
+		check(call, a+hide+`class S(R<Order> r) { void M(int id) { var a = r.Get(id); `+call+`; } }`, load, "M shop_orders write inferred via R."+fn)
+	}
+	check("raw SQL", i+`class X<T>(ShopContext db) : I<T> where T : class { public IQueryable<T> Query() => db.Set<T>().FromSqlRaw("x"); } class Y<T>(ShopContext db) : I<T> where T : class { public IQueryable<T> Query() => db.Set<T>().FromSqlRaw("y"); }
+class S(I<Order> r) { void M() { r.Query().ToList(); } }`)
+}
+
+// One use tells nothing about the next.
+func TestUsesAreSeparate(t *testing.T) {
+	per := func(code string) map[string]int {
+		res, in := recognise(t, shop(code))
+		out := map[string]int{}
+		for _, l := range accessLines(res, in) {
+			out[strings.Fields(l)[0]]++
+		}
+		return out
+	}
+	const r = `class R<T>(ShopContext db) where T : class { public void Track(object x) { db.Attach(x); } public void Add(T x) { db.Set<T>().Add(x); } public T Get() => db.Set<T>().First(); public void Hide(T x) { x.Status = "s"; } } `
+	if got := per(r + `class S(R<Order> r) { void M(Order o) { r.Track(o); o.Status = "s"; } } class U(R<Order> r) { void N(Order o) { r.Track(o); o.Status = "s"; } }`); got["M"] != got["N"] {
+		t.Errorf("the second of two equal functions differs: %v", got)
+	}
+	if got := per(r + `class S(R<Order> r) { void M() { var x = r.Get(); ` + strings.Repeat("r.Hide(x); ", 4000) + `r.Add(null); } } class U(R<Order> r) { void N() { r.Add(null); } }`); got["N"] != 1 {
+		t.Errorf("a function without budget left takes another's access: %v", got)
+	}
+}
