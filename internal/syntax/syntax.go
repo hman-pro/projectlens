@@ -156,6 +156,20 @@ type Expr struct {
 	// target-typed `new(a)` a call with Text "" (the declared type is then
 	// Assign.Type). Python constructor calls are plain calls.
 	New bool
+	// Spine is the whole receiver chain, root first and this node's own step
+	// last, of a Python chain deeper than MaxExprDepth, whose root the tree
+	// lost (spec 013 research R1). Set only on the root of a recorded
+	// expression (Call.Expr, Assign.Value, Return.Value, Field.Value,
+	// Local.From); nil when the tree holds the chain, when the chain starts
+	// at neither a name nor a call of a name, and for C#.
+	Spine []SpineStep
+}
+
+// SpineStep is one step of Expr.Spine: the root name, an attribute, or a
+// subscript (Name "[]").
+type SpineStep struct {
+	Name   string
+	Called bool // the step is called: `f(...)` or `.f(...)`
 }
 
 // String renders e compactly for tests and diagnostics, for example
@@ -244,6 +258,10 @@ type Call struct {
 	// function or property returning it (not an async one). "" when the
 	// context does not name it.
 	Type string
+	// Inner marks a Python call that is the receiver of a further attribute
+	// or subscript ending in a call: `a.f()` in `a.f().g()`. The outermost
+	// call of a chain has it false (spec 013 research R1).
+	Inner bool
 }
 
 // Assign is an assignment to a single simple name: Python `x = <expr>`
@@ -303,7 +321,20 @@ type Local struct {
 	// Python `global x` or `nonlocal x` (x is then written from another
 	// scope). Receiver typing ignores it.
 	Ref bool
+	// From is, for a Python binding whose source is one expression, that
+	// expression: what `for x in v` (a loop or comprehension) iterates, and
+	// the value whose first item `x, created = v` takes; FromKind says which
+	// (spec 013 research R1). Nil for every other Local, for nested or
+	// starred targets and for an expression that reads as ExprOther.
+	From     *Expr
+	FromKind string // FromIter or FromFirst; "" when From is nil
 }
+
+// Binding kinds (Local.FromKind).
+const (
+	FromIter  = "iter"  // the name takes each item of From
+	FromFirst = "first" // the name takes the first item of From
+)
 
 // Return is a return statement: Python `return v`, C# `return v;`. A bare
 // `return` and `return None` record Value ExprNull.

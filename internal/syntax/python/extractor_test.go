@@ -1786,3 +1786,206 @@ func TestFactsMatchCaptures(t *testing.T) {
 		"12 0 cmd", "14 0 a", "2 -1 kw", "2 -1 u", "4 -1 rest", "4 -1 v", "6 -1 w", "6 -1 z", "8 -1 k",
 	})
 }
+
+// spineOf renders a spine as `Order objects filter() [] delete()`.
+func spineOf(e syntax.Expr) string {
+	var parts []string
+	for _, s := range e.Spine {
+		if s.Called {
+			s.Name += "()"
+		}
+		parts = append(parts, s.Name)
+	}
+	return strings.Join(parts, " ")
+}
+
+// callNamed returns the one Call of res whose Expr.Text is name.
+func callNamed(t *testing.T, res syntax.FileResult, name string) syntax.Call {
+	t.Helper()
+	var out []syntax.Call
+	for _, c := range res.Calls {
+		if c.Expr.Text == name {
+			out = append(out, c)
+		}
+	}
+	if len(out) != 1 {
+		t.Fatalf("calls named %q = %d, want 1", name, len(out))
+	}
+	return out[0]
+}
+
+// Spec 013 R1: a chain deeper than MaxExprDepth keeps its root in
+// Expr.Spine; a chain the tree holds whole has none.
+func TestSpineLongChain(t *testing.T) {
+	res := extract(t, "svc/pkg/m.py", "pkg.m", `def f(a, b, c):
+    Order.objects.filter(a).exclude(b).order_by(c).all().delete()
+    Short.objects.filter(a).exclude(b).order_by(c).count()
+    Item.objects.filter(a)[0].lines.select_related("x").prefetch(b).update(n=1)
+    make(a).one().two().three().four().five().six()
+`)
+	for name, want := range map[string]string{
+		"delete": "Order objects filter() exclude() order_by() all() delete()",
+		"count":  "", // six levels: the tree has the root
+		"update": "Item objects filter() [] lines select_related() prefetch() update()",
+		"six":    "make() one() two() three() four() five() six()",
+	} {
+		if got := spineOf(callNamed(t, res, name).Expr); got != want {
+			t.Errorf("%s: spine = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestSpineRoots(t *testing.T) {
+	res := extract(t, "svc/pkg/m.py", "pkg.m", `class C(B):
+    async def f(self, xs):
+        super().a().b().c().d().e().via_super()
+        (await Order.objects.a().b().c().d()).awaited()
+        xs[0].a().b().c().d().e().sub_root()
+        "".a().b().c().d().e().f().str_root()
+        xs.pick()().a().b().c().d().e().call_root()
+`)
+	for name, want := range map[string]string{
+		"via_super": "super() a() b() c() d() e() via_super()",
+		"awaited":   "Order objects a() b() c() d() awaited()",
+		"sub_root":  "xs [] a() b() c() d() e() sub_root()",
+		"str_root":  "",
+		"call_root": "",
+	} {
+		if got := spineOf(callNamed(t, res, name).Expr); got != want {
+			t.Errorf("%s: spine = %q, want %q", name, got, want)
+		}
+	}
+}
+
+// Spec 013 R1: every recorded root expression carries the spine.
+func TestSpineRecordedExpressions(t *testing.T) {
+	const chain = "M.objects.a().b().c().d().e()"
+	const want = "M objects a() b() c() d() e()"
+	res := extract(t, "svc/pkg/m.py", "pkg.m", `class C:
+    q = `+chain+`
+
+    def f(self):
+        x = `+chain+`
+        x += `+chain+`
+        self.y = `+chain+`
+        self.z += `+chain+`
+        for row in `+chain+`:
+            pass
+        return `+chain+`
+`)
+	var got []syntax.Expr
+	for _, a := range res.Assigns {
+		got = append(got, a.Value)
+	}
+	for _, f := range res.Fields {
+		got = append(got, *f.Value)
+	}
+	for _, r := range res.Returns {
+		got = append(got, r.Value)
+	}
+	for _, l := range res.Locals {
+		if l.From != nil {
+			got = append(got, *l.From)
+		}
+	}
+	if len(got) != 7 {
+		t.Fatalf("recorded expressions = %d, want 7", len(got))
+	}
+	for i, e := range got {
+		if s := spineOf(e); s != want {
+			t.Errorf("expression %d: spine = %q, want %q", i, s, want)
+		}
+	}
+}
+
+// Spec 013 R1: Call.Inner marks a call that is only the receiver of a
+// longer chain ending in a call.
+func TestCallInner(t *testing.T) {
+	res := extract(t, "svc/pkg/m.py", "pkg.m", `class C(B):
+    async def f(self):
+        Order.objects.first_(x).second_().last_()
+        a.sub_()[0].after_sub()
+        a.attr_().rel.after_attr()
+        (await a.awaited_()).after_await()
+        super().after_super()
+        a.indexed_()[0]
+        a.read_().name
+        outer(a.arg_())
+        a.factory_()()
+`)
+	inner := map[string]bool{
+		"first_": true, "second_": true, "sub_": true, "attr_": true, "awaited_": true, "super": true,
+		"last_": false, "after_sub": false, "after_attr": false, "after_await": false, "after_super": false,
+		"indexed_": false, "read_": false, "arg_": false, "outer": false, "factory_": false,
+	}
+	for name, want := range inner {
+		if got := callNamed(t, res, name).Inner; got != want {
+			t.Errorf("%s: Inner = %v, want %v", name, got, want)
+		}
+	}
+}
+
+// Spec 013 R1: Local.From is what a loop or comprehension target iterates
+// and the value whose first item a tuple target takes.
+func TestLocalFrom(t *testing.T) {
+	res := extract(t, "svc/pkg/m.py", "pkg.m", `for top in Order.objects.all():
+    pass
+
+async def f(v):
+    for row in Order.objects.filter(v):
+        pass
+    async for arow in Order.objects.aiterator():
+        pass
+    [c.save() for c in Order.objects.comp()]
+    {g for g in await Order.objects.gen()}
+    for k, val in v.items():
+        pass
+    for m in 1, 2:
+        pass
+    [n for n in v, v]
+    obj, created = await Order.objects.aget_or_create(pk=1)
+    [first, second] = pair()
+    (one, two) = pair()
+    (nest_a, nest_b), tail = pair()
+    *star, after = pair()
+    lit_a, lit_b = v, v
+    with open(v) as handle:
+        pass
+    if (walrus := v):
+        pass
+`)
+	want := map[string]string{
+		"top":     "iter Order.objects.all()",
+		"row":     "iter Order.objects.filter(v)",
+		"arow":    "iter Order.objects.aiterator()",
+		"c":       "iter Order.objects.comp()",
+		"g":       "iter Order.objects.gen()",
+		"obj":     "first Order.objects.aget_or_create(pk={lit 1})",
+		"first":   "first pair()",
+		"one":     "first pair()",
+		"created": "", "second": "", "two": "", "k": "", "val": "", "m": "", "n": "",
+		"nest_a": "", "nest_b": "", "tail": "", "star": "", "after": "",
+		"lit_a": "", "lit_b": "", "handle": "", "walrus": "", "v": "",
+	}
+	seen := map[string]bool{}
+	for _, l := range res.Locals {
+		got := ""
+		if l.From != nil {
+			got = l.FromKind + " " + l.From.String()
+		} else if l.FromKind != "" {
+			got = l.FromKind + " without From"
+		}
+		w, ok := want[l.Name]
+		if !ok {
+			t.Errorf("unexpected local %q", l.Name)
+			continue
+		}
+		seen[l.Name] = true
+		if got != w {
+			t.Errorf("%s: from = %q, want %q", l.Name, got, w)
+		}
+	}
+	if len(seen) != len(want) {
+		t.Errorf("locals seen = %d, want %d", len(seen), len(want))
+	}
+}
