@@ -411,6 +411,9 @@ type DataAccessHit struct {
 	// Through is the interface or abstract method the access passes
 	// through (spec 012).
 	Through string `json:"through,omitempty"`
+	// mapped marks a model's table, which stays apart from a declared
+	// container of its kind and name; not part of the payload.
+	mapped bool
 }
 
 // DataListPayload is the structured response for list_data_containers.

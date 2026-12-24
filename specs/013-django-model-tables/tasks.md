@@ -61,7 +61,7 @@ table name, asked for each.
 
 **Independent Test**: list the fixture's containers; ask one function's context.
 
-- [ ] T011 [US3] `list_data_containers` and `get_symbol_context` for mapped tables in internal/mcpserver/data.go and internal/mcpserver/handlers.go: zero-access tables, `repo`, direction per table, a deleted model gone after a re-index; tests in internal/mcpserver/modeltables_integration_test.go
+- [X] T011 [US3] `list_data_containers` and `get_symbol_context` for mapped tables in internal/mcpserver/data.go and internal/mcpserver/handlers.go: zero-access tables, `repo`, direction per table, a deleted model gone after a re-index; tests in internal/mcpserver/modeltables_integration_test.go
 
 ---
 
@@ -71,7 +71,7 @@ table name, asked for each.
 
 **Independent Test**: the fixture's two-source table, both stage orders.
 
-- [ ] T012 [US4] The join of research.md R8 in internal/mcpserver/data.go, used by the three tools; unit tests in internal/mcpserver/data_test.go for exact, suffix in either direction, two schemas with one table name, case, and the `kind` filter; integration tests for both stage orders and equal counts in internal/mcpserver/modeltables_integration_test.go
+- [X] T012 [US4] The join of research.md R8 in internal/mcpserver/data.go, used by the three tools; unit tests in internal/mcpserver/data_test.go for exact, suffix in either direction, two schemas with one table name, case, and the `kind` filter; integration tests for both stage orders and equal counts in internal/mcpserver/modeltables_integration_test.go
 
 ---
 
