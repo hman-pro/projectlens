@@ -191,7 +191,7 @@ func (w *walker) use(v *value, u use) (*value, bool) {
 			defer func() { w.steps = steps }()
 		}
 		classes = w.r.implementations(v.in.typ, args, skip)
-		for holder != "" && len(classes) > 0 && !slices.ContainsFunc(classes, func(o instance) bool { return !w.r.wraps(o.typ, v.in.typ) }) {
+		for holder != "" && len(classes) > 0 && !slices.ContainsFunc(classes, func(o instance) bool { return !w.r.wraps(o.typ, v.in.typ, args) }) {
 			for _, o := range classes {
 				skip = append(skip[:len(skip):len(skip)], o.typ)
 			}
@@ -258,21 +258,28 @@ func (w *walker) own() []*typ {
 	return out
 }
 
-// wraps reports a decorator of t for one entity: `Cached(IRepository<Order>
-// inner) : IRepository<Order>`.
-func (r *reader) wraps(o, t *typ) bool {
+// wraps reports a decorator of t for one entity, itself or by its base class:
+// `Cached(IRepository<Order> inner) : IRepository<Order>`.
+func (r *reader) wraps(o, t *typ, args []tref) bool {
 	if o.arity > 0 {
 		return false
 	}
-	for _, ms := range o.members {
-		for _, m := range ms {
-			if m.typeNode != nil && (m.kind == mParam || m.kind == mField || m.kind == mProperty) &&
-				slices.Contains(r.c.ref(m.typeNode, r.c.memberScope(m, r.c.instance(o))).typs, t) {
-				return true
+	yes := false
+	r.c.ancestry(r.c.instance(o), func(i instance, _ tref) bool {
+		if i.typ == nil || i.typ.kind == "interface" {
+			return true
+		}
+		for _, ms := range i.typ.members {
+			for _, m := range ms {
+				if m.typeNode != nil && (m.kind == mParam || m.kind == mField || m.kind == mProperty) {
+					a := r.c.ref(m.typeNode, r.c.memberScope(m, i))
+					yes = yes || slices.Contains(a.typs, t) && slices.EqualFunc(a.args, args, sameArg)
+				}
 			}
 		}
-	}
-	return false
+		return !yes
+	})
+	return yes
 }
 
 // nameEntity reports that one of the type arguments can be an entity: a use of
@@ -415,11 +422,7 @@ func (w *walker) targets(in instance, u use, face, from *typ) []target {
 	types := chain[first:]
 	// An override is no candidate of its own, unless a library declares what it
 	// overrides; it runs when that member is the one meant.
-	overrides := func(m *member, in instance) bool {
-		k := slices.IndexFunc(chain, func(i instance) bool { return i.typ == in.typ })
-		return m.outer.HasModifier("override") && slices.ContainsFunc(chain[k+1:], func(i instance) bool { return w.r.sameMember(i, m, in) != nil })
-	}
-	got := w.fitting(types, u, face, func(m *member, in instance) bool { return !overrides(m, in) }, true)
+	got := w.fitting(types, u, face, func(m *member, in instance) bool { return !w.r.overrides(m, in.typ) }, true)
 	for k, t := range got {
 		got[k] = w.r.overridden(t, chain)
 		if m := got[k].m; m.outer.HasModifier("abstract") {
@@ -490,6 +493,23 @@ func (r *reader) implementation(t target, chain, faces []instance) (target, bool
 	return t, t.m.node.Child("body") != nil || t.m.getter() != nil
 }
 
+// overrides reports that m of type t overrides a member that the source shows.
+func (r *reader) overrides(m *member, t *typ) bool {
+	if !m.outer.HasModifier("override") {
+		return false
+	}
+	yes, ok := r.over[m]
+	if !ok {
+		in := r.c.instance(t)
+		r.c.ancestry(in, func(i instance, _ tref) bool {
+			yes = i.typ != nil && i.typ != t && i.typ.kind != "interface" && r.sameMember(i, m, in) != nil
+			return !yes
+		})
+		r.over[m] = yes
+	}
+	return yes
+}
+
 // overridden is the member that runs for t in an object with these classes,
 // nearest first: the last override of it.
 func (r *reader) overridden(t target, chain []instance) target {
@@ -515,50 +535,63 @@ func (c *code) lists(t, face *typ) bool {
 	})
 }
 
-// fitting are the members that fit best of the nearest type with some, abstract
-// ones only when asked for.
+// fitting are the members that fit best, abstract ones only when asked for. As
+// in C# the nearest type with a member that fits decides; where an argument of
+// unknown type leaves that open, the types behind it are looked at too.
 func (w *walker) fitting(types []instance, u use, face *typ, may func(*member, instance) bool, abstract bool) []target {
-	var loose []target // of the nearest type with some that take as many arguments
+	var plain, loose []target // loose: of the nearest type with some that take as many arguments
+	best, counting := 0, true
 	for _, i := range types {
-		var plain, explicit, counted []target
-		best := map[bool]int{}
+		var explicit, counted []target
+		most, nearer, sure := 0, len(plain), false
 		for _, m := range i.typ.members[u.name] {
-			if !slices.Contains(u.kinds, m.kind) || !may(m, i) {
+			if !slices.Contains(u.kinds, m.kind) || !accepts(m, len(u.list), 0) {
 				continue
 			}
 			if (m.kind == mMethod || i.typ.kind == "interface") && m.node.Child("body") == nil && m.getter() == nil && !(abstract && (i.typ.kind == "interface" || m.outer.HasModifier("abstract"))) {
 				continue
 			}
 			ex := m.explicit()
-			if ex && (face == nil || !w.r.implementsFor(m, i, face)) {
+			if ex && (face == nil || !w.r.implementsFor(m, i, face)) || !may(m, i) {
 				continue
+			}
+			if !ex && slices.ContainsFunc(plain[:min(nearer, len(plain))], func(t target) bool { return w.r.sameSignature(t.m, t.owner, m, i) }) {
+				continue // hidden
 			}
 			t := target{m, i}
-			if accepts(m, len(u.list), 0) {
+			score, known := w.fits(m, i, u.list, u.vals)
+			if score != never {
 				counted = append(counted, t)
 			}
-			score := w.fits(m, i, u.list, u.vals)
-			if score < 0 || score < best[ex] {
-				continue
+			switch {
+			case score < 0:
+			case ex && score >= most:
+				if score > most {
+					most, explicit = score, nil
+				}
+				explicit = append(explicit, t)
+			case !ex:
+				sure = sure || known
+				if score > best {
+					best, plain, nearer = score, nil, 0
+				}
+				if score == best {
+					plain = append(plain, t)
+				}
 			}
-			to := &plain
-			if ex {
-				to = &explicit
-			}
-			if score > best[ex] {
-				best[ex], *to = score, nil
-			}
-			*to = append(*to, t)
 		}
 		if len(explicit) > 0 {
 			return explicit
 		}
-		if len(plain) > 0 {
-			return w.r.direct(plain, len(u.list))
+		if sure {
+			break
 		}
-		if loose == nil {
-			loose = counted
+		if counting && len(counted) > 0 {
+			loose, counting = counted, false
 		}
+	}
+	if len(plain) > 0 {
+		return w.r.direct(plain, len(u.list))
 	}
 	return loose
 }
@@ -651,33 +684,56 @@ func place(ps []param, list []arg) (at []int, ok bool) {
 	return at, true
 }
 
-// fits says how well a member fits a use with these arguments, -1 when it does
-// not.
-func (w *walker) fits(m *member, owner instance, list []arg, vals []*value) int {
+// never is the score of a member whose parameter no conversion makes fit; -1
+// leaves room for one that the entity's or the key's own type declares.
+const never = -2
+
+// fits says how well a member fits a use with these arguments, less than 0 when
+// it does not; sure is false when the type of an argument is not known.
+func (w *walker) fits(m *member, owner instance, list []arg, vals []*value) (score int, sure bool) {
 	ps := params(m.node.Child("parameters"))
 	at, ok := place(ps, list)
 	if !ok {
-		return -1
+		return -1, false
 	}
-	score := 0
+	sure = true
 	s := w.r.c.memberScope(m, owner)
 	for i, k := range at {
 		p := ps[k]
 		if p.variadic || p.typeNode == nil {
+			sure = false
 			continue
 		}
-		f := 0
-		if t := w.r.c.unalias(w.r.c.ref(p.typeNode, s), m.f); vals[i] != nil {
-			f = w.r.fit(vals[i], t)
-		} else {
-			f = w.fitPlain(list[i].node, t, m)
+		f, known := w.fitArg(list[i].node, vals[i], w.r.c.unalias(w.r.c.ref(p.typeNode, s), m.f), m)
+		switch {
+		case f == never:
+			return never, false
+		case f < 0 || score < 0:
+			score = -1
+		default:
+			score += f
 		}
-		if f < 0 {
-			return -1
-		}
-		score += f
+		sure = sure && known
 	}
-	return score
+	return score, sure && score >= 0
+}
+
+// fitArg is fit for one argument: n, that holds v.
+func (w *walker) fitArg(n *syntax.Node, v *value, t tref, m *member) (score int, known bool) {
+	a := w.argType(n)
+	builtin := numbers[a.name] || plains[a.name]
+	if v == nil || builtin && v.is(kObject) && v.in.typ == nil {
+		return w.fitPlain(a, t, m), builtin || a.name == lambdaType
+	}
+	open := t.param != "" || t.name == "object" || t.name == "dynamic"
+	if v.is(kObject) && v.in.typ != nil && !open && len(t.typs) == 0 && (numbers[t.name] || plains[t.name] || t.isValueType()) {
+		return never, true
+	}
+	if (v.is(kString) || v.is(kUnclear)) && !open && t.csName() != "string" && (numbers[t.name] || plains[t.name] || t.isValueType() && len(t.typs) == 0) {
+		return never, true
+	}
+	f := w.r.fit(v, t)
+	return f, f > 1 || open && !v.generic
 }
 
 const lambdaType = "=>"
@@ -746,9 +802,8 @@ var (
 	sequences = map[string]bool{"IQueryable": true, "IEnumerable": true, "ICollection": true, "IList": true, "List": true, "[]": true}
 )
 
-// fitPlain is fit for an argument that holds no value of the walk.
-func (w *walker) fitPlain(n *syntax.Node, t tref, m *member) int {
-	a := w.argType(n)
+// fitPlain is fit for an argument of type a that holds no value of the walk.
+func (w *walker) fitPlain(a, t tref, m *member) int {
 	lambda := a.name == lambdaType
 	if !lambda && !numbers[a.name] && !plains[a.name] {
 		return 0 // nothing is known
@@ -767,15 +822,17 @@ func (w *walker) fitPlain(n *syntax.Node, t tref, m *member) int {
 			return 3
 		}
 		if numbers[t.name] || plains[t.name] {
-			return -1
+			return never
 		}
 		return 0
 	case sameType(t, m, a, m, &left):
 		return 3
 	case numbers[a.name] && numbers[t.name]:
 		return 1
+	case a.name == "DateTime" && t.name == "DateTimeOffset":
+		return 1
 	case numbers[t.name] || plains[t.name] || delegates[t.name]:
-		return -1
+		return never
 	}
 	return 0
 }

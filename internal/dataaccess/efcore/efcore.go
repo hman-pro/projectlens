@@ -39,7 +39,7 @@ type Input struct {
 // Recognise finds one member's EF Core tables and the code that accesses them.
 func Recognise(in Input) dataaccess.ORMResult {
 	r := &reader{c: newCode(in), byTyp: map[*typ]*dbContext{}, ents: map[*typ]*entity{}, outside: map[string]*entity{},
-		values: map[*typ]*value{}, mutators: map[*member]bool{}, held: map[typeParam]int{}, repos: map[*typ]bool{}, impls: map[string][][]instance{}, walks: map[string]*followed{},
+		values: map[*typ]*value{}, mutators: map[*member]bool{}, held: map[typeParam]int{}, repos: map[*typ]bool{}, impls: map[string][][]instance{}, walks: map[string]*followed{}, over: map[*member]bool{},
 		regs: map[*typ][]registration{}, used: map[*typ]bool{}, res: dataaccess.ORMResult{Unattached: map[string]int{}}}
 	snapshots := r.c.readSnapshots()
 	types := r.c.findContexts()
@@ -127,6 +127,7 @@ type reader struct {
 	names    map[string][]*file // files by the type names they hold
 	bases    []function         // base functions (closings.go)
 	held     map[typeParam]int  // their accesses, by the parameter that is the entity
+	over     map[*member]bool   // see overrides
 	closing  *typ               // the class whose base functions are walked (closings.go)
 	repos    map[*typ]bool      // generic types that may stand for a repository (files.go)
 	impls    map[string][][]instance

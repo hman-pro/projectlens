@@ -95,6 +95,40 @@ func TestUsesReviewedOnceMore(t *testing.T) {
 	}
 }
 
+// What the fifth review found, in the lookup through an interface.
+func TestOverloadsOfInterfaces(t *testing.T) {
+	const repo = `class G<T>(ShopContext db) : IG<T> where T : class { public void Del(Guid id) { var x = db.Set<T>().Find(id); Del(x); } public void Del(T x) => db.Set<T>().Remove(x); public T Get(Guid id) => db.Set<T>().Find(id); public T Get(ISpec<T> s) => db.Set<T>().AsNoTracking().First(); } interface ISpec<T> { } `
+	const ir = `interface IR<T> { void Remove(T x); } class Rp<T>(ShopContext db) : IR<T> where T : class { public void Remove(T x) => db.Set<T>().Remove(x); } `
+	const reg = ` static class Reg { static void Add(Svc s) { s.AddScoped(typeof(IR<>), typeof(Rp<>)); `
+	const r, w = "M shop_orders read inferred", "M shop_orders write inferred"
+	for name, tt := range map[string]struct {
+		code string
+		want []string // of M
+	}{
+		"the row's overload in the base interface": {repo + `interface IW<T> { void Del(T x); } interface IG<T> : IW<T> { void Del(Guid id); } class S(IG<Order> r) { void M(Order o) { r.Del(o); } }`,
+			[]string{w + " via G.Del"}},
+		"the id's overload in the base interface": {repo + `interface IK<T, K> { void Del(K id); } interface IG<T> : IK<T, Guid> { void Del(T x); } class S(IG<Order> r) { void M(Guid id) { r.Del(id); } }`,
+			[]string{r + " via G.Del", w + " via G.Del"}},
+		"overloads of two interfaces side by side": {repo + `interface IK<T> { void Del(Guid id); } interface IW<T> { void Del(T x); } interface IG<T> : IK<T>, IW<T> { } class S(IG<Order> r) { void M(Order o) { r.Del(o); } }`,
+			[]string{w + " via G.Del"}},
+		"a row loaded through the base interface": {repo + `interface IK<T> { T Get(Guid id); } interface IG<T> : IK<T> { T Get(ISpec<T> s); } class S(IG<Order> r) { void M(Guid id) { var o = r.Get(id); o.Status = "s"; } }`,
+			[]string{r + " via G.Get", w}},
+		"an argument of unknown type": {repo + `interface IW<T> { void Del(T x); } interface IG<T> : IW<T> { void Del(Guid id); } class S(IG<Order> r) { void M() { r.Del(Lib.Next()); } }`,
+			[]string{w + " via G.Del"}},
+		"the nearer of two that fit": {`interface IW<T> { void Del(T x); } interface IG<T> : IW<T> { void Del(object x); } class G<T>(ShopContext db) : IG<T> where T : class { public void Del(object x) { db.Set<T>().Any(); } public void Del(T x) => db.Set<T>().Remove(x); } class S(IG<Order> r) { void M(int i) { r.Del(i); } }`,
+			[]string{r + " via G.Del"}},
+		"overloads of a class and its base": {`class A<T>(ShopContext db) where T : class { public void Del(T x) => db.Set<T>().Remove(x); } class G<T>(ShopContext db) : A<T>(db) where T : class { public void Del(Guid id) { db.Set<T>().Find(id); } } class S(G<Order> r) { void M(Order o) { r.Del(o); } }`,
+			[]string{w + " via A.Del"}},
+		"an extension with the same name":                  {`interface IG<T> { T Get(int id); } static class Ext { public static T Get<T>(this IG<T> r, string slug) => default; } class G<T>(ShopContext db) : IG<T> where T : class { public T Get(int id) => db.Set<T>().Find(id); } class S(IG<Order> r) { void M() { r.Get("a").Status = "s"; } }`, nil},
+		"an implementation in a library":                   {`interface IG<T> { T Get(int id); } class G<T>(ShopContext db) : Lib.Base<T>, IG<T> where T : class { public T Get(string slug) => db.Set<T>().Find(slug); } class S(IG<Order> r) { void M() { r.Get(5); } }`, nil},
+		"a decorator over a store with another repository": {ir + `class Remote : IR<Order> { IR<Customer> _c; public void Remove(Order x) { } } class Cached : IR<Order> { IR<Order> _i; public void M(Order x) { _i.Remove(x); } }` + reg + `s.AddScoped<IR<Order>, Remote>(); s.Decorate<IR<Order>, Cached>(); } }`, nil},
+		"two decorators with one base class": {ir + `abstract class Dec : IR<Order> { protected readonly IR<Order> Inner; protected Dec(IR<Order> i) { Inner = i; } public virtual void M(Order x) => Inner.Remove(x); } class D1 : Dec { public D1(IR<Order> i) : base(i) { } } class D2 : Dec { public D2(IR<Order> i) : base(i) { } }` + reg + `s.Decorate<IR<Order>, D1>(); s.Decorate<IR<Order>, D2>(); } }`,
+			[]string{w + " via Rp.Remove"}},
+	} {
+		t.Run(name, func(t *testing.T) { checkM(t, tt.code, tt.want) })
+	}
+}
+
 // checkM compares the accesses of the functions called M.
 func checkM(t *testing.T, code string, want []string) {
 	t.Helper()

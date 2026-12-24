@@ -296,6 +296,7 @@ as its own type parameter.
   Among overloads the one meant MUST be looked for as C# does, from the declared type upwards without
   overrides, and then the last override of it runs. For an interface these are its own members with their
   default values, and the class member with the same signature runs, an explicit implementation first.
+  An overload is ruled out only by a type that is known; where one is not, FR-011 applies to those left.
 - **FR-010**: A registration MUST be recognised by what it names, not by the container's method name: one call
   that names the interface and an implementing class as its type arguments or as `typeof` arguments, or
   `RegisterGeneric(typeof(C<>))` with `As(typeof(I<>))` in the same call chain. Calls that follow each other in a
