@@ -1133,4 +1133,4 @@ After changing any of these, update the owning doc in the same PR:
 | Runtime component or data layer | `docs/architecture.md` |
 | Index pipeline, schema, storage relationship, or query internals | `docs/internals.md` |
 | Agent installation instructions | `docs/AGENT_SETUP.md` |
-| Maintainer convention | `AGENTS.md` |
+| Maintainer convention | `CLAUDE.md` |
