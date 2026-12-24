@@ -46,7 +46,7 @@ Set 2026-12-10; every new feature follows it.
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
-| — | None. SQL tables through EF Core models (spec 014) is next. | — | — | — |
+| — | None. EF Core tables through generic base repositories is next. | — | — | — |
 
 ## Planned Tasks
 
@@ -94,7 +94,14 @@ Set 2026-12-10; every new feature follows it.
 | `P3` | Callers of an accessing function as indirect readers and writers | Planned | Spec 013 lists only the code that makes the access, unlike declared containers, which list callers up to 3 hops. Decide whether agents need it, given that `get_symbol_context` lists the callers. | A decision row here; if yes, callers are marked with `via` and `hops` and rank below direct lines. |
 | `P3` | Which database a mapped table is in | Planned | Spec 013 shows one table per member and name: `using(...)` and routers are ignored, and several services on one physical database each show their own table. Needs a declaration, since the code does not show the physical database. | A workspace can declare that members share a database, and its tables are then one; `using("archive")` with a literal names the database. |
 | `P3` | Django table names the reader gets wrong or leaves out | Planned | An `AppConfig` with a computed name outside its app's package is recorded under its own package, so the app can get a default label; Django shortens a name above the database's limit (63 characters on PostgreSQL), the index keeps the full one. | Each case gives Django's name or counts as a model without a table name, with tests. |
-| `P1` | SQL tables through EF Core models (spec 014) | Planned | After spec 013, on its storage and answers. Known hard cases: derived entities stored in one table, `ToTable` on a local or in a `ModelBuilder` extension method, tables declared by a framework base class (`IdentityDbContext`), LINQ joins, contexts in another project, and updates that name no table (a tracked entity and `SaveChanges`, `Entry(e).State`, `Entry(e).CurrentValues`). The C# extractor drops generic arguments, attribute arguments and LINQ sources today. | `get_data_context` on a table an EF Core model maps lists its C# readers and writers. |
+| `P1` | EF Core tables through generic base repositories | Planned | Split from spec 014. `Repository<T>` with `Set<T>()` or a `DbSet<T>` member: calls on the inherited members in concrete subclasses, and the base's own methods for each entity it is closed over. Counted as `generic_entity` today (67 accesses in Bitwarden, and all 7 of the loaded-row functions spec 014 misses there). | `get_data_context` on a table lists the functions that reach it through a generic base, and says through which method. |
+| `P2` | EF Core tables reached through a relation, and accesses to join tables | Planned | Out of scope of spec 014: `Include(o => o.Items)`, `order.Items.Add(...)`, and rows of a many-to-many join table no code names. With the Django row on relations above. | Such an access is listed for the related or join table, `inferred`. |
+| `P2` | Columns, keys and relations from EF Core entities | Planned | Out of scope of spec 014. The model snapshot states columns, keys and relations; migrations need no replay. | `get_data_context` on a table a snapshot names returns its columns and foreign keys. |
+| `P2` | EF Core contexts and entities of another member | Planned | Out of scope of spec 014: a context or entity in a library member is not seen from its consumer, and one member that writes one table name in several databases shows one table. With the rows on models from another member and on which database a table is in. | A consumer of a library member's context is listed for its tables. |
+| `P3` | EF Core projects without a snapshot: names the mapping code does not show | Planned | Out of scope of spec 014: entities known only through a relation, implicit join tables (one of 81 Bitwarden entities), and contexts or entities in files marked as generated (scaffolding from an existing database). | Each form gets EF Core's name, or is counted as a model without a table name. |
+| `P3` | EF6, linq2db and other .NET ORMs; library services over a context | Planned | Out of scope of spec 014: `System.Data.Entity`, linq2db without EF Core, NHibernate, and services such as Identity's `UserManager`, which reach tables no code names. | Decided per library from public code that uses it, or a row here records why not. |
+| `P3` | Bracketed SQL Server names in `.sql` migrations | Planned | `internal/datastore/migration_parser.go` does not read `CREATE TABLE [dbo].[Order]`, so such a project gets no join between its scripts and its entities. | The table is indexed as `dbo.Order` with its columns and joins its entity. |
+| `P3` | EF Core reader: small gaps | Planned | From spec 014's measurement: a query extension called as a static method (`EntityFrameworkQueryableExtensions.FirstOrDefaultAsync(set)`) is a `reference`; `Select(mapper.Map<T>)` with a method group gives no element type. | Each form has its direction or type, with a test. |
 | `P2` | SQL tables through SQLAlchemy models | Planned | After spec 013, on its storage and answers (`__tablename__`, `select(M)`, `session.query(M)`, `session.add`). | As spec 013, for SQLAlchemy models. |
 | `P2` | Raw SQL strings in C#/Python, Dapper and stored procedures | Planned | Includes Django's `raw()` (today a reference of unknown direction to its model's table) and cursors. Attach only to a table already known, since `FROM c` in these languages is usually a document-database query. | A literal query on a known table lists its reader or writer. |
 | `P2` | Go SQL scanner accuracy | Planned | `internal/datastore/indexer.go` finds the calling function by bare name and takes the first match, so same-named functions in other packages get each other's edges; `sql_scanner.go` gives every table of a statement the first keyword's direction, so `INSERT ... SELECT` marks the source tables as written. | Each edge starts at the function that holds the query, and each table has its own direction, with tests. |
@@ -182,7 +189,7 @@ Additional future-spec inputs:
 
 ## Suggested Sequence
 
-1. Now: SQL tables through EF Core models, then inherited library helpers; the HTTP value-set
+1. Now: EF Core tables through generic base repositories, then inherited library helpers; the HTTP value-set
    follow-ups (memory, list size, residuals) when callers work resumes.
 2. Revisit Confluence only if external document/context ingestion becomes
    a product priority again.

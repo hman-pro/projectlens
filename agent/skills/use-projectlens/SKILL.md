@@ -349,19 +349,26 @@ These are the recurring shapes. Follow them — don't reinvent.
    the list may still reach the container through an untyped parameter or a
    second library, which are not linked. `through` on a line or an
    unresolved call is the interface method the call passes.
-   **SQL tables of Django models** (`provenance: orm`, `models[]` names the
+   **SQL tables of Django models and EF Core entities** (`provenance: orm`, `models[]` names the
    classes) read differently:
    - `extracted`: the code names the model, whose table name is stated.
-     `inferred`: the table name is Django's default, or the model is known
-     through a variable, a type or a project method (`via`). `ambiguous`:
+     `inferred`: the table name is the framework's default, or the model is
+     known through a variable, a loaded row, a type or a project method
+     (`via`). `ambiguous`:
      the code allows several models, so the table itself is unsure and the
      line has no `candidate_databases`; read the call site.
    - `reference`: the code uses the table, but the direction is unknown (a
-     project method that shows no read or write, or `raw()`). Before a schema
+     project method that shows no read or write, an unknown extension
+     method, or `raw()`). Before a schema
      change, treat it as a possible writer and open it.
    - `model_tables_missing[]` names repositories whose model tables are
      unknown until `lens reindex` runs there. A `not_found` or an empty
      answer proves nothing about them.
+   - C#: a function that loads a row and changes it is a writer (`both`),
+     with or without `SaveChanges`. Accesses through a generic base
+     repository (`Set<T>()`) are not attached to a table: when
+     `index_status` shows `generic_entity` in `unattached`, Read/Grep the
+     repositories before saying that nothing uses a table.
    - Lines are the code that makes the access, never its callers: use
      `get_symbol_context` on a reader or writer for those.
    - Go lines (`sql_scanner`) are missing if `index-datastore` has not run
@@ -377,7 +384,7 @@ For an overview ("what containers exist, and who touches them?") call
 `unresolved_count`: catalog members without a value). Containers are
 recognised only when the workspace declares its data (`datastore.data`);
 with no declaration only SQL tables appear, from `.sql` migrations and from
-Django models (kind `sql`; listed even when no code uses them).
+Django models and EF Core entities (kind `sql`; listed even when no code uses them).
 `index_status` shows a `data` block per member when there is a declaration,
 and always `model_tables`: `null` means unknown, re-index the member, not
 "no tables". Its `models_without_table` and `unattached` counts are the known
@@ -411,10 +418,10 @@ These are the failure modes to avoid:
 - **gRPC, queue and generated-client dependencies** and **imports** — not
   recorded; use `repo: "*"` to find same-named symbols, then Read/Grep the
   call sites. (HTTP calls between services: `get_http_links`.)
-- **SQL strings in C#/Python and ORMs other than Django** (EF Core,
-  SQLAlchemy, cursors) — not recorded, so a table without such readers may
-  still have them: Read/Grep. Covered: Django models, SQL in Go, and declared
-  document-database access from C#/Python. For Django, tables reached
+- **SQL strings in C#/Python and ORMs other than Django and EF Core** (EF6,
+  Dapper, SQLAlchemy, cursors) — not recorded, so a table without such readers may
+  still have them: Read/Grep. Covered: Django models, EF Core entities, SQL in Go, and declared
+  document-database access from C#/Python. For both, tables reached
   through a relation, columns of a table with no `.sql` migration, and models
   defined in another repository are not covered.
 - Questions about **the user's own intent or this conversation** — answer

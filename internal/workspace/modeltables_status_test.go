@@ -24,8 +24,12 @@ func TestModelTablesFromMeta(t *testing.T) {
 	}{
 		{"missing", storage.ModelTablesMeta{}, `null`},
 		{"old version", meta("0", full), `null`},
+		{"facts of spec 013", meta("1", full), `null`},
 		{"current", meta(storage.ModelTablesVersion, full),
 			`{"tables":334,"models_without_table":1,"accesses":5012,"unattached":{"unknown_model":41}}`},
+		// Spec 014's reasons pass through; the snapshot digest stays inside.
+		{"EF Core", meta(storage.ModelTablesVersion, `{"tables":3,"models_without_table":0,"accesses":9,"snapshots":"ab12","unattached":{"generic_entity":4,"raw_sql":1,"no_table":2}}`),
+			`{"tables":3,"models_without_table":0,"accesses":9,"unattached":{"generic_entity":4,"no_table":2,"raw_sql":1}}`},
 		// The indexer stores a null map when nothing is unattached.
 		{"no models", meta(storage.ModelTablesVersion, `{"tables":0,"models_without_table":0,"accesses":0,"unattached":null}`),
 			`{"tables":0,"models_without_table":0,"accesses":0,"unattached":{}}`},
