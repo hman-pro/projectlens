@@ -49,7 +49,6 @@ func TestIntegration_IndexStatusModelTables(t *testing.T) {
 			v = json.RawMessage("absent")
 		}
 		got[repo] = string(v)
-		t.Logf("%s: model_tables = %s", repo, v)
 	}
 	if got["billing-svc"] != "null" {
 		t.Errorf("billing-svc = %s, want null", got["billing-svc"])
@@ -79,5 +78,4 @@ func TestIntegration_IndexStatusModelTables(t *testing.T) {
 	if tables == 0 || shop.Tables != tables || shop.Accesses != edges || shop.Unattached == nil {
 		t.Errorf("shop-svc = %s, stored %d tables and %d edges", got["shop-svc"], tables, edges)
 	}
-	t.Logf("text:\n%s", resultText(res))
 }

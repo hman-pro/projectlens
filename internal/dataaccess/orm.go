@@ -6,6 +6,25 @@ import (
 	"github.com/hman-pro/projectlens/internal/syntax"
 )
 
+// The Django reader, in the order to read it (specs/013-django-model-tables):
+//
+//  1. Index and models: django_models.go builds djangoIndex once per member
+//     and reads each model's Meta, app label and table name. The classes it
+//     indexes, names followed through imports and re-exports, string values
+//     and the method resolution order are in django_classes.go.
+//  2. Scopes and names: django_access.go, "scopes" and "classes": what a name
+//     holds in a function, and which classes it denotes there.
+//  3. Chains: django_access.go, "chains" and "result": accessReader walks
+//     each chain of calls from a manager, query set or instance and records
+//     its table and direction, or why it is unattached.
+//  4. Continued queries: django_continued.go joins a chain that goes on
+//     through a variable into one access.
+//  5. Managers: django_access.go, "managers", finds the manager a model has
+//     under a name; django_managers.go says of which class a manager or query
+//     set is, and which definition a step calls.
+//  6. Methods: django_methods.go reads from a project method's body what it
+//     returns and whether it reads or writes.
+
 // Name sources of a MappedModel: how its table name is known.
 const (
 	NameExplicit   = "explicit"   // the model states it

@@ -1510,7 +1510,8 @@ func (w *walker) rootExpr(n *sitter.Node) syntax.Expr {
 }
 
 // spine is Expr.Spine of n: nil unless its receiver chain is deeper than
-// MaxExprDepth and at most MaxSpineSteps long. The chain is measured before any step is allocated.
+// MaxExprDepth and at most MaxSpineSteps long. The chain is measured before
+// any step is allocated.
 func (w *walker) spine(n *sitter.Node) []syntax.SpineStep {
 	depth, ok := w.chain(n, nil)
 	if !ok || depth <= syntax.MaxExprDepth {

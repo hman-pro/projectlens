@@ -77,6 +77,4 @@ func TestStatusReportModelTables(t *testing.T) {
 			t.Errorf("text lacks %q", want)
 		}
 	}
-	t.Logf("text:\n%s", text.String())
-	t.Logf("json:\n%s", raw)
 }

@@ -923,7 +923,7 @@ def b(qs):
 	})
 }
 
-func TestDjangoReviewMinors(t *testing.T) {
+func TestDjangoModelBehindAName(t *testing.T) {
 	runAccessCases(t, []accessCase{
 		{name: "built-in types in a union", code: `
 def a(o: Order | int):

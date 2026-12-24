@@ -106,7 +106,7 @@ func checkRows(t *testing.T, what string, got, want []string) {
 
 // TestIndexer_ModelTables: a code run stores the member's mapped tables,
 // models, orm edges and counts, the same with a data declaration, whose
-// exclusions do not apply (spec 013 T008).
+// exclusions do not apply.
 func TestIndexer_ModelTables(t *testing.T) {
 	for name, opts := range map[string]Options{
 		"without a declaration": {},
