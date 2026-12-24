@@ -368,12 +368,15 @@ These are the recurring shapes. Follow them — don't reinvent.
      with or without `SaveChanges`.
    - C#, `for_classes` on a line (`for OrderRepository` in the text): the
      symbol is a function of a generic base class (`Repository<T>`), and it
-     touches this table for objects of those subclasses only. Its callers
-     are not split by table: `get_symbol_context` on it lists the callers
-     for every table, so keep those that use a class in `for_classes`.
-   - C#: a generic repository used without a subclass (`IRepository<Order>`
-     from the container, `new Repository<Order>(db)`) and a query handed
-     out by a member are not attached. When `index_status` shows
+     touches this table for objects of those subclasses only. Callers
+     through a subclass are not split by table: `get_symbol_context` on it
+     lists the callers for every table, so keep those that use a class in
+     `for_classes`.
+   - C#: code that uses a generic repository by its entity
+     (`IRepository<Order>` from the container, `new Repository<Order>(db)`)
+     is a reader or writer itself, with the repository's function in `via`.
+   - C#: a query that another member hands out is a `reference` there, and
+     what its callers do with it is not listed. When `index_status` shows
      `generic_entity` in `unattached`, Grep for `<Order>` before saying
      that nothing uses the table.
    - Lines are the code that makes the access, never its callers: use
