@@ -35,6 +35,10 @@
   one; an f-string or call is unreadable. `Meta` inheritance follows Django: a class without its own
   `Meta` inherits its abstract parent's, one with `class Meta(Parent.Meta)` inherits the options it
   does not set; `abstract` never passes on.
+- What the member does not show stays unreadable (FR-003): candidates of one written base, constant or
+  `Meta` that disagree on an option; a name whose explicit import is not found in the member, even when
+  a fallback binds it too; and a model without its own `Meta` whose first base with possible options is
+  a class of an installed library (Django's own and the standard library's excepted).
 - App label: `Meta.app_label`; else the `label`, else the last part of `name`, of the `AppConfig`
   subclass whose `name` is the longest dotted prefix of the model's module; else the last part of the
   package that holds the `models` module or package.
