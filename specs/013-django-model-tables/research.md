@@ -80,7 +80,9 @@
   read it, the result is no instance, and `save()` and `delete()` on it are counted as
   `unknown_instance`. The exception is an override of a Django method (`get`, `first`, `create`)
   whose body nobody can read: it keeps Django's return kind, `inferred`, because an override keeps
-  its base's contract unless it shows otherwise.
+  its base's contract unless it shows otherwise. A number or string a variable starts with says
+  nothing when another binding shows a row, and a list or tuple is no evidence against a Django
+  method that gives a pair or a list (`get_or_create`, `bulk_create`).
 - **Alternative rejected:** module-wide or cross-function tracking of instances: a guess.
 
 ## R6. Trust and edges
