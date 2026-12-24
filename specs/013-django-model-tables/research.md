@@ -67,7 +67,8 @@
   `earliest`, `latest`, or a project method); `iter` over a chain that returns rows (not `values`,
   `values_list`, `aggregate`, `count`, `exists`, `dates`, `datetimes`, `in_bulk`); `first` of
   `get_or_create` or `update_or_create`; a parameter or local whose declared type is M; `self` in a
-  method of a concrete model. Bindings to different models make the access `ambiguous`; one unknown
+  method of a concrete model, `super().save()` and `super().delete()` there included. A variable of an
+  enclosing function counts when the inner function does not bind the name. Bindings to different models make the access `ambiguous`; one unknown
   binding makes it unattached.
 - **Alternative rejected:** module-wide or cross-function tracking of instances: a guess.
 
