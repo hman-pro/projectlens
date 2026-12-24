@@ -47,6 +47,14 @@ func (n *Node) Of(kinds ...string) *Node {
 // Is reports whether n is of one of the kinds.
 func (n *Node) Is(kinds ...string) bool { return n != nil && slices.Contains(kinds, n.Kind) }
 
+// Str returns the node's Text, "" for no node.
+func (n *Node) Str() string {
+	if n == nil {
+		return ""
+	}
+	return n.Text
+}
+
 // Last returns the last child, or nil.
 func (n *Node) Last() *Node {
 	if n == nil || len(n.Children) == 0 {

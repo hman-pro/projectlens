@@ -64,10 +64,10 @@ func TestTreeFieldsTextAndLines(t *testing.T) {
 
 func TestTreeStrings(t *testing.T) {
 	for src, want := range map[string]string{
-		`"a\"b"`:       `a\"b`,
-		`@"a""b"`:      `a"b`,
+		`"a\"b"`:        `a\"b`,
+		`@"a""b"`:       `a"b`,
 		`"""a "b" c"""`: `a "b" c`,
-		`""`:           ``,
+		`""`:            ``,
 	} {
 		root := parseTree(t, "class C { string s = "+src+"; }")
 		for _, k := range []string{"string_literal", "verbatim_string_literal", "raw_string_literal"} {
