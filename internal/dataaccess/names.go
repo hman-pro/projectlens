@@ -193,13 +193,13 @@ func newPyReexports(files []syntax.FileResult) *pyReexports {
 		modules: map[[2]string]bool{}, defined: map[[3]string]bool{},
 		bound: map[[3]string]bool{}, memo: map[[2]string][]string{},
 	}
-	project := map[string]string{} // Python file path -> project
+	byProject := map[string][]syntax.FileResult{}
 	for i := range files {
 		f := &files[i]
 		if f.Language != "python" {
 			continue
 		}
-		project[f.Path] = f.Project
+		byProject[f.Project] = append(byProject[f.Project], *f)
 		rx.modules[[2]string{f.Project, f.Package}] = true
 		for _, s := range f.Symbols {
 			if typeKinds[s.Kind] && !s.Exported {
@@ -218,9 +218,13 @@ func newPyReexports(files []syntax.FileResult) *pyReexports {
 			}
 		}
 	}
-	for _, re := range resolve.Reexports(files) {
-		k := [2]string{project[re.File], re.Module}
-		rx.rows[k] = append(rx.rows[k], re)
+	// Per project: Reexports keeps one row per module, name and target, and
+	// two projects may each hold that module.
+	for project, fs := range byProject {
+		for _, re := range resolve.Reexports(fs) {
+			k := [2]string{project, re.Module}
+			rx.rows[k] = append(rx.rows[k], re)
+		}
 	}
 	return rx
 }
@@ -279,9 +283,19 @@ func (rx *pyReexports) expand(project, q string) []string {
 // (`from tm import *` -> tm.name.rest, only for a name tm binds, never a
 // private or unexported name).
 func (rx *pyReexports) rewrite(project string, n rxName) []rxName {
+	var out []rxName
+	rx.step(project, n, func(to rxName, _ rxStep) { out = append(out, to) })
+	return out
+}
+
+// rxStep is the import statement behind one rewrite: the name bound in the
+// module ("*" for a wildcard) and that module.
+type rxStep struct{ module, name string }
+
+// step calls yield for each rewrite of n (see rewrite).
+func (rx *pyReexports) step(project string, n rxName, yield func(to rxName, by rxStep)) {
 	rx.steps++
 	segs := strings.Split(n.q, ".")
-	var out []rxName
 	for k := max(n.from, 1); k < len(segs); k++ {
 		mod, name, rest := strings.Join(segs[:k], "."), segs[k], strings.Join(segs[k+1:], ".")
 		for _, re := range rx.rows[[2]string{project, mod}] {
@@ -291,13 +305,12 @@ func (rx *pyReexports) rewrite(project string, n rxName) []rxName {
 				if !rx.wildcardCarries(project, re.TargetModule, name) {
 					continue
 				}
-				out = append(out, rxName{joinDot(re.TargetModule, name, rest), from})
+				yield(rxName{joinDot(re.TargetModule, name, rest), from}, rxStep{mod, "*"})
 			case re.Name == name:
-				out = append(out, rxName{joinDot(re.TargetModule, re.TargetName, rest), from})
+				yield(rxName{joinDot(re.TargetModule, re.TargetName, rest), from}, rxStep{mod, name})
 			}
 		}
 	}
-	return out
 }
 
 // wildcardCarries reports whether `from module import *` carries name: a

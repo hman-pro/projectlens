@@ -91,6 +91,22 @@ func TestReexportsStayInsideTheProject(t *testing.T) {
 	wantRows(t, recognise(t, 5, lib, rep))
 }
 
+// Two projects with one re-export in modules of one name each keep theirs.
+func TestReexportOfTwoProjects(t *testing.T) {
+	var fs []*fileBuilder
+	for _, p := range []string{"a", "b"} {
+		db := pyFile(t, p+"/pkg/db.py", "pkg.db").imp("C", "pkg.catalog", "C")
+		db.fr.Project = p
+		fs = append(fs, db)
+	}
+	rx := newPyReexports(files(fs...))
+	for _, p := range []string{"a", "b"} {
+		if got := rx.expand(p, "pkg.db.C"); len(got) != 2 || got[1] != "pkg.catalog.C" {
+			t.Errorf("pkg.db.C in %s = %q", p, got)
+		}
+	}
+}
+
 func TestWildcardReexportCarriesOnlyExportedNames(t *testing.T) {
 	cat := pyFile(t, "pkg/catalog.py", "pkg.catalog")
 	cat.class("C", "") // not exported: a literal __all__ leaves it out
