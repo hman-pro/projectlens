@@ -46,7 +46,7 @@ Set 2026-12-10; every new feature follows it.
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
-| — | None. SQL/ORM data access and inherited library helpers are next. | — | — | — |
+| — | None. SQL tables through Django models (spec 013), then EF Core (spec 014), are next. | — | — | — |
 
 ## Planned Tasks
 
@@ -83,7 +83,11 @@ Set 2026-12-10; every new feature follows it.
 | `P3` | Declared fields of a type wholly outside the workspace keep the way-5 data-link fallback | Planned | Found in spec 005 final review. `self.session: requests.Session; self.session.get()` still lets the way-5 row link to any workspace helper named `get`, though the declaration proves the receiver is no workspace type. Dropping the fallback when the type is undefined in the workspace would also drop links for third-party interfaces implemented in a workspace library (FR-008's reason). Decide and record. | A decision row here, with a test pinning the chosen behaviour. |
 | `P2` | Residue census: size a model-assisted resolution stage | Planned | Run the spec 005 `syntax resolution` counts (`typed`, `typed_outside`, `kept`, `by_name`, `no_edge`) on a real workspace, per language and project, and sample the `by_name` and `no_edge` calls by cause. Input to whether a model-assisted stage (a model choosing among statically listed candidates, under its own provenance) is worth a spec. | A census table with counts and sampled causes is recorded, and the decision is a row here. |
 | `P2` | Data-access chains through a second library (consumer → library A helper → library B helper) | Planned | Follow-on of spec 004, which crosses one project boundary only. | A consumer reaching a container through two libraries is listed, `inferred`, within the hop budget. |
-| `P1` | SQL and ORM data access from C#/Python onto the same data nodes | Planned | Write the Spec Kit spec. Raised from P2 because relational stores are the common case: recognise SQL strings and ORM entity mappings in C#/Python and attach `reads_table`/`writes_table` edges to the existing `datastore_tables` nodes, with trust labels, as spec 003 did for document containers. | `get_data_context` on a migration table lists C#/Python readers and writers beside the Go SQL scanner's. |
+| `P1` | SQL tables through Django models (spec 013, [specs/013-django-model-tables/](../specs/013-django-model-tables/)) | Planned | Spec confirmed; plan and implementation in progress. Tables come from the model classes, not from replayed ORM migrations and not only from tables already known: most C#/Python projects have no `.sql` file that creates a table. Builds the shared part (mapped tables per member, the join with migration tables, tool answers) on the ORM with the fewest unknowns. | `get_data_context` on a table a Django model maps lists its Python readers and writers, beside the Go SQL scanner's when a `.sql` migration defines the same table. |
+| `P1` | SQL tables through EF Core models (spec 014) | Planned | After spec 013, on its storage and answers. Known hard cases: derived entities stored in one table, `ToTable` on a local or in a `ModelBuilder` extension method, tables declared by a framework base class (`IdentityDbContext`), LINQ joins, contexts in another project, and updates that name no table (a tracked entity and `SaveChanges`, `Entry(e).State`, `Entry(e).CurrentValues`). The C# extractor drops generic arguments, attribute arguments and LINQ sources today. | `get_data_context` on a table an EF Core model maps lists its C# readers and writers. |
+| `P2` | SQL tables through SQLAlchemy models | Planned | After spec 013, on its storage and answers (`__tablename__`, `select(M)`, `session.query(M)`, `session.add`). | As spec 013, for SQLAlchemy models. |
+| `P2` | Raw SQL strings in C#/Python, Dapper and stored procedures | Planned | Attach only to a table already known, since `FROM c` in these languages is usually a document-database query. | A literal query on a known table lists its reader or writer. |
+| `P2` | Go SQL scanner accuracy | Planned | `internal/datastore/indexer.go` finds the calling function by bare name and takes the first match, so same-named functions in other packages get each other's edges; `sql_scanner.go` gives every table of a statement the first keyword's direction, so `INSERT ... SELECT` marks the source tables as written. | Each edge starts at the function that holds the query, and each table has its own direction, with tests. |
 | `P2` | Summarization on by default | Planned | Direction (above). `configs/index.yaml` already sets `summarization.enabled: true`, but `AGENTS.md` and `docs/operations.md` ("summarization is disabled by default") say off. Make the defaults and docs agree, and check a fresh `index-all` summarizes without extra setup. | A fresh workspace index writes package summaries with the shipped config, and every doc says summarization is on by default. |
 | `P2` | `lens` CLI as the agents' action surface | Planned | Direction (above). Give every operational command (`workspace init/sync/list`, `index-*`, `status`, `eval-http`) `--json` output and documented exit codes, and add a skill that teaches agents to drive them; MCP stays the context surface. | An agent sets up, indexes and checks a workspace using only `lens` commands with `--json`, guided by the skill. |
 | `P2` | OpenCode support | Planned | Direction (above). Add `agent/opencode/` (MCP config, skills wiring) beside `agent/claude/` and `agent/codex/`, and its section in `docs/AGENT_SETUP.md`. | OpenCode connects to `lens-mcp` and uses the canonical skills, following `docs/AGENT_SETUP.md`. |
@@ -165,7 +169,7 @@ Additional future-spec inputs:
 
 ## Suggested Sequence
 
-1. Now: SQL/ORM data access from C#/Python, then inherited library helpers; the HTTP value-set
+1. Now: SQL tables through Django models, then EF Core, then inherited library helpers; the HTTP value-set
    follow-ups (memory, list size, residuals) when callers work resumes.
 2. Revisit Confluence only if external document/context ingestion becomes
    a product priority again.
