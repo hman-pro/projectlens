@@ -26,5 +26,5 @@ Each indexed member gains `model_tables`:
 ```
 
 `null` when the member's facts are missing or old (re-index it); absent when it is not indexed.
-Text: `model tables: 334 (1 model without a table name), 5012 accesses, 41 unattached`, or
-`model tables: unknown, re-index`.
+Text: `model tables: 334 (1 model without a table name), 5012 accesses, 41 unattached (unknown_model=41)`,
+the reasons sorted by name and left out when nothing is unattached, or `model tables: unknown, re-index`.

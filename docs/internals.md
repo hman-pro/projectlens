@@ -1,6 +1,6 @@
 # ProjectLens Internals
 
-Last verified against: `cmd/lens`, `internal/indexer`, `internal/syntax`, `internal/dataaccess`, `internal/datastore`, `internal/history`, `internal/mcpserver`, `internal/workspace`, `internal/tui`, `internal/storage`, `migrations/*.up.sql`, and `migrations/catalog/`, `internal/httpeval`, and `internal/httplink` on 2026-12-10 (the multi-language sections follow [`specs/001-multi-language-indexing/`](../specs/001-multi-language-indexing/); the workspace sections follow [`specs/002-workspaces/`](../specs/002-workspaces/); the data-access sections follow [`specs/003-shared-data-containers/`](../specs/003-shared-data-containers/) and [`specs/004-cross-repo-data-consumers/`](../specs/004-cross-repo-data-consumers/); the HTTP link sections follow [`specs/009-cross-service-http-links/`](../specs/009-cross-service-http-links/) and [`specs/010-honest-http-callers/`](../specs/010-honest-http-callers/)).
+Last verified against: `cmd/lens`, `internal/indexer`, `internal/syntax`, `internal/dataaccess`, `internal/datastore`, `internal/history`, `internal/mcpserver`, `internal/workspace`, `internal/tui`, `internal/storage`, `migrations/*.up.sql`, and `migrations/catalog/`, `internal/httpeval`, and `internal/httplink` on 2026-12-10 (the multi-language sections follow [`specs/001-multi-language-indexing/`](../specs/001-multi-language-indexing/); the workspace sections follow [`specs/002-workspaces/`](../specs/002-workspaces/); the data-access sections follow [`specs/003-shared-data-containers/`](../specs/003-shared-data-containers/) and [`specs/004-cross-repo-data-consumers/`](../specs/004-cross-repo-data-consumers/); the HTTP link sections follow [`specs/009-cross-service-http-links/`](../specs/009-cross-service-http-links/) and [`specs/010-honest-http-callers/`](../specs/010-honest-http-callers/); the model-table sections follow [`specs/013-django-model-tables/`](../specs/013-django-model-tables/), 2026-12-24).
 
 This guide explains how ProjectLens works under the hood without requiring a code walk.
 
@@ -48,10 +48,11 @@ flowchart TD
 6. Orphan-edge cleanup deletes edges whose symbol endpoint no longer exists, for every provenance except `knowledge`. Knowledge anchors keep dangling, as before, until a re-anchoring feature exists.
 7. Chunks are symbol-shaped in every language, not arbitrary token windows, and stay bounded before embedding.
 8. Graph construction: the Go call graph emits `calls` and `implements` edges and runs only when the census found Go files; if it fails, the Go language is recorded as degraded and the run continues. Go `callgraph` and `parser` edges are replaced each run the same way, deleted just before the new set is inserted and only once the graph has built, so a failed build leaves the old edges. The syntax resolver replaces all `syntax` edges (see below).
-9. Data access, logged as step 9b (only when the workspace declares `datastore.data`): see [Data Access Step](#data-access-step).
-10. HTTP facts, logged as step 9c (every member): see [HTTP Facts Step](#http-facts-step); the workspace link step that uses them runs after the index commands ([HTTP Link Step](#http-link-step)).
-11. Per-language results are written to the code stage's `index_runs.metrics.languages` (see [Per-language run metrics](#per-language-run-metrics)).
-12. Summaries and embeddings are generated for missing work, depending on the command and provider configuration.
+9. Model tables, step 9a (every member): see [Model Tables Step](#model-tables-step).
+10. Data access, logged as step 9b (only when the workspace declares `datastore.data`): see [Data Access Step](#data-access-step).
+11. HTTP facts, logged as step 9c (every member): see [HTTP Facts Step](#http-facts-step); the workspace link step that uses them runs after the index commands ([HTTP Link Step](#http-link-step)).
+12. Per-language results are written to the code stage's `index_runs.metrics.languages` (see [Per-language run metrics](#per-language-run-metrics)).
+13. Summaries and embeddings are generated for missing work, depending on the command and provider configuration.
 
 ### Syntax Pipeline (C# and Python)
 
@@ -127,6 +128,23 @@ The CLI and search routing read stored edges and are not dispatched.
 #### Per-language run metrics
 
 The code stage's `index_runs.metrics` gains `languages: {<lang>: {files, symbols, edges, status, reason?, dropped_edges?}}`, with `status` one of `ok`, `degraded`, `failed`. `dropped_edges` appears only when nonzero: resolved C#/Python edges skipped because an endpoint's SCIP id is declared by more than one file (for example `app.py` and `app/__init__.py` in one project). Languages with zero files are omitted. MCP `index_status` exposes it as top-level `languages`, `lens report` renders a per-language line, and the TUI runs panel shows it generically. A repository with no supported source files completes and says so instead of reporting a silent success.
+
+### Model Tables Step
+
+Runs inside the code stage for every member, after the syntax edges and before the data access step; it needs no declaration. What users see: [`operations.md`](operations.md#model-tables). Design: [`specs/013-django-model-tables/`](../specs/013-django-model-tables/) (research R1-R8).
+
+| Part | Where | What it does |
+|---|---|---|
+| Facts | `internal/syntax/python` | Calls also record that they are inside a longer chain, the full receiver chain when it is deeper than the expression tree, and what a loop target or an unpacked name comes from. |
+| Models | `internal/dataaccess/django_models.go`, `django_classes.go` | A class is a model when its bases, followed through imports and re-exports over all projects of the member, reach Django's `Model` or one of Django's abstract models. The table name follows Django's rules for `Meta`, abstract parents, proxies and app labels. Test files and `migrations` packages are left out. |
+| Accesses | `django_access.go`, `django_continued.go` | Each chain is read whole, from its root. Names are looked up by Python's scope rules, and a name holds what all its bindings in the function allow. A query set in a variable continues in the same function, and a start that a later chain continues is not reported twice. |
+| Project methods | `django_managers.go`, `django_methods.go` | The direction of a manager, query-set or model method the project defines comes from its body, following further project methods to a fixed depth: a write if the body writes the model, else a read if it queries it, else a reference. |
+| Store | `internal/indexer/modeltables.go`, `internal/storage/modeltables.go` | `ReplaceModelTables`, one transaction: upsert the tables (ids stay stable), replace `mapped_models` and the `orm` edges, delete tables no model maps, write `model_tables_meta`. One edge is kept per (source, table, edge type), the most certain first, then the smallest line; a reference is dropped when the same source reads or writes the table. A source without a stored symbol, or whose SCIP id several files declare, is skipped and logged. |
+
+- **Unknown, never a guess.** A name with an unreadable binding, an import the member does not hold, or bases that disagree gives no table name or no access; the access is counted by reason when it is known to be one. Following names, ordering base classes and reading method bodies each have a fixed work budget per question, so hostile or generated code cannot make the step slow without limit. When a budget runs out, the table name is unreadable, the model is unknown or the direction is a reference. A remembered answer is charged again to each question that uses it, so what fits in a budget does not depend on the order of the questions.
+- **When it runs.** Every code run that has work replaces the facts whole. A run with nothing to do stores them only when the version in `model_tables_meta` is missing or old. A member with no source files stores empty facts, so it reads as zero tables, not as unknown.
+- **The join runs when a tool answers.** `joinModelTables` (`internal/mcpserver/data.go`) gives a mapped table the kind and name of the member's migration table of the same name. Without an exact match it takes the one migration table with that name apart from the schema, provided migrations and models together give the name at most one schema. `get_data_context`, `list_data_containers` and `get_symbol_context` share it, so stage order does not matter and nothing joined is stored.
+- **No spreading.** `orm` edges are never helpers in the [cross-repository join](#cross-repository-links), so callers of an accessing function are not listed.
 
 ### Data Access Step
 
@@ -233,7 +251,7 @@ A call is in the `not_ruled_out` part when it is not linked to the endpoint and 
 
 `index-datastore` scans configured migration paths and SQL scan paths. It writes `datastore_tables` and emits polymorphic edges from code symbols or files to datastore tables for read/write relationships.
 
-`get_data_context` and `list_data_containers` read this stage's tables (`origin = 'migration'`), their columns, and the SQL scanner edges, beside the data-access nodes of the code stage. The other `datastore_tables` readers (knowledge `table` anchors, hot tables, `lens export graph`, the TUI count) read only `origin = 'migration'` rows.
+`get_data_context` and `list_data_containers` read this stage's tables (`origin = 'migration'`), their columns, and the SQL scanner edges, beside the data-access nodes and [model tables](#model-tables-step) of the code stage. The scanner's edges start at stored Go symbols, so a code run that replaces those symbols drops them (orphan-edge cleanup) until this stage runs again. The other `datastore_tables` readers (knowledge `table` anchors, hot tables, `lens export graph`, the TUI count) read only `origin = 'migration'` rows.
 
 ### History And Coupling Stage
 
@@ -289,10 +307,10 @@ Every edge carries two text-enum axes alongside the numeric `confidence` score:
 
 | Column | Vocabulary | Meaning |
 |---|---|---|
-| `provenance` | `parser`, `callgraph`, `sql_scanner`, `history`, `knowledge`, `docs`, `syntax`, `data_access` (plus `http_rule`, `http_model` on HTTP links, below) | Which producer wrote the edge. |
+| `provenance` | `parser`, `callgraph`, `sql_scanner`, `history`, `knowledge`, `docs`, `syntax`, `data_access`, `orm` (plus `http_rule`, `http_model` on HTTP links, below) | Which producer wrote the edge. |
 | `confidence_class` | `extracted`, `inferred`, `ambiguous` | Graphify-style epistemic strength of the claim. |
 
-Both are CHECK-constrained (migrations 006 and 007; 010 added `syntax`, 011 `data_access`). Adding a new producer requires extending the `provenance` CHECK in the same migration that adds the writer.
+Both are CHECK-constrained (migrations 006 and 007; 010 added `syntax`, 011 `data_access`, 017 `orm`). Adding a new producer requires extending the `provenance` CHECK in the same migration that adds the writer.
 
 Writers and their defaults (see `cmd/lens/main.go::edgeProvenanceDefaults` and per-package writer code):
 
@@ -304,6 +322,7 @@ Writers and their defaults (see `cmd/lens/main.go::edgeProvenanceDefaults` and p
 | `internal/history/indexer.go` | `co_changes` | `history` | `inferred` |
 | `internal/datastore/indexer.go` | `reads_table`, `writes_table` | `sql_scanner` | `extracted` |
 | `internal/indexer/data.go` (data access step) | `reads_table`, `writes_table`, `references_table` (C#/Python, declared data) | `data_access` | `extracted` (direct, `confidence = 1.0`), `inferred` (helper hop, `0.8`) or `ambiguous` (database not determined, `1/n`) |
+| `internal/indexer/modeltables.go` ([model tables step](#model-tables-step)) | `reads_table`, `writes_table`, `references_table` (Python, Django models) | `orm` | `extracted` (`1.0`), `inferred` (`0.8`) or `ambiguous` (table not determined, `1/n`) |
 | `internal/storage/knowledge.go` | `knowledge_about` | `knowledge` | `extracted` |
 
 HTTP links carry the same two axes but are not `edges` rows: an edge between two members lives in the catalog's `http_link_calls` table, and its CHECK constraints take their own vocabulary (migration `c002`): provenance `http_rule` (a rule decided: `matched`, `external`) or `http_model` (the model decided: `model_linked`, `possible`; the spec's "rule" and "model"), and `confidence_class` `inferred` or `ambiguous`. The label maps to the class: `matched`, `model_linked` and `external` are `inferred`; `possible` is `ambiguous`; `unresolved` has neither (NULL), as it is no link. Table of labels and confidence: [HTTP Link Step](#http-link-step). A new link producer extends those CHECKs in the same migration, like any other.
@@ -326,11 +345,12 @@ Go `imports` edges are not stored: their endpoint is a package, not a symbol (se
 | `edges` | Polymorphic graph relationships. |
 | `index_runs` | Per-stage run status, commit, processed counts, timings. Migration 008 added `error_text`, `provider_embed`, `provider_summarize`, and a `metrics JSONB` column for per-stage detail. Migration 012 dropped the legacy per-run file, symbol and edge counter columns; every stage count lives in `metrics`. Provider strings come from each client's role-specific `Identity()` method (see `internal/providers/identity`) — config is intent, the client is truth. `error_text` is sanitized (Bearer tokens, `sk-*`, `Authorization:`, Postgres URL passwords) and truncated to 4 KB. |
 | `git_refs` | Branch to commit mapping. |
-| `datastore_tables` | Data nodes: SQL tables from migrations (`origin = 'migration'`, with schema, columns, and source migration file) and data containers recognised in code (`origin = 'code'`). See [Data nodes](#data-nodes-added-in-migration-011). |
+| `datastore_tables` | Data nodes: SQL tables from migrations (`origin = 'migration'`, with schema, columns, and source migration file), data containers recognised in code (`origin = 'code'`) and SQL tables ORM models map (`origin = 'model'`). See [Data nodes](#data-nodes-added-in-migration-011). |
 | `data_catalog_values` | The values of the declared catalogs this member defines (`catalog`, `member`, `value`, `file_path`, `line`), replaced each code run. |
 | `outbound_calls` | Migration 013. Calls a member could not resolve inside its own project and whose target may live in another one: caller (`source_type` `symbol` or `file`, `source_id`), `language`, `name`, `line`, `mode` (`qualified` or `member`), `targets` (qualified names), `local_candidates`, `bound_types`, and (migration 014) `declared`, a qualified row typed by a declaration. Replaced each code run by the data step. See [Cross-repository links](#cross-repository-links). |
 | `python_reexports` | Migration 013. One row per module-level Python `from ... import ...` (`module`, `name`, `target_module`, `target_name`, `file_path`, `line`; a wildcard stores `*`), replaced each code run. |
 | `dispatch_meta`, `type_bases`, `dispatch_calls` | Migration 016. The member's dispatch facts: format version and token; each C#/Python type's bases (candidates in the project, targets outside it, `guessed`); each call on an abstract or outside type (declared `type_ids`, `targets`, `types`, `name_candidates`). Replaced whole by each code run. See [Interface dispatch](#interface-dispatch). |
+| `mapped_models`, `model_tables_meta` | Migration 017. One row per ORM model (`framework`, `model`, `table_id`, `name_source`, `file_path`, `line`; `table_id` is NULL when the table name is not readable), and one row with the facts' `version` and `metrics`. No meta row means the facts are missing. Replaced whole by each code run. See [Model tables](#model-tables-added-in-migration-017). |
 | `http_facts_meta` | Migration 015. One row per member holding HTTP facts: `commit_sha`, `extractor_version`, `extracted_at`, `metrics`. No row means no facts. Replaced whole, with the three tables below, by each code run's HTTP facts step ([HTTP Facts Step](#http-facts-step)). |
 | `http_endpoints` | Migration 015. The member's endpoints: `identity` (`<norm>\|<handler>`), `language`, sorted `methods` (empty means any), `template`, `norm`, redacted `shown_template`/`shown_handler`, `handler`, `handler_scip`, `file_path`, `line`. |
 | `http_calls` | Migration 015. The member's outbound HTTP calls: site (`file_path`, `line`), `symbol_name`, `symbol_scip`, `language`, `method`, redacted `url_expr`, and the prepared caller as `caller` JSONB. |
@@ -355,6 +375,10 @@ Migration 011 (`migrations/011_data_access.up.sql`) generalises `datastore_table
 The code stage owns `origin = 'code'` rows and the datastore stage owns `origin = 'migration'` rows. A data-access edge goes from a symbol (or a file, for module-level code) to a node, with `edge_type` `reads_table`, `writes_table` (a readwrite method writes both) or `references_table`, and `properties` `{"line", "via"?, "via_scip"?, "hops"?, "candidate_databases"?}`. One edge is kept per (source, node, edge type), and a reference is dropped when the same source reads or writes the node.
 
 **Catalog values map at query time.** An access through a catalog constant is stored against `(kind, database, catalog, catalog_member)`, even when the catalog lives in the same member. At query time the workspace reads every member's `data_catalog_values`, maps those nodes to their values, and merges on `(kind, database, value)`; a catalog member no member defines is reported as `unresolved`. Re-indexing the catalog's repository alone therefore changes every consumer's answer.
+
+### Model tables (added in migration 017)
+
+Migration 017 (`migrations/017_model_tables.up.sql`) lets `datastore_tables.origin` be `model` and `edges.provenance` be `orm`, and adds `mapped_models` and `model_tables_meta` ([Model Tables Step](#model-tables-step)). A mapped table is one row with `engine = 'sql'`, no database and no columns; its name is `schema.table` when the model names a schema. It has an origin of its own because `code` rows go when no edge names them or the declaration goes, while a mapped table stays as long as a model maps it. `orm` edges carry `properties` `{"line", "via"?, "via_scip"?}`. The `.down.sql` deletes the `orm` edges and `model` rows before restoring the constraints. Details: [`data-model.md`](../specs/013-django-model-tables/data-model.md).
 
 ### Multi-language columns (added in migration 010)
 
@@ -510,7 +534,7 @@ Each endpoint binds a **home**: the member in `/{ws}/{repo}/mcp`, or none for `/
 | Merge (unscored) | `get_package_summary` packages and `index_status` members: home first, then by slug. |
 | Cap and report | The cap is the requested count or the tool default. `scope.counts[repo]` is each member's match count before the cap, and `scope.truncated` is true when the merged list was cut. |
 | Single-member tools | `get_symbol_context`, `get_change_history`, `get_coupling` with no home and no `repo`, or with `repo: "*"`, run on every eligible member and keep the payloads that are not `not_found`: one is returned as is; none returns `not_found` with `scope`; several return `AmbiguousMemberPayload` with the candidate members. |
-| Data tools | `get_data_context` and `list_data_containers` default to every member, even with a home. Each member returns its nodes and lines; catalog nodes are mapped with every member's `data_catalog_values` (a member whose values cannot be read is reported in `scope.skipped`), then merged on `(kind, database, name)`. Without `database`, only a database the name definitely lives in (a migration table or a non-ambiguous line) makes it ambiguous; ambiguous lines appear under each candidate database. |
+| Data tools | `get_data_context` and `list_data_containers` default to every member, even with a home. Each member returns its nodes and lines; catalog nodes are mapped with every member's `data_catalog_values` (a member whose values cannot be read is reported in `scope.skipped`), then merged on `(kind, database, name)`. Without `database`, only a database the name definitely lives in (a migration or mapped table, or a non-ambiguous line) makes it ambiguous; ambiguous lines appear under each candidate database. |
 | Query embedding | `memoEmbedder` wraps the workspace's Ollama client and is shared by every member's router. It caches query vectors by text (at most 256, cleared when full), shares one call between concurrent misses, and never caches errors, so a `repo: "*"` semantic search embeds once. |
 
 Tool behavior:
@@ -521,7 +545,7 @@ Tool behavior:
 | `search_code` | Retrieval router across indexed code (all languages) and available context, optional language filter. Identifier-only queries, including snake_case and dotted names, route to exact-symbol lookup; dotted file names (`main.go`, `index.yaml`) keep the semantic + lexical route. |
 | `get_symbol_context` | Exact symbol lookup (`retrieval.ResolveSymbol`) plus callers and callees (`calls` edges, followed through [interface dispatch](#interface-dispatch)), implementors (any type with incoming `implements`), bases (outgoing `inherits`/`implements`), derived (incoming `inherits`), `data_access` (outgoing data edges, catalog values mapped across the workspace), and related knowledge. Edge-bearing hits carry `provenance` + `confidence_class`; payload includes top-level `Trust.worst_class`. |
 | `get_package_summary` | Summary and exported symbol lookup (stored `exported` flag) for a Go package, C# namespace, or Python module, plus related knowledge. Exact match first, then last-segment match, within the optional language filter. |
-| `get_data_context` | Data-node lookup by stored name or mapped catalog value (SQL tables by bare or schema-qualified name), then the `reads_table`/`writes_table`/`references_table` edges of both provenances, merged per symbol (`both` for read and write), grouped by member, capped at 200 lines with full counts. Consumers that reach the container through another member's helper are joined in ([Cross-repository links](#cross-repository-links)) and count toward the caps; unresolved calls are returned beside `unresolved`. Payload includes `Trust.worst_class`. |
+| `get_data_context` | Data-node lookup by stored name or mapped catalog value (SQL tables by bare or schema-qualified name), then the `reads_table`/`writes_table`/`references_table` edges of every provenance, mapped tables joined with migration tables ([Model Tables Step](#model-tables-step)), merged per symbol (`both` for read and write), grouped by member, capped at 200 lines with full counts. Consumers that reach the container through another member's helper are joined in ([Cross-repository links](#cross-repository-links)) and count toward the caps; unresolved calls are returned beside `unresolved`. Payload includes `Trust.worst_class`. |
 | `list_data_containers` | Every data node with distinct reader, writer and reference counts per (kind, database, name) across the members in scope, linked consumers included, and the workspace's unresolved-call count. |
 | `index_status` | Per-member state, indexed commit vs HEAD, staleness, last run, stage freshness, and per-language results; the latest workspace run from the catalog; provider probes. |
 | `get_change_history` | File history lookup, else exact symbol lookup (`retrieval.ResolveSymbol`) and that symbol's history. |
