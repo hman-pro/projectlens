@@ -205,7 +205,9 @@ class O(ShopContext db) : A<Order>(db) { public override void Delete(Order x) { 
 class O(ShopContext db) : A<Order>(db) { public override void Delete(Order x) { base.Delete(x); } }`, want: []string{del}},
 		"hidden, then overridden": {code: `abstract class A<T>(ShopContext db) : Repo<T>(db) where T : class { public new virtual void Delete(T x) { } }
 class O(ShopContext db) : A<Order>(db) { public override void Delete(Order x) { } }`, want: []string{del}},
-		"each closing class alone": {code: one(`public override void Delete(Order x) { }`) + ` class Q(ShopContext db) : Repo<Order>(db) { }`, want: []string{"Delete shop_orders write inferred for Q"}},
+		"an explicit implementation first": {code: one(`void IR<Order>.Delete(Order x) { } public override void Delete(Order x) { }`)},
+		"only an explicit implementation":  {code: one(`void IR<Order>.Delete(Order x) { }`), want: []string{del}},
+		"each closing class alone":         {code: one(`public override void Delete(Order x) { }`) + ` class Q(ShopContext db) : Repo<Order>(db) { }`, want: []string{"Delete shop_orders write inferred for Q"}},
 	}, repo)
 
 	const base = `abstract class R<T>(ShopContext db) where T : class { public virtual int Count => db.Set<T>().Count();
@@ -218,8 +220,51 @@ class O(ShopContext db) : R<Order>(db) { `
 		"overload by type":   {code: base + `public override void Get(String s) { } }`, want: []string{count, byT, byL}},
 		"overload by entity": {code: base + `public override void Get(Order o) { } }`, want: []string{count, byS, byL}},
 		"overload of a list": {code: base + `public override void Get(List<Order> o) { } }`, want: []string{count, byT, byS}},
+		"overload by alias":  {code: strings.Replace(base, "Get(string s)", "Get(System.Guid s)", 1) + `public override void Get(Key s) { } }`, want: []string{count, byT, byL}},
+		"overload by nullable": {code: strings.Replace(strings.Replace(base, "Get(string s)", "Get(int s)", 1), "Get(List<T> l)", "Get(int? l)", 1) +
+			`public override void Get(int? l) { } }`, want: []string{count, byT, byS}},
+		"nullable references": {code: base + `public override void Get(Order? o) { } public override void Get(string? s) { } }`, want: []string{count, byL}},
+		"overload by ref":     {code: strings.Replace(base, "Get(string s)", "Get(ref T s)", 1) + `public override void Get(Order o) { } }`, want: []string{count, byS, byL}},
+		"by id calls by id": {code: strings.Replace(base, "Get(string s)", "Get(int s)", 1) + `public override void Get(Order o) { } public override void Get(int id) { base.Get(id); } }`,
+			want: []string{count, byS, byL}},
+		"by id calls with a number": {code: strings.Replace(base, "Get(string s)", "Get(int s)", 1) + `public override void Get(Order o) { } public override void Get(int id) { base.Get(5); } }`,
+			want: []string{count, byS, byL}},
 		"another one called": {code: base + `public override void Get(Order o) { base.Get("x"); } public override void Get(string s) { base.Get("x"); } }`, want: []string{count, byS, byL}},
+	}, func(code string) sources {
+		s := shop(code)
+		for f, src := range s {
+			s[f] = "using Key = System.Guid;\n" + src
+		}
+		return s
+	})
+
+	const at = `abstract class R<T>(ShopContext db) where T : class { public virtual T this[int i] { get { return db.Set<T>().Find(i); } } }
+class O(ShopContext db) : R<Order>(db) { `
+	const item = "R shop_orders read inferred for O"
+	checkGeneric(t, map[string]genericCase{
+		"indexer":          {code: at + `}`, want: []string{item}},
+		"indexer replaced": {code: at + `public override Order this[int i] { get { return null; } } }`},
+		"indexer called":   {code: at + `public override Order this[int i] { get { return base[i]; } } }`, want: []string{item}},
 	}, shop)
+}
+
+// A nearer type with the base's simple name does not hide the base.
+func TestClosingClassNamedAsItsBase(t *testing.T) {
+	const base = `using Shop; using Microsoft.EntityFrameworkCore; namespace App.Data;
+public abstract class Repository<T>(ShopContext db) where T : class { public void Delete(T x) { db.Set<T>().Remove(x); } }`
+	const using = "using Shop; using App.Data; namespace App.Data.Orders;\n"
+	for name, tt := range map[string]struct{ code, want string }{
+		"itself":            {using + `class Repository(ShopContext db) : Repository<Order>(db) { }`, "Repository"},
+		"one beside it":     {using + `class Repository { } class O(ShopContext db) : Repository<Order>(db) { }`, "O"},
+		"another project's": {"using Shop; namespace App.Data; class Repository { } class O(ShopContext db) : Repository<Order>(db) { }", "O"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := shop("")
+			s["lib/Base.cs"], s["api/O.cs"] = base, tt.code
+			res, in := recognise(t, s)
+			diffLines(t, "accesses", accessLines(res, in), []string{"Delete shop_orders write inferred for " + tt.want})
+		})
+	}
 }
 
 // US4: what is still counted (FR-009).
@@ -234,6 +279,8 @@ func TestGenericGaps(t *testing.T) {
 		"not abstract":                         {code: open + `class O(ShopContext db) : R<Order>(db) { }`, want: []string{all}, miss: gap},
 		"a class in between is not abstract":   {code: base + `class A<T>(ShopContext db) : R<T>(db) where T : class { } class O(ShopContext db) : A<Order>(db) { }`, want: []string{all}, miss: gap},
 		"a class that closes it is not either": {code: base + `class A<TKey>(ShopContext db) : R<Order>(db) { }`, want: []string{"All shop_orders read inferred for A<>"}},
+		"closed over a collection":             {code: base + `class O(ShopContext db) : R<Dictionary<string, object>>(db) { }`, miss: map[string]int{"unknown_model": 1}},
+		"closed over a collection, a set":      {code: `abstract class R<T>(ShopContext db) where T : class { protected DbSet<T> Table; public void All() { Table.ToList(); } } class O(ShopContext db) : R<List<Order>>(db) { }`, miss: map[string]int{"unknown_model": 1}},
 		"a method's type parameter":            {code: `class O(ShopContext db) { void M<T>() { db.Set<T>().ToList(); } }`, miss: gap},
 		"a method's, in a closed base":         {code: `abstract class R<T>(ShopContext db) where T : class { void M<U>() { db.Set<U>().ToList(); } } class O(ShopContext db) : R<Order>(db) { }`, miss: gap},
 		"a generic context":                    {code: `abstract class Tenant<T> : DbContext where T : class { public DbSet<T> Items { get; set; } } class Mine : Tenant<Order> { void M() { Items.ToList(); } }`, miss: gap},
@@ -257,5 +304,30 @@ func TestManyClosingClassesAreCheap(t *testing.T) {
 	}
 	if len(res.Accesses) != 40 || len(res.Accesses[1].For) != 1500 {
 		t.Errorf("%d accesses", len(res.Accesses))
+	}
+}
+
+// Work stays bounded when each of many levels calls every overridden function
+// of the one below, and when the type arguments of a parameter nest.
+func TestOverridesAreCheap(t *testing.T) {
+	code := "abstract class L0<T>(ShopContext db) where T : class { public virtual void D(T x) { db.Set<T>().Add(x); } public virtual void E(T x) { db.Set<T>().Add(x); } }\n"
+	for i := 1; i <= 60; i++ {
+		code += fmt.Sprintf("abstract class L%d<T>(ShopContext db) : L%d<T>(db) where T : class { public override void D(T x) { base.D(x); base.E(x); } public override void E(T x) { base.D(x); base.E(x); } }\n", i, i-1)
+	}
+	code += "class O(ShopContext db) : L60<Order>(db) { public override void D(Order x) { } public override void E(Order x) { } }\n"
+	wide := "int"
+	for range 4 {
+		wide = "D<" + strings.TrimSuffix(strings.Repeat(wide+",", 10), ",") + ">"
+	}
+	code += "abstract class W<T>(ShopContext db) where T : class { public virtual void F(" + wide + " x) { db.Set<T>().Any(); } }\n"
+	code += "class P(ShopContext db) : W<Order>(db) { public override void F(" + wide + " x) { } }\n"
+	in := shop(code).input(t)
+	start := time.Now()
+	res := Recognise(in)
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("took %v", d)
+	}
+	if len(res.Accesses) != 0 {
+		t.Errorf("replaced functions are listed: %+v", res.Accesses)
 	}
 }

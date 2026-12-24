@@ -237,6 +237,17 @@ func (r *reader) valueOf(t tref) *value {
 	return r.valueIn(t, &left)
 }
 
+// boundBy is v, the entity of a set, with how its type t was bound. A type
+// parameter closed over a list or a dictionary is an entity too, an unknown one.
+func boundBy(v *value, t tref) *value {
+	if v == nil || v.bind == t.bind {
+		return v
+	}
+	v = v.copy()
+	v.bind = t.bind
+	return v
+}
+
 func (r *reader) valueIn(t tref, left *int) *value {
 	if *left--; *left < 0 {
 		return nil
@@ -273,7 +284,7 @@ func (r *reader) valueIn(t tref, left *int) *value {
 	case t.isAnyContext():
 		return &value{kind: kContext, ctxs: r.contexts}
 	case t.isSet():
-		elem := arg(0)
+		elem := boundBy(arg(0), t.args[0])
 		if t.args[0].outside {
 			elem = &value{kind: kObject, generic: true}
 		}

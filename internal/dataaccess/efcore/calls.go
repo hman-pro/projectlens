@@ -232,7 +232,7 @@ func (w *walker) methodOn(v *value, name string, nameNode, n *syntax.Node) (*val
 	}
 	vals := w.plain(n)
 	if v.super && w.baseCalls != nil {
-		w.callsBase(v.in, name, vals, true)
+		w.callsBase(v.in, name, argList(n), vals)
 	}
 	fit := w.overloads(ms, in, vals)
 	m := fit[0]
@@ -920,6 +920,7 @@ func (w *walker) contextCall(v *value, name string, nameNode, n *syntax.Node) (*
 		if r.outside || elem == nil {
 			elem = &value{kind: kObject, generic: r.param != "" || r.outside}
 		}
+		elem = boundBy(elem, r)
 		w.args(n, nil)
 		return w.newSet(nameNode, elem, v.ctxs, v.sure), true
 	case base == "Find" && len(targs) == 1:

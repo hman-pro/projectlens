@@ -75,7 +75,10 @@ const (
 	mMethod   = "method"
 	mCtor     = "constructor"
 	mParam    = "parameter" // of a primary constructor
+	mIndexer  = "indexer"   // named indexerName
 )
+
+const indexerName = "this[]"
 
 // member is one member of a type.
 type member struct {
@@ -467,6 +470,8 @@ func (c *code) addMembers(f *file, t *typ, n *syntax.Node) {
 				add(mProperty, ch.Child("name").Str(), ch, ch, ch.Child("type"))
 			case "method_declaration":
 				add(mMethod, ch.Child("name").Str(), ch, ch, ch.Child("returns"))
+			case "indexer_declaration":
+				add(mIndexer, indexerName, ch, ch, ch.Child("type"))
 			case "constructor_declaration":
 				add(mCtor, ".ctor", ch, ch, nil)
 			default:

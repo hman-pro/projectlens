@@ -39,7 +39,7 @@ type walker struct {
 	// function share it.
 	steps *int
 	// baseCalls collects the members the function calls through `base`, when set.
-	baseCalls map[*member]bool
+	baseCalls *baseCalls
 }
 
 // methodCall is the call of a project method that is being looked into. What
@@ -180,6 +180,9 @@ func (w *walker) eval(n *syntax.Node) *value {
 		return item(w.cond)
 	case "element_access_expression":
 		v := w.eval(n.Child("expression"))
+		if v != nil && v.super && w.baseCalls != nil {
+			w.callsBase(v.in, indexerName, nil, nil)
+		}
 		w.all(n.Child("subscript").Kids())
 		return item(v)
 
@@ -475,7 +478,7 @@ func (w *walker) declared(v *value, name string, n *syntax.Node) (*value, bool) 
 	c := w.r.c
 	m, in := c.member(v.in, name)
 	if v.super && w.baseCalls != nil {
-		w.callsBase(v.in, name, nil, false)
+		w.callsBase(v.in, name, nil, nil)
 	}
 	if m == nil {
 		if v.in.typ != nil && v.kind == kType {

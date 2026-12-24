@@ -117,7 +117,7 @@ func (h *reach) carrier(t *typ, f *file) {
 	outside, below := false, false
 	for _, ms := range t.members {
 		for _, m := range ms {
-			if m.f != f || m.kind == mCtor || !h.gives(m) {
+			if m.f != f || m.kind == mCtor || m.kind == mIndexer || !h.gives(m) {
 				continue
 			}
 			switch {
@@ -240,7 +240,7 @@ type function struct {
 // walkFunction walks a function in an instance of its type and hands over what
 // it does, with the symbol that holds it: one sink, or one for each field of a
 // declaration. calls collects the members it calls through `base`, when set.
-func (r *reader) walkFunction(fn function, in instance, calls map[*member]bool, done func(sym int, s *sink)) {
+func (r *reader) walkFunction(fn function, in instance, calls *baseCalls, done func(sym int, s *sink)) {
 	f, t, n := fn.d.f, fn.t, fn.node
 	symbol := func(name string) int {
 		if i := f.index(symKey{name, n.Line, false}); i >= 0 {

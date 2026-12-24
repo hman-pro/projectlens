@@ -131,7 +131,7 @@ The code stage's `index_runs.metrics` gains `languages: {<lang>: {files, symbols
 
 ### Model Tables Step
 
-Runs inside the code stage for every member, after the syntax edges and before the data access step; it needs no declaration. What users see: [`operations.md`](operations.md#model-tables). Design: [`specs/013-django-model-tables/`](../specs/013-django-model-tables/) (research R1-R8) [`specs/014-efcore-model-tables/`](../specs/014-efcore-model-tables/) (research R1-R8) and [`specs/015-efcore-generic-bases/`](../specs/015-efcore-generic-bases/) (research R1-R9). The step runs both readers and merges their results.
+Runs inside the code stage for every member, after the syntax edges and before the data access step; it needs no declaration. What users see: [`operations.md`](operations.md#model-tables). Design: [`specs/013-django-model-tables/`](../specs/013-django-model-tables/) (research R1-R8), [`specs/014-efcore-model-tables/`](../specs/014-efcore-model-tables/) (research R1-R8) and [`specs/015-efcore-generic-bases/`](../specs/015-efcore-generic-bases/) (research R1-R9). The step runs both readers and merges their results.
 
 | Part | Where | What it does |
 |---|---|---|

@@ -202,8 +202,9 @@ type access struct {
 // of sets the entity of an access to that of a row.
 func (a *access) of(row *value) {
 	if row.is(kObject) {
-		a.ent, a.generic, a.param, a.closed = row.ent, row.generic, row.param, row.bind == bindClosed
+		a.ent, a.generic, a.param = row.ent, row.generic, row.param
 	}
+	a.closed = row != nil && row.bind == bindClosed
 }
 
 // onlyStored reports a set that went to a member, was compared with null or is

@@ -19,8 +19,21 @@ import (
 // closure is a class with the chain of classes it derives from, itself first,
 // each bound as that class sees it.
 type closure struct {
-	chain []instance
-	calls map[*syntax.Node]map[*member]bool // see baseCalls
+	chain  []instance
+	calls  map[*syntax.Node]map[*member]bool // see callsOf
+	served map[served]bool                   // see serves
+}
+
+// served names a function of the class at a level of a closure's chain.
+type served struct {
+	level int
+	m     *member
+}
+
+// baseCalls collects the members a function calls through `base`.
+type baseCalls struct {
+	fn   function
+	seen map[*member]bool
 }
 
 // closeBases walks the base functions for every closing class, and counts the
@@ -68,19 +81,31 @@ func (r *reader) closeBases() {
 	}
 }
 
-// below are the classes that derive from one of the types, in file order.
+// below are the classes that can derive from one of the types, in file order;
+// closure says which do.
 func (r *reader) below(types map[*typ][]function) []*typ {
 	if len(types) == 0 {
 		return nil
 	}
 	children := r.c.children()
+	// A nearer class with the base's simple name hides the base from flatBases,
+	// which does not count type arguments, so bases are also taken by name.
+	named := map[string][]*typ{}
+	for _, t := range r.c.types {
+		for _, b := range r.c.flatBases(t) {
+			name := b.name[strings.LastIndexAny(b.name, ".:")+1:]
+			named[name] = append(named[name], t)
+		}
+	}
 	in := map[*typ]bool{}
 	var down func(*typ)
 	down = func(t *typ) {
-		for _, o := range children[t] {
-			if !in[o] && o.kind != "interface" {
-				in[o] = true
-				down(o)
+		for _, list := range [][]*typ{children[t], named[t.name]} {
+			for _, o := range list {
+				if !in[o] && o.kind != "interface" {
+					in[o] = true
+					down(o)
+				}
 			}
 		}
 	}
@@ -109,7 +134,7 @@ func (c *code) children() map[*typ][]*typ {
 func (c *code) closure(t *typ) *closure {
 	in := c.instance(t)
 	in.self = true
-	x := &closure{chain: []instance{in}, calls: map[*syntax.Node]map[*member]bool{}}
+	x := &closure{chain: []instance{in}, calls: map[*syntax.Node]map[*member]bool{}, served: map[served]bool{}}
 	seen := map[*typ]bool{t: true}
 	for {
 		next, ok := c.superclass(in)
@@ -150,6 +175,16 @@ func (r *reader) serves(x *closure, i int, fn function) bool {
 	if m == nil {
 		return true
 	}
+	k := served{i, m}
+	got, ok := x.served[k]
+	if !ok {
+		got = r.runs(x, i, m)
+		x.served[k] = got
+	}
+	return got
+}
+
+func (r *reader) runs(x *closure, i int, m *member) bool {
 	replaced := false
 	for j := i - 1; j >= 0; j-- { // the first that declares it again decides
 		if o := r.sameMember(x.chain[j], m, x.chain[i]); o != nil {
@@ -166,7 +201,7 @@ func (r *reader) serves(x *closure, i int, fn function) bool {
 			runs := false
 			eachMember(d.node.Child("body"), func(n *syntax.Node) {
 				caller := function{d: d, t: in.typ, node: n}
-				runs = runs || r.baseCalls(x, in, caller)[m] && r.serves(x, j, caller)
+				runs = runs || r.callsOf(x, in, caller)[m] && r.serves(x, j, caller)
 			})
 			if runs {
 				return true
@@ -178,8 +213,12 @@ func (r *reader) serves(x *closure, i int, fn function) bool {
 
 // member is the function as a member of its type; nil for one that has no name.
 func (fn function) member() *member {
-	for _, m := range fn.t.members[fn.node.Child("name").Str()] {
-		if m.node == fn.node && (m.kind == mMethod || m.kind == mProperty) {
+	name := fn.node.Child("name").Str()
+	if fn.node.Is("indexer_declaration") {
+		name = indexerName
+	}
+	for _, m := range fn.t.members[name] {
+		if m.node == fn.node && (m.kind == mMethod || m.kind == mProperty || m.kind == mIndexer) {
 			return m
 		}
 	}
@@ -197,21 +236,70 @@ func (r *reader) sameMember(in instance, m *member, base instance) *member {
 }
 
 func (r *reader) sameSignature(a *member, ain instance, b *member, bin instance) bool {
-	if a.kind != b.kind || a.kind != mMethod {
-		return a.kind == b.kind
+	if a.kind != b.kind || a.explicit() || b.explicit() {
+		return false
+	}
+	if a.kind != mMethod && a.kind != mIndexer {
+		return true
 	}
 	as, bs := params(a.node.Child("parameters")), params(b.node.Child("parameters"))
 	if len(as) != len(bs) || len(a.typeParams()) != len(b.typeParams()) {
 		return false
 	}
 	sa, sb := r.c.memberScope(a, ain), r.c.memberScope(b, bin)
-	for i := range as {
-		if !sameType(r.c.ref(as[i].typeNode, sa), a, r.c.ref(bs[i].typeNode, sb), b, 0) {
+	left := maxTypeArgs
+	for i, p := range as {
+		q := bs[i]
+		x, y := r.c.unalias(r.c.ref(p.typeNode, sa), a.f), r.c.unalias(r.c.ref(q.typeNode, sb), b.f)
+		if p.byRef() != q.byRef() || !sameType(x, a, y, b, &left) {
+			return false
+		}
+		if x.isValueType() && p.typeNode.Is("nullable_type") != q.typeNode.Is("nullable_type") {
 			return false
 		}
 	}
 	return true
 }
+
+// explicit reports an explicit interface implementation: it is no override, and
+// nothing else calls it by its name.
+func (m *member) explicit() bool { return m.outer.Of("explicit_interface_specifier") != nil }
+
+func (p param) byRef() bool {
+	return p.node.HasModifier("ref") || p.node.HasModifier("out") || p.node.HasModifier("in")
+}
+
+// unalias gives a type from outside the member the name that a using directive
+// stands for.
+func (c *code) unalias(r tref, f *file) tref {
+	if len(r.typs) > 0 || r.param != "" || len(r.args) > 0 {
+		return r
+	}
+	for _, us := range [][]using{f.usings, c.globals[f.project]} {
+		for _, u := range us {
+			if u.alias != "" && u.alias == r.full && !strings.Contains(u.target, "<") {
+				return tref{full: u.target, name: u.target[strings.LastIndexAny(u.target, ".:")+1:]}
+			}
+		}
+	}
+	return r
+}
+
+// valueTypes are the types of .NET, by C#'s name, whose nullable form is a type
+// of its own.
+var valueTypes = map[string]bool{"int": true, "uint": true, "long": true, "ulong": true, "short": true, "ushort": true, "byte": true, "sbyte": true,
+	"bool": true, "char": true, "decimal": true, "double": true, "float": true,
+	"Guid": true, "DateTime": true, "DateTimeOffset": true, "DateOnly": true, "TimeOnly": true, "TimeSpan": true}
+
+func (t tref) isValueType() bool {
+	if len(t.typs) > 0 {
+		return t.typs[0].kind == "struct" || t.typs[0].kind == "enum"
+	}
+	return valueTypes[t.csName()]
+}
+
+// csName is the type's name, C#'s own for a type that has one.
+func (t tref) csName() string { return cmp.Or(systemNames[t.name], t.name) }
 
 // typeParams are the names of a method's own type parameters.
 func (m *member) typeParams() []string {
@@ -226,11 +314,12 @@ func (m *member) typeParams() []string {
 var systemNames = map[string]string{"String": "string", "Int32": "int", "Int64": "long", "Int16": "short", "Boolean": "bool", "Object": "object",
 	"Byte": "byte", "Char": "char", "Decimal": "decimal", "Double": "double", "Single": "float"}
 
-// maxTypeDepth bounds the nested type arguments that are compared.
-const maxTypeDepth = 8
-
-// sameType compares the parameter types a of method am and b of bm.
-func sameType(a tref, am *member, b tref, bm *member, depth int) bool {
+// sameType compares the parameter types a of method am and b of bm. left bounds
+// the nested type arguments it compares; the rest counts as the same.
+func sameType(a tref, am *member, b tref, bm *member, left *int) bool {
+	if *left--; *left < 0 {
+		return true
+	}
 	if a.param != "" || b.param != "" {
 		if a.paramOf != b.paramOf || a.param == "" || b.param == "" {
 			return false
@@ -244,64 +333,107 @@ func sameType(a tref, am *member, b tref, bm *member, depth int) bool {
 		if a.typs[0] != b.typs[0] {
 			return false
 		}
-	} else if len(a.typs) != len(b.typs) || cmp.Or(systemNames[a.name], a.name) != cmp.Or(systemNames[b.name], b.name) {
+	} else if len(a.typs) != len(b.typs) || a.csName() != b.csName() {
 		return false
 	}
 	if len(a.args) != len(b.args) {
 		return false
 	}
 	for i := range a.args {
-		if depth < maxTypeDepth && !sameType(a.args[i], am, b.args[i], bm, depth+1) {
+		if !sameType(a.args[i], am, b.args[i], bm, left) {
 			return false
 		}
 	}
 	return true
 }
 
-// baseCalls are the members a function of x's chain calls through `base`.
-func (r *reader) baseCalls(x *closure, in instance, fn function) map[*member]bool {
+// callsOf are the members a function of x's chain calls through `base`.
+func (r *reader) callsOf(x *closure, in instance, fn function) map[*member]bool {
 	got, ok := x.calls[fn.node]
 	if !ok {
 		got = map[*member]bool{}
 		x.calls[fn.node] = got
 		if len(find(fn.node, "base")) > 0 {
-			r.walkFunction(fn, in, got, func(int, *sink) {})
+			r.walkFunction(fn, in, &baseCalls{fn, got}, func(int, *sink) {})
 		}
 	}
 	return got
 }
 
 // callsBase notes which members `base.name` can mean, in being the class above:
-// as a call with these arguments, else any overload.
-func (w *walker) callsBase(in instance, name string, vals []*value, call bool) {
+// for a call those its arguments fit best, else (vals is nil) any overload.
+func (w *walker) callsBase(in instance, name string, list []arg, vals []*value) {
 	type candidate struct {
-		m  *member
-		in instance
+		m     *member
+		in    instance
+		score int
 	}
 	var all []candidate
+	best := -1
 	seen := map[*typ]bool{}
 	for ok := in.typ != nil; ok && !seen[in.typ]; in, ok = w.r.c.superclass(in) {
 		seen[in.typ] = true
 		nearer := all
 		for _, m := range in.typ.members[name] {
-			if !slices.ContainsFunc(nearer, func(o candidate) bool { return w.r.sameSignature(o.m, o.in, m, in) }) {
-				all = append(all, candidate{m, in})
+			if m.explicit() || slices.ContainsFunc(nearer, func(o candidate) bool { return w.r.sameSignature(o.m, o.in, m, in) }) {
+				continue
 			}
-		}
-	}
-	best := -1
-	if call {
-		for _, o := range all {
-			if o.m.kind == mMethod {
-				best = max(best, w.score(o.m, o.in, vals))
+			c := candidate{m, in, -1}
+			if vals != nil && m.kind == mMethod {
+				if c.score = w.score(m, in, vals); c.score >= 0 {
+					c.score += w.exact(m, in, list, vals)
+				}
 			}
+			best = max(best, c.score)
+			all = append(all, c)
 		}
 	}
 	for _, o := range all {
-		if best < 0 || o.m.kind == mMethod && w.score(o.m, o.in, vals) == best {
-			w.baseCalls[o.m] = true
+		if best < 0 || o.score == best {
+			w.baseCalls.seen[o.m] = true
 		}
 	}
+}
+
+// exact scores the arguments whose type is no value of the walk, such as an
+// id: those of exactly the parameter's type.
+func (w *walker) exact(m *member, in instance, list []arg, vals []*value) int {
+	score := 0
+	s := w.r.c.memberScope(m, in)
+	for i, p := range params(m.node.Child("parameters")) {
+		if i >= len(list) || list[i].name != "" || p.variadic {
+			break
+		}
+		if vals[i] != nil {
+			continue
+		}
+		t := w.plainType(list[i].node)
+		left := maxTypeArgs
+		if t.name != "" && t.param == "" && sameType(w.r.c.unalias(w.r.c.ref(p.typeNode, s), m.f), m, w.r.c.unalias(t, w.s.f), m, &left) {
+			score += 3
+		}
+	}
+	return score
+}
+
+// plainType is the type of a literal or of a parameter of the function that
+// holds the code, else empty.
+func (w *walker) plainType(n *syntax.Node) tref {
+	switch n.Kind {
+	case "integer_literal":
+		return tref{name: "int"}
+	case "boolean_literal":
+		return tref{name: "bool"}
+	case "character_literal":
+		return tref{name: "char"}
+	case "identifier":
+		for _, p := range params(w.baseCalls.fn.node.Child("parameters")) {
+			if p.name == n.Text {
+				return w.r.c.ref(p.typeNode, w.s)
+			}
+		}
+	}
+	return tref{}
 }
 
 // baseAccesses collects what the base functions do for the closing classes.

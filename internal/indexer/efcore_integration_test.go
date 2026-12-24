@@ -82,7 +82,12 @@ func TestIndexer_EFCore(t *testing.T) {
 // mapping code, and what cannot be attached is counted by reason.
 func TestIndexer_EFCore_MappingCode(t *testing.T) {
 	db := testdb.Scratch(t, "ix_ef_code")
-	runIndexerWith(t, db, efcoreRepo(t, "desk-svc"), true, Options{})
+	repo := efcoreRepo(t, "desk-svc")
+	// A test's subclass closes no generic base (spec 015 FR-010).
+	writeFile(t, filepath.Join(repo, "Desk.Tests/FakeRepository.cs"),
+		"namespace Desk.Tests;\n\npublic class FakeRepository(DeskContext db) : EditableRepository<Agent>(db);\n")
+	commitAll(t, repo, "tests")
+	runIndexerWith(t, db, repo, true, Options{})
 	checkRows(t, "edges", ormEdgeRows(t, db), []string{
 		`Add|writes_table|inferred|0.80|Agents|12|["AgentRepository"]`,
 		`Add|writes_table|inferred|0.80|desk_tickets|12|["TicketArchive"]`,
