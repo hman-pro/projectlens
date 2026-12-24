@@ -22,6 +22,7 @@ const (
 	kFunc           // a delegate or local function
 	kType           // a type named in an expression
 	kString         // a string the source shows
+	kUnclear        // a string the source shows in part, or one of several
 	kModel          // mapping: the model builder
 	kEntity         // mapping: the builder of an entity
 )
@@ -110,6 +111,8 @@ func merge(a, b *value) *value {
 		return b
 	case b == nil || a == b:
 		return a
+	case a.is(kUnclear) || b.is(kUnclear) || a.is(kString) && b.is(kString) && a.str != b.str:
+		return &value{kind: kUnclear}
 	case a.kind != b.kind:
 		if b.kind == kObject && !b.tracked {
 			return a
@@ -134,6 +137,15 @@ func merge(a, b *value) *value {
 		m.row = merge(a.row, b.row)
 	}
 	return &m
+}
+
+// either is a value that is a or b, where nil is a value nobody knows: a
+// string is then no longer certain.
+func either(a, b *value) *value {
+	if a == nil && b.is(kString) || b == nil && a.is(kString) {
+		return &value{kind: kUnclear}
+	}
+	return merge(a, b)
 }
 
 // access is one mention of a set, or one write that names none, and what the
@@ -233,7 +245,7 @@ func (e *env) assign(name string, v *value) bool {
 	for ; e != nil; e = e.up {
 		if old, ok := e.names[name]; ok {
 			if cond {
-				v = merge(old, v)
+				v = either(old, v)
 			}
 			e.names[name] = v
 			return true

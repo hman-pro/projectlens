@@ -88,7 +88,7 @@ US1's values; US3 replaces only where names come from; US4 and US5 need US1's in
 
 - [x] T014 [P] Docs in docs/operations.md, docs/internals.md, docs/architecture.md, CLAUDE.md (FR-024) and agent/skills/use-projectlens/SKILL.md; docs/tasks.md rows for every Out of Scope item without one, generic base repositories next
 - [x] T015 Measure the four repositories and record SC-001 to SC-005 and SC-007 in specs/014-efcore-model-tables/quickstart.md; fix what fails its bar; check SC-006 and FR-023 with every existing fixture
-- [ ] T016 Quality gates: `make build`, `make test`, `make vet`, vet with the `integration` and `smoke` tags, all integration tests, a code review of the whole branch and its fixes; the docs/tasks.md row to Done
+- [x] T016 Quality gates: `make build`, `make test`, `make vet`, vet with the `integration` and `smoke` tags, all integration tests, a code review of the whole branch and its fixes; the docs/tasks.md row to Done
 
 ---
 

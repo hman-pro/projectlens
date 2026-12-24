@@ -1,6 +1,7 @@
 package efcore
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/hman-pro/projectlens/internal/syntax"
@@ -9,9 +10,9 @@ import (
 // snapshot is one generated ModelSnapshot class: what each entity maps to
 // after EF Core applied all of its rules.
 type snapshot struct {
-	context  []*typ // the class it names; empty when the member lacks it
-	schema   string // the model's default
-	entities map[string]*snapEntity
+	context  []*typ                 // the class it names; empty when the member lacks it
+	schema   string                 // the model's default
+	entities map[string]*snapEntity // by the name written, with type arguments
 	order    []string
 	extras   []extraTable
 }
@@ -119,7 +120,7 @@ func (s *snapshot) read(body *syntax.Node) {
 			if len(args) < 2 || args[0].Kind != "string_literal" {
 				continue
 			}
-			name := entityName(args[0].Text)
+			name := args[0].Text
 			e := s.entities[name]
 			if e == nil {
 				e = &snapEntity{}
@@ -148,7 +149,7 @@ func (s *snapshot) block(body *syntax.Node, e *snapEntity, name string) {
 				}
 			case "HasBaseType":
 				if len(args) > 0 && args[0].Kind == "string_literal" {
-					e.base = entityName(args[0].Text)
+					e.base = args[0].Text
 				}
 			case "OwnsOne", "OwnsMany":
 				if len(args) < 2 || args[0].Kind != "string_literal" {
@@ -204,6 +205,11 @@ func (s *snapshot) table(name string) (table string, ok bool) {
 		name = e.base
 	}
 	return "", false
+}
+
+// holds reports an entity of the class called name.
+func (s *snapshot) holds(name string) bool {
+	return s.entities[name] != nil || slices.ContainsFunc(s.order, func(n string) bool { return entityName(n) == name })
 }
 
 // entityName is an entity's name in a snapshot without type arguments, a

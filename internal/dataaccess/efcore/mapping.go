@@ -19,6 +19,9 @@ type mapping struct {
 	strategy string // "tpt" or "tpc" where the entity asks for it
 	ignored  bool
 	owned    bool
+	noBase   bool   // HasBaseType(null)
+	form     string // the closed form of a generic entity, as written
+	forms    bool   // there are several: each has a table of its own
 
 	tables []string // several when the snapshots in use disagree
 	// source is one of dataaccess's Name constants; "" for an entity mapped to
@@ -48,6 +51,41 @@ func (m *mapper) passed(vals []*value) {
 	}
 }
 
+// renames notes methods of the member that set table names on something the
+// reader does not know, such as each entity type of the model in turn.
+func (m *mapper) renames(ms ...*member) {
+	for _, x := range ms {
+		m.renamed = m.renamed || slices.ContainsFunc(find(x.node.Child("body"), "invocation_expression"), func(n *syntax.Node) bool {
+			name := callName(n)
+			return name == "SetTableName" || name == "SetSchema"
+		})
+	}
+}
+
+// closed is the entity of a written type. EF Core gives Log<A> and Log<B> a
+// table each; here they are one entity, so its table is not certain.
+func (m *mapper) closed(e *entity, t tref) *mapping {
+	p := m.entity(e)
+	if e != nil && e.typ != nil && len(t.args) > 0 {
+		f := t.form()
+		p.forms = p.forms || p.form != "" && p.form != f
+		p.form = f
+	}
+	return p
+}
+
+// form renders a type with its arguments.
+func (t tref) form() string {
+	out := t.full
+	if len(t.typs) > 0 {
+		out = t.typs[0].full
+	}
+	for _, a := range t.args {
+		out += "<" + a.form() + ">"
+	}
+	return out
+}
+
 func (m *mapper) entity(e *entity) *mapping {
 	if e == nil {
 		return &mapping{} // configured, but nobody knows what
@@ -66,7 +104,7 @@ func (r *reader) readMapping(x *dbContext) []*mapping {
 	for _, s := range x.sets {
 		if s.of.param == "" {
 			if v := r.valueOf(s.of); v.is(kObject) && v.ent != nil {
-				m.entity(v.ent)
+				m.closed(v.ent, s.of)
 			}
 		}
 	}
@@ -109,6 +147,12 @@ func (r *reader) readMapping(x *dbContext) []*mapping {
 		p := x.maps[e]
 		p.tables, p.source = m.table(p, 0)
 	}
+	for _, p := range m.extras {
+		p.hidden = p.hidden || m.renamed
+		if !p.schemaStated {
+			p.schema, p.schemaStated = m.schema, true
+		}
+	}
 	return m.extras
 }
 
@@ -120,7 +164,7 @@ func (m *mapper) table(p *mapping, depth int) ([]string, string) {
 	switch {
 	case p.none:
 		return nil, ""
-	case m.renamed || p.hidden:
+	case m.renamed || p.hidden || p.forms:
 		return unreadable()
 	case p.stated:
 		return []string{p.full(m.schema)}, dataaccess.NameExplicit
@@ -131,7 +175,10 @@ func (m *mapper) table(p *mapping, depth int) ([]string, string) {
 		}
 		return []string{t.full(m.schema)}, dataaccess.NameExplicit
 	}
-	base := m.base(p.ent.typ)
+	var base *mapping
+	if !p.noBase {
+		base = m.base(p.ent.typ)
+	}
 	strategy := p.strategy
 	for b := base; b != nil && strategy == ""; b = m.base(b.ent.typ) {
 		strategy = b.strategy
@@ -283,7 +330,7 @@ func (w *walker) builderCall(v *value, name string, nameNode, n *syntax.Node) *v
 
 // named is the entity that a call names: by a type argument, a typeof or a
 // string.
-func (w *walker) named(nameNode, n *syntax.Node) *entity {
+func (w *walker) named(nameNode, n *syntax.Node) (*entity, tref) {
 	var r tref
 	if t := typeArgs(nameNode); len(t) == 1 {
 		r = w.typeRef(t[0])
@@ -292,13 +339,13 @@ func (w *walker) named(nameNode, n *syntax.Node) *entity {
 		case a[0].Kind == "typeof_expression":
 			r = w.typeRef(a[0].Child("type"))
 		case v.is(kString):
-			return w.r.lookup(entityName(v.str), w.s.f.project)
+			return w.r.lookup(entityName(v.str), w.s.f.project), tref{}
 		}
 	}
 	if v := w.r.valueOf(r); v.is(kObject) {
-		return v.ent
+		return v.ent, r
 	}
-	return nil
+	return nil, tref{}
 }
 
 func (w *walker) modelCall(v *value, name string, nameNode, n *syntax.Node) *value {
@@ -306,25 +353,25 @@ func (w *walker) modelCall(v *value, name string, nameNode, n *syntax.Node) *val
 	nodes := argNodes(n)
 	switch name {
 	case "Entity", "SharedTypeEntity":
-		e := w.named(nameNode, n)
+		e, t := w.named(nameNode, n)
 		if name == "SharedTypeEntity" && len(nodes) > 0 && nodes[0].Kind == "string_literal" {
-			e = w.r.named(entityName(nodes[0].Text))
+			e, t = w.r.named(entityName(nodes[0].Text)), tref{}
 		}
-		b := &value{kind: kEntity, of: m.entity(e)}
+		b := &value{kind: kEntity, of: m.closed(e, t)}
 		if w.configured(nodes, b) {
 			return v
 		}
 		return b
 	case "Owned":
-		if e := w.named(nameNode, n); e != nil {
+		if e, _ := w.named(nameNode, n); e != nil {
 			m.entity(e).owned = true
 		}
 	case "Ignore":
-		if e := w.named(nameNode, n); e != nil {
+		if e, _ := w.named(nameNode, n); e != nil && !w.maybe {
 			m.entity(e).ignored = true
 		}
 	case "HasDefaultSchema":
-		if a := w.args(n, nil); len(a) > 0 && a[0].is(kString) {
+		if a := w.args(n, nil); len(a) > 0 && a[0].is(kString) && (!w.maybe || a[0].str == m.schema) {
 			m.schema = a[0].str
 		} else if len(nodes) > 0 && !isNull(nodes[0]) {
 			m.renamed = true
@@ -333,6 +380,8 @@ func (w *walker) modelCall(v *value, name string, nameNode, n *syntax.Node) *val
 		for _, a := range w.args(n, nil) {
 			if a.is(kObject) && a.in.typ != nil {
 				m.configure(a.in)
+			} else if !a.is(kObject) || a.ent != nil && strings.HasSuffix(a.ent.name, "IEntityTypeConfiguration") {
+				m.convention = true // it can name any entity's table
 			}
 		}
 	case "ApplyConfigurationsFromAssembly":
@@ -370,7 +419,12 @@ func (w *walker) configured(nodes []*syntax.Node, b *value) bool {
 				}
 				continue
 			}
-			w.enter(ms[0], in, nil, w.r.c.memberScope(ms[0], in), []*value{b}, &syntax.Node{})
+			fit := w.overloads(ms, in, []*value{b})
+			if len(fit) > 1 {
+				w.mapping.passed([]*value{b})
+				return true
+			}
+			w.enter(fit[0], in, nil, w.r.c.memberScope(fit[0], in), []*value{b}, &syntax.Node{})
 			return true
 		}
 	}
@@ -442,12 +496,14 @@ func (w *walker) entityCall(v *value, name string, nameNode, n *syntax.Node) *va
 		return v
 	case "ToView", "ToSqlQuery", "ToFunction", "SetViewName":
 		w.args(n, nil)
-		if !p.stated {
+		if w.maybe {
+			p.hidden = true
+		} else if !p.stated {
 			p.tableName, p.hidden = tableName{stated: true, none: true}, false
 		}
 		return v
 	case "SetSchema":
-		if a := w.args(n, nil); len(a) > 0 && a[0].is(kString) {
+		if a := w.args(n, nil); len(a) > 0 && a[0].is(kString) && !w.maybe {
 			p.schema, p.schemaStated = a[0].str, true
 		} else {
 			p.hidden = true
@@ -461,6 +517,9 @@ func (w *walker) entityCall(v *value, name string, nameNode, n *syntax.Node) *va
 	case "HasMany", "HasOne":
 		w.args(n, nil)
 		return &value{kind: kEntity}
+	}
+	if a := argNodes(n); name == "HasBaseType" && len(a) == 1 && isNull(a[0]) {
+		p.noBase = true
 	}
 	w.args(n, nil)
 	if !slices.ContainsFunc(ownMethods, func(s string) bool { return strings.HasPrefix(name, s) }) {
@@ -500,6 +559,12 @@ func (w *walker) toTable(p *mapping, n *syntax.Node) {
 		default:
 			hidden = true
 		}
+	}
+	if p.ent == nil && !p.owned { // of an entity type nobody knows: any
+		w.mapping.renamed = true
+	}
+	if w.maybe && (p.tableName != t || p.hidden) {
+		hidden = true
 	}
 	p.tableName, p.hidden = t, hidden
 }

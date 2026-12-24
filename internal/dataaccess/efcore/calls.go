@@ -1,6 +1,7 @@
 package efcore
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/hman-pro/projectlens/internal/syntax"
@@ -73,24 +74,43 @@ func syncName(name string) string { return strings.TrimSuffix(name, "Async") }
 type lambdaValues func(i int) []*value
 
 func (w *walker) args(n *syntax.Node, vals lambdaValues) []*value {
+	return w.lambdas(n, w.plain(n), vals)
+}
+
+func argList(n *syntax.Node) []arg {
 	list := n.Child("arguments")
 	if list == nil {
 		list = n.Of("argument_list")
 	}
-	var out []*value
-	for i, a := range args(list) {
+	return args(list)
+}
+
+// plain evaluates the arguments that are no lambdas, for which it leaves nil.
+func (w *walker) plain(n *syntax.Node) []*value {
+	list := argList(n)
+	out := make([]*value, len(list))
+	for i, a := range list {
 		switch {
 		case a.node.Is("lambda_expression", "anonymous_method_expression"):
+		case a.mode == "out":
+			w.target(a.node, nil)
+		default:
+			out[i] = w.eval(a.node)
+		}
+	}
+	return out
+}
+
+// lambdas evaluates the others: what their parameters get can depend on the
+// plain ones.
+func (w *walker) lambdas(n *syntax.Node, out []*value, vals lambdaValues) []*value {
+	for i, a := range argList(n) {
+		if a.node.Is("lambda_expression", "anonymous_method_expression") {
 			var in []*value
 			if vals != nil {
 				in = vals(i)
 			}
-			out = append(out, w.lambda(a.node, in))
-		case a.mode == "out":
-			w.target(a.node, nil)
-			out = append(out, nil)
-		default:
-			out = append(out, w.eval(a.node))
+			out[i] = w.lambda(a.node, in)
 		}
 	}
 	return out
@@ -210,27 +230,143 @@ func (w *walker) methodOn(v *value, name string, nameNode, n *syntax.Node) (*val
 		}
 		return nil, false
 	}
-	m := overload(ms, len(args(n.Child("arguments"))))
+	vals := w.plain(n)
+	fit := w.overloads(ms, in, vals)
+	m := fit[0]
 	s := w.withTypeArgs(m, c.memberScope(m, in), nameNode)
-	vals := w.args(n, w.delegateArgs(m, s, n))
-	if w.mapping != nil && holdsBuilder(vals) {
-		return w.enter(m, in, v, s, vals, n), true
+	vals = w.lambdas(n, vals, w.delegateArgs(m, s, n))
+	if w.mapping != nil {
+		if holdsBuilder(vals) {
+			if len(fit) > 1 {
+				w.unresolved(vals)
+				return nil, true
+			}
+			return w.enter(m, in, v, s, vals, n), true
+		}
+		w.mapping.renames(m)
 	}
 	if v.is(kObject) && v.tracked && w.r.mutates(v.in, m) {
 		via := m
 		w.changed(v, nameNode.Line, n, via)
 	}
-	return w.r.valueOf(c.ref(m.typeNode, s)), true
-}
-
-// overload picks the method that takes n arguments, else the first.
-func overload(ms []*member, n int) *member {
-	for _, m := range ms {
-		if accepts(m, n, 0) {
-			return m
+	got := w.r.valueOf(c.ref(m.typeNode, s))
+	for _, o := range fit[1:] {
+		if !sameResult(got, w.r.valueOf(c.ref(o.typeNode, w.withTypeArgs(o, c.memberScope(o, in), nameNode)))) {
+			return nil, true
 		}
 	}
-	return ms[0]
+	return got, true
+}
+
+// sameResult reports two results by type that hold the same.
+func sameResult(a, b *value) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.kind == b.kind && a.ent == b.ent && a.generic == b.generic && a.isSet == b.isSet && a.dict == b.dict &&
+		slices.Equal(a.ctxs, b.ctxs) && sameResult(a.elem, b.elem) && sameResult(a.result, b.result)
+}
+
+// overloads are the methods that a call with these arguments can mean: those
+// that take as many and fit best by type. It is never empty.
+func (w *walker) overloads(ms []*member, in instance, vals []*value) []*member {
+	var out []*member
+	best := -1
+	for _, m := range ms {
+		if !accepts(m, len(vals), 0) {
+			continue
+		}
+		score := 0
+		s := w.r.c.memberScope(m, in)
+		for i, p := range params(m.node.Child("parameters")) {
+			if i >= len(vals) || p.variadic || p.typeNode == nil {
+				break
+			}
+			f := w.r.fit(vals[i], w.r.c.ref(p.typeNode, s))
+			if f < 0 {
+				score = -1
+				break
+			}
+			score += f
+		}
+		switch {
+		case score < 0 || score < best:
+		case score == best:
+			out = append(out, m)
+		default:
+			best, out = score, []*member{m}
+		}
+	}
+	if len(out) == 0 {
+		for _, m := range ms {
+			if accepts(m, len(vals), 0) {
+				out = append(out, m)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return ms[:1]
+	}
+	return out
+}
+
+// fit says how well an argument fits a parameter's type: -1 when it does not,
+// 0 when nothing is known, more for the closer type.
+func (r *reader) fit(v *value, t tref) int {
+	if v == nil {
+		return 0
+	}
+	open := t.param != "" || t.name == "object" || t.name == "dynamic"
+	switch v.kind {
+	case kModel, kEntity:
+		if !open && !r.extends(v, t) {
+			return -1
+		}
+		if v.kind == kEntity && !open && v.of != nil && len(t.args) == 1 {
+			if e := r.valueOf(t.args[0]); e.is(kObject) && !e.generic && e.ent == v.of.ent {
+				return 3
+			}
+		} else if v.kind == kModel && !open {
+			return 3
+		}
+		return 1
+	case kString, kUnclear:
+		switch {
+		case t.name == "string" || t.name == "String":
+			return 3
+		case open:
+			return 1
+		}
+		return -1
+	case kObject:
+		if v.generic || open {
+			return 1
+		}
+		x := r.valueOf(t)
+		switch {
+		case x == nil:
+			return -1 // int, string
+		case x.is(kObject) && x.ent == v.ent:
+			return 3
+		case x.is(kObject) && x.ent != nil && r.c.isBase(x.ent.typ, v.ent):
+			return 2
+		case x.is(kObject) && v.in.typ != nil && x.in.typ != nil:
+			return -1
+		}
+		return 0
+	case kQuery, kContext:
+		if open {
+			return 1
+		}
+		x := r.valueOf(t)
+		if x == nil {
+			return -1
+		}
+		if x.kind == v.kind && r.extends(v, t) {
+			return 2
+		}
+	}
+	return 0
 }
 
 // accepts reports whether m can be called with n arguments, the first skip
@@ -281,22 +417,26 @@ func (w *walker) delegateArgs(m *member, s scope, n *syntax.Node) lambdaValues {
 		if i >= len(ps) {
 			return nil
 		}
-		r := w.r.c.ref(ps[i].typeNode, s)
-		if r.name == "Expression" && len(r.args) == 1 {
-			r = r.args[0]
-		}
-		in := r.args
-		if r.name == "Func" && len(in) > 0 {
-			in = in[:len(in)-1]
-		} else if r.name != "Action" {
-			return nil
-		}
-		var out []*value
-		for _, a := range in {
-			out = append(out, w.r.valueOf(a))
-		}
-		return out
+		return w.r.delegateParams(w.r.c.ref(ps[i].typeNode, s))
 	}
+}
+
+// delegateParams are the values a delegate type gives its parameters.
+func (r *reader) delegateParams(t tref) []*value {
+	if t.name == "Expression" && len(t.args) == 1 {
+		t = t.args[0]
+	}
+	in := t.args
+	if t.name == "Func" && len(in) > 0 {
+		in = in[:len(in)-1]
+	} else if t.name != "Action" {
+		return nil
+	}
+	var out []*value
+	for _, a := range in {
+		out = append(out, r.valueOf(a))
+	}
+	return out
 }
 
 // unknownCall is a call of a method the reader cannot see: an extension method
@@ -314,19 +454,24 @@ func (w *walker) unknownCall(v *value, name string, nameNode, n *syntax.Node) *v
 	}
 	// A list passed with a lambda (`Parallel.ForEach(rows, r => ...)`) gives
 	// the lambda its items.
-	var first *value
-	vals := w.args(n, func(i int) []*value {
-		if i > 0 && first.is(kQuery) {
-			return []*value{first.elem.copy()}
+	vals := w.plain(n)
+	vals = w.lambdas(n, vals, func(i int) []*value {
+		if i > 0 && vals[0].is(kQuery) {
+			return []*value{vals[0].elem.copy()}
 		}
 		return nil
 	})
-	if len(vals) > 0 {
-		first = vals[0]
-	}
 	w.unresolved(vals)
-	if w.mapping != nil && (name == "SetTableName" || name == "SetSchema") {
-		w.mapping.renamed = true
+	if w.mapping != nil {
+		if name == "SetTableName" || name == "SetSchema" {
+			w.mapping.renamed = true
+		}
+		if v == nil { // an extension of the member on something unknown
+			for _, f := range w.r.c.ext[name] {
+				w.r.c.load(f)
+				w.mapping.renames(f.extMembers[name]...)
+			}
+		}
 	}
 	targs := typeArgs(nameNode)
 	if len(targs) != 1 {
@@ -411,20 +556,33 @@ func (w *walker) enter(m *member, in instance, recv *value, s scope, vals []*val
 		limit = maxMappingDepth
 	}
 	stack := w.stack()
-	if len(stack) >= limit || contains(stack, m) && w.mapping == nil {
+	if len(stack) >= limit || w.spent() {
 		return nil
+	}
+	var of *mapping
+	for _, x := range vals {
+		if x.is(kEntity) {
+			of = x.of
+		}
+	}
+	for i, x := range stack { // in mapping code, once for each builder
+		if x == m && (w.mapping == nil || w.call.builders[i] == of) {
+			return nil
+		}
 	}
 	call := &methodCall{via: m, root: w.sink, line: nameLine(n), stack: append(stack[:len(stack):len(stack)], m)}
 	if w.call != nil {
 		call.via, call.root, call.line = w.call.via, w.call.root, w.call.line
+		call.builders = w.call.builders
 	}
+	call.builders = append(call.builders[:len(call.builders):len(call.builders)], of)
 	self := in
 	if recv != nil && recv.super && w.self != nil {
 		self = *w.self
 	} else if recv != nil && recv.in.typ != nil && w.r.c.derives(recv.in.typ, in.typ) {
 		self = recv.in // a virtual call goes to the object's own class
 	}
-	sub := &walker{r: w.r, s: s, self: &self, env: newEnv(nil, false), sink: newSink(), call: call, mapping: w.mapping}
+	sub := &walker{r: w.r, s: s, self: &self, env: newEnv(nil, false), sink: newSink(), call: call, mapping: w.mapping, maybe: w.maybe, steps: w.steps}
 	sub.declareParams(m.node.Child("parameters"), vals)
 	return merge(sub.eval(m.node.Child("body")), sub.rets)
 }
@@ -522,12 +680,31 @@ func (w *walker) queryCall(q *value, name string, nameNode, n *syntax.Node) *val
 		w.args(n, each(elem.copy()))
 		return nil
 	case attaches:
-		for _, a := range w.args(n, nil) {
+		vals := w.args(n, nil)
+		for _, a := range vals {
 			attach(a, q.recs)
+		}
+		if len(vals) > 0 && q.isSet {
+			return &value{kind: kEntry, row: vals[0], ctxs: q.recs[0].ctxs}
 		}
 		return nil
 	case writes:
 		vals := w.args(n, each(elem.copy()))
+		if strings.HasPrefix(base, "Insert") && len(vals) > 1 && vals[0].is(kQuery) && vals[0].isSet { // linq2db: from q into a set
+			w.runs(q)
+			q = vals[0]
+		}
+		if o := q.elem; !q.isSet && o.is(kObject) && len(o.from) == 0 && !o.generic && o.ent != nil {
+			// The query went on to the rows of a relation.
+			w.runs(q)
+			a := access{line: nameNode.Line, ent: o.ent}
+			for _, r := range q.recs {
+				a.ctxs = union(a.ctxs, r.ctxs)
+			}
+			a.write.set(w.via())
+			w.record(nameNode, a)
+			return nil
+		}
 		for _, r := range w.written(q, n) {
 			r.write.set(w.via())
 		}
@@ -667,6 +844,13 @@ func (w *walker) otherQueryCall(q *value, name string, nameNode, n *syntax.Node)
 		return got
 	}
 	elem := q.elem
+	if name == "Into" { // linq2db: what follows writes the set it names
+		if vals := w.args(n, nil); len(vals) > 0 && vals[0].is(kQuery) && vals[0].isSet {
+			w.runs(q)
+			return vals[0]
+		}
+		return nil
+	}
 	if len(q.recs) == 0 {
 		switch name {
 		case "TryGetValue":
@@ -745,7 +929,8 @@ func (w *walker) contextCall(v *value, name string, nameNode, n *syntax.Node) (*
 		if ms, _ := w.r.c.methods(v.in, name); len(ms) > 0 {
 			return nil, false
 		}
-		for _, a := range w.args(n, nil) {
+		vals := w.args(n, nil)
+		for _, a := range vals {
 			rec := &access{line: nameNode.Line, ctxs: v.ctxs}
 			row := a
 			if a.is(kQuery) {
@@ -759,6 +944,9 @@ func (w *walker) contextCall(v *value, name string, nameNode, n *syntax.Node) (*
 				rec = w.sink.at(sinkKey{node: nameNode, ent: rec.ent, line: 2}, *rec)
 			}
 			attach(a, []*access{rec})
+		}
+		if len(vals) == 1 {
+			return &value{kind: kEntry, row: vals[0], ctxs: v.ctxs}, true
 		}
 		return nil, true
 	case contextWrites[base]:

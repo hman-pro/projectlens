@@ -12,6 +12,9 @@ const (
 	// model builder is.
 	maxMethodDepth  = 5
 	maxMappingDepth = 8
+	// maxSteps bounds the nodes evaluated in called methods for one function,
+	// or for the mapping code of one context.
+	maxSteps = 300_000
 )
 
 // walker walks one function body and evaluates it: what each name holds, and
@@ -28,8 +31,13 @@ type walker struct {
 	rets *value
 	// call is set while a project method is walked for its caller.
 	call *methodCall
-	// mapping is set while mapping code is read.
+	// mapping is set while mapping code is read, and maybe while it is in a
+	// branch that may not run.
 	mapping *mapper
+	maybe   bool
+	// steps counts the nodes evaluated in called methods; the walkers of one
+	// function share it.
+	steps *int
 }
 
 // methodCall is the call of a project method that is being looked into. What
@@ -39,6 +47,9 @@ type methodCall struct {
 	root  *sink   // the function's
 	line  int
 	stack []*member
+	// builders are the entities whose builders the methods of the stack got,
+	// nil for the model's.
+	builders []*mapping
 }
 
 func (w *walker) via() *member {
@@ -53,6 +64,28 @@ func (w *walker) block(cond bool, f func()) {
 	w.env = newEnv(old, cond)
 	f()
 	w.env = old
+}
+
+// branch is a block that runs only in some cases.
+func (w *walker) branch(f func()) {
+	old := w.maybe
+	w.maybe = true
+	w.block(true, f)
+	w.maybe = old
+}
+
+// spent reports that the function's budget for called methods is used up.
+func (w *walker) spent() bool {
+	if w.steps == nil {
+		w.steps = new(int)
+	}
+	if *w.steps < maxSteps {
+		return false
+	}
+	if w.mapping != nil {
+		w.mapping.renamed = true
+	}
+	return true
 }
 
 func (w *walker) all(ns []*syntax.Node) {
@@ -77,17 +110,22 @@ func (w *walker) eval(n *syntax.Node) *value {
 	if n == nil {
 		return nil
 	}
+	if w.call != nil && w.steps != nil {
+		*w.steps++
+	}
 	switch n.Kind {
 	// Statements.
 	case "block", "using_statement", "for_statement", "checked_statement", "fixed_statement", "lock_statement":
 		w.block(n.Kind == "for_statement", func() { w.all(n.Children) })
-	case "while_statement", "do_statement", "catch_clause", "finally_clause", "switch_section":
+	case "while_statement", "do_statement", "finally_clause":
 		w.block(true, func() { w.all(n.Children) })
+	case "catch_clause", "switch_section":
+		w.branch(func() { w.all(n.Children) })
 	case "if_statement":
 		w.eval(n.Child("condition"))
 		for _, c := range n.Children {
 			if c.Field != "condition" {
-				w.block(true, func() { w.eval(c) })
+				w.branch(func() { w.eval(c) })
 			}
 		}
 	case "try_statement":
@@ -95,7 +133,7 @@ func (w *walker) eval(n *syntax.Node) *value {
 	case "switch_statement":
 		v := w.eval(n.Child("value"))
 		for _, sec := range n.Child("body").Kids() {
-			w.block(true, func() {
+			w.branch(func() {
 				for _, c := range sec.Children {
 					if isPattern(c) {
 						w.bind(c, v)
@@ -163,12 +201,15 @@ func (w *walker) eval(n *syntax.Node) *value {
 		return w.cast(w.eval(n.Child("left")), n.Child("right"))
 	case "conditional_expression":
 		w.eval(n.Child("condition"))
-		return merge(w.eval(n.Child("consequence")), w.eval(n.Child("alternative")))
+		var a, b *value
+		w.branch(func() { a = w.eval(n.Child("consequence")) })
+		w.branch(func() { b = w.eval(n.Child("alternative")) })
+		return either(a, b)
 	case "binary_expression":
 		l, r := w.eval(n.Child("left")), w.eval(n.Child("right"))
 		switch {
 		case n.Text == "??":
-			return merge(l, r)
+			return either(l, r)
 		case n.Text == "+" && l.is(kString) && r.is(kString):
 			return &value{kind: kString, str: l.str + r.str}
 		}
@@ -510,10 +551,10 @@ func (w *walker) exposedSet(m *member, in instance) *value {
 // inside evaluates a member's getter where it is declared, for its value only.
 func (w *walker) inside(m *member, in instance) *value {
 	stack := w.stack()
-	if len(stack) >= maxMethodDepth || contains(stack, m) {
+	if len(stack) >= maxMethodDepth || contains(stack, m) || w.spent() {
 		return nil
 	}
-	sub := &walker{r: w.r, s: w.r.c.memberScope(m, in), self: &in, env: newEnv(nil, false), sink: newSink(),
+	sub := &walker{steps: w.steps, r: w.r, s: w.r.c.memberScope(m, in), self: &in, env: newEnv(nil, false), sink: newSink(),
 		call: &methodCall{via: m, root: newSink(), stack: append(stack[:len(stack):len(stack)], m)}}
 	return merge(sub.eval(m.getter()), sub.rets)
 }
@@ -591,7 +632,13 @@ func (w *walker) declaration(n *syntax.Node) {
 			w.target(d.Children[0], w.eval(init))
 			continue
 		}
-		if init != name {
+		switch {
+		case init == name:
+		case init.Is("lambda_expression", "anonymous_method_expression") && typ != nil && typ.Kind != "implicit_type":
+			r := w.typeRef(typ)
+			w.lambda(init, w.r.delegateParams(r))
+			v = w.r.valueOf(r)
+		default:
 			v = w.eval(init)
 		}
 		if t := w.typed(typ); v == nil {
@@ -718,12 +765,16 @@ func (w *walker) switchExpression(n *syntax.Node) *value {
 	}
 	v := w.eval(n.Children[0])
 	var out *value
-	for _, arm := range n.Children[1:] {
-		w.block(true, func() {
+	for k, arm := range n.Children[1:] {
+		w.branch(func() {
 			for i, c := range arm.Children {
 				switch {
 				case i == len(arm.Children)-1:
-					out = merge(out, w.eval(c))
+					if x := w.eval(c); k == 0 {
+						out = x
+					} else {
+						out = either(out, x)
+					}
 				case isPattern(c):
 					w.bind(c, v)
 				default:
@@ -750,8 +801,20 @@ func (w *walker) assignment(n *syntax.Node) *value {
 	}
 	right := n.Child("right")
 	v := w.eval(right)
-	if n.Text == "??=" {
-		v = merge(w.eval(left), v)
+	switch {
+	case n.Text == "??=":
+		v = either(w.eval(left), v)
+	case n.Text != "" && n.Text != "=" && left.Kind == "identifier": // +=
+		if old, ok := w.env.get(strings.TrimPrefix(left.Text, "@")); ok {
+			switch {
+			case old.is(kString) && v.is(kString):
+				v = &value{kind: kString, str: old.str + v.str}
+			case old.is(kString):
+				v = &value{kind: kUnclear}
+			default:
+				v = old
+			}
+		}
 	}
 	w.assign(left, v, right)
 	return v
@@ -796,7 +859,7 @@ func (w *walker) write(left, right *syntax.Node) {
 	}
 	switch {
 	case obj.is(kObject):
-		if obj.tracked {
+		if m, _ := w.r.c.member(obj.in, name); obj.tracked && (m == nil || !m.unmapped()) {
 			w.changed(obj, left.Line, left, nil)
 		}
 	case obj.is(kEntry) && name == "State":

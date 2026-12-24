@@ -466,6 +466,22 @@ func (c *code) addMembers(f *file, t *typ, n *syntax.Node) {
 
 func (m *member) static() bool { return m.outer.HasModifier("static") }
 
+// unmapped reports a member that [NotMapped] keeps out of the table.
+func (m *member) unmapped() bool {
+	for _, l := range m.outer.Children {
+		if l.Kind != "attribute_list" {
+			continue
+		}
+		for _, a := range l.Children {
+			n := dotted(a.Child("name"))
+			if n = n[strings.LastIndexAny(n, ".:")+1:]; n == "NotMapped" || n == "NotMappedAttribute" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (m *member) extension() bool {
 	if m.kind != mMethod || !m.static() {
 		return false

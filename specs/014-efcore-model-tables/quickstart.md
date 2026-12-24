@@ -32,7 +32,8 @@ eShopSupport `1a772ff8`, Aspire samples `e8166de7`.
   `currentContext` that the text search matched, `Set<T>()` in a generic base, and one raw SQL query.
   Bitwarden's `unattached` counts: `generic_entity` 67, `unknown_model` 18, `raw_sql` 1.
 - **SC-004**: two judges read the source and saw only file, line and function. 96 answers are the
-  tool's, two of them in other words (`unknown` for a reference). In the other 4 the
+  tool's, two of them in other words (`unknown` for a
+  reference, `both` for a read and write). In the other 4 the
   judge gave one combined direction where the tool lists two accesses: `RemoveRange(set.Where(...))` as
   a read and a write (2), a row loaded at one line and changed at a later one (1), and an `Attach`
   (unknown direction) followed by the changes (write) (1). Checked against the source afterwards by the

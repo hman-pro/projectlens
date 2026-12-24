@@ -24,6 +24,7 @@ type dbContext struct {
 	sets     []*set
 	maps     map[*entity]*mapping
 	order    []*entity // maps' keys, in the order found
+	snapshot bool      // a snapshot names its tables
 }
 
 // set is a DbSet a context offers under a name.

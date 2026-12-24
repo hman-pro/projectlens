@@ -52,10 +52,16 @@ func Recognise(in Input) dataaccess.ORMResult {
 	}
 	rows := map[dataaccess.MappedModel]bool{}
 	for _, x := range r.contexts {
-		r.addExtras(rows, r.readMapping(x))
+		if extras := r.readMapping(x); !r.standsIn(x) {
+			r.addExtras(rows, extras)
+		}
 	}
 	r.useSnapshots(snapshots, rows)
+	r.shareSnapshots()
 	for _, x := range r.contexts {
+		if r.standsIn(x) {
+			continue
+		}
 		for _, e := range x.order {
 			r.addModel(rows, x.maps[e])
 		}
@@ -74,6 +80,34 @@ func Recognise(in Input) dataaccess.ORMResult {
 		return cmp.Or(cmp.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line))
 	})
 	return r.res
+}
+
+// standsIn reports an abstract context that others make concrete: the tables
+// are theirs.
+func (r *reader) standsIn(x *dbContext) bool {
+	return x.typ.abstract() && slices.ContainsFunc(r.contexts, func(y *dbContext) bool { return y != x && r.c.derives(y.typ, x.typ) })
+}
+
+// shareSnapshots gives a context without a snapshot the tables that those of
+// the contexts derived from it state: one derived context for each database
+// provider, used through their common base.
+func (r *reader) shareSnapshots() {
+	for _, x := range r.contexts {
+		if x.snapshot {
+			continue
+		}
+		for _, e := range x.order {
+			var tables []string
+			for _, y := range r.contexts {
+				if y.snapshot && y != x && y.maps[e] != nil && r.c.derives(y.typ, x.typ) {
+					tables = union(tables, y.maps[e].tables)
+				}
+			}
+			if len(tables) > 0 {
+				x.maps[e] = &mapping{ent: e, tables: tables, source: dataaccess.NameExplicit}
+			}
+		}
+	}
 }
 
 // reader holds what is known about one member while it is read.
@@ -295,7 +329,7 @@ func (r *reader) mutates(in instance, m *member) bool {
 			return false
 		}
 		x, _ := r.c.member(in, name)
-		return x != nil && !x.static()
+		return x != nil && !x.static() && !x.unmapped()
 	}
 	got := false
 	for _, a := range find(body, "assignment_expression") {
@@ -372,7 +406,7 @@ func (r *reader) useSnapshots(all []*snapshot, rows map[dataaccess.MappedModel]b
 		for _, s := range byContext[x] {
 			n := 0
 			for _, e := range x.order {
-				if x.maps[e].mapped() && s.entities[e.name] != nil {
+				if x.maps[e].mapped() && s.holds(e.name) {
 					n++
 				}
 			}
@@ -383,6 +417,7 @@ func (r *reader) useSnapshots(all []*snapshot, rows map[dataaccess.MappedModel]b
 				top = append(top, s)
 			}
 		}
+		x.snapshot = len(top) > 0
 		r.addSnapshot(x, top, rows)
 		used = append(used, top...)
 	}
@@ -413,7 +448,7 @@ func (r *reader) addSnapshot(x *dbContext, ss []*snapshot, rows map[dataaccess.M
 			if x != nil {
 				project = x.typ.project
 			}
-			e := r.lookup(name, project)
+			e := r.lookup(entityName(name), project)
 			p := got[e]
 			if p == nil {
 				p = &mapping{ent: e}

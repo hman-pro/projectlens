@@ -55,6 +55,14 @@ documentation on 2026-12-24.
 - Unreadable: a table name that is no literal, `nameof`, constant or join of those; an entity builder
   passed to code the member does not hold; every name after `SetTableName` in a loop; every default
   name when a file that names the context calls `Use...NamingConvention`.
+- Also unreadable (from the final review): a name set in a branch that may not run, or one of several
+  strings; an entity in several closed generic forms (`Log<A>`, `Log<B>`), for which a snapshot gives
+  its tables as candidates; every name when a table name is set on an entity type nobody knows
+  (`Entity(e.ClrType)` in a loop); default names after an unknown `ApplyConfiguration` argument.
+- Overloads are chosen by argument count, then by the types that are known; when several are left, the
+  builder counts as passed to unknown code, and a result is known only when all give the same.
+- Called methods have a budget of 300,000 evaluated nodes for each function, and for the mapping code
+  of each context. When it runs out, every name of the context is unreadable.
 - `Ignore<T>()` and `[NotMapped]` map nothing. The name `TableNameFromDbSetConvention` in the context
   (its removal) turns set names off.
 - Identity: `Users`, `Roles`, `UserClaims`, `UserRoles`, `UserLogins`, `RoleClaims`, `UserTokens`, tables
