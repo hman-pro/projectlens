@@ -54,10 +54,26 @@ type ModelTablesMeta struct {
 	Metrics map[string]any
 }
 
+// Current reports whether m is facts of this version. The zero value, which
+// ModelTablesMeta returns when nothing is stored, is not current.
+func (m ModelTablesMeta) Current() bool { return m.Version == ModelTablesVersion }
+
 // MappedModelRow is a stored model with the id of its table.
 type MappedModelRow struct {
 	MappedModel
 	TableID int64
+}
+
+// ModelTablesMigrated reports whether the storage schema has the tables of
+// migration 017. It looks in that schema only, not along the search_path.
+func (db *DB) ModelTablesMigrated(ctx context.Context) (bool, error) {
+	var ok bool
+	if err := db.Pool.QueryRow(ctx, `
+		SELECT to_regclass(quote_ident(current_schema()) || '.mapped_models') IS NOT NULL
+		   AND to_regclass(quote_ident(current_schema()) || '.model_tables_meta') IS NOT NULL`).Scan(&ok); err != nil {
+		return false, fmt.Errorf("storage: model tables migrated: %w", err)
+	}
+	return ok, nil
 }
 
 // ReplaceModelTables replaces the member's model tables in one transaction:

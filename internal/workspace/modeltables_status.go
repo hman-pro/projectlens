@@ -69,9 +69,9 @@ func (s ModelTablesStatus) Line() string {
 }
 
 // modelTablesFromMeta reads the stored facts' counts (JSONB, so numbers are
-// float64); ok is false when no run stored any.
-func modelTablesFromMeta(m storage.ModelTablesMeta, ok bool) ModelTablesStatus {
-	if !ok || m.Version != storage.ModelTablesVersion {
+// float64), and gives no counts for facts that are not current.
+func modelTablesFromMeta(m storage.ModelTablesMeta) ModelTablesStatus {
+	if !m.Current() {
 		return ModelTablesStatus{Reported: true}
 	}
 	c := &ModelTableCounts{

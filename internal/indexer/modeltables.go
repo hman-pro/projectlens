@@ -3,6 +3,7 @@ package indexer
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -16,17 +17,23 @@ import (
 // modelTablesCurrent reports whether the member's stored model facts need no
 // refresh.
 func (idx *Indexer) modelTablesCurrent(ctx context.Context) (bool, error) {
-	m, ok, err := idx.db.ModelTablesMeta(ctx)
+	m, _, err := idx.db.ModelTablesMeta(ctx)
 	if err != nil {
 		return false, fmt.Errorf("indexer: %w", err)
 	}
-	return ok && m.Version == storage.ModelTablesVersion, nil
+	return m.Current(), nil
 }
 
 // modelTablesStep replaces the member's mapped tables, models and orm edges
 // with those of the C#/Python parse (spec 013 research R7). It needs no data
 // declaration, and a declaration's exclusions do not apply to it (FR-013).
 func (idx *Indexer) modelTablesStep(ctx context.Context, files []syntax.FileResult) error {
+	// The step does not migrate: that is `lens migrate`'s job.
+	if ok, err := idx.db.ModelTablesMigrated(ctx); err != nil {
+		return fmt.Errorf("indexer: %w", err)
+	} else if !ok {
+		return errors.New("indexer: model tables: the schema is not migrated (migration 017): run `lens migrate`")
+	}
 	start := time.Now()
 	res := dataaccess.RecogniseModels(files, idx.ambiguityCap)
 	edges, err := idx.modelEdges(ctx, files, res.Accesses)

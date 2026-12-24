@@ -214,11 +214,11 @@ func joinedLines(lines []storage.DataAccessLine, rows []storage.DataNodeRow) []s
 // current model tables: it was indexed before spec 013, or by another
 // version of it.
 func (m *member) modelFactsMissing(ctx context.Context) (bool, error) {
-	meta, ok, err := m.db.ModelTablesMeta(ctx)
+	meta, _, err := m.db.ModelTablesMeta(ctx)
 	if err != nil {
 		return false, err
 	}
-	if ok && meta.Version == storage.ModelTablesVersion {
+	if meta.Current() {
 		return false, nil
 	}
 	return m.db.HasFiles(ctx, classifier.LangPython)

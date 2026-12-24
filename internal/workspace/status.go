@@ -280,11 +280,11 @@ func BuildMemberStatus(ctx context.Context, slug, path string, db *storage.DB, n
 	}
 	st := DeriveMemberStatus(in)
 	if st.State == StateReady {
-		meta, ok, err := db.ModelTablesMeta(ctx)
+		meta, _, err := db.ModelTablesMeta(ctx)
 		if err != nil {
 			return MemberStatus{}, fmt.Errorf("member %s status: %w", slug, err)
 		}
-		st.ModelTables = modelTablesFromMeta(meta, ok)
+		st.ModelTables = modelTablesFromMeta(meta)
 	}
 	return st, nil
 }

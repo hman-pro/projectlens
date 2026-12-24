@@ -20,20 +20,19 @@ func TestModelTablesFromMeta(t *testing.T) {
 	tests := []struct {
 		name string
 		meta storage.ModelTablesMeta
-		ok   bool
 		want string
 	}{
-		{"missing", storage.ModelTablesMeta{}, false, `null`},
-		{"old version", meta("0", full), true, `null`},
-		{"current", meta(storage.ModelTablesVersion, full), true,
+		{"missing", storage.ModelTablesMeta{}, `null`},
+		{"old version", meta("0", full), `null`},
+		{"current", meta(storage.ModelTablesVersion, full),
 			`{"tables":334,"models_without_table":1,"accesses":5012,"unattached":{"unknown_model":41}}`},
 		// The indexer stores a null map when nothing is unattached.
-		{"no models", meta(storage.ModelTablesVersion, `{"tables":0,"models_without_table":0,"accesses":0,"unattached":null}`), true,
+		{"no models", meta(storage.ModelTablesVersion, `{"tables":0,"models_without_table":0,"accesses":0,"unattached":null}`),
 			`{"tables":0,"models_without_table":0,"accesses":0,"unattached":{}}`},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			raw, err := json.Marshal(modelTablesFromMeta(tc.meta, tc.ok))
+			raw, err := json.Marshal(modelTablesFromMeta(tc.meta))
 			if err != nil {
 				t.Fatal(err)
 			}
