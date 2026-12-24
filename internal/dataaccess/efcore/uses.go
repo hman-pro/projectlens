@@ -164,6 +164,10 @@ func (w *walker) use(v *value, u use) (*value, bool) {
 	}
 	var all []*followed
 	for _, in := range classes {
+		if w.spent() {
+			break
+		}
+		*w.steps += followSteps
 		self := in
 		if v.super {
 			self = *w.self
@@ -438,7 +442,6 @@ func (w *walker) follow(t target, self instance, body func(target, *walker) *val
 	if len(stack) >= maxMethodDepth || slices.Contains(stack, m) || w.spent() {
 		return nil
 	}
-	*w.steps += followSteps
 	to := newSink()
 	call := &methodCall{via: m, root: to, line: m.node.Line, stack: append(stack[:len(stack):len(stack)], m), use: true}
 	if w.call != nil {
