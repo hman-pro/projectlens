@@ -19,7 +19,7 @@ func TestEdgeResultToSearchResult_Caller(t *testing.T) {
 		LineEnd:     40,
 	}
 
-	got := edgeResultToSearchResult(e, 3.0, "caller")
+	got := EdgeHit(e, 3.0, "caller")
 
 	if got.Source != "graph" {
 		t.Errorf("expected source 'graph', got %q", got.Source)
@@ -52,7 +52,7 @@ func TestEdgeResultToSearchResult_Callee(t *testing.T) {
 		SymbolID:   20,
 		SymbolName: "FormatOutput",
 	}
-	got := edgeResultToSearchResult(e, 3.0, "callee")
+	got := EdgeHit(e, 3.0, "callee")
 
 	if got.Relationship != "callee" {
 		t.Errorf("expected relationship 'callee', got %q", got.Relationship)
@@ -68,7 +68,7 @@ func TestEdgeResultToSearchResult_Implements(t *testing.T) {
 		SymbolName: "FileStore",
 		SymbolKind: "type",
 	}
-	got := edgeResultToSearchResult(e, 5.0, "implements")
+	got := EdgeHit(e, 5.0, "implements")
 
 	if got.Relationship != "implements" {
 		t.Errorf("expected relationship 'implements', got %q", got.Relationship)
@@ -83,7 +83,7 @@ func TestEdgeResultToSearchResult_DependsOn(t *testing.T) {
 		SymbolID:   40,
 		SymbolName: "Connect",
 	}
-	got := edgeResultToSearchResult(e, 2.0, "depends_on")
+	got := EdgeHit(e, 2.0, "depends_on")
 
 	if got.Relationship != "depends_on" {
 		t.Errorf("expected relationship 'depends_on', got %q", got.Relationship)
@@ -105,9 +105,9 @@ func TestScoreForDepth(t *testing.T) {
 	}
 
 	for _, tc := range tests {
-		got := scoreForDepth(tc.depth)
+		got := ScoreForDepth(tc.depth)
 		if got != tc.expected {
-			t.Errorf("scoreForDepth(%d): expected %f, got %f", tc.depth, tc.expected, got)
+			t.Errorf("ScoreForDepth(%d): expected %f, got %f", tc.depth, tc.expected, got)
 		}
 	}
 }
@@ -138,7 +138,7 @@ func TestGetPackageDeps_EmptyPackageName(t *testing.T) {
 }
 
 func TestEdgeResultToSearchResult_Language(t *testing.T) {
-	got := edgeResultToSearchResult(storage.EdgeResult{SymbolName: "SqlRepo", Language: "csharp"}, 5, "implements")
+	got := EdgeHit(storage.EdgeResult{SymbolName: "SqlRepo", Language: "csharp"}, 5, "implements")
 	if got.Language != "csharp" {
 		t.Errorf("Language = %q, want csharp", got.Language)
 	}

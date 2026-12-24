@@ -1519,8 +1519,8 @@ func TestOutboundDeclaredBoundTypes(t *testing.T) {
 }
 
 // (spec 005 R7, FR-008) A field declared with a library interface that a
-// project type implements keeps today's answer: the name match project-wide
-// (an edge) and its way-5 row counting that candidate; the Declared row
+// project type implements keeps its way-5 row counting the project-wide name
+// match (a candidate of the dispatch row, no edge: spec 012 FR-004); the Declared row
 // beside it lets the join drop the declared type's bodiless method and fall
 // back to the way-5 row.
 func TestOutboundDeclaredOutsideBaseKeepsFallback(t *testing.T) {
@@ -1528,7 +1528,7 @@ func TestOutboundDeclaredOutsideBaseKeepsFallback(t *testing.T) {
 	impl.imp("", "ShopLib", "")
 	sql := impl.def("class", "", "SqlRepo")
 	impl.base(sql, "", "IRepo")
-	find := impl.def("method", "SqlRepo", "Find")
+	impl.def("method", "SqlRepo", "Find")
 	f := cs("Web/Svc.cs", "Billing.Web", "billing")
 	f.imp("", "ShopLib", "")
 	f.def("class", "", "Svc")
@@ -1538,7 +1538,7 @@ func TestOutboundDeclaredOutsideBaseKeepsFallback(t *testing.T) {
 	f.callAt(run, 5, "_repo", "Find")
 
 	edges, out, _ := links(t, impl, f)
-	wantInferred(t, edges, f.scip(run), "calls", impl.scip(find), StepProject)
+	wantNone(t, edges, f.scip(run), "calls")
 	wantOutbound(t, out,
 		ob(f, run, "Find", 5, M, 1, "ShopLib:*"),
 		asDeclared(ob(f, run, "Find", 5, Q, 0, "ShopLib:IRepo")),

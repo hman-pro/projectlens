@@ -92,9 +92,6 @@ func (db *DB) ReplaceDataLinks(ctx context.Context, outbound []OutboundCall, ree
 	if _, err := tx.Exec(ctx, `DELETE FROM outbound_calls`); err != nil {
 		return fmt.Errorf("storage: replace data links: delete outbound calls: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM python_reexports`); err != nil {
-		return fmt.Errorf("storage: replace data links: delete re-exports: %w", err)
-	}
 	if _, err := tx.Exec(ctx, `UPDATE symbols SET data_excluded = false WHERE data_excluded`); err != nil {
 		return fmt.Errorf("storage: replace data links: reset excluded: %w", err)
 	}
@@ -116,24 +113,12 @@ func (db *DB) ReplaceDataLinks(ctx context.Context, outbound []OutboundCall, ree
 		}
 	}
 
-	// The table is UNIQUE on the first four fields; keep the first of any
-	// duplicate so COPY cannot fail on a repeated re-export.
-	seen := make(map[[4]string]bool, len(reexports))
-	rrows := make([][]any, 0, len(reexports))
-	for _, r := range reexports {
-		k := [4]string{r.Module, r.Name, r.TargetModule, r.TargetName}
-		if seen[k] {
-			continue
-		}
-		seen[k] = true
-		rrows = append(rrows, []any{r.Module, r.Name, r.TargetModule, r.TargetName, r.FilePath, r.Line})
+	if err := replaceReexports(ctx, tx, reexports); err != nil {
+		return fmt.Errorf("storage: replace data links: %w", err)
 	}
-	if len(rrows) > 0 {
-		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"python_reexports"},
-			[]string{"module", "name", "target_module", "target_name", "file_path", "line"},
-			pgx.CopyFromRows(rrows)); err != nil {
-			return fmt.Errorf("storage: replace data links: copy re-exports: %w", err)
-		}
+	// Readers cache the re-exports with the dispatch facts, by this token.
+	if _, err := tx.Exec(ctx, `UPDATE dispatch_meta SET token = token + 1`); err != nil {
+		return fmt.Errorf("storage: replace data links: token: %w", err)
 	}
 
 	if len(excludedSymbolIDs) > 0 {
@@ -147,8 +132,37 @@ func (db *DB) ReplaceDataLinks(ctx context.Context, outbound []OutboundCall, ree
 	return nil
 }
 
-// ClearDataLinks removes every outbound call and re-export, resets the
-// data_excluded flags, and reports whether any of them existed.
+// replaceReexports replaces the member's Python re-exports. The table is
+// UNIQUE on the first four fields; the first of any duplicate is kept so COPY
+// cannot fail on a repeated re-export.
+func replaceReexports(ctx context.Context, tx pgx.Tx, reexports []PythonReexport) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM python_reexports`); err != nil {
+		return fmt.Errorf("delete re-exports: %w", err)
+	}
+	seen := make(map[[4]string]bool, len(reexports))
+	rows := make([][]any, 0, len(reexports))
+	for _, r := range reexports {
+		k := [4]string{r.Module, r.Name, r.TargetModule, r.TargetName}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		rows = append(rows, []any{r.Module, r.Name, r.TargetModule, r.TargetName, r.FilePath, r.Line})
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"python_reexports"},
+		[]string{"module", "name", "target_module", "target_name", "file_path", "line"},
+		pgx.CopyFromRows(rows)); err != nil {
+		return fmt.Errorf("copy re-exports: %w", err)
+	}
+	return nil
+}
+
+// ClearDataLinks removes every outbound call, resets the data_excluded
+// flags, and reports whether any of them existed. The re-exports stay: every
+// workspace stores them for dispatch (spec 012).
 func (db *DB) ClearDataLinks(ctx context.Context) (bool, error) {
 	tx, err := db.Pool.Begin(ctx)
 	if err != nil {
@@ -159,7 +173,6 @@ func (db *DB) ClearDataLinks(ctx context.Context) (bool, error) {
 	had := false
 	for _, q := range []string{
 		`DELETE FROM outbound_calls`,
-		`DELETE FROM python_reexports`,
 		`UPDATE symbols SET data_excluded = false WHERE data_excluded`,
 	} {
 		tag, err := tx.Exec(ctx, q)
@@ -353,20 +366,24 @@ func (db *DB) DefinedPackages(ctx context.Context, lang string) ([]string, error
 	return out, nil
 }
 
-// CallersOf returns the inferred syntax call edges into the given symbols;
+// CallersOf returns the inferred syntax call edges into the given symbols,
+// except calls to a declared interface or abstract method (spec 012): what
+// those run is worked out by dispatch, a default body included.
 // Other is the caller.
 func (db *DB) CallersOf(ctx context.Context, symbolIDs []int64) ([]CallEdgeRow, error) {
 	return db.callEdges(ctx, "callers of", "e.target_id", "e.source_id", symbolIDs)
 }
 
-// CalleesOf returns the inferred syntax call edges out of the given symbols;
+// CalleesOf returns the inferred syntax call edges out of the given symbols,
+// with CallersOf's exception;
 // Other is the callee.
 func (db *DB) CalleesOf(ctx context.Context, symbolIDs []int64) ([]CallEdgeRow, error) {
 	return db.callEdges(ctx, "callees of", "e.source_id", "e.target_id", symbolIDs)
 }
 
 func (db *DB) callEdges(ctx context.Context, what, askCol, otherCol string, ids []int64) ([]CallEdgeRow, error) {
-	return db.callEdgesWhere(ctx, what, askCol, otherCol, `e.provenance = 'syntax' AND e.confidence_class = 'inferred'`, ids)
+	return db.callEdgesWhere(ctx, what, askCol, otherCol, `e.provenance = 'syntax' AND e.confidence_class = 'inferred'
+		  AND e.properties->>'narrowed_by' IS DISTINCT FROM 'declared'`, ids)
 }
 
 // callEdgesWhere runs the call-edge query with a caller-supplied trust filter

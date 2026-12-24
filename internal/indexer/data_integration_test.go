@@ -111,11 +111,11 @@ func TestIndexer_OutboundCalls(t *testing.T) {
 		t.Errorf("no-op run stored %d outbound rows, want the %d of the full run", len(again), len(rows))
 	}
 
-	// No declaration: everything is cleared, the excluded flags too.
+	// No declaration: everything is cleared, the excluded flags too. The
+	// re-exports stay, since dispatch reads them in every workspace (spec 012).
 	runIndexerWith(t, db, repo, true, Options{})
 	for _, q := range []string{
 		`SELECT count(*) FROM outbound_calls`,
-		`SELECT count(*) FROM python_reexports`,
 		`SELECT count(*) FROM symbols WHERE data_excluded`,
 	} {
 		if n := count(t, db, q); n != 0 {

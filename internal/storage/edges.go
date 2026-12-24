@@ -3,7 +3,11 @@ package storage
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // EdgeRecord maps to a row in the edges table.
@@ -152,6 +156,94 @@ func (db *DB) GetCallees(ctx context.Context, symbolID int64) ([]EdgeResult, err
 		ORDER BY s.name
 	`
 	return db.scanEdgeResults(ctx, query, symbolID)
+}
+
+// CallLevel is one level of a walk over calls.
+type CallLevel struct {
+	// Near are each asked symbol's callers (or callees) over stored calls
+	// edges of any trust, by name and id, as GetCallers and GetCallees.
+	Near map[int64][]EdgeResult
+	// Dispatch are the dispatch calls that may add to them: those of the
+	// asked names (callers), or made by the asked symbols (callees). Only
+	// symbol sources, and Caller is not read: most calls of a common name
+	// turn out to be of another type.
+	Dispatch []DispatchCallRow
+	// Current: the member's dispatch facts are of this build's version.
+	Current bool
+}
+
+// CallLevel reads one level of a walk in one round trip. names are the asked
+// symbols' names by language, for the languages that dispatch.
+func (db *DB) CallLevel(ctx context.Context, symbolIDs []int64, names map[string][]string, callers bool) (CallLevel, error) {
+	out := CallLevel{Near: map[int64][]EdgeResult{}}
+	if len(symbolIDs) == 0 {
+		return out, nil
+	}
+	ask, other := "source", "target"
+	if callers {
+		ask, other = other, ask
+	}
+	batch := &pgx.Batch{}
+	batch.Queue(fmt.Sprintf(`
+		SELECT e.%[1]s_id, e.id, e.edge_type, s.id, s.name, s.kind, s.package_name,
+		       f.path, s.line_start, s.line_end,
+		       COALESCE(e.provenance, ''), COALESCE(e.confidence_class, ''),
+		       s.language, COALESCE(s.scip_symbol, '')
+		FROM edges e
+		JOIN symbols s ON s.id = e.%[2]s_id
+		JOIN files f ON f.id = s.file_id
+		WHERE e.%[1]s_type = 'symbol' AND e.%[1]s_id = ANY($1)
+		  AND e.%[2]s_type = 'symbol'
+		  AND e.edge_type = 'calls'
+		ORDER BY s.name, s.id`, ask, other), symbolIDs).Query(func(rows pgx.Rows) error {
+		for rows.Next() {
+			var asked int64
+			var r EdgeResult
+			if err := rows.Scan(&asked, &r.EdgeID, &r.EdgeType, &r.SymbolID, &r.SymbolName, &r.SymbolKind, &r.PackageName,
+				&r.FilePath, &r.LineStart, &r.LineEnd, &r.Provenance, &r.ConfidenceClass, &r.Language, &r.ScipSymbol); err != nil {
+				return err
+			}
+			out.Near[asked] = append(out.Near[asked], r)
+		}
+		return rows.Err()
+	})
+	const dispatchCalls = `
+		SELECT source_type, source_id, language, name, line, type_ids, targets, types, name_candidates
+		FROM dispatch_calls WHERE source_type = 'symbol' AND `
+	scan := func(rows pgx.Rows) error {
+		for rows.Next() {
+			var c DispatchCallRow
+			if err := rows.Scan(&c.SourceType, &c.SourceID, &c.Language, &c.Name, &c.Line, &c.TypeIDs, &c.Targets, &c.Types, &c.NameCandidates); err != nil {
+				return err
+			}
+			out.Dispatch = append(out.Dispatch, c)
+		}
+		return rows.Err()
+	}
+	if len(names) > 0 {
+		batch.Queue(`SELECT version FROM dispatch_meta WHERE id = 1`).Query(func(rows pgx.Rows) error {
+			version, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			out.Current = len(version) == 1 && version[0] == DispatchFactsVersion
+			return err
+		})
+	}
+	switch {
+	case len(names) == 0:
+	case callers:
+		for _, lang := range slices.Sorted(maps.Keys(names)) {
+			batch.Queue(dispatchCalls+`language = $1 AND name = ANY($2) ORDER BY id`, lang, names[lang]).Query(scan)
+		}
+	default:
+		batch.Queue(dispatchCalls+`source_id = ANY($1) ORDER BY id`, symbolIDs).Query(scan)
+	}
+	err := db.Pool.SendBatch(ctx, batch).Close()
+	if isUndefinedTable(err) && len(names) > 0 {
+		return db.CallLevel(ctx, symbolIDs, nil, callers) // no migration 016 yet: the edges alone
+	}
+	if err != nil {
+		return out, fmt.Errorf("storage: call level: %w", err)
+	}
+	return out, nil
 }
 
 // GetImplementors returns symbols that implement the given symbol: the
@@ -445,7 +537,45 @@ func (db *DB) CountByLanguage(ctx context.Context) (map[string]LanguageCount, er
 
 // CallSitesInto returns every calls edge into the given symbols, whatever its
 // provenance or confidence class (Go callgraph, C#/Python syntax inferred and
-// ambiguous). Other is the caller; Line is properties.line, 0 when absent.
+// ambiguous), plus the calls through an interface whose name match reaches
+// them (dispatch_calls.name_candidates, spec 012 research R5): those have no
+// edge, and an HTTP wrapper called only through its interface must keep its
+// callers. Other is the caller; Line is properties.line, 0 when absent.
 func (db *DB) CallSitesInto(ctx context.Context, ids []int64) ([]CallEdgeRow, error) {
-	return db.callEdgesWhere(ctx, "call sites into", "e.target_id", "e.source_id", "", ids)
+	out, err := db.callEdgesWhere(ctx, "call sites into", "e.target_id", "e.source_id", "", ids)
+	if err != nil || len(ids) == 0 {
+		return out, err
+	}
+	type pair struct{ source, target int64 }
+	seen := map[pair]bool{}
+	for _, r := range out {
+		seen[pair{r.SourceID, r.TargetID}] = true
+	}
+	rows, err := db.Pool.Query(ctx, `
+		SELECT c.source_id, t.id, min(c.line),
+		       CASE WHEN bool_or(cardinality(c.name_candidates) = 1) THEN 'inferred' ELSE 'ambiguous' END, `+definitionColumns+`
+		FROM dispatch_calls c
+		CROSS JOIN LATERAL unnest(c.name_candidates) AS t(id)
+		JOIN symbols s ON s.id = c.source_id
+		JOIN files f ON f.id = s.file_id
+		WHERE c.source_type = 'symbol' AND c.name_candidates && $1 AND t.id = ANY($1)
+		GROUP BY c.source_id, t.id, s.id, f.path
+		ORDER BY f.path COLLATE "C", s.id, t.id`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("storage: call sites into: name candidates: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var c CallEdgeRow
+		if err := scanDefinition(rows, &c.Other, &c.SourceID, &c.TargetID, &c.Line, &c.ConfidenceClass); err != nil {
+			return nil, fmt.Errorf("storage: call sites into: name candidates: scan: %w", err)
+		}
+		if !seen[pair{c.SourceID, c.TargetID}] {
+			out = append(out, c)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: call sites into: name candidates: %w", err)
+	}
+	return out, nil
 }

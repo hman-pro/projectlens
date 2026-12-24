@@ -18,6 +18,9 @@ type Stats struct {
 	// all-abstract target, an outside type a project type derives from, or
 	// a C# call whose candidates are all extension methods).
 	Kept int
+	// Dispatch: resolved to an abstract method (or an interface's default
+	// body) of the receiver's declared type (spec 012).
+	Dispatch int
 	// ByName: not typed (untyped receiver, bare call, constructor call), with
 	// an edge from the name-based steps.
 	ByName int
@@ -54,6 +57,12 @@ func (r *resolver) count(c refCtx, outcome callOutcome, edge bool) {
 		s.TypedOutside++
 	case outKept:
 		s.Kept++
+	case outDispatch:
+		if edge {
+			s.Dispatch++
+		} else {
+			s.NoEdge++ // over the cap
+		}
 	case outMissing:
 		s.NoEdge++
 	default:

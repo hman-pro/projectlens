@@ -414,8 +414,9 @@ class Svc:
 def run(store: UserStore):
     store.purge()
 `, "run().", nil, "", false), "purge"),
-		// Edge: an abstract method (ABC) keeps today's answer (FR-008).
-		{name: "abstract method", lang: "python", caller: "run().", want: []string{"Repo#get().", "SqlRepo#get()."}, step: resolve.StepFile, today: true,
+		// Edge: an abstract method (ABC) is the target; its implementations are
+		// worked out at query time (spec 012, was the name match of FR-008).
+		{name: "abstract method", lang: "python", caller: "run().", want: []string{"Repo#get()."}, step: resolve.StepDeclared,
 			files: []typedSrc{{rel: "app/abc_repo.py", module: "app.abc_repo", code: `
 from abc import ABC, abstractmethod
 
@@ -429,7 +430,7 @@ class SqlRepo(Repo):
 def run(r: Repo):
     r.get()
 `}}},
-		{name: "protocol method", lang: "python", caller: "run().", want: []string{"FileReader#read().", "Reader#read()."}, step: resolve.StepFile, today: true,
+		{name: "protocol method", lang: "python", caller: "run().", want: []string{"Reader#read()."}, step: resolve.StepDeclared,
 			files: []typedSrc{{rel: "app/proto.py", module: "app.proto", code: `
 from typing import Protocol
 
@@ -636,8 +637,9 @@ public class Wire { public void Go(Svc s, dynamic x) { s.Db = x; } }
 		withCall(csCase("method missing in the declared type", `
 public class Svc { public void Run(UserStore s) { s.Purge(); } }
 `, "Svc#Run(UserStore).", nil, "", false), "Purge"),
-		// Edge: a project interface keeps today's answer (FR-008).
-		{name: "project interface", lang: "csharp", caller: "Svc#Run(IRepo).", want: []string{"IRepo#Save().", "MemRepo#Save().", "SqlRepo#Save()."}, step: resolve.StepFile, today: true,
+		// Edge: a project interface's method is the target (spec 012, was the
+		// name match of FR-008).
+		{name: "project interface", lang: "csharp", caller: "Svc#Run(IRepo).", want: []string{"IRepo#Save()."}, step: resolve.StepDeclared,
 			files: []typedSrc{{rel: "app/Svc.cs", code: `
 namespace Acme;
 public interface IRepo { void Save(); }
@@ -645,8 +647,9 @@ public class SqlRepo : IRepo { public void Save() {} }
 public class MemRepo : IRepo { public void Save() {} }
 public class Svc { public void Run(IRepo r) { r.Save(); } }
 `}}},
-		// Edge: an abstract method keeps today's answer (FR-008).
-		{name: "abstract method", lang: "csharp", caller: "Svc#Run(Repo).", want: []string{"Repo#Save().", "SqlRepo#Save()."}, step: resolve.StepFile, today: true,
+		// Edge: an abstract method is the target (spec 012, was the name match
+		// of FR-008).
+		{name: "abstract method", lang: "csharp", caller: "Svc#Run(Repo).", want: []string{"Repo#Save()."}, step: resolve.StepDeclared,
 			files: []typedSrc{{rel: "app/Svc.cs", code: `
 namespace Acme;
 public abstract class Repo { public abstract void Save(); public void Log() {} }
@@ -842,9 +845,11 @@ class Quiet(logging.Logger):
     def info(self, m): pass
 `}}, counts{typedOutside: 1}),
 		// US2 acceptance 4: an outside type a project type derives from
-		// keeps today's answer (FR-008, research R5).
+		// has no edge: the index run cannot tell it from another member's
+		// interface, so the name match is only a candidate (spec 012 FR-004,
+		// TestAbstractCalls; was FR-008).
 		{typedCase: typedCase{name: "outside base implemented in the project", lang: "python", caller: "run().",
-			want: []string{"SqlRepo#save()."}, step: resolve.StepFile, today: true,
+			want: nil, call: "save",
 			files: []typedSrc{
 				{rel: "lib/repo.py", module: "lib.repo", proj: "lib", code: "class IRepo:\n    def save(self): ...\n"},
 				{rel: "app/svc.py", module: "app.svc", code: `
@@ -898,7 +903,7 @@ public class Svc { public void Run(bool c) { var x = c ? new Session() : new Min
 `}}, counts{typedOutside: 1, byName: 1, noEdge: 1}), // new Mine() by name; new Session() has no project class
 		// US2 acceptance 4: IRepo from another project, implemented here.
 		{typedCase: typedCase{name: "outside base implemented in the project", lang: "csharp", caller: "Svc#Run(IRepo).",
-			want: []string{"SqlRepo#Save()."}, step: resolve.StepFile, today: true,
+			want: nil, call: "Save",
 			files: []typedSrc{
 				{rel: "lib/Repo.cs", proj: "lib/Lib.csproj", code: "namespace Lib;\npublic interface IRepo { void Save(); }\n"},
 				{rel: "app/Svc.cs", code: `using Lib;

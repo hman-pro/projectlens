@@ -152,6 +152,16 @@ list for a C#/Python symbol means "none resolved", not "proven unused". Say
 so when it matters.
 
 In `get_symbol_context`, `callers` and `callees` are **call edges only**.
+A hit with `dispatch` was reached through an interface or abstract class
+(C#/Python): `through` is the interface method, `implementations` how many
+types implement it. `inferred` means it is the only implementation in the
+workspace; `ambiguous` means any of them may run, so open the call site or the
+service registration before you name one. `dispatch_over_cap[]` names interface
+methods with too many implementations to list: find them with `find_symbol` on
+the method name and `repo: "*"`. `implementors` and `derived` show only types of
+the same project, so an empty list there does not mean there are none. `reindex_needed[]`
+names repositories whose index is too old for certain answers: tell the user.
+Callers in other repositories are not listed.
 Type hierarchy lives in `implementors` (types that implement this one),
 `bases` (what this type extends or implements), and `derived` (types that
 extend this one).
@@ -336,8 +346,9 @@ These are the recurring shapes. Follow them — don't reinvent.
    several candidate helpers match, one of which reaches this container:
    none is attributed, so check each before saying who is safe. This is not
    `unresolved[]` (catalog members without a value). A consumer missing from
-   the list may still reach the container through an untyped parameter,
-   an interface or a second library, which are not linked.
+   the list may still reach the container through an untyped parameter or a
+   second library, which are not linked. `through` on a line or an
+   unresolved call is the interface method the call passes.
 4. `get_symbol_context` on the most relevant writer to confirm the path;
    its `data_access[]` lists everything that symbol touches, including
    containers it reaches through a helper in another repository (`via_repo`).
@@ -484,10 +495,10 @@ payload — text is for humans, fields are for you.
 |------|--------------|----------------|
 | `find_symbol` | `FindSymbolPayload` | `hits[].repo`, `hits[].scip_symbol`, `hits[].evidence{file_path,line_start,line_end}`, `hits[].language`, `scope` |
 | `search_code` | `SearchCodePayload` | `hits[].repo`, `hits[].scip_symbol`, `degradation{degraded,reason,fallback}`, `hits[].evidence`, `hits[].language`, `scope` |
-| `get_symbol_context` | `SymbolContextPayload` | `repo`, `target.scip_symbol`, `target.evidence`, `callers[]`, `callees[]`, `implementors[]`, `bases[]`, `derived[]` (each with `scip_symbol`, `provenance`, `confidence_class`), `data_access[]` (`direction`, `kind`, `database`, `name`, `line`, `confidence_class`, `provenance`, `via`, `hops`, `via_scip`, `calls`, `via_repo`, `candidate_databases`; absent when none), `trust.worst_class`; or `ambiguous`, `candidates[]`, `candidate_count` |
+| `get_symbol_context` | `SymbolContextPayload` | `repo`, `target.scip_symbol`, `target.evidence`, `callers[]`, `callees[]`, `implementors[]`, `bases[]`, `derived[]` (each with `scip_symbol`, `provenance`, `confidence_class`), `data_access[]` (`direction`, `kind`, `database`, `name`, `line`, `confidence_class`, `provenance`, `via`, `hops`, `via_scip`, `calls`, `via_repo`, `through`, `candidate_databases`; absent when none), `dispatch{through,through_scip,through_repo,implementations}` on dispatched `callers[]`/`callees[]`, `dispatch_over_cap[]`, `reindex_needed[]`, `trust.worst_class`; or `ambiguous`, `candidates[]`, `candidate_count` |
 | `get_package_summary` | `PackageSummaryListPayload` | `packages[]` (each: `repo`, `generated_at`, `age_minutes`, `stale`, `exported_symbols[]`), home first; `scope` |
-| `get_data_context` | `DataContextPayload` | `name`, `kind`, `database`, `not_found`, `ambiguous` + `candidates[]` (`kind`, `database`, `repo` for SQL tables), `columns[]` (SQL tables), `repos[]` (`repo`, `readers`, `writers`, `references` (full counts), `lines[]`, `reference_lines[]`: `direction` ∈ `read\|write\|both\|reference`, `symbol`, `kind`, `scip_symbol`, `file_path`, `line`, `confidence_class`, `provenance` ∈ `data_access\|sql_scanner`, `via`, `via_scip`, `calls`, `via_repo`, `hops`, `candidate_databases`), `unresolved[]` + `unresolved_count`, `unresolved_calls[]` (`repo`, `symbol`, `file_path`, `line`, `name`, `candidates`) + `unresolved_call_count`, `truncated` (lines capped at 200), `trust.worst_class`, `scope` |
-| `list_data_containers` | `DataListPayload` | `databases[]` (`kind`, `database`, `containers[]`: `name`, `repo` (SQL tables only), `readers`, `writers`, `references`, `repos[]`), `unresolved_count`, `unresolved_call_count`, `scope` |
+| `get_data_context` | `DataContextPayload` | `name`, `kind`, `database`, `not_found`, `ambiguous` + `candidates[]` (`kind`, `database`, `repo` for SQL tables), `columns[]` (SQL tables), `repos[]` (`repo`, `readers`, `writers`, `references` (full counts), `lines[]`, `reference_lines[]`: `direction` ∈ `read\|write\|both\|reference`, `symbol`, `kind`, `scip_symbol`, `file_path`, `line`, `confidence_class`, `provenance` ∈ `data_access\|sql_scanner`, `via`, `via_scip`, `calls`, `via_repo`, `hops`, `through`, `candidate_databases`), `unresolved[]` + `unresolved_count`, `unresolved_calls[]` (`repo`, `symbol`, `file_path`, `line`, `name`, `candidates`, `through`) + `unresolved_call_count`, `reindex_needed[]`, `truncated` (lines capped at 200), `trust.worst_class`, `scope` |
+| `list_data_containers` | `DataListPayload` | `databases[]` (`kind`, `database`, `containers[]`: `name`, `repo` (SQL tables only), `readers`, `writers`, `references`, `repos[]`), `unresolved_count`, `unresolved_call_count`, `reindex_needed[]`, `scope` |
 | `get_http_links` | `HTTPCallersPayload` (callers), `HTTPDependenciesPayload`, `HTTPDependentsPayload`, `HTTPMapPayload` | `mode`, `endpoint{identity,repo,methods,route,handler,scip_symbol}`, `callers{matched,model_linked,possible}[]`, `unresolved[]`, `unresolved_total`, `unresolved_capped`, `ambiguous`, `candidates[]`, `not_found`; `not_ruled_out[]`, `not_ruled_out_total`, `not_ruled_out_by_member`, `not_ruled_out_capped`, `not_fit[]` (empty unless `not_fit_repo` is given), `not_fit_total`, `not_fit_by_member`, `host_map_declared`, `members_without_path_state[]`, `members_without_value_sets[]`; callers carry `label`, `provenance`, `confidence_class`, `confidence`, `endpoint`, `evidence`, `rank`, `external_host`, `path_state`, `path_source`, `path_source_name`, `path_values`, `path_patterns`, `path_open_reason`, `measured`; `members_without_facts[]`, `link_run` |
 | `get_change_history` | `ChangeHistoryPayload` | `repo`, `target_kind` ∈ `file\|symbol`, `evidence` (set when symbol), `records[]`; or `ambiguous`, `candidates[]`, `candidate_count` |
 | `get_coupling` | `CouplingPayload` | `repo`, `coupled[].strength`, `min_strength` |

@@ -147,6 +147,8 @@ type dataLinks struct {
 	// linked lines (its own repo names none of the matched ones), sorted;
 	// nil otherwise (FR-014, T026).
 	groups []DataCandidate
+	// reindex are the members whose dispatch facts are missing or old.
+	reindex []string
 }
 
 // answerGroups returns the groups (see groupOf) the members' matches could
@@ -251,7 +253,7 @@ func unresolvedCallsOf(calls []datalink.UnresolvedCall) ([]UnresolvedCall, int) 
 	n := min(len(calls), dataUnresolvedCap)
 	out := make([]UnresolvedCall, 0, n)
 	for _, c := range calls[:n] {
-		out = append(out, UnresolvedCall{Repo: c.Repo, Symbol: c.Symbol, FilePath: c.FilePath, Line: c.Line, Name: c.Name, Candidates: c.Candidates})
+		out = append(out, UnresolvedCall{Repo: c.Repo, Symbol: c.Symbol, FilePath: c.FilePath, Line: c.Line, Name: c.Name, Candidates: c.Candidates, Through: c.Through})
 	}
 	return out, len(calls)
 }
@@ -477,6 +479,7 @@ func dataLine(dir string, l storage.DataAccessLine) DataLine {
 	d.ViaScip, _ = l.Properties["via_scip"].(string)
 	d.Calls, _ = l.Properties["calls"].(string)
 	d.ViaRepo, _ = l.Properties["via_repo"].(string)
+	d.Through, _ = l.Properties["through"].(string)
 	if hops, ok := l.Properties["hops"].(float64); ok {
 		d.Hops = int(hops)
 	}
@@ -632,8 +635,16 @@ func writeUnresolvedCalls(b *strings.Builder, p DataContextPayload) {
 		if sym == "" {
 			sym = "(module level)"
 		}
-		fmt.Fprintf(b, "  %s  %s  %s:%d  %s → %d candidates\n", u.Repo, sym, u.FilePath, u.Line, u.Name, u.Candidates)
+		fmt.Fprintf(b, "  %s  %s  %s:%d  %s → %d candidates%s\n", u.Repo, sym, u.FilePath, u.Line, u.Name, u.Candidates, throughText(u.Through))
 	}
+}
+
+// throughText names the interface or abstract method of a dispatched call.
+func throughText(through string) string {
+	if through == "" {
+		return ""
+	}
+	return " (via " + through + ")"
 }
 
 // dataLineText is one access line, e.g.
@@ -658,6 +669,7 @@ func dataLineText(l DataLine) string {
 			}
 			s += fmt.Sprintf(", %d %s", l.Hops, hops)
 		}
+		s += throughText(l.Through)
 	}
 	if len(l.CandidateDatabases) > 0 {
 		s += "  databases " + strings.Join(l.CandidateDatabases, ", ")
@@ -779,6 +791,7 @@ func buildDataAccessHits(lines []storage.DataAccessLine, values catalogValues) [
 		h.ViaScip, _ = m.Properties["via_scip"].(string)
 		h.Calls, _ = m.Properties["calls"].(string)
 		h.ViaRepo, _ = m.Properties["via_repo"].(string)
+		h.Through, _ = m.Properties["through"].(string)
 		if hops, ok := m.Properties["hops"].(float64); ok {
 			h.Hops = int(hops)
 		}
@@ -914,6 +927,7 @@ func dataAccessText(hits []DataAccessHit) string {
 				}
 				fmt.Fprintf(&b, ", %d %s", h.Hops, hops)
 			}
+			b.WriteString(throughText(h.Through))
 		}
 		if len(h.CandidateDatabases) > 0 {
 			b.WriteString("  databases " + strings.Join(h.CandidateDatabases, ", "))
@@ -970,6 +984,7 @@ type listLinks struct {
 	lines           []datalink.Linked
 	others          []memberContainers
 	unresolvedCalls int
+	reindex         []string
 }
 
 // containerKeysOf maps a member's nodes to the containers they are listed

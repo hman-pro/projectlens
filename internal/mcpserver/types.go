@@ -57,7 +57,24 @@ type SymbolHit struct {
 	// lexical/semantic results.
 	Provenance      string `json:"provenance,omitempty"`
 	ConfidenceClass string `json:"confidence_class,omitempty"`
+	// Dispatch is set on a caller or callee reached through an interface or
+	// abstract method (spec 012).
+	Dispatch *DispatchHit `json:"dispatch,omitempty"`
 }
+
+// DispatchHit names the interface or abstract method a call passed through
+// and how many implementations it has. The hit is inferred when it is the
+// only one for certain, else ambiguous.
+type DispatchHit struct {
+	Through         string `json:"through"`
+	ThroughScip     string `json:"through_scip"`
+	ThroughRepo     string `json:"through_repo"`
+	Implementations int    `json:"implementations"`
+}
+
+// DispatchOverCap is an interface or abstract method with more
+// implementations than resolution.ambiguity_cap: none is listed.
+type DispatchOverCap DispatchHit
 
 // SkippedMember is a member a cross-member query did not answer from, and
 // why: "missing", "not_indexed", "not_ready" or "error: <msg>" (FR-020).
@@ -178,6 +195,12 @@ type SymbolContextPayload struct {
 	Trust *Trust      `json:"trust,omitempty"`
 	// Scope is set only on a not-found answer from several members (R9).
 	Scope *ScopeReport `json:"scope,omitempty"`
+	// DispatchOverCap lists the interface and abstract methods whose
+	// implementations are too many to list.
+	DispatchOverCap []DispatchOverCap `json:"dispatch_over_cap,omitempty"`
+	// ReindexNeeded lists the members indexed before dispatch facts were
+	// stored: until they are indexed again no dispatch is inferred.
+	ReindexNeeded []string `json:"reindex_needed,omitempty"`
 }
 
 // Trust summarizes the worst confidence class encountered across the edges
@@ -293,6 +316,8 @@ type DataContextPayload struct {
 	Truncated bool         `json:"truncated"`
 	Trust     *Trust       `json:"trust,omitempty"`
 	Scope     *ScopeReport `json:"scope"`
+	// ReindexNeeded: see SymbolContextPayload.
+	ReindexNeeded []string `json:"reindex_needed,omitempty"`
 }
 
 // DataCandidate is one (kind, database) an ambiguous name exists in.
@@ -338,6 +363,9 @@ type DataLine struct {
 	ViaRepo            string   `json:"via_repo,omitempty"`
 	Hops               int      `json:"hops,omitempty"`
 	CandidateDatabases []string `json:"candidate_databases,omitempty"`
+	// Through is the interface or abstract method the access passes
+	// through (spec 012).
+	Through string `json:"through,omitempty"`
 }
 
 // DataAccessHit is one data container or table a symbol touches. Name is
@@ -364,6 +392,9 @@ type DataAccessHit struct {
 	Hops               int      `json:"hops,omitempty"`
 	CandidateDatabases []string `json:"candidate_databases,omitempty"`
 	Provenance         string   `json:"provenance"`
+	// Through is the interface or abstract method the access passes
+	// through (spec 012).
+	Through string `json:"through,omitempty"`
 }
 
 // DataListPayload is the structured response for list_data_containers.
@@ -375,6 +406,8 @@ type DataListPayload struct {
 	// definition (spec 004 FR-015, research R7). Never readers or writers.
 	UnresolvedCallCount int          `json:"unresolved_call_count"`
 	Scope               *ScopeReport `json:"scope"`
+	// ReindexNeeded: see SymbolContextPayload.
+	ReindexNeeded []string `json:"reindex_needed,omitempty"`
 }
 
 // DataDatabase groups the containers of one (kind, database).
@@ -407,6 +440,10 @@ type UnresolvedCall struct {
 	Line       int    `json:"line"`
 	Name       string `json:"name"`
 	Candidates int    `json:"candidates"`
+	// Through is set when the candidates are implementations of this
+	// interface or abstract method (spec 012); at least 2 when one that is
+	// not seen may exist.
+	Through string `json:"through,omitempty"`
 }
 
 // UnresolvedAccess is an access through a catalog member that no indexed

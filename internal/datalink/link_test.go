@@ -844,7 +844,7 @@ func TestCallers(t *testing.T) {
 			),
 		},
 	}).Lines
-	got, err := Callers(level0, f.fetch)
+	got, _, err := Callers(level0, nil, f.fetch, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -887,7 +887,7 @@ func TestCallersKeepsPreferredLine(t *testing.T) {
 			),
 		},
 	}).Lines
-	got, err := Callers(level0, f.fetch)
+	got, _, err := Callers(level0, nil, f.fetch, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -907,9 +907,9 @@ func TestCallersKeepsPreferredLine(t *testing.T) {
 
 func TestCallersError(t *testing.T) {
 	level0 := []Linked{{Repo: "r", SourceType: "symbol", SourceID: 1, Hops: 1}}
-	_, err := Callers(level0, func(map[string][]int64) (map[string][]storage.CallEdgeRow, error) {
+	_, _, err := Callers(level0, nil, func(map[string][]int64) (map[string][]storage.CallEdgeRow, error) {
 		return nil, fmt.Errorf("boom")
-	})
+	}, nil)
 	if err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("err = %v", err)
 	}
@@ -929,11 +929,11 @@ func TestForwardAndAttribute(t *testing.T) {
 		50: {callee(50, 52, 0, "deep")},
 		52: {callee(52, 53, 2, "deeper")},
 	}}}
-	reached, err := Forward("orders-svc", 40, 5, f.fetch)
+	reached, err := Forward("orders-svc", 40, 5, f.fetch, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Reached{{ID: 40, Depth: 0, Line: 0}, {ID: 50, Depth: 1, Line: 7}, {ID: 51, Depth: 1, Line: 8}, {ID: 52, Depth: 2, Line: 7}}
+	want := []Reached{{Repo: "orders-svc", ID: 40}, {Repo: "orders-svc", ID: 50, Depth: 1, Line: 7}, {Repo: "orders-svc", ID: 51, Depth: 1, Line: 8}, {Repo: "orders-svc", ID: 52, Depth: 2, Line: 7}}
 	if !reflect.DeepEqual(reached, want) {
 		t.Fatalf("Forward = %+v, want %+v", reached, want)
 	}

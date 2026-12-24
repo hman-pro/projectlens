@@ -84,7 +84,7 @@ func (s *skipList) add(repo, reason string) {
 // joiner is one join's fan-out state: the ready members, their slug index
 // and the members that failed a step (skipped once each). Its steps are the
 // shared fan-outs of get_data_context (joinDataLinks) and get_symbol_context
-// (symbolLinks), so neither writes its own.
+// (symbolJoin), so neither writes its own.
 type joiner struct {
 	ctx    context.Context
 	ready  []*member
@@ -231,13 +231,13 @@ func (j *joiner) accessOf(ids map[string][]int64, what string) []datalink.Helper
 // (the call's scope). Definitions, packages and re-exports come from every
 // ready member, so a name another member also defines is never linked on a
 // guess.
-func joinDataLinks(ctx context.Context, ready []*member, consumers map[string]bool, lines map[string][]storage.DataAccessLine) (dataLinks, []SkippedMember, error) {
+func (w *Workspace) joinDataLinks(ctx context.Context, ready []*member, consumers map[string]bool, lines map[string][]storage.DataAccessLine) (dataLinks, []SkippedMember, error) {
 	helpers := helpersOf(lines)
 	if len(helpers) == 0 {
 		return dataLinks{}, nil, nil
 	}
 	j := newJoiner(ctx, ready)
-	links, err := j.link(helpers, j.reexports(), consumers, "get_data_context")
+	links, err := w.link(j, helpers, j.reexports(), consumers, "get_data_context")
 	return links, j.skip.list, err
 }
 
@@ -251,13 +251,22 @@ func helpersOf(lines map[string][]storage.DataAccessLine) []datalink.Helper {
 	return helpers
 }
 
-// link joins the consumers' outbound calls to the helpers (rx are every
-// ready member's re-exports) and walks the consumers' callers.
-func (j *joiner) link(helpers []datalink.Helper, rx []storage.PythonReexport, consumers map[string]bool, tool string) (dataLinks, error) {
+// link joins outbound calls to the helpers (rx are every ready member's
+// re-exports) and walks the callers, through interfaces too (spec 012). The
+// walk may pass through members outside the call's scope, so every ready
+// member takes part and only the consumers' lines and calls are kept.
+func (w *Workspace) link(j *joiner, helpers []datalink.Helper, rx []storage.PythonReexport, consumers map[string]bool, tool string) (dataLinks, error) {
+	all := map[string]bool{}
+	for _, m := range j.ready {
+		all[m.slug] = true
+	}
 	// Re-exports first: their renames add names to fetch.
 	in := datalink.Input{Helpers: helpers, Reexports: rx}
-	j.facts(&in, datalink.Names(helpers, in.Reexports), consumers)
+	j.facts(&in, datalink.Names(helpers, in.Reexports), all)
 	j.pinFacts(&in, tool)
+	d := w.newDispatcher(j)
+	d.load()
+	in.Dispatches = d.answers(in)
 
 	// FR-005: overloads compare every container they reach, not only those
 	// in scope.
@@ -266,10 +275,30 @@ func (j *joiner) link(helpers []datalink.Helper, rx []storage.PythonReexport, co
 	}
 
 	res := datalink.Link(in)
-	linked, err := datalink.Callers(res.Lines, func(ids map[string][]int64) (map[string][]storage.CallEdgeRow, error) {
+	linked, open, err := datalink.Callers(res.Lines, helpers, j.edges((*storage.DB).CallersOf), d.stepsInto)
+	if err != nil {
+		return dataLinks{}, fmt.Errorf("%s: %w", tool, err)
+	}
+	out := dataLinks{reindex: d.reindex}
+	for _, l := range linked {
+		if consumers[l.Repo] {
+			out.lines = append(out.lines, l)
+		}
+	}
+	for _, u := range datalink.JoinUnresolved(res.Unresolved, open) {
+		if consumers[u.Repo] {
+			out.unresolved = append(out.unresolved, u)
+		}
+	}
+	return out, nil
+}
+
+// edges fans one of storage's call-edge reads out over the members asked.
+func (j *joiner) edges(read func(*storage.DB, context.Context, []int64) ([]storage.CallEdgeRow, error)) datalink.FetchFunc {
+	return func(ids map[string][]int64) (map[string][]storage.CallEdgeRow, error) {
 		rows := make([][]storage.CallEdgeRow, len(j.ready))
 		j.asked(slices.Sorted(maps.Keys(ids)), func(ctx context.Context, m *member) error {
-			r, err := m.db.CallersOf(ctx, ids[m.slug])
+			r, err := read(m.db, ctx, ids[m.slug])
 			rows[j.index[m.slug]] = r
 			return err
 		})
@@ -280,11 +309,7 @@ func (j *joiner) link(helpers []datalink.Helper, rx []storage.PythonReexport, co
 			}
 		}
 		return out, nil
-	})
-	if err != nil {
-		return dataLinks{}, fmt.Errorf("%s: %w", tool, err)
 	}
-	return dataLinks{lines: linked, unresolved: res.Unresolved}, nil
 }
 
 // unmatched counts the consumers' qualified calls that match no definition
@@ -330,66 +355,116 @@ func (j *joiner) unmatched(rx []storage.PythonReexport, consumers map[string]boo
 	return datalink.Link(in).Unmatched
 }
 
-// symbolLinks is get_symbol_context's forward join (research R8): the
-// symbol's callees (inferred calls inside its member, up to 2 levels), their
-// outbound calls, linked to the helpers in every ready member (the symbol's
-// own included: two projects of one repository link as two members do,
-// FR-013), lifted to the symbol with the hops added. The other members are
-// checked only once the symbol has outbound calls; anything that cannot be
-// asked is skipped and reported, never guessed.
-func (w *Workspace) symbolLinks(ctx context.Context, m *member, symbolID int64, startLine int) ([]datalink.Linked, []SkippedMember, error) {
+// links is get_symbol_context's forward join (research R8): the symbol's
+// callees (inferred calls inside a member and certain dispatches, spec 012,
+// up to 3 levels), their outbound calls, linked to the helpers in every
+// ready member (the symbol's own included: two projects of one repository
+// link as two members do, FR-013), and the own lines of the implementations
+// reached, all lifted to the symbol with the hops added. The other members
+// are checked only once the symbol has outbound or dispatched calls;
+// anything that cannot be asked is skipped and reported, never guessed.
+func (s *symbolJoin) links(symbolID int64, startLine int) ([]datalink.Linked, error) {
+	const tool = "get_symbol_context"
+	m, ctx := s.m, s.ctx
 	if m.eligibility(ctx, false) != "" {
-		return nil, nil, nil
+		return nil, nil
 	}
-	reached, err := datalink.Forward(m.slug, symbolID, startLine, func(ids map[string][]int64) (map[string][]storage.CallEdgeRow, error) {
+	// Inside the member first; other members only through a dispatch.
+	fetch := func(ids map[string][]int64) (map[string][]storage.CallEdgeRow, error) {
+		if s.j != nil {
+			return s.j.edges((*storage.DB).CalleesOf)(ids)
+		}
 		rows, err := m.db.CalleesOf(ctx, ids[m.slug])
 		return map[string][]storage.CallEdgeRow{m.slug: rows}, err
+	}
+	reached, err := datalink.Forward(m.slug, symbolID, startLine, fetch, func(nodes []datalink.Node) ([]datalink.DispatchStep, error) {
+		if s.w.noData {
+			return nil, nil
+		}
+		if s.j == nil { // every node is still this member's
+			ids := make([]int64, 0, len(nodes))
+			for _, n := range nodes {
+				ids = append(ids, n.ID)
+			}
+			calls, err := m.db.DispatchCallsBySources(ctx, ids)
+			if err != nil || len(calls) == 0 || !s.open() {
+				return nil, err
+			}
+		}
+		return s.d.stepsFrom(nodes)
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("get_symbol_context: %w", err)
+		return nil, fmt.Errorf("%s: %w", tool, err)
 	}
-	ids := make([]int64, 0, len(reached))
+	ids, own := map[string][]int64{}, map[string][]int64{}
 	for _, r := range reached {
-		ids = append(ids, r.ID)
-	}
-	outbound, err := m.db.OutboundCallsBySources(ctx, ids)
-	if err != nil {
-		return nil, nil, fmt.Errorf("get_symbol_context: %w", err)
-	}
-	if len(outbound) == 0 {
-		return nil, nil, nil // nothing to link: no members to report either
-	}
-	ready, skipped := w.linkMembers(ctx, resolution{targets: []*member{m}, single: true})
-	if !slices.Contains(ready, m) {
-		return nil, nil, nil
-	}
-	byLang := map[string][]string{}
-	for _, o := range outbound {
-		byLang[o.Language] = append(byLang[o.Language], o.Name)
-	}
-
-	j := newJoiner(ctx, ready)
-	in := datalink.Input{Reexports: j.reexports()}
-	j.facts(&in, datalink.ExpandNames(byLang, in.Reexports), nil)
-	if !j.ok(m) {
-		return nil, append(skipped, j.skip.list...), nil
-	}
-	mine := in.Members[m.slug]
-	mine.Outbound = outbound
-	in.Members[m.slug] = mine
-	j.pinFacts(&in, "get_symbol_context")
-
-	// Every container is in scope: the helpers are all the lines of the
-	// definitions the calls land on, and overloads compare those same lines.
-	match := datalink.Match(in)
-	in.Helpers = j.accessOf(match.All, "get_symbol_context")
-	for _, h := range in.Helpers {
-		if slices.Contains(match.Overloaded[h.Repo], h.SymbolID) {
-			in.Reach = append(in.Reach, h)
+		ids[r.Repo] = append(ids[r.Repo], r.ID)
+		if r.Dispatched {
+			own[r.Repo] = append(own[r.Repo], r.ID)
 		}
 	}
-	res := datalink.Link(in)
-	return datalink.Attribute(m.slug, symbolID, reached, res.Lines), append(skipped, j.skip.list...), nil
+	outbound := map[string][]storage.OutboundCallRow{}
+	if s.j == nil {
+		rows, err := m.db.OutboundCallsBySources(ctx, ids[m.slug])
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", tool, err)
+		}
+		if len(rows) == 0 || !s.open() {
+			return nil, nil // nothing to link: no members to report either
+		}
+		outbound[m.slug] = rows
+	} else {
+		got := make([][]storage.OutboundCallRow, len(s.j.ready))
+		s.j.asked(slices.Sorted(maps.Keys(ids)), func(ctx context.Context, m *member) error {
+			rows, err := m.db.OutboundCallsBySources(ctx, ids[m.slug])
+			got[s.j.index[m.slug]] = rows
+			return err
+		})
+		for i, m := range s.j.ready {
+			if len(got[i]) > 0 && s.j.ok(m) {
+				outbound[m.slug] = got[i]
+			}
+		}
+	}
+	j := s.j
+	var lines []datalink.Linked
+	if len(own) > 0 {
+		lines = datalink.OwnLines(j.accessOf(own, tool))
+	}
+	if len(outbound) > 0 {
+		byLang := map[string][]string{}
+		for _, repo := range slices.Sorted(maps.Keys(outbound)) {
+			for _, o := range outbound[repo] {
+				byLang[o.Language] = append(byLang[o.Language], o.Name)
+			}
+		}
+		in := datalink.Input{Reexports: j.reexports()}
+		j.facts(&in, datalink.ExpandNames(byLang, in.Reexports), nil)
+		if !j.ok(m) {
+			return nil, nil
+		}
+		for repo, rows := range outbound {
+			if f, ok := in.Members[repo]; ok {
+				f.Outbound = rows
+				in.Members[repo] = f
+			}
+		}
+		j.pinFacts(&in, tool)
+		in.Dispatches = s.d.answers(in)
+
+		// Every container is in scope: the helpers are all the lines of the
+		// definitions the calls land on, and overloads compare those same
+		// lines.
+		match := datalink.Match(in)
+		in.Helpers = j.accessOf(match.All, tool)
+		for _, h := range in.Helpers {
+			if slices.Contains(match.Overloaded[h.Repo], h.SymbolID) {
+				in.Reach = append(in.Reach, h)
+			}
+		}
+		lines = append(lines, datalink.Link(in).Lines...)
+	}
+	return datalink.Attribute(m.slug, symbolID, reached, lines), nil
 }
 
 // linkFacts reads this member's side of the join for the names (language
@@ -468,12 +543,13 @@ func (w *Workspace) listDataLinks(ctx context.Context, res resolution, kind, dat
 	var links dataLinks
 	if helpers := helpersOf(lines); len(helpers) > 0 {
 		var err error
-		if links, err = j.link(helpers, rx, consumers, "list_data_containers"); err != nil {
+		if links, err = w.link(j, helpers, rx, consumers, "list_data_containers"); err != nil {
 			return listLinks{}, append(skipped, j.skip.list...), err
 		}
 	}
 	out.lines = links.lines
 	out.unresolvedCalls = len(links.unresolved)
+	out.reindex = links.reindex
 	if kind == "" && database == "" {
 		out.unresolvedCalls += j.unmatched(rx, consumers)
 	}

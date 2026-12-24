@@ -922,11 +922,12 @@ func (b *binder) memberVariable(k classKey, name string) bool {
 type callOutcome int
 
 const (
-	outByName  callOutcome = iota // not typed: the name-based steps decide
-	outTyped                      // the receiver's types gave the candidates
-	outOutside                    // typed, no edge: a type is outside the project
-	outKept                       // typed, today's answer kept (FR-008)
-	outMissing                    // typed, the project type has no such method
+	outByName   callOutcome = iota // not typed: the name-based steps decide
+	outTyped                       // the receiver's types gave the candidates
+	outOutside                     // typed, no edge: a type is outside the project
+	outKept                        // typed, today's answer kept (FR-008)
+	outDispatch                    // typed, the call goes to the declared type's abstract method (spec 012)
+	outMissing                     // typed, the project type has no such method
 )
 
 // typedCandidates is the resolver's candidate set for a call whose receiver

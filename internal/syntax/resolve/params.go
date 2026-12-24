@@ -2,6 +2,7 @@ package resolve
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -275,6 +276,7 @@ func (ev *evaluator) paramOpen(fn *entry) bool {
 					return true
 				}
 			}
+			return ev.runThrough(fn, owner)
 		}
 		return false
 	}
@@ -336,6 +338,58 @@ func (ev *evaluator) descendants(k classKey) []classKey {
 	}
 	down(k)
 	return out
+}
+
+// runThrough reports whether a call on an interface or abstract type may
+// run fn, a method of owner, without being one of its call sites (spec 012
+// FR-017): owner, or a type below that inherits fn, is below the call's
+// declared type, or may be when that lies outside the project.
+func (ev *evaluator) runThrough(fn *entry, owner classKey) bool {
+	calls := ev.v.through[langName{fn.lang, fn.sym.Name}]
+	if len(calls) == 0 {
+		return false
+	}
+	v := ev.v
+	below := map[classKey]bool{owner: true}
+	for level := []classKey{owner}; len(level) > 0; {
+		var next []classKey
+		for _, k := range level {
+			for _, d := range v.b.children[k] {
+				if !below[d] {
+					below[d] = true
+					next = append(next, d)
+				}
+			}
+		}
+		level = next
+	}
+	above := map[classKey]bool{} // the types up from any of them
+	outside := false
+	var up func(k classKey)
+	up = func(k classKey) {
+		if above[k] {
+			return
+		}
+		above[k] = true
+		for _, n := range v.unresolvedBases[k] {
+			outside = outside || !inertBases[k.lang][n]
+		}
+		for _, bk := range v.r.bases[k] {
+			up(bk)
+		}
+	}
+	for k := range below {
+		up(k)
+	}
+	for _, c := range calls {
+		if slices.Contains(c.cands, fn) {
+			continue // a call site already
+		}
+		if c.outside && outside || slices.ContainsFunc(c.types, func(k classKey) bool { return above[k] }) {
+			return true
+		}
+	}
+	return false
 }
 
 // libraryAbove reports whether k or a type up from it has a base outside

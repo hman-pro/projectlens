@@ -44,6 +44,10 @@ type Symbol struct {
 	// parameter has the `this` modifier. In memory only, for the resolver
 	// (spec 005 FR-008); never stored.
 	Extension bool
+	// ExplicitInterface is the simple name of the interface a C# member
+	// implements explicitly (`void IStore.Save()` gives "IStore"); empty
+	// otherwise (spec 012 research R8).
+	ExplicitInterface string
 }
 
 // newGoSymbol returns a Symbol with the fields every Go declaration shares.
