@@ -22,7 +22,7 @@ The lists of pairs were read from the source by a script before the reader chang
 | SC-004 loaded-row functions spec 014 missed | 7 of 7 | 7 of 7 |
 | SC-005 accesses of `main` | none missing or changed | none, in all five codebases; bitwarden's 1,030 stored edges are unchanged and 359 are new |
 | SC-006 earlier fixtures | unchanged answers | unchanged |
-| SC-007 index time of bitwarden, median of 3 | at most +5% | +0.5% (17.74 s to 17.83 s) |
+| SC-007 index time of bitwarden, median of 3 | at most +5% | +0.9% (18.46 s to 18.63 s) |
 
 - **SC-001**: the 5 left in bitwarden are type parameters of methods, in a helper and in the test data
   seeder. SimplCommerce's generic class in between is not abstract, so its base can be used without a

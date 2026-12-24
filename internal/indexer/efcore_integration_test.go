@@ -84,6 +84,7 @@ func TestIndexer_EFCore_MappingCode(t *testing.T) {
 	db := testdb.Scratch(t, "ix_ef_code")
 	repo := efcoreRepo(t, "desk-svc")
 	// A test's subclass closes no generic base (spec 015 FR-010).
+	writeFile(t, filepath.Join(repo, "Desk.Tests/Desk.Tests.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />\n")
 	writeFile(t, filepath.Join(repo, "Desk.Tests/FakeRepository.cs"),
 		"namespace Desk.Tests;\n\npublic class FakeRepository(DeskContext db) : EditableRepository<Agent>(db);\n")
 	commitAll(t, repo, "tests")

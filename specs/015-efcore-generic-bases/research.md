@@ -59,10 +59,13 @@ decides: with `override` the function is replaced, without it (`new`, or hiding 
 replaced function serves the class all the same when a function between them that is itself not replaced
 calls it through `base`. Which overload a `base` call means is decided by the walker, evaluating the
 calling function with a list that notes such calls; it looks at all overloads up the chain and notes all
-that fit equally. `base.M` without a call notes every overload.
+that fit equally. An id has no value in the walk, so a literal, or a parameter of the calling function,
+counts by its type; any other argument of a plain type leaves the overloads tied, and both stay listed.
+`base.M` without a call notes every overload.
 
 Signatures are equal when the parameter types are, with type arguments bound and `String` read as
-`string`. `int?` and `int` are not told apart.
+`string` and a `using` alias as the type it names. `ref`, `out` and `in` count, and so does `?` on a value
+type. An explicit interface implementation overrides nothing.
 
 **Rationale**: only functions that are overridden need this, so it costs nothing on most code.
 

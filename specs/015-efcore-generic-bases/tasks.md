@@ -76,7 +76,7 @@ sets, US3 and US4 need US2's second pass.
 
 - [x] T011 [P] Docs (FR-017) in docs/operations.md, docs/internals.md, CLAUDE.md, agent/skills/use-projectlens/SKILL.md and the tool descriptions in internal/mcpserver/tools.go; a docs/tasks.md row for every Out of Scope item
 - [x] T012 Measure and record SC-001 to SC-005 and SC-007 in specs/015-efcore-generic-bases/quickstart.md; fix what fails its bar; check SC-006 with every existing fixture
-- [ ] T013 Quality gates: `make build`, `make test`, `make vet`, vet with the `integration` and `smoke` tags, all integration tests, a code review of the whole branch and its fixes; the docs/tasks.md row to Done
+- [x] T013 Quality gates: `make build`, `make test`, `make vet`, vet with the `integration` and `smoke` tags, all integration tests, a code review of the whole branch and its fixes; the docs/tasks.md row to Done
 
 ---
 
