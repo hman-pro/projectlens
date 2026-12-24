@@ -358,7 +358,9 @@ func (w *walker) enclosing(t *instance) *value {
 	if x := w.r.contextValue(t.typ); x != nil {
 		return x
 	}
-	return w.r.object(*t)
+	v := w.r.object(*t)
+	v.outer = t != w.self
+	return v
 }
 
 func (w *walker) typeName(n *syntax.Node) *value {

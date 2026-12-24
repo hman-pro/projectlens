@@ -46,6 +46,7 @@ type value struct {
 
 	// kObject
 	super   bool     // written `base`: in is the base class
+	outer   bool     // the type around a nested one, named by its members
 	in      instance // in.typ is nil for a type the member does not define
 	ent     *entity
 	generic bool // its type is an open type parameter: param, when a type declares it

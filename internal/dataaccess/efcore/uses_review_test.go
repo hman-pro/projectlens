@@ -55,15 +55,55 @@ static class Reg { static void Add(Svc s) { s.AddScoped(typeof(IO<>), typeof(Bel
 		"12 a base type that names no entity": {`class Wrap<K> { } class Sub : Wrap<int> { } class H(ShopContext db) { public DbSet<Order> F(Wrap<int> w) => db.Orders; public DbSet<Customer> F(Sub w) => db.Customers; } class S(H h) { void M() { Wrap<int> w = new Sub(); h.F(w).ToList(); } }`,
 			[]string{"M crm.Customers read inferred"}},
 	} {
-		t.Run(name, func(t *testing.T) {
-			res, in := recognise(t, shop(tt.code))
-			var got []string
-			for _, l := range accessLines(res, in) {
-				if l[:2] == "M " {
-					got = append(got, l)
-				}
-			}
-			diffLines(t, "accesses", got, tt.want)
-		})
+		t.Run(name, func(t *testing.T) { checkM(t, tt.code, tt.want) })
 	}
+}
+
+// What the fourth review found, in the fixes of the third.
+func TestUsesReviewedOnceMore(t *testing.T) {
+	const ir = `interface IR<T> { void Add(T x); void Remove(T x); IQueryable<T> Query(); void Drain(IR<T> o); } class Rp<T>(ShopContext db) : IR<T> where T : class { public void Add(T x) => db.Set<T>().Add(x); public void Remove(T x) => db.Set<T>().Remove(x); public IQueryable<T> Query() => db.Set<T>(); public void Drain(IR<T> o) { o.Query().ExecuteDelete(); } } `
+	const reg = ` static class Reg { static void Add(Svc s) { s.AddScoped(typeof(IR<>), typeof(Rp<>)); `
+	const r, w = "M shop_orders read inferred", "M shop_orders write inferred"
+	for name, tt := range map[string]struct {
+		code string
+		want []string // of M
+	}{
+		"1 another object of its own class": {`class Rp<T>(ShopContext db) where T : class { public void Add(T x) => db.Set<T>().Add(x); public void M(T x, ShopContext c) { var s = new Rp<T>(c); s.Add(x); } } class OrderRepo(ShopContext db) : Rp<Order>(db) { }`,
+			[]string{w + " via Rp.Add for OrderRepo"}},
+		"2 a default value of the interface": {`interface IG<T> { Task<T> GetAsync(int id, CancellationToken ct = default); } class G<T>(ShopContext db) : IG<T> where T : class { public async Task<T> GetAsync(int id, CancellationToken ct) => await db.Set<T>().FindAsync(id, ct); } class S(IG<Order> r) { async Task M(int id) { var o = await r.GetAsync(id); o.Status = "s"; } }`,
+			[]string{r + " via G.GetAsync", w}},
+		"2 a row passed without the default value": {`interface IG<T> { void Hide(T x, bool save = true); } class G<T>(ShopContext db) : IG<T> where T : class { void IG<T>.Hide(T x, bool save) { x.Status = "h"; } } class S(ShopContext db, IG<Order> r) { void M() { var o = db.Orders.First(); r.Hide(o); } }`,
+			[]string{"M shop_orders read extracted", w + " via G.Hide"}},
+		"2 an overload that only the class has": {`interface IG<T> { void Del(T x, bool save = true); T Get(object id); } class G<T>(ShopContext db) : IG<T> where T : class { public void Del(T x, bool save) => db.Set<T>().Remove(x); public void Del(object any) { db.Set<T>().Any(); } public T Get(object id) => null; public T Get(int id) { db.Set<T>().ExecuteDelete(); return null; } } class S(IG<Order> r) { void M(Order o) { r.Del(o); r.Get(5); } }`,
+			[]string{w + " via G.Del"}},
+		"2 an override below what implements the interface": {`interface IG<T> { void Del(T x); } abstract class A<T> : IG<T> { public abstract void Del(T x); } class G<T>(ShopContext db) : A<T> where T : class { public override void Del(T x) => db.Set<T>().Remove(x); public void Del(object o) { db.Set<T>().Any(); } } class S(IG<Order> r) { void M(Order o) { r.Del(o); } }`,
+			[]string{w + " via G.Del"}},
+		"3 a decorator with a base class": {ir + `abstract class Dec<T>(IR<T> inner) : IR<T> { public virtual void M(T x) => inner.Remove(x); } class OD(IR<Order> i) : Dec<Order>(i) { }` + reg + `s.AddScoped<IR<Order>, OD>(); } }`,
+			[]string{w + " via Rp.Remove for OD"}},
+		"3 two decorators": {ir + `class D1(IR<Order> i) : IR<Order> { public void M(Order x) => i.Remove(x); } class D2(IR<Order> i) : IR<Order> { public void Remove(Order x) => i.Remove(x); }` + reg + `s.Decorate<IR<Order>, D1>(); s.Decorate<IR<Order>, D2>(); } }`,
+			[]string{w + " via Rp.Remove"}},
+		"3 a class for the entity that is no decorator": {ir + `class D1(IR<Order> i) : IR<Order> { public void M(Order x) => i.Remove(x); } class Store : IR<Order> { public void Remove(Order x) { } }` + reg + `s.AddScoped<IR<Order>, Store>(); s.Decorate<IR<Order>, D1>(); } }`, nil},
+		"4 another object in a walked function": {ir + `class S(IR<Order> a, IR<Order> b) { void M() { a.Drain(b); } }`,
+			[]string{w + " via Rp.Drain"}},
+		"5 a setter that keeps the row": {`class C<T>(ShopContext db) where T : class { Dictionary<int, T> _c; public T this[int i] { get { return db.Set<T>().Find(i); } set { _c[i] = value; } } public void Put(int i, T x) { this[i] = x; } } class S(C<Order> r) { void M() { r.Put(1, null); } }`, nil},
+		"6 an overload that needs no default value": {`class G<T>(ShopContext db) where T : class { public T Get(int id) => db.Set<T>().AsNoTracking().First(); public T Get(int id, bool track = true) => db.Set<T>().Find(id); } class S(G<Order> r) { void M() { r.Get(1).Status = "s"; } }`,
+			[]string{r + " via G.Get"}},
+		"6 an id inside another object": {`class Cmd { public int? Id { get; set; } public Cmd Inner { get; set; } } class G<T>(ShopContext db) where T : class { public void Del(int id) { var e = db.Set<T>().Find(id); Del(e); } public void Del(T x) => db.Set<T>().Remove(x); } class S(G<Order> r) { void M(Cmd c) { r.Del(c.Inner.Id!.Value); } }`,
+			[]string{r + " via G.Del", w + " via G.Del"}},
+	} {
+		t.Run(name, func(t *testing.T) { checkM(t, tt.code, tt.want) })
+	}
+}
+
+// checkM compares the accesses of the functions called M.
+func checkM(t *testing.T, code string, want []string) {
+	t.Helper()
+	res, in := recognise(t, shop(code))
+	var got []string
+	for _, l := range accessLines(res, in) {
+		if l[:2] == "M " {
+			got = append(got, l)
+		}
+	}
+	diffLines(t, "accesses", got, want)
 }

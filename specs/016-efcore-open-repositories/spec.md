@@ -91,7 +91,7 @@ Answered after merging, from the third review:
 
 - Q: A class written for one entity wraps the repository it stands for (`CachedOrders(IRepository<Order> inner) :
   IRepository<Order>`). Where does `inner` lead? → A: To the next class that FR-009 finds, not to `CachedOrders`
-  itself, as long as there is one. `CachedOrders.Remove` is listed; its callers are not, as for any class that
+  itself or another such wrapper, as long as there is one. `CachedOrders.Remove` is listed; its callers are not, as for any class that
   writes its entity out.
 - Q: Is a use of a generic class with no entity among its type arguments (`Cache<int>`) followed? → A: No. It names
   no entity, so nothing changes for it.
@@ -294,7 +294,8 @@ as its own type parameter.
   implement it for that entity. The first step that gives a class decides. Only classes and registrations of the
   member's own code count, tests excluded. The class that holds the use counts only when no other is found.
   Among overloads the one meant MUST be looked for as C# does, from the declared type upwards without
-  overrides, and then the last override of it runs.
+  overrides, and then the last override of it runs. For an interface these are its own members with their
+  default values, and the class member with the same signature runs, an explicit implementation first.
 - **FR-010**: A registration MUST be recognised by what it names, not by the container's method name: one call
   that names the interface and an implementing class as its type arguments or as `typeof` arguments, or
   `RegisterGeneric(typeof(C<>))` with `As(typeof(I<>))` in the same call chain. Calls that follow each other in a

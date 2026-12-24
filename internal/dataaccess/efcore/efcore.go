@@ -127,6 +127,7 @@ type reader struct {
 	names    map[string][]*file // files by the type names they hold
 	bases    []function         // base functions (closings.go)
 	held     map[typeParam]int  // their accesses, by the parameter that is the entity
+	closing  *typ               // the class whose base functions are walked (closings.go)
 	repos    map[*typ]bool      // generic types that may stand for a repository (files.go)
 	impls    map[string][][]instance
 	walks    map[string]*followed
