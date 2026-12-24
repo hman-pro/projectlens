@@ -27,10 +27,10 @@ class S(Db db) { Order this[int i] => db.Orders.Find(i);
 	const uses = `using Microsoft.EntityFrameworkCore; namespace N; public class Order { public int Id { get; set; } public string Status { get; set; } } public class Db : DbContext { public DbSet<Order> Orders { get; set; } }
 interface I<T> { IQueryable<T> Query(); T this[int i] { get; } void Remove(T x); void Hide(string why, T item = null); }
 abstract class B<T>(Db db) where T : class { protected DbSet<T> Set => db.Set<T>(); DbSet<T> _s; public DbSet<T> Lazy { get { return _s ??= Set; } } public virtual void Remove(T x) { Set.Remove(x); } }
-class R<T>(Db db) : B<T>(db), I<T> where T : class { public IQueryable<T> Query() => Set; public T this[int i] => Set.Find(i); void I<T>.Hide(string why, T x) { x.Status = why; } public void Remove(int id) { var e = Set.Find(id); Remove(e); } public void All(params T[] xs) { foreach (var x in xs) x.Status = "s"; } }
+class R<T>(Db db) : B<T>(db), I<T> where T : class { public IQueryable<T> Query() => Set; public T this[int i] { get => Set.Find(i); set { Set.Update(value); } } public override void Remove(T x) { base.Remove(x); } void I<T>.Hide(string why, T x) { x.Status = why; } public void Remove(int id) { var e = Set.Find(id); Remove(e); } public void All(params T[] xs) { foreach (var x in xs) x.Status = "s"; } }
 static class Reg { static void Add(S s) { s.AddScoped(typeof(I<>), typeof(R<>)).Add(new D(typeof(I<Order>), typeof(R<Order>))); s.RegisterGeneric(typeof(R<>)).As(typeof(I<>)); s.AddScoped<I<Order>, R<Order>>(); } }
 class S(I<Order> r, R<Order> c, Db db, int cid) { void M(List<int> ks, Order o) { foreach (var k in ks) c.Remove(k); foreach (int k in ks) { c.Remove(k); } var n = int.Parse("1"); c.Remove(n); c.Remove(o.Id); c.Remove(cid);
-  I<Order> w = new R<Order>(db); w = c; ((I<Order>)c).Remove(o); var x = r[1]; x.Status = "s"; r.Hide(item: x, why: "b"); c.All(x, null); c.Lazy.ToList(); r?.Query().Where(y => y.Id > 1).First().Status = "z"; } }
+  I<Order> w = new R<Order>(db); w = c; ((I<Order>)c).Remove(o); var x = r[1]; x.Status = "s"; r.Hide(item: x, why: "b"); c.All(x, null); c.Lazy.ToList(); r[2] = x; c.Remove((int)o.Id.Value); r?.Query().Where(y => y.Id > 1).First().Status = "z"; } }
 `
 	ex, err := csharp.New()
 	if err != nil {

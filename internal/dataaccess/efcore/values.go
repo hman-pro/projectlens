@@ -52,7 +52,7 @@ type value struct {
 	param   typeParam
 	bind    binding   // how the type parameter that is its type was bound
 	tracked bool      // a loaded or attached row
-	passed  bool      // the caller's row, in a repository function walked for a use
+	arg     *value    // in a repository function walked for a use: the caller's row that was passed
 	was     *value    // of a name that keeps its written type: what it holds (uses.go)
 	from    []*access // the sets it was loaded from
 
@@ -192,6 +192,7 @@ type access struct {
 	closed  bool      // the closing class of the walk gives the entity
 	named   bool      // the use the function is walked for gives the entity
 	use     bool      // made by a repository function for the use at this place
+	row     *value    // of a change of the caller's row: that row, as the caller sees it
 	through []*typ    // of a use: the generic classes it went through
 	stored  bool      // see onlyStored
 	ctxs    []*dbContext

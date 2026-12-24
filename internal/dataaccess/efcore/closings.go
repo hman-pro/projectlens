@@ -237,7 +237,12 @@ func (r *reader) sameMember(in instance, m *member, base instance) *member {
 }
 
 func (r *reader) sameSignature(a *member, ain instance, b *member, bin instance) bool {
-	if a.kind != b.kind || a.explicit() || b.explicit() {
+	return !a.explicit() && !b.explicit() && r.sameParams(a, ain, b, bin)
+}
+
+// sameParams is sameSignature for explicit implementations too.
+func (r *reader) sameParams(a *member, ain instance, b *member, bin instance) bool {
+	if a.kind != b.kind {
 		return false
 	}
 	if a.kind != mMethod && a.kind != mIndexer {
@@ -475,7 +480,7 @@ func (r *reader) close(out *baseAccesses, t *typ, fn function, sym int, s *sink)
 			out.missed[k] = true
 			r.res.Unattached[reason]++
 		}
-		r.listed(a, got)
+		r.listed(a, got, fn.t)
 		for _, g := range got {
 			k := accessKey{g.File, g.FromSymbol, g.Line, g.Candidates, g.Table, g.Direction, g.Class, g.Via, g.ViaScip}
 			i, ok := out.at[k]

@@ -543,6 +543,16 @@ func (m *member) getter() *syntax.Node {
 	return nil
 }
 
+// setter is the body that sets a property or an indexer.
+func (m *member) setter() *syntax.Node {
+	for _, a := range m.node.Child("accessors").Kids() {
+		if a.Text == "set" {
+			return a.Child("body")
+		}
+	}
+	return nil
+}
+
 // constant is the string a const, readonly or expression-bodied string member
 // holds, when the source shows it.
 func (w *walker) constant(m *member, in instance) *value {
@@ -914,6 +924,9 @@ func (w *walker) assign(left *syntax.Node, v *value, right *syntax.Node) {
 			return
 		}
 	}
+	if left.Is("element_access_expression") && w.setItem(left, v) {
+		return
+	}
 	w.write(left, right)
 }
 
@@ -996,7 +1009,7 @@ func (w *walker) changed(row *value, line int, n *syntax.Node, via *member) {
 	}
 	a := access{line: line, via: via}
 	a.of(row)
-	a.named = a.named || row.passed
+	a.named, a.row = a.named || row.arg != nil, row.arg
 	for _, f := range row.from {
 		a.ctxs = union(a.ctxs, f.ctxs)
 	}

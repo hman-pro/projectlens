@@ -538,7 +538,7 @@ func (r *reader) finish(f *file, t *typ, sym int, s *sink) (base bool) {
 			missed[k] = true
 			r.res.Unattached[reason]++
 		}
-		r.listed(a, got)
+		r.listed(a, got, t)
 		r.res.Accesses = append(r.res.Accesses, got...)
 	}
 	return base

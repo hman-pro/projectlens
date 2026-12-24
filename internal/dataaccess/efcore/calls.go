@@ -272,7 +272,7 @@ func (w *walker) methodWith(v *value, name string, nameNode, n *syntax.Node, giv
 		if got == nil {
 			got = w.r.valueOf(c.ref(m.typeNode, s))
 		}
-		return got, true
+		return got.tupled(c.ref(m.typeNode, s)), true
 	}
 	if v.was != nil {
 		if got, ok := w.methodWith(v.was, name, nameNode, n, &callArgs{plain, vals}); ok {
