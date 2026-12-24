@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -184,6 +185,106 @@ func TestIntegration_ModelTables(t *testing.T) {
 			t.Errorf("containers = %+v\nwant %+v\n(payload %+v)", got, want, p)
 		}
 	})
+}
+
+// managerFiles add a model whose manager has a reading, a writing and an
+// unclear method, one method that returns a row, and a caller of each.
+var managerFiles = map[string]string{
+	"shop/stock.py": `from django.db import models
+
+
+class StockQuery(models.QuerySet):
+    def low(self):
+        return self.filter(count__lt=5)
+
+
+class StockManager(models.Manager.from_queryset(StockQuery)):
+    def restock(self):
+        self.low().update(count=5)
+
+    def sync(self):
+        return push(self)
+
+    def newest(self):
+        return self.order_by("-id").first()
+
+
+class Stock(models.Model):
+    count = models.IntegerField()
+    objects = StockManager()
+
+    class Meta:
+        db_table = "shop_stock"
+`,
+	"shop/shelves.py": `from shop.stock import Stock
+
+
+def low_stock():
+    return Stock.objects.low()
+
+
+def refill():
+    Stock.objects.restock()
+
+
+def sync_stock():
+    Stock.objects.sync()
+
+
+def empty_newest():
+    stock = Stock.objects.newest()
+    stock.save()
+`,
+}
+
+// An access through a method the project defines names that method and takes
+// its direction from the method's body (US2).
+func TestIntegration_ModelTables_ProjectMethods(t *testing.T) {
+	src := t.TempDir()
+	if err := os.CopyFS(src, os.DirFS(filepath.Join(djangoFixture, "shop-svc"))); err != nil {
+		t.Fatal(err)
+	}
+	for path, body := range managerFiles {
+		if err := os.WriteFile(filepath.Join(src, path), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db := testdb.Scratch(t, "mt_methods")
+	indexDataRepo(t, db, copyFixtureRepo(t, src), indexer.Options{})
+	w := dataWorkspace(map[string]*storage.DB{"shop-svc": db}, "shop-svc")
+
+	p, text := dataContext(t, w, map[string]any{"name": "shop_stock"})
+	if len(p.Repos) != 1 {
+		t.Fatalf("payload = %+v, want one repo", p)
+	}
+	lines := append(slices.Clone(p.Repos[0].Lines), p.Repos[0].ReferenceLines...)
+	var got []string
+	for _, l := range lines {
+		got = append(got, strings.Join([]string{l.Direction, l.ConfidenceClass, l.Symbol, l.Via, l.ViaScip}, " | "))
+		if l.Hops != 0 || l.Provenance != "orm" {
+			t.Errorf("line = %+v, want provenance orm and no hops", l)
+		}
+	}
+	const pkg = "python . shop.stock . "
+	want := []string{
+		"read | inferred | low_stock | StockQuery.low | " + pkg + "StockQuery#low().",
+		"write | inferred | refill | StockManager.restock | " + pkg + "StockManager#restock().",
+		"both | inferred | empty_newest | StockManager.newest | " + pkg + "StockManager#newest().",
+		"reference | inferred | sync_stock | StockManager.sync | " + pkg + "StockManager#sync().",
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("lines:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	for _, method := range []string{"StockQuery.low", "StockManager.restock", "StockManager.sync"} {
+		if !strings.Contains(text, "via "+method) {
+			t.Errorf("text lacks via %s:\n%s", method, text)
+		}
+	}
+	if regexp.MustCompile(`\d+ hops?\b`).MatchString(text) {
+		t.Errorf("text counts hops:\n%s", text)
+	}
 }
 
 // Without a declaration the answers are the same (US1 scenario 5).
