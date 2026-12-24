@@ -9,11 +9,14 @@ resolution:
 datastore:
   data:
     stores:
-      - kind: docstore
-        sdk_methods:
-          read: [find_one]
-          write: [insert_one]
-        container_getters:
-          - { call: collection, arg: 0 }
+      - kind: cosmos
+        databases: [main]
+    access_classes:
+      - language: python
+        class: shop.db.AuditDb
+        kind: cosmos
+        database: main
+        methods:
+          - { name: query, container_arg: 0, direction: read }
     exclude:
       modules: [shop.legacy]

@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/hman-pro/projectlens/internal/classifier"
 	"github.com/hman-pro/projectlens/internal/datalink"
 	"github.com/hman-pro/projectlens/internal/storage"
 )
@@ -69,6 +70,33 @@ type memberDataAccess struct {
 	nodes      []dataMatch
 	lines      []storage.DataAccessLine
 	unresolved []storage.DataAccessLine
+	// models are the classes that map the matched tables, and modelsMissing
+	// says the member's model facts are missing or old (spec 013).
+	models        []storage.MappedModelRow
+	modelsMissing bool
+}
+
+// Origins of a datastore node that is a SQL table of its member's own
+// database: created by a migration file, or mapped by a model class.
+const (
+	originMigration = "migration"
+	originModel     = "model"
+)
+
+func isTable(origin string) bool { return origin == originMigration || origin == originModel }
+
+// modelFactsMissing reports whether the member holds Python files and no
+// current model tables: it was indexed before spec 013, or by another
+// version of it.
+func (m *member) modelFactsMissing(ctx context.Context) (bool, error) {
+	meta, ok, err := m.db.ModelTablesMeta(ctx)
+	if err != nil {
+		return false, err
+	}
+	if ok && meta.Version == storage.ModelTablesVersion {
+		return false, nil
+	}
+	return m.db.HasFiles(ctx, classifier.LangPython)
 }
 
 // dataAccess matches this member's data nodes against q and reads their
@@ -84,8 +112,8 @@ func (m *member) dataAccess(ctx context.Context, q dataQuery, values catalogValu
 	if err != nil {
 		return out, fmt.Errorf("get_data_context: %w", err)
 	}
-	var suffix []storage.DataNodeRow
-	exactTable := false
+	var suffix, modelSuffix []storage.DataNodeRow
+	exactTable, exactModel := false, false
 	unresolved := map[int64]bool{}
 	for _, r := range rows {
 		if r.Catalog != "" {
@@ -105,15 +133,31 @@ func (m *member) dataAccess(ctx context.Context, q dataQuery, values catalogValu
 		switch {
 		case r.Name == q.name:
 			out.nodes = append(out.nodes, dataMatch{row: r, name: r.Name})
-			if r.Origin == "migration" {
-				exactTable = true
-			}
-		case r.Origin == "migration" && strings.HasSuffix(r.Name, "."+q.name):
+			exactTable = exactTable || r.Origin == originMigration
+			exactModel = exactModel || r.Origin == originModel
+		case r.Origin == originMigration && strings.HasSuffix(r.Name, "."+q.name):
 			suffix = append(suffix, r)
+		case r.Origin == originModel && strings.HasSuffix(r.Name, "."+q.name):
+			modelSuffix = append(modelSuffix, r)
 		}
 	}
 	if !exactTable && len(suffix) > 0 {
 		out.nodes = append(out.nodes, dataMatch{row: suffix[0], name: suffix[0].Name, suffix: true})
+	}
+	if !exactTable && !exactModel && len(modelSuffix) > 0 {
+		out.nodes = append(out.nodes, dataMatch{row: modelSuffix[0], name: modelSuffix[0].Name, suffix: true})
+	}
+	var mapped []int64
+	for _, n := range out.nodes {
+		if n.row.Origin == originModel {
+			mapped = append(mapped, n.row.ID)
+		}
+	}
+	if out.models, err = m.db.MappedModels(ctx, mapped); err != nil {
+		return out, fmt.Errorf("get_data_context: %w", err)
+	}
+	if out.modelsMissing, err = m.modelFactsMissing(ctx); err != nil {
+		return out, fmt.Errorf("get_data_context: %w", err)
 	}
 
 	ids := make([]int64, 0, len(out.nodes)+len(unresolved))
@@ -176,7 +220,11 @@ func buildDataContext(q dataQuery, members []memberDataAccess, links dataLinks) 
 	counts := map[string]int{}
 	for _, m := range members {
 		counts[m.repo] = 0
+		if m.modelsMissing {
+			p.ModelTablesMissing = append(p.ModelTablesMissing, m.repo)
+		}
 	}
+	slices.Sort(p.ModelTablesMissing)
 	members = preferExactTables(members)
 	groups := candidateGroups(q, members)
 	if len(groups) == 0 {
@@ -204,7 +252,13 @@ func buildDataContext(q dataQuery, members []memberDataAccess, links dataLinks) 
 	stored := map[string][]storage.DataAccessLine{}
 	for _, m := range sorted {
 		for _, n := range m.nodes {
-			if n.row.Origin == "migration" {
+			for _, mm := range m.models {
+				if mm.TableID == n.row.ID {
+					p.Models = append(p.Models, MappedModelRef{Repo: m.repo, Model: mm.Model,
+						FilePath: mm.FilePath, Line: mm.Line, NameSource: mm.NameSource})
+				}
+			}
+			if isTable(n.row.Origin) {
 				p.Name = n.name
 				if p.Columns == nil && n.row.Columns != nil {
 					var cols []TableColumn
@@ -259,34 +313,37 @@ func unresolvedCallsOf(calls []datalink.UnresolvedCall) ([]UnresolvedCall, int) 
 }
 
 // groupOf is the answer group of a matched node: its (kind, database), and
-// for a migration table also its member (each member's migration tables are
+// for a migration or mapped table also its member (each member's tables are
 // its own database; code nodes merge across members).
 func groupOf(repo string, n dataMatch) DataCandidate {
 	g := DataCandidate{Kind: n.row.Kind, Database: n.row.Database}
-	if n.row.Origin == "migration" {
+	if isTable(n.row.Origin) {
 		g.Repo = repo
 	}
 	return g
 }
 
-// preferExactTables drops migration tables matched by suffix, with their
-// lines, when any member has a table of exactly the name.
+// preferExactTables drops tables matched by suffix, with their lines, when
+// any member has a table of exactly the name. A mapped table of the name
+// drops only mapped ones, so a model never hides a migration table.
 func preferExactTables(members []memberDataAccess) []memberDataAccess {
-	exact := false
+	exact, exactModel := false, false
 	for _, m := range members {
 		for _, n := range m.nodes {
-			exact = exact || (n.row.Origin == "migration" && !n.suffix)
+			exact = exact || (n.row.Origin == originMigration && !n.suffix)
+			exactModel = exactModel || (n.row.Origin == originModel && !n.suffix)
 		}
 	}
-	if !exact {
+	if !exact && !exactModel {
 		return members
 	}
 	out := make([]memberDataAccess, 0, len(members))
 	for _, m := range members {
-		k := memberDataAccess{repo: m.repo, unresolved: m.unresolved}
+		k := m
+		k.nodes, k.lines = nil, nil
 		dropped := map[int64]bool{}
 		for _, n := range m.nodes {
-			if n.suffix {
+			if n.suffix && (exact || n.row.Origin == originModel) {
 				dropped[n.row.ID] = true
 				continue
 			}
@@ -304,7 +361,8 @@ func preferExactTables(members []memberDataAccess) []memberDataAccess {
 
 // candidateGroups returns the groups (see groupOf) the matches could answer
 // for, sorted. Without a database filter, a group counts only when it is
-// definite: it is a migration table or has a line that is not ambiguous. A
+// definite: it is a migration or mapped table or has a line that is not
+// ambiguous. A
 // database reached only by ambiguous lines then adds no ambiguity; when no
 // group is definite, every matched group is a candidate.
 func candidateGroups(q dataQuery, members []memberDataAccess) []DataCandidate {
@@ -315,7 +373,7 @@ func candidateGroups(q dataQuery, members []memberDataAccess) []DataCandidate {
 			g := groupOf(m.repo, n)
 			nodeGroup[n.row.ID] = g
 			all[g] = true
-			if n.row.Origin == "migration" {
+			if isTable(n.row.Origin) {
 				definite[g] = true
 			}
 		}
@@ -354,7 +412,8 @@ func sortCandidates(out []DataCandidate) {
 func inGroup(members []memberDataAccess, g DataCandidate) []memberDataAccess {
 	out := make([]memberDataAccess, 0, len(members))
 	for _, m := range members {
-		k := memberDataAccess{repo: m.repo, unresolved: m.unresolved}
+		k := m
+		k.nodes, k.lines = nil, nil
 		kept := map[int64]bool{}
 		for _, n := range m.nodes {
 			if groupOf(m.repo, n) == g {
@@ -561,7 +620,8 @@ func renderDataContext(p DataContextPayload, members []string) string {
 	switch {
 	case p.NotFound:
 		fmt.Fprintf(&b, "No data container or table named %q in %s.\n", p.Name, strings.Join(members, ", "))
-		b.WriteString("SQL tables come from 'lens index-datastore'; data containers from the workspace's data declaration and 'lens reindex'.\n")
+		b.WriteString("SQL tables come from 'lens index-datastore' (.sql migrations) and from Django model classes through 'lens reindex'; " +
+			"data containers from the workspace's data declaration and 'lens reindex'.\n")
 		writeUnresolved(&b, p)
 		writeUnresolvedCalls(&b, p)
 		return b.String()
@@ -587,6 +647,16 @@ func renderDataContext(p DataContextPayload, members []string) string {
 		b.WriteString("Columns:\n")
 		for _, col := range p.Columns {
 			fmt.Fprintf(&b, "  - %s\n", columnText(col))
+		}
+	}
+	if len(p.Models) > 0 {
+		b.WriteString("Models:\n")
+		for _, m := range p.Models {
+			at := "(builtin)"
+			if m.FilePath != "" {
+				at = fmt.Sprintf("%s:%d", m.FilePath, m.Line)
+			}
+			fmt.Fprintf(&b, "  %s  %s  %s\n", m.Repo, m.Model, at)
 		}
 	}
 	if len(p.Repos) == 0 {
@@ -945,6 +1015,8 @@ type memberContainers struct {
 	repo  string
 	nodes []storage.DataNodeRow
 	lines []storage.DataAccessLine
+	// modelsMissing: see memberDataAccess.
+	modelsMissing bool
 }
 
 // listData reads this member's data nodes (filtered by kind and database)
@@ -963,11 +1035,15 @@ func (m *member) listData(ctx context.Context, kind, database string) (memberCon
 	if out.lines, err = m.db.DataAccessLines(ctx, ids); err != nil {
 		return out, fmt.Errorf("list_data_containers: %w", err)
 	}
+	if out.modelsMissing, err = m.modelFactsMissing(ctx); err != nil {
+		return out, fmt.Errorf("list_data_containers: %w", err)
+	}
 	return out, nil
 }
 
 // containerKey is one listed container: code containers merge across
-// members (repo ""); a migration table is its member's own (repo set).
+// members (repo ""); a migration or mapped table is its member's own (repo
+// set).
 type containerKey struct{ kind, database, name, repo string }
 
 type containerAgg struct {
@@ -1003,7 +1079,7 @@ func containerKeysOf(m memberContainers, values catalogValues) (map[int64][]cont
 			}
 		}
 		repo := ""
-		if n.Origin == "migration" {
+		if isTable(n.Origin) {
 			repo = m.repo
 		}
 		for _, name := range ns {
@@ -1101,6 +1177,12 @@ func buildDataList(members []memberContainers, values catalogValues, links listL
 		return a.repo < b.repo
 	})
 	p := DataListPayload{Databases: []DataDatabase{}, UnresolvedCount: len(unresolved), UnresolvedCallCount: links.unresolvedCalls}
+	for _, m := range members {
+		if m.modelsMissing {
+			p.ModelTablesMissing = append(p.ModelTablesMissing, m.repo)
+		}
+	}
+	slices.Sort(p.ModelTablesMissing)
 	for _, k := range keys {
 		if n := len(p.Databases); n == 0 || p.Databases[n-1].Kind != k.kind || p.Databases[n-1].Database != k.database {
 			p.Databases = append(p.Databases, DataDatabase{Kind: k.kind, Database: k.database, Containers: []DataContainer{}})
@@ -1113,6 +1195,15 @@ func buildDataList(members []memberContainers, values catalogValues, links listL
 		})
 	}
 	return p, counts
+}
+
+// modelTablesNote names the members whose model tables are unknown.
+func modelTablesNote(repos []string) string {
+	if len(repos) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("\nModel tables unknown for: %s (run 'lens reindex' there; their models' tables are not shown).\n",
+		strings.Join(repos, ", "))
 }
 
 // renderDataList is list_data_containers' text output.

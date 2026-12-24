@@ -1,2 +1,3 @@
-def collection(name):
-    return None
+class AuditDb:
+    def query(self, container):
+        return None

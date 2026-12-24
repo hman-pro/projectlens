@@ -51,11 +51,12 @@ func displayName(recv, name string) string {
 // Helpers keeps the lines of one member that pass across (research R5
 // step 2): a C#/Python symbol source, a read or write (never a reference),
 // class extracted or inferred (never ambiguous), and fewer than MaxHops
-// hops so the boundary hop still fits.
+// hops so the boundary hop still fits. An orm line never passes: only the
+// code that makes the access is a reader or writer (spec 013 FR-013).
 func Helpers(repo string, lines []storage.DataAccessLine) []Helper {
 	var out []Helper
 	for _, l := range lines {
-		if l.SourceType != "symbol" || (l.Language != "python" && l.Language != "csharp") {
+		if l.Provenance == "orm" || l.SourceType != "symbol" || (l.Language != "python" && l.Language != "csharp") {
 			continue
 		}
 		var dir string

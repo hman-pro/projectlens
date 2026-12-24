@@ -294,14 +294,16 @@ type TableColumn struct {
 // describe the answer; on an ambiguous or not-found answer they echo the
 // request. Ambiguous carries only Candidates; NotFound carries nothing else.
 type DataContextPayload struct {
-	Name       string           `json:"name"`
-	Kind       string           `json:"kind"`
-	Database   string           `json:"database"`
-	NotFound   bool             `json:"not_found"`
-	Ambiguous  bool             `json:"ambiguous"`
-	Candidates []DataCandidate  `json:"candidates,omitempty"`
-	Columns    []TableColumn    `json:"columns,omitempty"` // SQL tables only
-	Repos      []RepoDataAccess `json:"repos,omitzero"`    // [] on an answer; absent (nil) when not found or ambiguous
+	Name       string          `json:"name"`
+	Kind       string          `json:"kind"`
+	Database   string          `json:"database"`
+	NotFound   bool            `json:"not_found"`
+	Ambiguous  bool            `json:"ambiguous"`
+	Candidates []DataCandidate `json:"candidates,omitempty"`
+	Columns    []TableColumn   `json:"columns,omitempty"` // SQL tables only
+	// Models lists the model classes that map the answered table (spec 013).
+	Models []MappedModelRef `json:"models,omitempty"`
+	Repos  []RepoDataAccess `json:"repos,omitzero"` // [] on an answer; absent (nil) when not found or ambiguous
 	// Unresolved lists catalog-named accesses of the answer's kind whose
 	// catalog member has no value in any member (capped); UnresolvedCount
 	// is the full number.
@@ -318,13 +320,27 @@ type DataContextPayload struct {
 	Scope     *ScopeReport `json:"scope"`
 	// ReindexNeeded: see SymbolContextPayload.
 	ReindexNeeded []string `json:"reindex_needed,omitempty"`
+	// ModelTablesMissing lists the members in scope that hold Python files
+	// and whose model tables are missing or old: until they are indexed
+	// again, their models' tables and accesses are not shown (spec 013).
+	ModelTablesMissing []string `json:"model_tables_missing,omitempty"`
+}
+
+// MappedModelRef is one model class that maps a table. FilePath is "" and
+// Line 0 for a framework's own model.
+type MappedModelRef struct {
+	Repo       string `json:"repo"`
+	Model      string `json:"model"`
+	FilePath   string `json:"file_path"`
+	Line       int    `json:"line"`
+	NameSource string `json:"name_source"` // explicit | default | builtin
 }
 
 // DataCandidate is one (kind, database) an ambiguous name exists in.
 type DataCandidate struct {
 	Kind     string `json:"kind"`
 	Database string `json:"database"`
-	// Repo is set for a migration (SQL) table: each member's migration
+	// Repo is set for a migration or mapped (SQL) table: each member's
 	// tables are its own database.
 	Repo string `json:"repo,omitempty"`
 }
@@ -408,6 +424,8 @@ type DataListPayload struct {
 	Scope               *ScopeReport `json:"scope"`
 	// ReindexNeeded: see SymbolContextPayload.
 	ReindexNeeded []string `json:"reindex_needed,omitempty"`
+	// ModelTablesMissing: see DataContextPayload.
+	ModelTablesMissing []string `json:"model_tables_missing,omitempty"`
 }
 
 // DataDatabase groups the containers of one (kind, database).
@@ -421,8 +439,8 @@ type DataDatabase struct {
 // reference counts across the members in scope.
 type DataContainer struct {
 	Name string `json:"name"`
-	// Repo is set for a migration (SQL) table: the member whose database
-	// holds it. Code containers merge across members and leave it empty.
+	// Repo is set for a migration or mapped (SQL) table: the member whose
+	// database holds it. Code containers merge across members and leave it empty.
 	Repo       string   `json:"repo,omitempty"`
 	Readers    int      `json:"readers"`
 	Writers    int      `json:"writers"`

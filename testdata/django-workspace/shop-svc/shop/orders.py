@@ -1,6 +1,6 @@
 from django.contrib.auth.models import User
 
-from shop.db import collection
+from shop.db import AuditDb
 from shop.models import Archive, Customer, Job, Order
 
 ALL_ORDERS = Order.objects.all()
@@ -49,7 +49,8 @@ def archived():
 
 
 def audit_trail():
-    return collection("order_audit").find_one({})
+    db = AuditDb()
+    return db.query("order_audit")
 
 
 def summary():

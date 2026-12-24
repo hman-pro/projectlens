@@ -592,7 +592,7 @@ func (w *Workspace) handleGetDataContext(ctx context.Context, req mcp.CallToolRe
 	payload, counts := buildDataContext(q, answers, links)
 	payload.ReindexNeeded = links.reindex
 	payload.Scope = scopeFor(res, counts, skipped, payload.Truncated)
-	return mcp.NewToolResultStructured(payload, renderDataContext(payload, payload.Scope.Members)+reindexNote(payload.ReindexNeeded)+scopeNote(payload.Scope)), nil
+	return mcp.NewToolResultStructured(payload, renderDataContext(payload, payload.Scope.Members)+modelTablesNote(payload.ModelTablesMissing)+reindexNote(payload.ReindexNeeded)+scopeNote(payload.Scope)), nil
 }
 
 // dataLinksFor joins consumers in the call's scope to helpers in other
@@ -760,7 +760,7 @@ func (w *Workspace) handleListDataContainers(ctx context.Context, req mcp.CallTo
 	payload, counts := buildDataList(answers, values, links)
 	payload.ReindexNeeded = links.reindex
 	payload.Scope = scopeFor(res, counts, skipped, false)
-	return mcp.NewToolResultStructured(payload, renderDataList(payload)+reindexNote(payload.ReindexNeeded)+scopeNote(payload.Scope)), nil
+	return mcp.NewToolResultStructured(payload, renderDataList(payload)+modelTablesNote(payload.ModelTablesMissing)+reindexNote(payload.ReindexNeeded)+scopeNote(payload.Scope)), nil
 }
 
 func (w *Workspace) handleGetChangeHistory(ctx context.Context, req mcp.CallToolRequest, home string) (*mcp.CallToolResult, error) {
