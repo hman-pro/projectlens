@@ -21,7 +21,7 @@ before the reader changed.
 | SC-004 `generic_entity` | 4 to 0. |
 | SC-005 existing accesses | 0 lost or changed on all five; 0 new on the four regression codebases. |
 | SC-006 other fixtures | Unchanged. |
-| SC-007 full code index | bitwarden-server -0.7% (18.54 s to 18.40 s, 3 runs each); SimplCommerce +9.1% (2.78 s to 3.03 s, 9 runs each). |
+| SC-007 full code index | bitwarden-server -0.8% (17.50 s to 17.36 s, 3 runs each); SimplCommerce +9.4% (2.77 s to 3.03 s, 9 runs each). |
 
 SimplCommerce tables with at least one line: 9 to 69 of 85. 23 accesses are `unknown_model`: their entities
 are in the Notifications module, which the solution and the snapshot leave out.
