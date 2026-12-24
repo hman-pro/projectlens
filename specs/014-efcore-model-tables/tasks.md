@@ -37,8 +37,8 @@ US1's values; US3 replaces only where names come from; US4 and US5 need US1's in
 
 - [ ] T006 [US1] Files that can reach a context in internal/dataaccess/efcore/files.go (research.md R1), with descendants of a carrier; tests in internal/dataaccess/efcore/files_test.go
 - [ ] T007 [US1] Values, scopes and accesses in internal/dataaccess/efcore/values.go, eval.go and calls.go: FR-008 to FR-012, FR-015, FR-018, FR-019, FR-020 (research.md R5 to R7): chains, variables, query expressions, lambdas, every way to hold a context, writes on sets and contexts, project extension methods with `via`, several contexts, the cap; tests in internal/dataaccess/efcore/access_test.go
-- [ ] T008 [US1] Index step in internal/indexer/modeltables.go and internal/indexer/indexer.go: both readers merged through internal/dataaccess/orm.go, `model_tables_meta.version` and `model_tables_meta.metrics` with the snapshot digest (each as defined in data-model.md) in internal/storage/modeltables.go, the no-change path for a new digest (FR-022); fixture testdata/efcore-workspace; tests in internal/indexer/efcore_integration_test.go
-- [ ] T009 [US1] Answers in internal/mcpserver/data.go, tools.go and types.go (contracts/mcp-tools.md): C# members in `model_tables_missing`, texts that name EF Core; tests in internal/mcpserver/efcore_integration_test.go for US1's scenarios and for a member with both frameworks
+- [ ] T008 [US1] Index step in internal/indexer/modeltables.go and internal/indexer/indexer.go: both readers merged through internal/dataaccess/orm.go (FR-001), `model_tables_meta.version` and `model_tables_meta.metrics` with the snapshot digest (each as defined in data-model.md) in internal/storage/modeltables.go, the no-change path for a new digest (FR-022); fixture testdata/efcore-workspace; tests in internal/indexer/efcore_integration_test.go
+- [ ] T009 [US1] Answers in internal/mcpserver/data.go, tools.go and types.go (FR-021, contracts/mcp-tools.md): C# members in `model_tables_missing`, texts that name EF Core; tests in internal/mcpserver/efcore_integration_test.go for US1's scenarios and for a member with both frameworks
 
 **Checkpoint**: US1 works alone.
 
@@ -87,7 +87,7 @@ US1's values; US3 replaces only where names come from; US4 and US5 need US1's in
 ## Phase 8: Polish and validation
 
 - [ ] T014 [P] Docs in docs/operations.md, docs/internals.md, docs/architecture.md, CLAUDE.md (FR-024) and agent/skills/use-projectlens/SKILL.md; docs/tasks.md rows for every Out of Scope item without one, generic base repositories next
-- [ ] T015 Measure the four repositories and record SC-001 to SC-005 and SC-007 in specs/014-efcore-model-tables/quickstart.md; fix what fails its bar; check SC-006 with every existing fixture
+- [ ] T015 Measure the four repositories and record SC-001 to SC-005 and SC-007 in specs/014-efcore-model-tables/quickstart.md; fix what fails its bar; check SC-006 and FR-023 with every existing fixture
 - [ ] T016 Quality gates: `make build`, `make test`, `make vet`, vet with the `integration` and `smoke` tags, all integration tests, a code review of the whole branch and its fixes; the docs/tasks.md row to Done
 
 ---
