@@ -22,9 +22,11 @@ const maxReadings = 32
 
 // maxVisits bounds the steps of following one name to its definitions, in
 // imports, modules and bindings looked at. A name that needs more is unseen.
-// A name through a package of a hundred wildcard imports takes some three
-// hundred.
-const maxVisits = 1000
+// A package that stars its submodules costs about eleven steps for each of
+// them when they star a base module that stars django.db.models, and two when
+// they star nothing: 3000 reaches a name behind some 270 submodules of the
+// first kind, or 1500 of the second.
+const maxVisits = 3000
 
 // maxWork bounds the work of one question in all its readings together, in
 // classes looked at and entries merged into resolution orders. An answer cut
@@ -92,6 +94,10 @@ type denoted struct {
 	classes []*pyClass
 	outside []string
 	opaque  bool
+	// unseen: following the name did not come to an end (maxVisits, a cycle
+	// of imports), so it may be anything. No outside name says so: the only
+	// one at hand is the asker's own, which means something else there.
+	unseen bool
 	// alias holds the classes and outside names known through a variable
 	// (`Alias = Order`), not named by an import.
 	alias map[any]bool
@@ -102,7 +108,7 @@ type denoted struct {
 type baseRef struct {
 	denoted
 	ofMeta  bool
-	standIn *pyClass // for the outside names, nil when there are none
+	standIn *pyClass // for the outside names and what is unseen, nil when there is neither
 }
 
 // candidates is how many classes the base may be.
@@ -346,7 +352,7 @@ func (ix *djangoIndex) resolveClass(fc *fileCtx, parts []string, not *pyClass) d
 	defer ix.end(budget)
 	d := ix.follow(fc, parts, not, 0, budget)
 	if budget.spent {
-		return denoted{outside: []string{joinDot(fc.f.Package, strings.Join(parts, "."))}, opaque: true}
+		return denoted{unseen: true, opaque: true}
 	}
 	return d
 }
@@ -423,13 +429,14 @@ func (ix *djangoIndex) follow(fc *fileCtx, parts []string, not *pyClass, depth i
 				d.alias[q] = true
 			}
 			d.opaque = d.opaque || more.opaque
+			d.unseen = d.unseen || more.unseen
 		}
 	}
 	for _, q := range t.dead {
 		addOutside(q)
 		d.opaque = d.opaque || !optionless(q)
 	}
-	if len(d.classes) > 0 || len(d.outside) > 0 {
+	if len(d.classes) > 0 || len(d.outside) > 0 || d.unseen {
 		return d
 	}
 	// Nothing explicit binds the name: a builtin, or whatever a wildcard
@@ -440,7 +447,13 @@ func (ix *djangoIndex) follow(fc *fileCtx, parts []string, not *pyClass, depth i
 	if i := slices.IndexFunc(t.open, isDjangoModelName); i >= 0 {
 		return denoted{outside: t.open[i : i+1]}
 	}
-	names := append(t.open, joinDot(fc.f.Package, strings.Join(parts, ".")))
+	names := t.open
+	if fc.only == nil {
+		names = append(names, joinDot(fc.f.Package, strings.Join(parts, ".")))
+	}
+	if len(names) == 0 { // imports that lead back to themselves
+		return denoted{unseen: true, opaque: true}
+	}
 	return denoted{outside: names, opaque: !slices.ContainsFunc(names, optionless)}
 }
 
@@ -570,7 +583,7 @@ func (ix *djangoIndex) resolveBases(c *pyClass) {
 		if !b.ofMeta {
 			b.denoted = ix.resolveClass(c.fc, parts, c)
 		}
-		if len(b.outside) > 0 {
+		if len(b.outside) > 0 || b.unseen {
 			b.standIn = ix.outsideClass(b.outside, b.opaque)
 		}
 		c.bases = append(c.bases, b)

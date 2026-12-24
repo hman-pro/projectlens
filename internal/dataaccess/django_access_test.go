@@ -629,7 +629,7 @@ def f():
 // Each question has maxVisits steps. A name found within them is found
 // whatever was asked before; one beyond them is unseen, never guessed.
 func TestDjangoManyWildcards(t *testing.T) {
-	for n, want := range map[int]int{maxVisits / 4: 1, 2 * maxVisits: 0} {
+	for n, want := range map[int]int{maxVisits / 4: 1, maxVisits: 0} {
 		in := []src{{"shop/models.py", shopModels},
 			{"pkg/__init__.py", "from shop.models import *\n" + lines(n, "from lib.m# import *\n")},
 			{"shop/a.py", "from pkg import Order\nOrder.objects.all()\n"},
@@ -640,6 +640,42 @@ func TestDjangoManyWildcards(t *testing.T) {
 				t.Errorf("%d wildcards: accesses %v, unattached %v", n, res.Accesses, res.Unattached)
 			}
 			slices.Reverse(in)
+		}
+	}
+}
+
+// A name nobody can follow to its end says nothing of the file that asks: not
+// of its own variable of that name, and not to the next file that imports the
+// same.
+func TestDjangoUnfinishedNameIsShared(t *testing.T) {
+	use := "def f():\n    from hub import User\n    User.objects.all()\n"
+	a := src{"shop/a.py", "from django.contrib.auth import get_user_model\nUser = get_user_model()\n" + use}
+	b := src{"shop/b.py", use}
+	for name, hub := range map[string][]src{
+		"past the budget": {{"hub/__init__.py", lines(2*maxVisits, "from lib.m# import *\n")}},
+		"a cycle":         {{"hub/__init__.py", "from loop import User\n"}, {"loop.py", "from hub import User\n"}},
+	} {
+		for order, in := range map[string][]src{"a, b": {a, b}, "b, a": {b, a}} {
+			res := RecogniseModels(parsePy(t, append(in, hub...)...), 3)
+			if len(res.Accesses) != 0 || res.Unattached[missUnknownModel] != 2 {
+				t.Errorf("%s, files %s: accesses %v, unattached %v", name, order, res.Accesses, res.Unattached)
+			}
+		}
+	}
+}
+
+// A package of many model modules, each with the names of a base module that
+// has those of Django, keeps its names.
+func TestDjangoLargePackage(t *testing.T) {
+	for n, want := range map[int]int{250: 1, 400: 0} {
+		in := []src{{"pkg/__init__.py", lines(n, "from pkg.m# import *\n") + "from pkg.orders import *\n"},
+			{"pkg/base.py", "from django.db.models import *\n"}, {"pkg/orders.py", shopModels},
+			{"shop/views.py", "from pkg import Order\nOrder.objects.all()\n"}}
+		for i := range n {
+			in = append(in, src{fmt.Sprintf("pkg/m%d.py", i), "from pkg.base import *\n"})
+		}
+		if res := RecogniseModels(parsePy(t, in...), 3); len(res.Accesses) != want {
+			t.Errorf("%d modules: accesses %v, unattached %v, want %d", n, res.Accesses, res.Unattached, want)
 		}
 	}
 }
@@ -767,7 +803,60 @@ def d():
     qs = qs.exclude(id__in=[o.id for o in qs])
     qs.delete()
 `, want: []string{"a read orders extracted", "a write orders inferred", "b read orders extracted", "b write orders inferred",
-			"c read orders inferred", "c write orders inferred", "d read orders extracted", "d write orders inferred"}},
+			"c read orders extracted", "c read orders inferred", "c write orders inferred",
+			"d read orders extracted", "d read orders inferred", "d write orders inferred"}},
+		{name: "a loop that unpacks rows", code: `
+def a():
+    qs = Order.objects.values_list("a", "b")
+    for a, b in qs:
+        pass
+    qs.update(x=1)
+def b():
+    qs = Order.objects.values_list("a", "b")
+    pairs = {a: b for a, b in qs}
+    qs.update(x=1)
+async def c():
+    qs = Order.objects.values_list("a", "b")
+    async for a, b in qs:
+        pass
+    await qs.aupdate(x=1)
+`, want: []string{"a read orders extracted", "a write orders inferred", "b read orders extracted", "b write orders inferred",
+			"c read orders extracted", "c write orders inferred"}},
+		{name: "a variable used bare", code: `
+def a():
+    qs = Order.objects.all()
+    rows = list(qs)
+    qs.delete()
+def b():
+    qs = Order.objects.all()
+    send(key=qs)
+    qs.delete()
+def c():
+    qs = Order.objects.all()
+    if qs:
+        qs.delete()
+def d():
+    qs = Order.objects.all()
+    qs.delete()
+    return qs
+def e():
+    qs = Order.objects.all()
+    def inner():
+        return list(qs)
+    qs.delete()
+def f():
+    qs = Order.objects.all()
+    first = qs[0]
+    qs.delete()
+def g():
+    qs = Order.objects.all()
+    qs.delete()
+def h(qs):
+    return list(qs)
+`, want: []string{"a read orders extracted", "a write orders inferred", "b read orders extracted", "b write orders inferred",
+			"c read orders extracted", "c write orders inferred", "d read orders extracted", "d write orders inferred",
+			"e read orders extracted", "e write orders inferred", "f read orders extracted", "f write orders inferred",
+			"g write orders inferred"}},
 		{name: "a variable bound to itself, or to another", code: `
 def a(x):
     qs = Order.objects.all()
@@ -794,14 +883,14 @@ def e():
     qs = Order.objects.all()
     late = qs.filter(x=1)
     late.update(x=2)
-`, want: []string{"a write orders inferred", "b read orders inferred", "c write orders inferred",
-			"d read orders extracted", "d write orders inferred", "e write orders inferred"}},
+`, want: []string{"a write orders inferred", "b read orders extracted", "b read orders inferred", "b read orders inferred",
+			"c read orders extracted", "c write orders inferred", "d read orders extracted", "d write orders inferred", "e write orders inferred"}},
 		{name: "a query written after the use", code: `
 def a():
     qs = Order.objects.all()
     qs.count()
     qs = Order.objects.filter(x=1)
-    return qs
+    qs = None
 `, want: []string{"a read orders inferred", "a read orders extracted"}},
 		{name: "another function's use is its own", code: `
 def a():
@@ -818,7 +907,7 @@ def b(z):
 def c(z):
     qs = Order.objects.all() if z else Item.objects.all()
     qs.delete()
-`, want: []string{"a write items ambiguous/2", "a write orders ambiguous/2", "b write orders inferred",
+`, want: []string{"a write items ambiguous/2", "a write orders ambiguous/2", "b read orders extracted", "b write orders inferred",
 			"c write items ambiguous/2", "c write orders ambiguous/2"}},
 		{name: "a use nobody can attach takes nothing away", code: `
 def a(qs):
@@ -1040,10 +1129,12 @@ func TestDjangoAccessWorkIsLinear(t *testing.T) {
 				r.read()
 				return r.work
 			}
-			// Beyond maxVisits a question costs no more.
-			small, large := work(maxVisits), work(2*maxVisits)
+			// Each wildcard takes at least two steps: here a question has
+			// used up maxVisits and costs no more.
+			n := maxVisits / 2
+			small, large := work(n), work(2*n)
 			if small == 0 || large > 2*small+small/4 {
-				t.Errorf("work %d for %d, %d for %d", small, maxVisits, large, 2*maxVisits)
+				t.Errorf("work %d for %d, %d for %d", small, n, large, 2*n)
 			}
 		})
 	}

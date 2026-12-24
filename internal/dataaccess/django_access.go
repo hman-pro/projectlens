@@ -763,6 +763,7 @@ func (r *accessReader) imported(fc *fileCtx, one []syntax.Reference, parts []str
 func (r *accessReader) classesValue(project string, d denoted) (v ormValue) {
 	inner := !slices.ContainsFunc(d.classes, func(c *pyClass) bool { return !c.local })
 	others := false
+	v.unseen = d.unseen
 	for _, c := range d.classes {
 		if c.local { // a function's own class: this name does not reach it
 			v.unseen = v.unseen || inner
@@ -1164,7 +1165,7 @@ func (r *accessReader) managerExpr(c *pyClass, e *syntax.Expr) *ormManager {
 	}
 	for _, q := range d.outside {
 		if extra, ok := djangoManagers[q]; ok {
-			return &ormManager{known: len(d.classes)+len(d.outside) == 1, extra: extra}
+			return &ormManager{known: len(d.classes)+len(d.outside) == 1 && !d.unseen, extra: extra}
 		}
 	}
 	return nil

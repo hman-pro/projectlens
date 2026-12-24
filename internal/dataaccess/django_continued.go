@@ -9,8 +9,9 @@ import (
 
 // A query set held in a variable goes on where the variable is used: the
 // chain is one access (FR-007), at its end. This file takes away the starts
-// that a later chain of the same function continues. The facts carry no
-// control flow, so "later" is later in the source.
+// that a later chain of the same function continues, unless the variable is
+// also used bare (bareUses). The facts carry no control flow, so "later" is
+// later in the source.
 
 // chainEnd is what one whole chain comes to: accesses, or the reason there
 // are none.
@@ -23,13 +24,8 @@ type chainEnd struct {
 }
 
 // variableUse is where chains continue what a variable holds. Positions are
-// indexes into fileChains.ends, -1 for none; a use through another variable
-// (`b = a`) counts at the line that hands it over, 0 for none.
-type variableUse struct {
-	attached, missed         int
-	attachedLine, missedLine int
-	iterated                 []int // lines of loops and comprehensions over it
-}
+// indexes into fileChains.ends, -1 for none.
+type variableUse struct{ attached, missed int }
 
 // choice is a chain that starts at `(a if c else b)`.
 type choice struct {
@@ -107,41 +103,24 @@ func (r *accessReader) continues(v ormValue, st chainStep) bool {
 	return query && !others
 }
 
-// sources are the variables whose query e hands on as it is (`qs`, `qs[:5]`),
-// and the chains in e that start a query of their own.
-func (s *fileScopes) sources(e *syntax.Expr, sym int) (vars []scopeName, starts []*syntax.Expr) {
+// startsOf are the chains in e that start a query of their own.
+func startsOf(e *syntax.Expr) (out []*syntax.Expr) {
 	switch e.Kind {
 	case syntax.ExprCond:
 		for i := range e.Args {
-			v, st := s.sources(&e.Args[i], sym)
-			vars, starts = append(vars, v...), append(starts, st...)
+			out = append(out, startsOf(&e.Args[i])...)
 		}
-		return vars, starts
-	case syntax.ExprName, syntax.ExprAttr, syntax.ExprCall, syntax.ExprSubscript:
-	default:
-		return nil, nil
-	}
-	steps, root, _ := chainOf(e)
-	if calls(steps) > 0 {
-		return nil, []*syntax.Expr{e}
-	}
-	own := steps
-	if root == nil {
-		own = steps[1:]
-	}
-	if slices.ContainsFunc(own, func(st chainStep) bool { return st.name != "[]" }) {
-		return nil, nil
-	}
-	if root != nil {
-		if root.Kind == syntax.ExprCond {
-			return s.sources(root, sym)
+	case syntax.ExprAttr, syntax.ExprCall, syntax.ExprSubscript:
+		steps, root, _ := chainOf(e)
+		switch {
+		case calls(steps) > 0:
+			out = append(out, e)
+		case root != nil && root.Kind == syntax.ExprCond &&
+			!slices.ContainsFunc(steps, func(st chainStep) bool { return st.name != "[]" }):
+			return startsOf(root)
 		}
-		return nil, nil
 	}
-	if k, ok := s.variable(steps[0], sym); ok {
-		vars = append(vars, k)
-	}
-	return vars, nil
+	return out
 }
 
 type endKey struct {
@@ -208,13 +187,7 @@ func (c *fileChains) join() {
 	cl := &claims{c: c, byKey: byKey, next: map[endKey]int{}}
 	for _, ch := range c.choices {
 		sym := c.ends[ch.end].call.FromSymbol
-		vars, starts := s.sources(ch.root, sym)
-		for _, k := range vars {
-			if k.sym == sym {
-				c.mark(k, ch.end)
-			}
-		}
-		for _, e := range starts {
+		for _, e := range startsOf(ch.root) {
 			if !holdsQuery(s.eval(e, sym)) {
 				continue
 			}
@@ -226,108 +199,46 @@ func (c *fileChains) join() {
 		}
 	}
 
-	c.handOver()
-	type start struct{ end, line int }
-	starts := map[scopeName][]start{}
-	rebound := map[scopeName][]int{} // the starts that continue the variable itself
+	bare := c.bareUses()
 	cl.next = map[endKey]int{}
 	f := s.fc.f
 	for i := range f.Assigns {
 		a := &f.Assigns[i]
 		k := scopeName{a.FromSymbol, a.Target}
-		if c.used[k] == nil {
+		u := c.used[k]
+		if u == nil || bare[k] {
 			continue
 		}
-		_, exprs := s.sources(&a.Value, k.sym)
-		for _, e := range exprs {
+		for _, e := range startsOf(&a.Value) {
 			if !holdsQuery(s.eval(e, k.sym)) {
 				continue
 			}
 			at, ok := cl.take(k.sym, e, func(at int) bool { return c.ends[at].call.Line >= a.Line })
-			if !ok {
-				continue
-			}
-			starts[k] = append(starts[k], start{at, c.ends[at].call.Line})
-			if steps, root, _ := chainOf(e); root == nil && steps[0].name == k.name {
-				rebound[k] = append(rebound[k], at)
-			}
-		}
-	}
-	for k, ss := range starts {
-		u := c.used[k]
-		slices.Sort(u.iterated)
-		for _, st := range ss {
-			s.r.work++
-			// The first loop after the start runs its query, unless the
-			// variable was bound to a longer chain by then.
-			if i, _ := slices.BinarySearch(u.iterated, st.line+1); i < len(u.iterated) {
-				j, _ := slices.BinarySearch(rebound[k], st.end+1)
-				if j == len(rebound[k]) || u.iterated[i] <= c.ends[rebound[k][j]].call.Line {
-					continue
-				}
-			}
-			e := &c.ends[st.end]
-			if u.attached > st.end || u.attachedLine > st.line ||
-				e.reason != "" && (u.missed > st.end || u.missedLine > st.line) {
-				e.dropped = true
+			if ok && (u.attached > at || c.ends[at].reason != "" && u.missed > at) {
+				c.ends[at].dropped = true
 			}
 		}
 	}
 }
 
-// handOver finds the loops over each variable, and gives a variable the uses
-// of those it is handed on to: after `b = a[:5]`, b.delete() continues a.
-func (c *fileChains) handOver() {
-	s, f := c.s, c.s.fc.f
-	for i := range f.Locals {
-		if l := &f.Locals[i]; l.FromKind == syntax.FromIter {
-			vars, _ := s.sources(l.From, l.FromSymbol)
-			for _, k := range vars {
-				u := c.use(k)
-				u.iterated = append(u.iterated, l.Line)
-			}
+// bareUses are the variables with a query that are used other than as the
+// receiver of a chain: a loop, an argument, a return or a truth test runs the
+// query, or hands it on to code that may. So does `b = a` or `a[:5]`. A
+// nested function's use counts for the function that binds the variable.
+func (c *fileChains) bareUses() map[scopeName]bool {
+	bare := map[scopeName]bool{}
+	f := c.s.fc.f
+	for i := range f.Uses {
+		u := &f.Uses[i]
+		if u.Attr {
+			continue
+		}
+		c.s.r.work++
+		if at, ok := c.s.lookup(u.FromSymbol, u.Name); ok {
+			bare[scopeName{at, u.Name}] = true
 		}
 	}
-	type edge struct {
-		from scopeName
-		line int
-	}
-	edges := map[scopeName][]edge{}
-	for i := range f.Assigns {
-		a := &f.Assigns[i]
-		vars, _ := s.sources(&a.Value, a.FromSymbol)
-		for _, from := range vars {
-			if to := (scopeName{a.FromSymbol, a.Target}); from.sym == to.sym && from != to {
-				edges[to] = append(edges[to], edge{from, a.Line})
-			}
-		}
-	}
-	// Each kind of use passes every edge once.
-	pass := func(has func(*variableUse) bool, give func(*variableUse, int)) {
-		var queue []scopeName
-		done := map[scopeName]bool{}
-		for k, u := range c.used {
-			if has(u) {
-				done[k] = true
-				queue = append(queue, k)
-			}
-		}
-		for len(queue) > 0 {
-			k := queue[len(queue)-1]
-			queue = queue[:len(queue)-1]
-			for _, e := range edges[k] {
-				s.r.work++
-				give(c.use(e.from), e.line)
-				if !done[e.from] {
-					done[e.from] = true
-					queue = append(queue, e.from)
-				}
-			}
-		}
-	}
-	pass(func(u *variableUse) bool { return u.attached >= 0 }, func(u *variableUse, line int) { u.attachedLine = max(u.attachedLine, line) })
-	pass(func(u *variableUse) bool { return u.missed >= 0 }, func(u *variableUse, line int) { u.missedLine = max(u.missedLine, line) })
-	pass(func(u *variableUse) bool { return len(u.iterated) > 0 }, func(u *variableUse, line int) { u.iterated = append(u.iterated, line) })
+	return bare
 }
 
 // flush gives the reader what is left.
