@@ -43,32 +43,6 @@ var djangoAppConfigs = map[string]bool{
 	"django.apps.AppConfig": true, "django.apps.config.AppConfig": true,
 }
 
-// maxProjectHops bounds how many projects one name is followed through.
-const maxProjectHops = 3
-
-// maxMetaDepth bounds a chain of Meta classes that extend each other.
-const maxMetaDepth = 8
-
-// qname is a qualified name inside one project of the member.
-type qname struct{ project, name string }
-
-// pyClass is one Python class of the member, model or not (a manager and a
-// nested Meta are classes too).
-type pyClass struct {
-	fc     *fileCtx
-	sym    int                       // index into fc.f.Symbols
-	qual   string                    // <module>.<Class>[.<Nested>]
-	fields map[string][]syntax.Field // class-body bindings by name, in source order
-
-	written [][]string // the dotted names in the base list, in order
-	bases   []*pyClass // resolved bases, in written order
-	// external holds the names a base the member does not declare may denote.
-	external []string
-	mro      []*pyClass // the class, then its ancestors in the member
-	model    *djangoModel
-	abstract *bool // memo of isAbstract
-}
-
 // djangoModel is a model class: one of the member (cls set) or one of
 // Django's own (cls nil).
 type djangoModel struct {
@@ -92,14 +66,6 @@ func (m *djangoModel) mapped() MappedModel {
 	return out
 }
 
-// boundValue is an expression bound to a module-level or class-body name.
-type boundValue struct {
-	fc   *fileCtx
-	in   *pyClass // the class whose body binds it, nil at module level
-	expr *syntax.Expr
-	aug  bool
-}
-
 // appConfig is what an AppConfig subclass says of its app; ok is false when
 // the label is computed or two configurations disagree.
 type appConfig struct {
@@ -114,7 +80,9 @@ type appConfig struct {
 //   - files, file: the files to look for accesses in.
 //   - classesAt, modelsAt: what a dotted name denotes in a file. The file's
 //     own project is asked first, then the whole member (FR-012); more than
-//     one answer means the code allows each.
+//     one answer means the code allows each, and both say when the name may
+//     also be something the member does not show.
+//   - ancestors, derives: the classes a class derives from.
 //   - enclosingModel: the model whose body or method holds a symbol.
 //   - userModels: the configured user model.
 //
@@ -123,13 +91,16 @@ type appConfig struct {
 type djangoIndex struct {
 	files    []*fileCtx
 	models   []*djangoModel // the member's own, abstract ones included, in file order
-	rec      *recogniser    // names: the shared name resolver
+	rx       *pyReexports   // the shared re-export resolver
 	byPath   map[string]*fileCtx
 	classes  map[qname][]*pyClass
 	bySym    map[*fileCtx]map[int]*pyClass
 	values   map[qname][]boundValue
 	projects map[string][]string // top-level package -> projects holding it
 	plain    map[qname]bool      // modules that are no package
+	all      []*pyClass          // every class, in file order
+	outside  map[string]*pyClass // stand-ins for bases outside the member (outsideClass)
+	isModel  map[*pyClass]bool   // the classes that reach one of Django's models
 	configs  map[qname]appConfig // by app package
 	builtins map[string]*djangoModel
 	users    map[string][]string // project -> AUTH_USER_MODEL literals
@@ -138,7 +109,7 @@ type djangoIndex struct {
 
 func newDjangoIndex(files []syntax.FileResult) *djangoIndex {
 	ix := &djangoIndex{
-		rec:    &recogniser{rx: newPyReexports(files)},
+		rx: newPyReexports(files), outside: map[string]*pyClass{},
 		byPath: map[string]*fileCtx{}, classes: map[qname][]*pyClass{},
 		bySym: map[*fileCtx]map[int]*pyClass{}, values: map[qname][]boundValue{},
 		projects: map[string][]string{}, plain: map[qname]bool{},
@@ -148,22 +119,27 @@ func newDjangoIndex(files []syntax.FileResult) *djangoIndex {
 	for q, b := range djangoBuiltins {
 		ix.builtins[q] = &djangoModel{qual: q, label: b.label, table: b.table, nameSource: NameBuiltin}
 	}
-	var all []*pyClass
 	for i := range files {
 		if f := &files[i]; f.Language == "python" && !noModelFile(f) {
-			all = append(all, ix.addFile(f)...)
+			ix.addFile(f)
 		}
 	}
-	for _, c := range all {
+	for _, c := range ix.all {
 		ix.resolveBases(c)
 	}
-	for _, c := range all {
-		c.mro = linearise(c)
+	ix.isModel = ix.derives(isDjangoModelName)
+	for c := range ix.isModel {
+		if djangoRoots[c.qual] { // a member's own copy of Django
+			delete(ix.isModel, c)
+		}
 	}
-	for _, c := range all {
-		ix.addAppConfig(c)
+	configs := ix.derives(func(q string) bool { return djangoAppConfigs[q] })
+	for _, c := range ix.all {
+		if configs[c] {
+			ix.addAppConfig(c)
+		}
 	}
-	for _, c := range all {
+	for _, c := range ix.all {
 		if m := ix.modelOf(c); m != nil {
 			ix.models = append(ix.models, m)
 		}
@@ -194,8 +170,8 @@ func packageOf(f *syntax.FileResult) string {
 func lastSegment(q string) string { return q[strings.LastIndexByte(q, '.')+1:] }
 
 // addFile records the file's classes, their fields and its module-level
-// values, and returns the classes in source order.
-func (ix *djangoIndex) addFile(f *syntax.FileResult) []*pyClass {
+// values.
+func (ix *djangoIndex) addFile(f *syntax.FileResult) {
 	fc := newFileCtx(f)
 	ix.files = append(ix.files, fc)
 	ix.byPath[f.Path] = fc
@@ -206,7 +182,7 @@ func (ix *djangoIndex) addFile(f *syntax.FileResult) []*pyClass {
 		ix.plain[qname{f.Project, f.Package}] = true
 	}
 
-	var out []*pyClass
+	first := len(ix.all)
 	syms := map[int]*pyClass{}
 	ix.bySym[fc] = syms
 	for i, s := range f.Symbols {
@@ -217,7 +193,20 @@ func (ix *djangoIndex) addFile(f *syntax.FileResult) []*pyClass {
 		syms[i] = c
 		k := qname{f.Project, c.qual}
 		ix.classes[k] = append(ix.classes[k], c)
-		out = append(out, c)
+		ix.all = append(ix.all, c)
+	}
+	for _, m := range ix.all[first:] {
+		outer, ok := strings.CutSuffix(m.qual, ".Meta")
+		if !ok {
+			continue
+		}
+		ms := f.Symbols[m.sym]
+		for _, c := range ix.classes[qname{f.Project, outer}] {
+			// The line range tells apart two classes of one name in a file.
+			if cs := f.Symbols[c.sym]; c.fc == fc && ms.LineStart >= cs.LineStart && ms.LineEnd <= cs.LineEnd {
+				m.owner, c.metas = c, append(c.metas, m)
+			}
+		}
 	}
 	for _, r := range f.Refs {
 		if c := syms[r.FromSymbol]; c != nil && r.Kind == syntax.RefBase {
@@ -249,405 +238,186 @@ func (ix *djangoIndex) addFile(f *syntax.FileResult) []*pyClass {
 			bind(joinDot(f.Package, a.Target), boundValue{fc: fc, expr: &a.Value, aug: a.Aug})
 		}
 	}
-	return out
 }
 
-// --- names ---
-
-// search returns the qualified names parts may denote in fc for which has
-// holds: those of fc's project, else those of the other projects of the
-// member, each followed through its own project's re-exports. A name that a
-// found one merely re-exports is left out: the definition hides it.
-func (ix *djangoIndex) search(fc *fileCtx, parts []string, has func(qname) bool) []qname {
-	project := fc.f.Project
-	var found, frontier []qname
-	seen := map[qname]bool{}
-	add := func(k qname) {
-		if seen[k] {
-			return
-		}
-		seen[k] = true
-		if has(k) {
-			found = append(found, k)
-		} else if !ix.owns(k) {
-			frontier = append(frontier, k)
-		}
-	}
-	for _, q := range ix.rec.names(fc, -1, parts) {
-		add(qname{project, q})
-	}
-	for hop := 0; hop < maxProjectHops && len(found) == 0 && len(frontier) > 0; hop++ {
-		from := frontier
-		frontier = nil
-		for _, k := range from {
-			top, _, _ := strings.Cut(k.name, ".")
-			for _, p := range ix.projects[top] {
-				if p == k.project {
-					continue
-				}
-				for _, q := range ix.rec.rx.expand(p, k.name) {
-					add(qname{p, q})
-				}
-			}
-		}
-	}
-	if len(found) < 2 {
-		return found
-	}
-	var out []qname
-	for _, k := range found {
-		hidden := slices.ContainsFunc(found, func(o qname) bool {
-			return o != k && o.project == k.project &&
-				slices.Contains(ix.rec.rx.expand(o.project, o.name), k.name) &&
-				!slices.Contains(ix.rec.rx.expand(k.project, k.name), o.name)
-		})
-		if !hidden {
-			out = append(out, k)
-		}
-	}
-	return out
-}
-
-// owns reports whether a module of k's project holds (or would hold) the
-// name, so that no other project's module of the same name is asked.
-func (ix *djangoIndex) owns(k qname) bool {
-	parent := parentOf(k.name)
-	if ix.rec.rx.modules[[2]string{k.project, parent}] {
-		return true
-	}
-	for p := parent; p != ""; p = parentOf(p) {
-		if ix.plain[qname{k.project, p}] {
-			return true
-		}
-	}
-	return false
-}
-
-// resolveClass returns the classes a dotted name denotes in fc, module-level
-// aliases (`Base = models.Model`) followed, and, when the member declares
-// none, the names it may denote outside the member. not is left out: the
-// class whose base is being resolved (`class Order(Order)`).
-func (ix *djangoIndex) resolveClass(fc *fileCtx, parts []string, not *pyClass, depth int) ([]*pyClass, []string) {
-	declared := func(k qname) []*pyClass {
-		cs := ix.classes[k]
-		if not != nil && slices.Contains(cs, not) {
-			cs = slices.DeleteFunc(slices.Clone(cs), func(c *pyClass) bool { return c == not })
-		}
-		return cs
-	}
-	aliases := func(k qname) (out []boundValue) {
-		for _, v := range ix.values[k] {
-			if _, ok := dotted(v.expr); ok && v.in == nil && !v.aug {
-				out = append(out, v)
-			}
-		}
-		return out
-	}
-	keys := ix.search(fc, parts, func(k qname) bool {
-		return len(declared(k)) > 0 || depth < maxAliasDepth && len(aliases(k)) > 0
-	})
-	var classes []*pyClass
-	var external []string
-	for _, k := range keys {
-		cs := declared(k)
-		if len(cs) == 0 {
-			for _, v := range aliases(k) {
-				ps, _ := dotted(v.expr)
-				more, ext := ix.resolveClass(v.fc, ps, not, depth+1)
-				cs, external = append(cs, more...), append(external, ext...)
-			}
-		}
-		for _, c := range cs {
-			if !slices.Contains(classes, c) {
-				classes = append(classes, c)
-			}
-		}
-	}
-	if len(classes) > 0 {
-		return classes, nil
-	}
-	return nil, append(external, ix.rec.names(fc, -1, parts)...)
-}
-
-// text evaluates a string expression in the body of class in (nil: module
-// level): a literal, or a name or class constant bound to one. None is "".
-// ok is false for anything computed, or bound to different values.
-func (ix *djangoIndex) text(fc *fileCtx, in *pyClass, e *syntax.Expr, depth int) (string, bool) {
-	switch e.Kind {
-	case syntax.ExprString:
-		// The literal is as written between its quotes.
-		s := strings.NewReplacer(`\"`, `"`, `\'`, `'`).Replace(e.Text)
-		return s, !strings.Contains(s, `\`)
-	case syntax.ExprNull:
-		return "", true
-	}
-	parts, ok := dotted(e)
-	if !ok || depth >= maxAliasDepth {
-		return "", false
-	}
-	var vals []boundValue
-	if in != nil && len(parts) == 1 {
-		vals = ix.values[qname{fc.f.Project, joinDot(in.qual, parts[0])}]
-	}
-	if len(vals) == 0 {
-		for _, k := range ix.search(fc, parts, func(k qname) bool { return len(ix.values[k]) > 0 }) {
-			vals = append(vals, ix.values[k]...)
-		}
-	}
-	return ix.agree(vals, depth+1)
-}
-
-// agree is the one string all bindings of a name hold.
-func (ix *djangoIndex) agree(vals []boundValue, depth int) (string, bool) {
-	var out string
-	for i, v := range vals {
-		s, ok := ix.text(v.fc, v.in, v.expr, depth)
-		if !ok || v.aug || i > 0 && s != out {
-			return "", false
-		}
-		out = s
-	}
-	return out, len(vals) > 0
-}
-
-// field is the string the class body c binds to name.
-func (ix *djangoIndex) field(c *pyClass, name string) (string, bool) {
-	var vals []boundValue
-	for _, fd := range c.fields[name] {
-		vals = append(vals, boundValue{fc: c.fc, in: c, expr: fd.Value, aug: fd.Aug})
-	}
-	return ix.agree(vals, 0)
-}
-
-// flag is the boolean the class body c binds to name.
-func (c *pyClass) flag(name string) (value, ok bool) {
-	for i, fd := range c.fields[name] {
-		v := fd.Value.Text == "True"
-		if fd.Aug || fd.Value.Kind != syntax.ExprLiteral || !v && fd.Value.Text != "False" || i > 0 && v != value {
-			return false, false
-		}
-		value = v
-	}
-	return value, true
-}
-
-// --- classes ---
-
-func (ix *djangoIndex) resolveBases(c *pyClass) {
-	for _, parts := range c.written {
-		cs, ext := ix.resolveClass(c.fc, parts, c, 0)
-		c.bases = append(c.bases, cs...)
-		c.external = append(c.external, ext...)
-	}
-}
-
-// linearise orders c and its ancestors as Python's method resolution does:
-// every class before its bases, bases in written order.
-func linearise(c *pyClass) []*pyClass {
-	var out []*pyClass
-	seen := map[*pyClass]bool{}
-	var visit func(*pyClass)
-	visit = func(c *pyClass) {
-		if seen[c] {
-			return
-		}
-		seen[c] = true
-		for _, b := range slices.Backward(c.bases) {
-			visit(b)
-		}
-		out = append(out, c)
-	}
-	visit(c)
-	slices.Reverse(out)
-	return out
-}
-
-// reaches reports whether c derives from a class outside the member whose
-// name satisfies is (or from a member's own copy of it).
-func (c *pyClass) reaches(is func(string) bool) bool {
-	for i, a := range c.mro {
-		if i > 0 && is(a.qual) || slices.ContainsFunc(a.external, is) {
-			return true
-		}
-	}
-	return false
-}
-
+// isDjangoModelName reports one of Django's model classes, abstract or not.
 func isDjangoModelName(q string) bool {
 	_, builtin := djangoBuiltins[q]
 	return builtin || djangoRoots[q]
 }
 
-func (c *pyClass) isModel() bool { return !djangoRoots[c.qual] && c.reaches(isDjangoModelName) }
-
 // --- Meta ---
 
-// metaRef is a Meta class reached from another one. ofModel marks the Meta
-// of an abstract model, whose `abstract` Django resets before a subclass
-// can see it.
-type metaRef struct {
-	meta    *pyClass
-	ofModel bool
-}
-
-// ownMeta is the Meta class written in c's body, or nil.
-func (ix *djangoIndex) ownMeta(c *pyClass) *pyClass {
-	s := c.fc.f.Symbols[c.sym]
-	var out *pyClass
-	for _, m := range ix.classes[qname{c.fc.f.Project, c.qual + ".Meta"}] {
-		// The line range tells apart two classes of one name in a file.
-		if ms := m.fc.f.Symbols[m.sym]; m.fc == c.fc && ms.LineStart >= s.LineStart && ms.LineEnd <= s.LineEnd {
-			out = m
-		}
+// ownMeta is the Meta class written in c's body, or nil. Several (if/else)
+// are alternatives.
+func (w *world) ownMeta(c *pyClass) *pyClass {
+	if len(c.metas) == 0 {
+		return nil
 	}
-	return out
+	return c.metas[w.pick(c, len(c.metas))]
 }
 
-// metaIn is the attribute Meta as Python finds it along classes: Django
-// removes it from a concrete model and keeps it on an abstract one.
-func (ix *djangoIndex) metaIn(classes []*pyClass) *metaRef {
+// metaAlong is the attribute Meta as Python finds it along classes: Django
+// removes it from a concrete model and keeps it on an abstract one. known is
+// false when a class nobody can read comes first; such a class may carry any
+// options (FR-003).
+func (w *world) metaAlong(classes []*pyClass) (meta *pyClass, known bool) {
+	if classes == nil {
+		return nil, false
+	}
 	for _, c := range classes {
-		model := c.isModel()
-		if m := ix.ownMeta(c); m != nil && (!model || ix.isAbstract(c)) {
-			return &metaRef{m, model}
+		switch {
+		case c.isOutside():
+			if c.opaque {
+				return nil, false
+			}
+			continue
+		case len(c.fields["Meta"]) > 0:
+			return nil, false // `Meta = Other` is not followed
+		case len(c.metas) == 0:
+			continue
+		case w.ix.isModel[c]:
+			if abstract, _ := w.abstract(c); !abstract {
+				continue
+			}
 		}
+		return w.ownMeta(c), true
 	}
-	return nil
+	return nil, true
 }
 
 // effectiveMeta is the Meta that gives c its options: its own, else the one
-// it inherits. Nil when there is none.
-func (ix *djangoIndex) effectiveMeta(c *pyClass) *pyClass {
-	if m := ix.ownMeta(c); m != nil {
-		return m
-	}
-	if r := ix.metaIn(c.mro[1:]); r != nil {
-		return r.meta
-	}
-	return nil
-}
-
-// metaBases are the Meta classes meta extends. known is false when one lies
-// outside the member and is not Django's: it may set any option.
-func (ix *djangoIndex) metaBases(meta *pyClass) (refs []metaRef, known bool) {
-	known = true
-	for _, parts := range meta.written {
-		n := len(parts) - 1
-		if n > 0 && parts[n] == "Meta" { // class Meta(Parent.Meta)
-			owners, ext := ix.resolveClass(meta.fc, parts[:n], nil, 0)
-			for _, o := range owners {
-				if r := ix.metaIn(o.mro); r != nil {
-					refs = append(refs, *r)
-				}
-			}
-			known = known && (len(owners) > 0 || slices.ContainsFunc(ext, optionless))
-			continue
-		}
-		cs, ext := ix.resolveClass(meta.fc, parts, meta, 0)
-		for _, c := range cs {
-			refs = append(refs, metaRef{meta: c})
-		}
-		known = known && (len(cs) > 0 || n == 0 && parts[0] == "object" || slices.ContainsFunc(ext, optionless))
-	}
-	return refs, known
-}
-
-// optionless reports a class of Django or its type stubs: no Meta there sets
-// a table name or an app label.
-func optionless(q string) bool {
-	return hasDottedPrefix(q, "django") || hasDottedPrefix(q, "django_stubs_ext")
-}
-
-// option finds the Meta class that binds an option, meta itself first, then
-// the classes it extends. at is nil when none does; known is then false if a
-// class nobody can see may.
-func (ix *djangoIndex) option(meta *pyClass, name string, depth int) (at *pyClass, known bool) {
-	if meta == nil {
-		return nil, true
-	}
-	if len(meta.fields[name]) > 0 {
-		return meta, true
-	}
-	if depth >= maxMetaDepth {
+// it inherits; nil when there is none.
+func (w *world) effectiveMeta(c *pyClass) (meta *pyClass, known bool) {
+	line := w.linear(c)
+	if line == nil || len(c.fields["Meta"]) > 0 {
 		return nil, false
 	}
-	refs, known := ix.metaBases(meta)
-	for _, r := range refs {
-		if name == "abstract" && r.ofModel {
-			continue
-		}
-		at, k := ix.option(r.meta, name, depth+1)
-		if at != nil {
-			return at, true
-		}
-		known = known && k
+	if len(c.metas) > 0 {
+		return w.ownMeta(c), true
 	}
-	return nil, known
+	return w.metaAlong(line[1:])
 }
 
 // textOption is a string option of meta: "" when it is not set, ok false
 // when the source does not show it.
-func (ix *djangoIndex) textOption(meta *pyClass, name string) (string, bool) {
-	at, known := ix.option(meta, name, 0)
-	if at == nil {
-		return "", known
+func (w *world) textOption(meta *pyClass, name string) (value string, ok bool) {
+	if meta == nil {
+		return "", true
 	}
-	return ix.field(at, name)
+	line := w.linear(meta)
+	for _, m := range line {
+		if m.opaque {
+			return "", false
+		}
+		if len(m.fields[name]) > 0 {
+			return w.ix.field(m, name)
+		}
+	}
+	return "", line != nil
 }
 
 // flagOption is a boolean option of meta, false when it is not set; ok is
-// false when it is computed.
-func (ix *djangoIndex) flagOption(meta *pyClass, name string) (value, ok bool) {
-	at, _ := ix.option(meta, name, 0)
-	if at == nil {
+// false when it is computed. A Meta outside the member is taken to set none:
+// the name it may set is what matters, and textOption reports that.
+func (w *world) flagOption(meta *pyClass, name string) (value, ok bool) {
+	if meta == nil {
 		return false, true
 	}
-	return at.flag(name)
+	line := w.linear(meta)
+	for i, m := range line {
+		// Django sets abstract = False on an abstract model's own Meta
+		// before a subclass can see it.
+		if name == "abstract" && i > 0 && m.owner != nil && w.ix.isModel[m.owner] {
+			return false, true
+		}
+		if len(m.fields[name]) > 0 {
+			return m.flag(name)
+		}
+	}
+	return false, line != nil
 }
 
-// isAbstract reports whether c's own Meta makes it abstract. A computed
-// value counts as concrete.
-func (ix *djangoIndex) isAbstract(c *pyClass) bool {
-	if c.abstract == nil {
-		c.abstract = new(bool) // stops a Meta that extends itself
-		*c.abstract, _ = ix.flagOption(ix.ownMeta(c), "abstract")
+// abstract reports whether c's own Meta makes it abstract; ok is false when
+// that is computed or not shown.
+func (w *world) abstract(c *pyClass) (value, ok bool) {
+	if c.abstract != nil {
+		return c.abstract.value, c.abstract.ok
 	}
-	return *c.abstract
+	type key struct{ abstract *pyClass }
+	if w.pending[key{c}] { // a Meta that extends itself
+		return false, false
+	}
+	w.pending[key{c}] = true
+	asked := w.asked
+	if len(c.fields["Meta"]) == 0 {
+		value, ok = w.flagOption(w.ownMeta(c), "abstract")
+	}
+	delete(w.pending, key{c})
+	if w.asked == asked { // the same in every reading
+		c.abstract = &abstractFlag{value, ok}
+	}
+	return value, ok
 }
 
 // --- app labels ---
 
-// addAppConfig records c when it is an AppConfig subclass with a name.
-func (ix *djangoIndex) addAppConfig(c *pyClass) {
-	if !c.reaches(func(q string) bool { return djangoAppConfigs[q] }) {
-		return
-	}
-	attr := func(name string) (value string, set, ok bool) {
-		for _, a := range c.mro {
-			if len(a.fields[name]) > 0 {
-				value, ok = ix.field(a, name)
-				return value, true, ok
-			}
+// attr is a string attribute of class c, inherited ones included; ok is false
+// when the source does not show it.
+func (w *world) attr(c *pyClass, name string) (value string, set, ok bool) {
+	line := w.linear(c)
+	for _, a := range line {
+		if a.opaque {
+			return "", true, false
 		}
-		return "", false, true
+		if len(a.fields[name]) > 0 {
+			value, ok = w.ix.field(a, name)
+			return value, true, ok
+		}
 	}
-	name, set, ok := attr("name")
-	if !set {
+	return "", line == nil, line != nil
+}
+
+// addAppConfig records the AppConfig subclass c when it has a name.
+func (ix *djangoIndex) addAppConfig(c *pyClass) {
+	type attrs struct {
+		name, label          string
+		nameSet, nameOK      bool
+		labelSet, labelShown bool
+	}
+	a, sure := agreed(ix, func(w *world) (a attrs) {
+		a.name, a.nameSet, a.nameOK = w.attr(c, "name")
+		a.label, a.labelSet, a.labelShown = w.attr(c, "label")
+		return a
+	})
+	if !a.nameSet {
 		return // a shared base class, not an app
 	}
-	// The name is the app's package as imported at run time. The module path
-	// may start higher (backend.shop for shop), and a computed name is the
-	// package that holds the configuration.
+	// A computed name is taken to be the package that holds the
+	// configuration.
 	pkg := packageOf(c.fc.f)
-	if !ok || name == "" {
+	name := a.name
+	if !a.nameOK || name == "" {
 		name = pkg
 	}
 	cfg := appConfig{label: lastSegment(name), ok: true}
-	if label, set, ok := attr("label"); set {
-		cfg = appConfig{label: label, ok: ok && label != ""}
+	if a.labelSet {
+		cfg = appConfig{label: a.label, ok: a.labelShown && a.label != ""}
 	}
-	if strings.HasSuffix(pkg, "."+name) {
-		name = pkg
+	if !sure {
+		cfg = appConfig{}
+	}
+	// The name is the app's package as imported at run time; the module path
+	// may start higher (backend.shop for shop), and the configuration may lie
+	// in a package below the app's.
+	for p := pkg; p != ""; p = parentOf(p) {
+		if p == name || strings.HasSuffix(p, "."+name) {
+			name = p
+			break
+		}
+	}
+	if !cfg.ok {
+		cfg.label = ""
 	}
 	k := qname{c.fc.f.Project, name}
 	if prev, dup := ix.configs[k]; dup && prev != cfg {
@@ -668,12 +438,13 @@ func (ix *djangoIndex) appLabel(f *syntax.FileResult) string {
 	}
 	segs := strings.Split(f.Package, ".")
 	for i := len(segs) - 1; i > 0; i-- {
-		if segs[i] == "models" {
+		// shop/models/models.py lies in the app shop.
+		if segs[i] == "models" && segs[i-1] != "models" {
 			return segs[i-1]
 		}
 	}
 	for p := packageOf(f); p != ""; p = parentOf(p) {
-		if ix.rec.rx.modules[[2]string{f.Project, p + ".models"}] {
+		if lastSegment(p) != "models" && ix.rx.modules[[2]string{f.Project, p + ".models"}] {
 			return lastSegment(p)
 		}
 	}
@@ -682,66 +453,96 @@ func (ix *djangoIndex) appLabel(f *syntax.FileResult) string {
 
 // --- models ---
 
-// modelOf is the model class c is, or nil.
+// tableName is the outcome of reading a model's table: both "" when the
+// model is abstract.
+type tableName struct{ table, source string }
+
+var unreadableName = tableName{source: NameUnreadable}
+
+// modelOf is the model class c is, or nil. What the readings of the source
+// (agreed) do not agree on is not shown.
 func (ix *djangoIndex) modelOf(c *pyClass) *djangoModel {
-	if c.model != nil || !c.isModel() {
+	if c.model != nil || !ix.isModel[c] {
 		return c.model
 	}
-	m := &djangoModel{cls: c, qual: c.qual, abstract: ix.isAbstract(c)}
+	m := &djangoModel{cls: c, qual: c.qual, nameSource: NameUnreadable}
 	c.model = m // before the table: a proxy asks for its parent
-	meta := ix.effectiveMeta(c)
-	label, ok := ix.textOption(meta, "app_label")
-	if ok && label == "" {
-		label = ix.appLabel(c.fc.f)
+	if label, ok := agreed(ix, func(w *world) string { return w.label(c) }); ok {
+		m.label = label
 	}
-	m.label = label
-	if !m.abstract {
-		m.table, m.nameSource = ix.tableOf(m, meta)
+	if name, ok := agreed(ix, func(w *world) tableName { return w.tableOf(c) }); ok {
+		m.table, m.nameSource, m.abstract = name.table, name.source, name == tableName{}
 	}
 	return m
 }
 
-func (ix *djangoIndex) tableOf(m *djangoModel, meta *pyClass) (table, source string) {
-	_, abstractOK := ix.flagOption(ix.ownMeta(m.cls), "abstract")
-	proxy, proxyOK := ix.flagOption(meta, "proxy")
-	// `Meta = Other` is not followed: its options are unknown, here and in
-	// the classes that may inherit it.
-	assigned := slices.ContainsFunc(m.cls.mro, func(c *pyClass) bool { return len(c.fields["Meta"]) > 0 })
-	if !abstractOK || !proxyOK || assigned {
-		return "", NameUnreadable
+// label is the app label of model c, "" when the source does not show it.
+func (w *world) label(c *pyClass) string {
+	meta, known := w.effectiveMeta(c)
+	if !known {
+		return ""
+	}
+	label, ok := w.textOption(meta, "app_label")
+	if ok && label == "" {
+		return w.ix.appLabel(c.fc.f)
+	}
+	return label
+}
+
+func (w *world) tableOf(c *pyClass) tableName {
+	abstract, ok := w.abstract(c)
+	if !ok || w.linear(c) == nil {
+		return unreadableName
+	}
+	if abstract {
+		return tableName{}
+	}
+	meta, known := w.effectiveMeta(c)
+	if !known {
+		return unreadableName
+	}
+	proxy, ok := w.flagOption(meta, "proxy")
+	if !ok {
+		return unreadableName
 	}
 	if proxy {
-		if p := ix.concreteParent(m.cls); p != nil && p.table != "" {
-			return p.table, p.nameSource
+		if p := w.concreteParent(c); p != nil && p.table != "" {
+			return tableName{p.table, p.nameSource}
 		}
-		return "", NameUnreadable
+		return unreadableName
 	}
-	name, ok := ix.textOption(meta, "db_table")
+	name, ok := w.textOption(meta, "db_table")
 	// Quotes let a name carry its schema: '"sales"."orders"'.
 	name = strings.ReplaceAll(name, `"`, "")
-	switch {
-	case !ok:
-		return "", NameUnreadable
-	case name != "":
-		return name, NameExplicit
-	case m.label == "":
-		return "", NameUnreadable
+	if !ok {
+		return unreadableName
 	}
-	return m.label + "_" + strings.ToLower(lastSegment(m.qual)), NameDefault
+	if name != "" {
+		return tableName{name, NameExplicit}
+	}
+	label := w.label(c)
+	if label == "" {
+		return unreadableName
+	}
+	return tableName{label + "_" + strings.ToLower(lastSegment(c.qual)), NameDefault}
 }
 
 // concreteParent is the nearest concrete model c derives from, or nil.
-func (ix *djangoIndex) concreteParent(c *pyClass) *djangoModel {
-	for i, a := range c.mro {
-		if i > 0 {
-			if m := ix.modelOf(a); m != nil && !m.abstract {
-				return m
+func (w *world) concreteParent(c *pyClass) *djangoModel {
+	for _, a := range w.linear(c)[1:] {
+		if a.isOutside() {
+			for _, q := range a.names {
+				if m := w.ix.builtins[q]; m != nil && !a.opaque {
+					return m
+				}
 			}
+			continue
 		}
-		for _, q := range a.external {
-			if m := ix.builtins[q]; m != nil {
-				return m
-			}
+		if !w.ix.isModel[a] {
+			continue
+		}
+		if abstract, ok := w.abstract(a); !abstract || !ok {
+			return w.ix.modelOf(a)
 		}
 	}
 	return nil
@@ -756,30 +557,41 @@ func (ix *djangoIndex) file(path string) *fileCtx { return ix.byPath[path] }
 // classAt is the class symbol sym of fc declares, or nil.
 func (ix *djangoIndex) classAt(fc *fileCtx, sym int) *pyClass { return ix.bySym[fc][sym] }
 
-// classesAt returns the member's classes a dotted name denotes in fc (a
-// manager or query-set class, say); when there is none, external holds the
-// qualified names it may denote outside the member. It knows no function
-// scope: a caller rules out locals that shadow the name.
-func (ix *djangoIndex) classesAt(fc *fileCtx, parts []string) (classes []*pyClass, external []string) {
+// classesAt returns what a dotted name denotes in fc: the member's classes (a
+// manager or query-set class, say), and the names it may denote outside the
+// member. Both may be set: an import the member does not hold, with a
+// fallback it does. The classes are then only some of the answers.
+//
+// It knows no function scope: a caller rules out locals that shadow the
+// name. An import inside a function counts only when nothing at module level
+// binds the name.
+func (ix *djangoIndex) classesAt(fc *fileCtx, parts []string) denoted {
 	return ix.resolveClass(fc, parts, nil, 0)
 }
 
 // modelsAt returns the models a dotted name denotes in fc, abstract ones
-// (they map no table) and Django's own included. It has classesAt's limit.
-func (ix *djangoIndex) modelsAt(fc *fileCtx, parts []string) []*djangoModel {
-	classes, external := ix.classesAt(fc, parts)
-	var out []*djangoModel
-	for _, c := range classes {
+// (they map no table) and Django's own included. complete is false when the
+// name may also be something the member does not show, so that the models are
+// only some of the answers, or none: an access through it is no certain one.
+// No model with complete true is a class known to be none. It has classesAt's
+// limits.
+func (ix *djangoIndex) modelsAt(fc *fileCtx, parts []string) (models []*djangoModel, complete bool) {
+	d := ix.classesAt(fc, parts)
+	for _, c := range d.classes {
 		if c.model != nil {
-			out = append(out, c.model)
+			models = append(models, c.model)
 		}
 	}
-	for _, q := range external {
-		if m := ix.builtins[q]; m != nil && !slices.Contains(out, m) {
-			out = append(out, m)
+	complete = true
+	for _, q := range d.outside {
+		m := ix.builtins[q]
+		if m == nil {
+			complete = false
+		} else if !slices.Contains(models, m) {
+			models = append(models, m)
 		}
 	}
-	return out
+	return models, complete
 }
 
 // enclosingModel is the model in whose body or method symbol sym of fc lies

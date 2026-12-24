@@ -471,22 +471,36 @@ func TestDjangoModelsAt(t *testing.T) {
 		src{"a:shop/views.py", "from shop import models\nfrom shop.models import Order as O, Base\nfrom shared import Item\n"},
 		src{"c:jobs/run.py", "from shop.models import Order\nfrom django.contrib.auth.models import User\n"},
 		src{"c:jobs/gone.py", "class View: pass\n"},
+		src{"c:jobs/soft.py", importModels + `
+try:
+    from vendor import Order, User
+except ImportError:
+    from django.contrib.auth.models import User
+    class Order(models.Model): pass
+def f():
+    from shop.models import Order as Inner
+`},
 	))
 	for _, tt := range []struct {
 		file, name string
 		want       []string
+		partial    bool // the name may also be something unseen
 	}{
-		{"a/shop/views.py", "O", []string{"a/shop/models.py shop.models.Order shop_order"}},
-		{"a/shop/views.py", "models.Order", []string{"a/shop/models.py shop.models.Order shop_order"}},
-		{"a/shop/views.py", "Base", []string{"a/shop/models.py shop.models.Base  abstract"}},
-		{"a/shop/views.py", "Item", []string{"lib/shared/tables.py shared.tables.Item items"}},
-		{"c/jobs/run.py", "Order", []string{"a/shop/models.py shop.models.Order shop_order", "b/shop/models.py shop.models.Order shop_order"}},
-		{"c/jobs/run.py", "User", []string{"- django.contrib.auth.models.User auth_user"}},
-		{"c/jobs/gone.py", "Order", []string{}},
-		{"c/jobs/gone.py", "View", []string{}},
+		{"a/shop/views.py", "O", []string{"a/shop/models.py shop.models.Order shop_order"}, false},
+		{"a/shop/views.py", "models.Order", []string{"a/shop/models.py shop.models.Order shop_order"}, false},
+		{"a/shop/views.py", "Base", []string{"a/shop/models.py shop.models.Base  abstract"}, false},
+		{"a/shop/views.py", "Item", []string{"lib/shared/tables.py shared.tables.Item items"}, false},
+		{"c/jobs/run.py", "Order", []string{"a/shop/models.py shop.models.Order shop_order", "b/shop/models.py shop.models.Order shop_order"}, false},
+		{"c/jobs/run.py", "User", []string{"- django.contrib.auth.models.User auth_user"}, false},
+		{"c/jobs/gone.py", "Order", []string{}, true},
+		{"c/jobs/gone.py", "View", []string{}, false},
+		{"c/jobs/soft.py", "Order", []string{"c/jobs/soft.py jobs.soft.Order"}, true},
+		{"c/jobs/soft.py", "User", []string{"- django.contrib.auth.models.User auth_user"}, true},
+		{"c/jobs/soft.py", "Inner", []string{"a/shop/models.py shop.models.Order shop_order", "b/shop/models.py shop.models.Order shop_order"}, false},
 	} {
-		if got := refs(ix.modelsAt(ix.file(tt.file), strings.Split(tt.name, "."))); !reflect.DeepEqual(got, tt.want) {
-			t.Errorf("%s in %s = %q, want %q", tt.name, tt.file, got, tt.want)
+		ms, complete := ix.modelsAt(ix.file(tt.file), strings.Split(tt.name, "."))
+		if got := refs(ms); !reflect.DeepEqual(got, tt.want) || complete == tt.partial {
+			t.Errorf("%s in %s = %q, complete %v, want %q, partial %v", tt.name, tt.file, got, complete, tt.want, tt.partial)
 		}
 	}
 }
@@ -500,7 +514,8 @@ func TestDjangoSameModuleInTwoProjects(t *testing.T) {
 		src{"b:shop/views.py", "from shop.models import Order\n"},
 	))
 	for _, f := range []string{"b/shop/models.py", "b/shop/views.py"} {
-		if got := refs(ix.modelsAt(ix.file(f), []string{"Order"})); len(got) != 0 {
+		ms, _ := ix.modelsAt(ix.file(f), []string{"Order"})
+		if got := refs(ms); len(got) != 0 {
 			t.Errorf("Order in %s = %q, want none", f, got)
 		}
 	}
