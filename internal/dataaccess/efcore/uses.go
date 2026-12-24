@@ -29,7 +29,7 @@ type followed struct {
 // useCall evaluates a call of a repository function; ok is false for any other
 // call, and for a function that touches no set of the entity.
 func (w *walker) useCall(v *value, name string, nameNode, n *syntax.Node, vals []*value) (*value, bool) {
-	list := argList(n)
+	list := w.r.c.positions(v, name, argList(n))
 	shape, same := w.shapeOf(list, vals)
 	same = same && len(typeArgs(nameNode)) == 0
 	return w.use(v, use{name: name, node: n, line: nameLine(n), list: list, vals: vals, shape: shape, same: same, kinds: []string{mMethod},
@@ -245,12 +245,37 @@ func (w *walker) targets(in instance, u use, face *typ) []target {
 		}
 		return true
 	})
+	// An interface leads to the nearest class that lists it, and up from there;
+	// below it, only to an override of what it leads to.
+	first := 0
+	if face != nil {
+		first = max(0, slices.IndexFunc(chain, func(i instance) bool { return w.r.c.lists(i.typ, face) }))
+	}
+	got := w.fitting(append(chain[first:len(chain):len(chain)], faces...), u, face, func(*member) bool { return true })
+	if len(got) > 0 && !got[0].m.explicit() {
+		if below := w.fitting(chain[:first], u, face, func(m *member) bool { return m.outer.HasModifier("override") }); len(below) > 0 {
+			return below
+		}
+	}
+	return got
+}
+
+// lists reports that the class names face, or an interface that extends it, in
+// its own base list.
+func (c *code) lists(t, face *typ) bool {
+	return slices.ContainsFunc(c.flatBases(t), func(b flatBase) bool {
+		return slices.ContainsFunc(b.typs, func(o *typ) bool { return o.kind == "interface" && c.derives(o, face) })
+	})
+}
+
+// fitting are the members that fit best of the nearest type with some.
+func (w *walker) fitting(types []instance, u use, face *typ, may func(*member) bool) []target {
 	var loose []target // of the nearest type with some that take as many arguments
-	for _, i := range append(chain, faces...) {
+	for _, i := range types {
 		var plain, explicit, counted []target
 		best := map[bool]int{}
 		for _, m := range i.typ.members[u.name] {
-			if !slices.Contains(u.kinds, m.kind) || (m.kind == mMethod || i.typ.kind == "interface") && m.node.Child("body") == nil && m.getter() == nil {
+			if !slices.Contains(u.kinds, m.kind) || !may(m) || (m.kind == mMethod || i.typ.kind == "interface") && m.node.Child("body") == nil && m.getter() == nil {
 				continue
 			}
 			ex := m.explicit()
@@ -299,13 +324,41 @@ func (r *reader) implementsFor(m *member, owner instance, face *typ) bool {
 	return len(t.typs) > 0 && r.c.derives(face, t.typs[0])
 }
 
+// positions finds the parameters of the arguments a call names. The names are
+// those of the declared type, an interface's say; the class behind it may call
+// its parameters otherwise.
+func (c *code) positions(v *value, name string, list []arg) []arg {
+	if v == nil || !slices.ContainsFunc(list, func(a arg) bool { return a.name != "" }) {
+		return list
+	}
+	list = slices.Clone(list)
+	c.ancestry(v.in, func(i instance, _ tref) bool {
+		if i.typ == nil {
+			return true
+		}
+		for _, m := range i.typ.members[name] {
+			ps := params(m.node.Child("parameters"))
+			if at, ok := place(ps, list); ok && m.kind == mMethod {
+				for k := range list {
+					list[k].at = at[k] + 1
+				}
+				return false
+			}
+		}
+		return true
+	})
+	return list
+}
+
 // place says which parameter each argument is for; ok is false when the call
 // cannot mean a member with these parameters.
 func place(ps []param, list []arg) (at []int, ok bool) {
 	given := make([]bool, len(ps))
 	for i, a := range list {
 		k := i
-		if a.name != "" {
+		if a.at > 0 {
+			k = a.at - 1
+		} else if a.name != "" {
 			k = slices.IndexFunc(ps, func(p param) bool { return p.name == a.name })
 		} else if n := len(ps); n > 0 && ps[n-1].variadic && k >= n {
 			k = n - 1
@@ -368,15 +421,30 @@ func (w *walker) argType(n *syntax.Node) tref {
 	case "character_literal":
 		return tref{name: "char"}
 	case "identifier":
-		return w.r.c.unalias(w.env.typeOf(n.Text), w.s.f)
+		if _, ok := w.env.get(n.Text); ok || w.self == nil {
+			return w.r.c.unalias(w.env.typeOf(n.Text), w.s.f)
+		}
+		return w.r.c.memberType(*w.self, n.Text)
+	case "invocation_expression": // int.Parse(s)
+		if fn := n.Child("function"); fn.Is("member_access_expression") && dotted(fn.Child("name")) == "Parse" {
+			if t := w.r.c.unalias(tref{name: fn.Child("expression").Str()}, w.s.f); numbers[t.name] || plains[t.name] {
+				return t
+			}
+		}
 	case "member_access_expression": // order.Id
 		if x := n.Child("expression"); x.Is("identifier") {
 			if v, ok := w.env.get(x.Text); ok && v.is(kObject) && v.in.typ != nil {
-				if m, owner := w.r.c.member(v.in, dotted(n.Child("name"))); m != nil && (m.kind == mProperty || m.kind == mField) {
-					return w.r.c.unalias(w.r.c.ref(m.typeNode, w.r.c.memberScope(m, owner)), m.f)
-				}
+				return w.r.c.memberType(v.in, dotted(n.Child("name")))
 			}
 		}
+	}
+	return tref{}
+}
+
+// memberType is the written type of a property, field or constructor parameter.
+func (c *code) memberType(in instance, name string) tref {
+	if m, owner := c.member(in, name); m != nil && m.typeNode != nil && (m.kind == mProperty || m.kind == mField || m.kind == mParam) {
+		return c.unalias(c.ref(m.typeNode, c.memberScope(m, owner)), m.f)
 	}
 	return tref{}
 }
@@ -521,7 +589,7 @@ func (w *walker) takeParams(l *syntax.Node, list []arg, vals []*value) {
 		if ps[k].variadic && vs[k].is(kQuery) && x.is(kObject) { // one of several rows
 			x = &value{kind: kQuery, elem: x}
 		}
-		vs[k] = vs[k].asLoaded(x)
+		vs[k] = w.asLoaded(vs[k], x)
 	}
 	for k, p := range ps {
 		w.env.declareAs(p.name, vs[k], w.writtenType(p.typeNode))
@@ -529,8 +597,9 @@ func (w *walker) takeParams(l *syntax.Node, list []arg, vals []*value) {
 }
 
 // asLoaded is v as the row, or list of rows, that x is. A row is the caller's:
-// changing it is the use's write whatever type the parameter has (FR-008).
-func (v *value) asLoaded(x *value) *value {
+// changing it is the use's write whatever type the parameter has (FR-008). A
+// write on the context itself is the repository's when it writes the type out.
+func (w *walker) asLoaded(v, x *value) *value {
 	switch {
 	case v == nil:
 		v = x.copy() // what the function does to it stays there
@@ -538,14 +607,14 @@ func (v *value) asLoaded(x *value) *value {
 			v.elem = v.elem.copy()
 		}
 	case v.is(kObject) && x.is(kObject) && x.tracked:
-		if v.generic && !x.generic {
+		if !x.generic && (v.generic || !w.r.mapped(v.ent)) { // `U x`, `IHasStatus x`
 			v = x
 		}
 		v = v.copy()
-		v.tracked, v.from, v.bind = true, x.from, max(v.bind, x.bind, bindUse)
+		v.tracked, v.passed, v.from = true, true, x.from
 	case v.is(kQuery) && x.is(kQuery) && !v.isSet && v.elem != nil:
 		v = v.copy()
-		v.elem = v.elem.asLoaded(x.elem)
+		v.elem = w.asLoaded(v.elem, x.elem)
 	}
 	return v
 }
@@ -640,14 +709,22 @@ func (v *value) swapped(now map[*access]*access) *value {
 	return v
 }
 
-// keepsType reports that a name keeps the type t it is declared with when it
-// gets the value v: a repository's type names who is behind it (research R8).
-// A row stays what it is, also as a generic base of its class.
-func (w *walker) keepsType(t, v *value) bool {
-	if !t.is(kObject) || !v.is(kObject) || !w.r.repos[t.in.typ] || v.in.typ == t.in.typ || v.in.self || v.tracked || len(v.from) > 0 {
-		return false
+// keep is what a name written with the type t holds when it gets the value v:
+// t, for a repository's type names who is behind it (research R8), with v for
+// what is no use of a repository. It is nil when v just goes on. A row stays
+// what it is, also as a generic base of its class.
+func (w *walker) keep(t, v *value) *value {
+	if !t.is(kObject) || !v.is(kObject) || !w.r.repos[t.in.typ] || v.in.typ == t.in.typ || v.in.self || v.tracked || len(v.from) > 0 || w.r.mapped(v.ent) {
+		return nil
 	}
-	return !slices.ContainsFunc(w.r.contexts, func(x *dbContext) bool { return x.maps[v.ent] != nil })
+	t = t.copy()
+	t.was = v
+	return t
+}
+
+// mapped reports an entity that a context has a mapping for.
+func (r *reader) mapped(e *entity) bool {
+	return e != nil && slices.ContainsFunc(r.contexts, func(x *dbContext) bool { return x.maps[e] != nil })
 }
 
 // listed notes the generic classes that a use with a table went through: their

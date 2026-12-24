@@ -322,6 +322,26 @@ class S(O r) { void M(Order o) { var k = (I<Order>)r; k.Remove(o); } void N(Orde
 	for call, fn := range map[string]string{`r.Hide(x: a, why: "b")`: "Hide", `r.Hide("b", a)`: "Hide", `r.All(a)`: "All", `r.All(null, a)`: "All", `r.Touch(a)`: "Touch", `r.Any(a)`: "Any"} {
 		check(call, a+hide+`class S(R<Order> r) { void M(int id) { var a = r.Get(id); `+call+`; } }`, load, "M shop_orders write inferred via R."+fn)
 	}
+	const store = `interface IStore<K> { DbSet<Order> Orders { get; } } class Store<K>(ShopContext db) : IStore<K> { public DbSet<Order> Orders => db.Orders; } `
+	check("no entity named", store+`class S(ShopContext db, Store<int> x) { void M() { IStore<int> s = new Store<int>(db); s.Orders.ToList(); } void N() { var s = (IStore<int>)new Store<int>(db); s.Orders.ToList(); } void Go() { ((IStore<int>)x).Orders.ToList(); } }`,
+		"M shop_orders read extracted", "N shop_orders read extracted", "Go shop_orders read extracted")
+	check("the interface's parameter names", `interface I<T> { void Hide(string why, T item); T Get(int id); } class A<T>(ShopContext db) : I<T> where T : class { public void Hide(string y, T x) { x.Status = y; } public T Get(int id) => db.Set<T>().Find(id); }
+class S(I<Order> r) { void M() { var o = r.Get(1); r.Hide(item: o, why: "b"); } }`, load, "M shop_orders write inferred via A.Hide")
+	check("a constraint by another arity", i+`namespace Core { public abstract class Entity { } } namespace Sales { using Core; using App; using Shop; using Microsoft.EntityFrameworkCore; public class Entity<T> : Entity { } public class Item : Entity { }
+class SalesContext : DbContext { public DbSet<Item> Items { get; set; } } class A<T>(SalesContext db) : I<T> where T : Core.Entity { public void Remove(T x) { db.Set<T>().Remove(x); } } class S(I<Item> r) { void M(Item o) { r.Remove(o); } } }`,
+		"M Items write inferred via A.Remove")
+	const takes = `class R<T>(ShopContext db) : A<T>(db) where T : class { public void Note(Customer c) { db.Remove(c); } public void Touch(IHas x) { x.Status = "s"; } } interface IHas { string Status { get; set; } } `
+	check("a fixed table by its row", a+takes+`class S(R<Order> r, ShopContext db) { void M() { var c = db.Customers.First(); r.Note(c); } }`, "M crm.Customers read extracted")
+	check("a row as an interface", a+takes+`class S(R<Order> r) { void M() { var o = r.Get(1); r.Touch(o); } }`, load, "M shop_orders write inferred via R.Touch")
+	for name, body := range map[string]string{
+		"typed loop": `foreach (int k in ks) r.Delete(k);`, "loop": `foreach (var k in ks) r.Delete(k);`, "var": `var k = 5; r.Delete(k);`,
+		"field": `r.Delete(_id);`, "constructor": `r.Delete(cid);`, "parsed": `r.Delete(int.Parse("5"));`} {
+		check("id from "+name, over+`class S(A<Order> r, int cid) { int _id; void M(List<int> ks) { `+body+` } }`, both, "M shop_orders write inferred via A.Delete")
+	}
+	const below = `class A<T>(ShopContext db) : I<T> where T : class { %s Remove(T x) { db.Set<T>().Remove(x); } } class C<T>(ShopContext db) : A<T>(db) where T : class { public %s void Remove(T x) { db.Set<T>().Any(); } } static class Reg { static void Add(Svc s) { s.AddScoped(typeof(I<>), typeof(C<>)); } }`
+	check("explicit in the base", i+strings.Replace(fmt.Sprintf(below, "void I<T>.", ""), "I<T>. Remove", "I<T>.Remove", 1)+s, w)
+	check("hidden below", i+fmt.Sprintf(below, "public void", "new")+s, w)
+	check("overridden below", i+fmt.Sprintf(below, "public virtual void", "override")+s, "M shop_orders read inferred via C.Remove")
 	check("raw SQL", i+`class X<T>(ShopContext db) : I<T> where T : class { public IQueryable<T> Query() => db.Set<T>().FromSqlRaw("x"); } class Y<T>(ShopContext db) : I<T> where T : class { public IQueryable<T> Query() => db.Set<T>().FromSqlRaw("y"); }
 class S(I<Order> r) { void M() { r.Query().ToList(); } }`)
 }

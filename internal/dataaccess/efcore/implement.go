@@ -104,7 +104,7 @@ func (r *reader) implement(o, t *typ, args []tref) (in instance, leaves, ok bool
 	}
 	for name, a := range got { // `where T : ISoftDeleted` rules out other entities
 		for _, b := range self.binds[name].bounds {
-			if len(a.typs) > 0 && len(b.typs) > 0 && !r.c.derives(a.typs[0], b.typs[0]) {
+			if len(a.typs) > 0 && len(b.typs) > 0 && !r.c.mayBe(a, b.typs[0]) {
 				return instance{}, false, false
 			}
 		}
@@ -119,6 +119,18 @@ func (r *reader) implement(o, t *typ, args []tref) (in instance, leaves, ok bool
 	}
 	in, _ = r.c.boundIn(ref, instance{self: true, named: args})
 	return in, leaves, true
+}
+
+// mayBe reports that a type derives from o or implements it, or has a base
+// that the member does not hold.
+func (c *code) mayBe(t tref, o *typ) bool {
+	in, _ := c.bound(t)
+	yes := false
+	c.ancestry(in, func(i instance, _ tref) bool {
+		yes = i.typ == nil || i.typ == o
+		return !yes
+	})
+	return yes
 }
 
 // isEntity reports a type argument that can be the entity: a mapped class, or a

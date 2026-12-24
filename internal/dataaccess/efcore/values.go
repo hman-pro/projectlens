@@ -52,6 +52,8 @@ type value struct {
 	param   typeParam
 	bind    binding   // how the type parameter that is its type was bound
 	tracked bool      // a loaded or attached row
+	passed  bool      // the caller's row, in a repository function walked for a use
+	was     *value    // of a name that keeps its written type: what it holds (uses.go)
 	from    []*access // the sets it was loaded from
 
 	row    *value // kEntry, kEntryPart, kEntryAll
@@ -283,7 +285,7 @@ func (s *sink) at(k sinkKey, a access) *access {
 type env struct {
 	up    *env
 	names map[string]*value
-	types map[string]tref // of names that hold no value of the walk, such as an id
+	types map[string]tref // the written types of names, for those of no value, such as an id
 	// cond marks a block that may not run, or runs later: what it assigns to a
 	// name outside is one of two values.
 	cond bool
@@ -300,13 +302,10 @@ func (e *env) get(name string) (*value, bool) {
 	return nil, false
 }
 
-// typeOf is the written type of a name that holds no value of the walk.
+// typeOf is the written type of a name.
 func (e *env) typeOf(name string) tref {
 	for ; e != nil; e = e.up {
-		if v, ok := e.names[name]; ok {
-			if v != nil {
-				return tref{}
-			}
+		if _, ok := e.names[name]; ok {
 			return e.types[name]
 		}
 	}
@@ -316,7 +315,7 @@ func (e *env) typeOf(name string) tref {
 // declareAs is declare for a name with a written type.
 func (e *env) declareAs(name string, v *value, t tref) {
 	e.declare(name, v)
-	if v == nil && t.name != "" {
+	if t.name != "" {
 		if e.types == nil {
 			e.types = map[string]tref{}
 		}

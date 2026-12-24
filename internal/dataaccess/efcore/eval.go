@@ -498,6 +498,9 @@ func (w *walker) declared(v *value, name string, n *syntax.Node) (*value, bool) 
 	if got, ok := w.useMember(v, name, n, nil); ok {
 		return got, true
 	}
+	if v.was != nil {
+		return w.memberOf(v.was, name, n)
+	}
 	switch m.kind {
 	case mMethod, mCtor:
 		return nil, m.kind == mMethod
@@ -611,6 +614,13 @@ func (w *walker) foreach(n *syntax.Node) {
 			elem = t
 		}
 		w.target(n.Child("left"), elem)
+		if l := n.Child("left"); elem == nil && l.Is("identifier") {
+			t := w.writtenType(n.Child("type"))
+			if of := w.argType(n.Child("right")); t.name == "" && sequences[of.name] && len(of.args) == 1 {
+				t = of.args[0]
+			}
+			w.env.declareAs(strings.TrimPrefix(l.Text, "@"), nil, t)
+		}
 		w.eval(n.Child("body"))
 	})
 }
@@ -662,15 +672,21 @@ func (w *walker) declaration(n *syntax.Node) {
 		default:
 			v = w.eval(init)
 		}
-		if t := w.typed(typ); v == nil || w.keepsType(t, v) {
+		if t := w.typed(typ); v == nil {
 			v = t
+		} else if k := w.keep(t, v); k != nil {
+			v = k
 		} else if t.is(kQuery) && v.is(kQuery) && v.elem == nil {
 			v = v.copy()
 			v.elem = t.elem
 		}
 		w.target(name, v)
 		if v == nil && name.Is("identifier") {
-			w.env.declareAs(strings.TrimPrefix(name.Text, "@"), nil, w.writtenType(typ))
+			t := w.writtenType(typ)
+			if t.name == "" && init != nil {
+				t = w.argType(init)
+			}
+			w.env.declareAs(strings.TrimPrefix(name.Text, "@"), nil, t)
 		}
 	}
 }
@@ -776,13 +792,14 @@ func (w *walker) bind(p *syntax.Node, v *value) {
 // cast is v seen as a written type.
 func (w *walker) cast(v *value, typ *syntax.Node) *value {
 	t := w.typed(typ)
+	k := w.keep(t, v)
 	switch {
 	case t == nil:
 		return v
 	case v == nil:
 		return t
-	case w.keepsType(t, v):
-		return t
+	case k != nil:
+		return k
 	case t.is(kObject) && v.is(kObject):
 		if t.ent == v.ent || t.ent == nil || w.r.c.isBase(t.ent.typ, v.ent) {
 			return v
@@ -888,8 +905,10 @@ func (w *walker) assign(left *syntax.Node, v *value, right *syntax.Node) {
 	}
 	if left.Kind == "identifier" {
 		name := strings.TrimPrefix(left.Text, "@")
-		if old, ok := w.env.get(name); ok && w.keepsType(old, v) {
-			return
+		if old, ok := w.env.get(name); ok {
+			if k := w.keep(old, v); k != nil {
+				v = k
+			}
 		}
 		if w.env.assign(name, v) {
 			return
@@ -977,6 +996,7 @@ func (w *walker) changed(row *value, line int, n *syntax.Node, via *member) {
 	}
 	a := access{line: line, via: via}
 	a.of(row)
+	a.named = a.named || row.passed
 	for _, f := range row.from {
 		a.ctxs = union(a.ctxs, f.ctxs)
 	}

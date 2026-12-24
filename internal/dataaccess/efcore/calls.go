@@ -255,6 +255,11 @@ func (w *walker) methodOn(v *value, name string, nameNode, n *syntax.Node) (*val
 		}
 		return got, true
 	}
+	if v.was != nil {
+		if got, ok := w.methodOn(v.was, name, nameNode, n); ok {
+			return got, true
+		}
+	}
 	if v.is(kObject) && v.tracked && w.r.mutates(v.in, m) {
 		via := m
 		w.changed(v, nameNode.Line, n, via)
