@@ -29,6 +29,7 @@ func (r *reader) indexNames() {
 	for _, p := range r.c.paths {
 		f := r.c.files[p]
 		src := r.c.source(f)
+		f.src = src
 		seen := map[string]bool{}
 		eachIdentifier(src, func(id []byte) {
 			if want[string(id)] && !seen[string(id)] {

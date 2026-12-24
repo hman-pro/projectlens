@@ -27,6 +27,7 @@ type file struct {
 	usings        []using
 	types         []*typ // declared here, in source order
 	bySym         map[int]*typ
+	src           []byte // from indexNames until it is parsed: each file is read once
 	parsed        bool
 	convention    bool // it calls a Use...NamingConvention
 	tree          *syntax.Node
@@ -368,6 +369,9 @@ func (c *code) derives(t, o *typ) bool {
 
 // source returns the file's text, nil when it cannot be read.
 func (c *code) source(f *file) []byte {
+	if f.src != nil {
+		return f.src
+	}
 	src, err := c.in.Source(f.path)
 	if err != nil {
 		return nil
@@ -383,6 +387,7 @@ func (c *code) load(f *file) *syntax.Node {
 	}
 	f.parsed = true
 	src := c.source(f)
+	f.src = nil
 	if src == nil {
 		return nil
 	}
