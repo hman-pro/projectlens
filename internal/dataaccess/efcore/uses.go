@@ -113,6 +113,10 @@ func (w *walker) use(v *value, name string, n *syntax.Node, line int, shape stri
 			a.outside = false
 			args = append(args, a)
 		}
+		left := maxTypeArgs
+		if !withinBudget(args, &left) {
+			return nil, false
+		}
 		var skip []*typ
 		if w.call != nil {
 			skip = w.call.in
@@ -171,6 +175,18 @@ func (w *walker) move(f *followed, n *syntax.Node, line int) (*value, bool) {
 	}
 	w.sink.uses[n] = f.got
 	return f.got, true
+}
+
+// withinBudget reports that types have at most left nested arguments. Types
+// built up from base to base share their parts, and can be far too large to
+// walk. Comparing one with another type stays within the smaller of the two.
+func withinBudget(ts []tref, left *int) bool {
+	for _, t := range ts {
+		if *left--; *left < 0 || !withinBudget(t.args, left) {
+			return false
+		}
+	}
+	return true
 }
 
 // implementing finds the members called name that run for an object of a class:

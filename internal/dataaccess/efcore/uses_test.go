@@ -244,3 +244,22 @@ func TestUsesAreCheap(t *testing.T) {
 		t.Errorf("%d accesses, %v", len(res.Accesses), got)
 	}
 }
+
+// Type arguments that double from base to base are shared, so they cost no
+// memory; walking them would never end.
+func TestDoublingTypeArguments(t *testing.T) {
+	code := "class P<A, B> { }\nclass D40<T, E>(IRepo<T> big, IRepo<E> r) where E : class { public void Purge(E x) { big.Remove(default); r.Remove(x); } }\n"
+	for i := 39; i >= 0; i-- {
+		code += fmt.Sprintf("class D%d<T, E>(IRepo<E> r) : D%d<P<T, T>, E>(null, r) where E : class { }\n", i, i+1)
+	}
+	code += "class S(D0<Order, Order> d) { void M() { d.Purge(null); } }"
+	in := store(code).input(t)
+	done := make(chan []string, 1)
+	go func() { done <- accessLines(Recognise(in), in) }()
+	select {
+	case got := <-done:
+		diffLines(t, "accesses", got, []string{"M shop_orders write inferred via D40.Purge"})
+	case <-time.After(10 * time.Second):
+		t.Fatal("still running")
+	}
+}
