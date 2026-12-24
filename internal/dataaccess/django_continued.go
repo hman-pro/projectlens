@@ -19,6 +19,7 @@ type chainEnd struct {
 	call     *syntax.Call
 	accesses []TableAccess
 	reason   string
+	stray    bool           // it also saves or deletes something nobody can tell
 	builtins []*djangoModel // Django's own models among them
 	dropped  bool           // another chain continues it
 }
@@ -60,6 +61,9 @@ func (c *fileChains) mark(k scopeName, end int) {
 
 // add records the outcome of a chain, and what it continues.
 func (c *fileChains) add(e chainEnd, steps []chainStep, root *syntax.Expr) {
+	if e.stray && e.reason == "" {
+		c.s.r.missed[missUnknownInstance]++
+	}
 	if len(e.accesses) == 0 && e.reason == "" {
 		return
 	}

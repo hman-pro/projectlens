@@ -179,6 +179,11 @@ type ormAlt struct {
 	through  *passed
 	// lost: over, behind a project method that may return anything.
 	lost bool
+	// apart: over, and no row or query set of the model: what a relation or
+	// field of a row holds, or another model's.
+	apart bool
+	// stray: save() or delete() was called on it, and nobody can tell on what.
+	stray bool
 	// after: it is super(), so its methods are looked up behind this class.
 	after *pyClass
 }
@@ -200,6 +205,12 @@ type ormValue struct {
 	missed bool
 	// lost: unknown, but it comes from a project method called on a model.
 	lost bool
+	// apart: all that is unknown is apart (ormAlt).
+	apart bool
+	// queries: declared as a query set or manager, of a model nobody can tell.
+	queries bool
+	// stray: a save() or delete() on something lost.
+	stray bool
 	// userFunc: it is, or beside something unseen may be, Django's
 	// get_user_model itself.
 	userFunc bool
@@ -215,7 +226,7 @@ func (v *ormValue) other() bool {
 func (v *ormValue) add(a ormAlt) {
 	for i := range v.alts {
 		b := &v.alts[i]
-		if b.kind == a.kind && b.model == a.model && b.plain == a.plain && b.mgr == a.mgr && b.dir == a.dir && b.after == a.after && b.lost == a.lost && samePath(b.through, a.through) {
+		if b.kind == a.kind && b.model == a.model && b.plain == a.plain && b.mgr == a.mgr && b.dir == a.dir && b.after == a.after && b.lost == a.lost && b.apart == a.apart && b.stray == a.stray && samePath(b.through, a.through) {
 			b.named = b.named && a.named
 			return
 		}
@@ -227,15 +238,23 @@ func (v *ormValue) add(a ormAlt) {
 	v.alts = append(v.alts, a)
 }
 
+// lose makes part of v unknown.
+func (v *ormValue) lose(lost, apart bool) {
+	v.apart = apart && (v.apart || !v.unknown)
+	v.unknown, v.lost = true, v.lost || lost
+}
+
 // merge adds what another binding of the same name may hold.
 func (v *ormValue) merge(o ormValue) {
 	for _, a := range o.alts {
 		v.add(a)
 	}
-	v.unknown = v.unknown || o.unknown
+	if o.unknown {
+		v.lose(o.lost, o.apart)
+	}
 	v.unseen = v.unseen || o.unseen
 	v.many = v.many || o.many
-	v.lost = v.lost || o.lost
+	v.queries = v.queries || o.queries
 	v.userFunc = v.userFunc || o.userFunc
 }
 
@@ -251,7 +270,8 @@ func mergeAll(vs []ormValue) ormValue {
 		case v.other():
 			others++
 		case len(v.alts) == 0 && !v.many: // something nobody can read
-			out.unknown, out.lost = true, out.lost || v.lost
+			out.lose(v.lost, v.apart)
+			out.queries = out.queries || v.queries
 		default:
 			out.merge(*v)
 		}
@@ -309,6 +329,10 @@ type nameBinding struct {
 	local    *syntax.Local
 	class    int // symbol index of a class definition, -1 for none
 	imported *syntax.Reference
+}
+
+func (b nameBinding) function() bool {
+	return b.expr == nil && b.local == nil && b.class < 0 && b.imported == nil
 }
 
 type scopeName struct {
@@ -579,10 +603,13 @@ func (s *fileScopes) bindings(k scopeName) ormValue {
 // held is v as a variable holds it: the model is no longer named, and a new
 // chain starts.
 func held(v ormValue) ormValue {
-	out := ormValue{unknown: v.unknown || v.missed, unseen: v.unseen, many: v.many, void: v.void, lost: v.lost}
+	out := ormValue{unseen: v.unseen, many: v.many, void: v.void, queries: v.queries}
+	if v.unknown || v.missed {
+		out.lose(v.lost, v.apart)
+	}
 	for _, a := range v.alts {
 		if a.kind == ormOver {
-			out.unknown, out.lost = true, out.lost || a.lost
+			out.lose(a.lost, a.apart)
 			continue
 		}
 		out.add(ormAlt{kind: a.kind, model: a.model, mgr: a.mgr, plain: a.plain, after: a.after})
@@ -613,12 +640,15 @@ func (s *fileScopes) local(sym int, l *syntax.Local) ormValue {
 // itemOf is an item of what v holds: any (FromIter) or the first of a pair
 // (FromFirst).
 func itemOf(v ormValue, kind string) ormValue {
-	out := ormValue{unknown: v.unknown || v.missed || len(v.alts) == 0, unseen: v.unseen, many: v.many, lost: v.lost}
+	out := ormValue{unseen: v.unseen, many: v.many}
+	if v.unknown || v.missed || len(v.alts) == 0 {
+		out.lose(v.lost, v.apart)
+	}
 	for _, a := range v.alts {
 		ok := kind == syntax.FromFirst && a.kind == ormPair ||
 			kind == syntax.FromIter && !a.plain && (a.kind == ormQuery || a.kind == ormRows || a.kind == ormRowOrQs)
 		if !ok {
-			out.unknown, out.lost = true, out.lost || a.lost
+			out.lose(a.lost, a.apart)
 			continue
 		}
 		out.add(ormAlt{kind: ormRow, model: a.model})
@@ -681,14 +711,14 @@ func (s *fileScopes) typed(sym int, l *syntax.Local) ormValue {
 		if n != len(parts) {
 			v = ormValue{unknown: true}
 		}
-		out := ormValue{unknown: v.unknown, unseen: v.unseen, many: v.many, void: v.void}
+		out := ormValue{unknown: v.unknown, unseen: v.unseen, many: v.many, void: v.void, queries: v.class != nil}
 		for _, a := range v.alts {
 			if a.kind == ormClass {
 				out.add(ormAlt{kind: ormRow, model: a.model})
 			}
 		}
-		if len(out.alts) == 0 && v.unseen {
-			out = ormValue{unknown: true}
+		if len(out.alts) == 0 && (v.unseen || out.queries) {
+			out = ormValue{unknown: true, queries: out.queries}
 		}
 		vs = append(vs, out)
 	}
@@ -929,6 +959,9 @@ func (s *fileScopes) root(steps []chainStep, sym int) (ormValue, int) {
 		return v, n
 	}
 	v := s.valueOf(k)
+	if first.called && s.method != nil && v.other() && slices.ContainsFunc(s.bound[k], nameBinding.function) {
+		return ormValue{unknown: true}, 1 // it may return a row
+	}
 	if at < 0 {
 		v = moduleValue(v, sym >= 0)
 	}
@@ -977,7 +1010,7 @@ func (s *fileScopes) dottedClass(fc *fileCtx, steps []chainStep, sym int) (ormVa
 			u.unseen = u.unseen || v.unseen || len(v.alts) > 0
 			return u, i + 1
 		}
-		if !v.unseen || len(v.alts) > 0 {
+		if !v.unseen || len(v.alts) > 0 || v.class != nil {
 			if st.called {
 				if q, ok := s.built(v.class, st, sym); ok {
 					return q, i + 1
@@ -1257,6 +1290,7 @@ type accessReader struct {
 	objects, querySets, asManagers map[*pyClass]*ormManager
 	ownKinds                       map[string]*ormManager // Django's managers with methods of their own
 	eithers                        map[[2]*ormManager]*ormManager
+	shared                         map[eitherKey]eitherStep // memo of queryStep
 	finds                          map[findKey]found
 	defs                           map[declaredKey]*methodDef
 	scoped                         map[*fileCtx]*fileScopes
@@ -1275,7 +1309,7 @@ func newAccessReader(ix *djangoIndex, ambiguityCap int) *accessReader {
 		ix: ix, cap: ambiguityCap, managers: map[managerKey]*ormManager{}, fields: map[declaredKey]*ormManager{}, firsts: map[*pyClass]*ormManager{}, lines: map[*pyClass]ancestry{},
 		users: map[string]ormValue{}, userVars: map[qname]userVariable{}, imports: map[importKey]ormValue{}, missed: map[string]int{}, builtins: map[*djangoModel]bool{},
 		objects: map[*pyClass]*ormManager{}, querySets: map[*pyClass]*ormManager{}, asManagers: map[*pyClass]*ormManager{},
-		ownKinds: map[string]*ormManager{}, eithers: map[[2]*ormManager]*ormManager{}, finds: map[findKey]found{}, defs: map[declaredKey]*methodDef{},
+		ownKinds: map[string]*ormManager{}, eithers: map[[2]*ormManager]*ormManager{}, shared: map[eitherKey]eitherStep{}, finds: map[findKey]found{}, defs: map[declaredKey]*methodDef{},
 		scoped: map[*fileCtx]*fileScopes{}, returnsOf: map[returnKey]returned{}, facts: map[methodKey]*methodFacts{}, effects: map[methodKey]effect{},
 		isManager: ix.derives(isDjangoManager),
 	}
@@ -1294,6 +1328,12 @@ func (r *accessReader) read() {
 			cmp.Compare(a.Table, b.Table), cmp.Compare(a.Direction, b.Direction), cmp.Compare(a.Class, b.Class),
 			cmp.Compare(a.ViaScip, b.ViaScip))
 	})
+}
+
+// bareArgs reports arguments the save() or delete() of an instance takes:
+// one with a positional argument is another library's.
+func bareArgs(args []syntax.Expr) bool {
+	return !slices.ContainsFunc(args, func(a syntax.Expr) bool { return a.Key == "" && a.Text != "**" })
 }
 
 // readFile takes each chain once, at its outermost call.
@@ -1385,6 +1425,11 @@ func (s *fileScopes) eval(e *syntax.Expr, sym int) ormValue {
 // chain follows steps from their root. started reports whether the first call
 // was one of a manager or query set.
 func (s *fileScopes) chain(steps []chainStep, root *syntax.Expr, sym int) (v ormValue, started bool) {
+	return s.walk(steps, root, sym, func(*ormValue, int) {})
+}
+
+// walk is chain that shows visit what each step is taken from.
+func (s *fileScopes) walk(steps []chainStep, root *syntax.Expr, sym int, visit func(from *ormValue, step int)) (v ormValue, started bool) {
 	n := 0
 	switch {
 	case root != nil && root.Kind == syntax.ExprCond:
@@ -1400,12 +1445,13 @@ func (s *fileScopes) chain(steps []chainStep, root *syntax.Expr, sym int) (v orm
 		if !s.tick(1) {
 			return ormValue{unknown: true}, false
 		}
+		visit(&v, i)
 		if len(v.alts) == 0 {
 			if v.void {
 				return v, false
 			}
 			if !managerNames[st.name] || st.called {
-				v = ormValue{unknown: true}
+				v = v.beyond(st)
 				continue
 			}
 			// The model is unknown: a manager only if a query follows.
@@ -1423,6 +1469,21 @@ func (s *fileScopes) chain(steps []chainStep, root *syntax.Expr, sym int) (v orm
 		v = s.r.apply(v, st, s.ask)
 	}
 	return v, started
+}
+
+// beyond is what step st of something without alternatives gives.
+func (v *ormValue) beyond(st chainStep) ormValue {
+	out := ormValue{unknown: true, apart: v.apart}
+	d := djangoSteps[st.name]
+	switch {
+	case st.name == "[]":
+		out.lost = v.lost
+	case st.called && writing(st.name):
+		out.stray = v.lost && instanceWrites[st.name]
+	case st.called:
+		out.lost, out.queries = v.lost && d.dir != "", v.queries && d.gives == ormQuery
+	}
+	return out
 }
 
 // queried reports whether steps go on with a query of Django's.
@@ -1461,16 +1522,19 @@ func (r *accessReader) apply(v ormValue, st chainStep, ask asking) ormValue {
 	}
 	out := v
 	out.alts = nil
+	apart := v.apart || !v.unknown && !v.unseen && !v.many
 	for i, a := range v.alts {
 		if some && !has[i] && !a.made() {
 			continue
 		}
 		if a, ok := r.follow(a, st, ask); ok {
 			out.add(a)
+		} else {
+			apart = apart && a.apart
 		}
 	}
 	if len(out.alts) == 0 {
-		return ormValue{unknown: true}
+		return ormValue{unknown: true, apart: apart}
 	}
 	return out
 }
@@ -1551,6 +1615,7 @@ func (r *accessReader) follow(a ormAlt, st chainStep, ask asking) (ormAlt, bool)
 			}
 		}
 		// An attribute is a field or relation (FR-011).
+		a.apart = !st.called
 		return over()
 	case ormRows:
 		if st.name == "[]" {
@@ -1585,9 +1650,12 @@ func (r *accessReader) follow(a ormAlt, st chainStep, ask asking) (ormAlt, bool)
 			break
 		}
 		if s := djangoSteps[st.name]; st.called && writing(st.name) {
-			// A write, if the project's method returned a query set or an
-			// instance.
-			a.dir, a.unsure = DirReference, true
+			a.stray = instanceWrites[st.name]
+			if !a.apart {
+				// A write, if the project's method returned a query set or
+				// an instance.
+				a.dir, a.unsure = DirReference, true
+			}
 			return over()
 		} else if st.called && s.dir == "" {
 			break
@@ -1612,8 +1680,9 @@ func (a ormAlt) pass(k methodKey) ormAlt {
 }
 
 // query is a call of a manager or query-set method. What a method of the
-// project returns is known when that is a query set of the model, or when the
-// method stands in for one of Django's.
+// project returns is known when its body shows a query set or row of the
+// model, or when the method stands in for one of Django's and the body shows
+// no other model's.
 func (r *accessReader) query(a ormAlt, name string, ask asking) (ormAlt, bool) {
 	c := r.stepOf(&a, name, ask)
 	a.after = nil
@@ -1628,10 +1697,16 @@ func (r *accessReader) query(a ormAlt, name string, ask asking) (ormAlt, bool) {
 			a.plain = a.plain || ret.plain
 		}
 		switch {
+		case ret.foreign:
+			a.kind, a.lost, a.apart = ormOver, true, true
+			return a, true
 		case django:
 			c.step = ormStep{gives: st.gives, plain: st.plain}
 		case ret.query:
 			c.step = ormStep{gives: ormQuery}
+		case ret.row:
+			a.kind, a.plain = ormRow, false
+			return a, true
 		default:
 			a.kind, a.lost = ormOver, true
 			return a, true
@@ -1659,7 +1734,7 @@ func (r *accessReader) query(a ormAlt, name string, ask asking) (ormAlt, bool) {
 
 // end is what a whole chain that holds v comes to.
 func (r *accessReader) end(fc *fileCtx, c *syntax.Call, v ormValue) chainEnd {
-	out := chainEnd{call: c}
+	out := chainEnd{call: c, stray: (v.stray || slices.ContainsFunc(v.alts, func(a ormAlt) bool { return a.stray })) && bareArgs(c.Expr.Args)}
 	type access struct {
 		ormAlt
 		outcome

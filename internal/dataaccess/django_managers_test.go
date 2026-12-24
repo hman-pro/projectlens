@@ -325,7 +325,7 @@ func TestDjangoProjectManagers(t *testing.T) {
 		{"Order.objects.note()", "read orders inferred via OrderManager.note"},
 		{"Order.objects.live.delete()", "write orders inferred via OrderManager.live"},
 		// Something nobody can read is written, and may be a row.
-		{"Order.objects.drop_newest()", "reference orders inferred via OrderManager.drop_newest"},
+		{"Order.objects.drop_newest()", "readwrite orders inferred via OrderManager.drop_newest"},
 		{"Order.objects.drop_walrus()", "reference orders inferred via OrderManager.drop_walrus"},
 		{"Order.objects.drop_each()", "reference orders inferred via OrderManager.drop_each"},
 		{"Order.objects.drop_listed()", "reference orders inferred via OrderManager.drop_listed"},
@@ -341,9 +341,9 @@ func TestDjangoProjectManagers(t *testing.T) {
 		{"Order.objects.tuned().count()", "read orders inferred via OrderQuery.tuned"},
 		{"Order.objects.open().first().save()", "write orders inferred"},
 		{"Order.objects.rows().first().save()", "read orders inferred via OrderQuery.rows"},
-		{"Order.objects.newest().delete()", "reference orders inferred via OrderQuery.newest"},
-		{"Order.objects.build().delete()", "write orders inferred via OrderManager.build"},
-		{"o = Order.objects.newest()\no.save()", "read orders inferred via OrderQuery.newest"},
+		{"Order.objects.newest().delete()", "write orders inferred"},
+		{"Order.objects.build().delete()", "write orders inferred"},
+		{"o = Order.objects.newest()\no.save()", "read orders inferred via OrderQuery.newest; write orders inferred"},
 		{"qs = Order.objects.open()\nqs.delete()", "write orders inferred"},
 		{"for o in Order.objects.open():\n    o.save()", "read orders inferred via OrderQuery.open; write orders inferred"},
 		// Ways to a manager.
@@ -551,13 +551,20 @@ func TestDjangoMethodBudget(t *testing.T) {
 // the name another module exports is not in doubt.
 func TestDjangoExportedNames(t *testing.T) {
 	for all, want := range map[string]string{
-		`__all__ = ("SizeField",)`:                                  "read lib_order inferred via M.live",
-		"__all__ = [  # public\n    'SizeField',\n    \"Other\"\n]": "read lib_order inferred via M.live",
-		`__all__ = ("SizeField", "Model")`:                          "reference lib_order inferred",
-		"__all__ = [\"SizeField\"]\n__all__ += more":                "reference lib_order inferred",
-		"__all__ = [\"SizeField\"]\n__all__.append(\"Model\")":      "reference lib_order inferred",
-		"__all__ = [\"SizeField\"] + more":                          "reference lib_order inferred",
-		"":                                                          "reference lib_order inferred",
+		`__all__ = ("SizeField",)`:                                                    "read lib_order inferred via M.live",
+		"__all__ = [  # public\n    'SizeField',\n    \"Other\"\n]":                   "read lib_order inferred via M.live",
+		`__all__ = ("SizeField", "Model")`:                                            "reference lib_order inferred",
+		"__all__ = [\"SizeField\"]\n__all__ += more":                                  "reference lib_order inferred",
+		"__all__ = [\"SizeField\"]\n__all__.append(\"Model\")":                        "reference lib_order inferred",
+		"__all__ = [\"SizeField\"] + more":                                            "reference lib_order inferred",
+		"":                                                                            "reference lib_order inferred",
+		"__all__ = [\"SizeField\"]\n__all__[0:0] = [\"Model\"]":                       "reference lib_order inferred",
+		"__all__ = [\"SizeField\"]\nadd(__all__)":                                     "reference lib_order inferred",
+		"__all__ = [\"SizeField\"]\nglobals()[\"__all__\"] = more":                    "reference lib_order inferred",
+		"__all__ = [\"SizeField\"]\nfrom vendor import __all__":                       "reference lib_order inferred",
+		"__all__ = [\"SizeField\"]\nfor __all__ in more: pass":                        "reference lib_order inferred",
+		"__all__: list[str] = [\"SizeField\"]":                                        "read lib_order inferred via M.live",
+		"__all__ = [\"SizeField\"]\ndef g():\n    global __all__\n    __all__ = more": "reference lib_order inferred",
 	} {
 		runStatements(t, []src{
 			{"base/__init__.py", "from .models import *\nfrom .fields import *\n"},
@@ -810,4 +817,243 @@ class Order(models.Model):
 		{"Order.objects.filter(x=1)", "reference orders inferred"},
 		{"Order.objects.create(x=1)", "reference orders inferred"},
 	})
+}
+
+// writerModels hold bodies whose write is on something nobody can read.
+const writerModels = importModels + `
+from django.db.models import Manager, QuerySet
+from django.core.cache import cache
+from shop.helpers import load, store
+near = store.region("x")
+class Item(models.Model):
+    class Meta:
+        db_table = "items"
+class Cache:
+    def delete(self): pass
+def local(x): return x
+class Q(QuerySet):
+    def live(self): return self.filter(live=True)
+class P(Manager.from_queryset(Q)):
+    def do(self): self.all().delete()
+    def look(self): return self.count()
+class M(P):
+    def do(self): return self.count()
+    def listed(self):
+        rows = list(self.filter(x=1))
+        rows[0].delete()
+    def mapped(self):
+        d = {o.id: o for o in self.all()}
+        d[1].save()
+    def kept(self):
+        self.obj = self.get(x=1)
+        self.obj.delete()
+    def either(self):
+        (self.filter(x=1).first() or self.model(x=1)).save()
+    def given_query(self, qs):
+        self.count()
+        qs.filter(x=1).delete()
+    def given_typed(self, qs: "Q"):
+        self.count()
+        qs.update(x=1)
+    def given_django(self, qs: "QuerySet[Order]"):
+        self.count()
+        found = qs.filter(x=1)
+        found.update(x=1)
+    def given_plain(self, seen: dict):
+        self.count()
+        seen.update(x=1)
+    def one(self): return self.first()
+    def hidden(self): return pick(self)
+    def item(self): return Item.objects.first()
+    def closes(self):
+        row = self.one()
+        row.close()
+    def closes_hidden(self):
+        self.count()
+        row = self.hidden()
+        row.close()
+    def closes_chained(self):
+        self.count()
+        self.hidden()[0].close()
+    def peeks_hidden(self):
+        self.count()
+        row = self.hidden()
+        row.peek()
+    def explicit(self):
+        self.count()
+        P.do(self)
+    def explicit_read(self):
+        self.count()
+        Manager.filter(self, x=1)
+    def helped(self):
+        self.count()
+        load(self).delete()
+    def helped_here(self):
+        self.count()
+        row = local(self)
+        row.delete()
+    def relation(self):
+        for o in self.all():
+            o.items.all().delete()
+    def relation_chained(self):
+        self.get(x=1).items.all().delete()
+    def relation_held(self):
+        lines = self.get(x=1).items.all()
+        lines.delete()
+    def relation_row(self):
+        for line in self.get(x=1).items.all():
+            line.delete()
+    def cached(self, x):
+        d = {}
+        d.update(self.values_list("a", "b"))
+        cache.delete("x")
+        Cache().delete()
+        return d
+    def cached_by_key(self, x):
+        cache.delete(key="x")
+        store.delete(key="x")
+        store.rows.delete()
+        near.delete(key="x")
+        return self.count()
+    def stored_row(self, x):
+        self.count()
+        store.find(x).delete()
+    def shared_row(self):
+        global current
+        current = pick(self.all())
+        current.delete()
+    def other_row(self):
+        self.count()
+        row = self.item()
+        row.save()
+    def bulk_row(self):
+        self.in_bulk([1])[1].delete()
+    def later(self):
+        self.count()
+        on_commit(self.purge)
+    def held_method(self):
+        self.count()
+        g = self.purge
+        g()
+    def later_read(self):
+        self.count()
+        on_commit(self.look)
+    def later_django(self):
+        self.count()
+        on_commit(self.update)
+    def purge(self):
+        self.all().delete()
+class Order(models.Model):
+    objects = M()
+    class Meta:
+        db_table = "orders"
+    def close(self): self.save()
+    def peek(self): return self.x
+`
+
+func TestDjangoUnreadableWrites(t *testing.T) {
+	var rows [][2]string
+	for _, r := range [][2]string{
+		{"listed", "reference"}, {"mapped", "reference"}, {"kept", "reference"}, {"either", "reference"},
+		{"given_query", "reference"}, {"given_typed", "reference"}, {"given_django", "reference"}, {"given_plain", "read"},
+		{"closes", "readwrite"}, {"closes_hidden", "reference"}, {"closes_chained", "reference"}, {"peeks_hidden", "read"},
+		{"explicit", "reference"}, {"explicit_read", "read"}, {"helped", "reference"}, {"helped_here", "reference"},
+		{"relation", "read"}, {"relation_chained", "read"}, {"relation_held", "read"}, {"relation_row", "read"},
+		{"cached", "read"}, {"cached_by_key", "read"}, {"stored_row", "reference"}, {"shared_row", "reference"}, {"other_row", "read"}, {"bulk_row", "reference"},
+		{"later", "reference"}, {"held_method", "reference"}, {"later_read", "read"}, {"later_django", "reference"},
+	} {
+		rows = append(rows, [2]string{"Order.objects." + r[0] + "(x)", r[1] + " orders inferred via M." + r[0]})
+	}
+	runStatements(t, []src{{"shop/models.py", writerModels}, {"shop/helpers.py", "def load(x): return x.first()\n"}}, "from shop.models import Order\n", rows)
+}
+
+// `*extra` may put any class before Django's.
+func TestDjangoStarredBase(t *testing.T) {
+	runStatements(t, []src{{"shop/models.py", importModels + `
+class Star(*extra, models.Manager): pass
+class Keys(models.Manager, **options): pass
+class Order(models.Model):
+    star = Star()
+    keys = Keys()
+    class Meta:
+        db_table = "orders"
+`}}, "from shop.models import Order\n", [][2]string{
+		{"Order.star.filter(x=1)", "reference orders inferred"},
+		{"Order.keys.filter(x=1)", "read orders extracted"},
+	})
+}
+
+// What a manager's method returns is a row when each return of its body is.
+func TestDjangoReturnedRows(t *testing.T) {
+	const code = importModels + `
+from shop.helpers import load
+class Item(models.Model):
+    class Meta:
+        db_table = "items"
+class Q(models.QuerySet):
+    def newest(self): return self.order_by("-id").first()
+    def live(self): return self.filter(live=True)
+class M(models.Manager.from_queryset(Q)):
+    def build(self, **kw):
+        obj = self.model(**kw)
+        obj.save()
+        return obj
+    def maybe(self):
+        if x:
+            return None
+        return self.newest()
+    def made(self):
+        obj, created = self.get_or_create(x=1)
+        return obj
+    def mixed(self):
+        if x:
+            return self.newest()
+        return self.all()
+    def item(self): return Item.objects.first()
+    def hidden(self): return load(self)
+    def many(self): return list(self.all())
+    def create(self, **kw): return super().create(**kw)
+    def get(self, **kw): return Item.objects.first()
+class Order(models.Model):
+    objects = M()
+    class Meta:
+        db_table = "orders"
+def fetch(): return Order.objects.first()
+`
+	runStatements(t, []src{{"shop/models.py", code}, {"shop/helpers.py", "def load(x): return x.first()\n"}}, "from shop.models import Order, fetch\n", [][2]string{
+		{"o = Order.objects.newest()\no.save()", "read orders inferred via Q.newest; write orders inferred"},
+		{"Order.objects.newest().save()", "write orders inferred"},
+		{"o = Order.objects.maybe()\no.delete()", "read orders inferred via M.maybe; write orders inferred"},
+		{"o = Order.objects.made()\no.save()", "readwrite orders inferred via M.made; write orders inferred"},
+		{"o = Order.objects.build(x=1)\no.save()", "write orders inferred; write orders inferred via M.build"},
+		{"o = Order.objects.create(x=1)\no.save()", "write orders inferred; write orders inferred via M.create"},
+		{"for o in Order.objects.live():\n    o.save()", "read orders inferred via Q.live; write orders inferred"},
+		{"o = Order.objects.mixed()\no.save()", "read orders inferred via M.mixed"},
+		{"o = Order.objects.item()\no.save()", "reference orders inferred via M.item"},
+		{"o = Order.objects.get()\no.save()", "reference orders inferred via M.get"},
+		{"Order.objects.hidden().save()", "reference orders inferred via M.hidden"},
+	})
+	for body, want := range map[string]int{
+		"o = Order.objects.newest()\n    o.save()":           0,
+		"o = Order.objects.mixed()\n    o.save()":            1,
+		"o = Order.objects.item()\n    o.save()":             1,
+		"o = Order.objects.get()\n    o.save()":              1,
+		"o = Order.objects.hidden()\n    o.delete()":         1,
+		"o = Order.objects.hidden()\n    o.delete('x')":      0,
+		"o = Order.objects.hidden()\n    o.item.save()":      0,
+		"Order.objects.hidden().save()":                      1,
+		"Order.objects.item().save()":                        1,
+		"rows = Order.objects.many()\n    rows[0].delete()":  1,
+		"for o in Order.objects.many():\n        o.save()":   1,
+		"o = fetch()\n    o.save()":                          0,
+		"o = Order.objects.hidden()\n    o.update(x=1)":      0,
+		"o = Order.objects.newest()\n    o.item.delete()":    0,
+		"o = Order.objects.hidden()\n    log(o)\n    o.save": 0,
+	} {
+		files := parsePy(t, src{"shop/models.py", code}, src{"shop/helpers.py", "def load(x): return x.first()\n"},
+			src{"shop/views.py", "from shop.models import Order, fetch\ndef f():\n    " + body + "\n"})
+		if got := RecogniseModels(files, 5).Unattached["unknown_instance"]; got != want {
+			t.Errorf("%s: %d unknown_instance, want %d", body, got, want)
+		}
+	}
 }

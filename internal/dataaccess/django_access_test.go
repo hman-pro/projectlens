@@ -1153,6 +1153,26 @@ var hostileShapes = map[string]func(n int) []src{
 			lines(n, "class M#(M):\n    def f(self):\n        return self.g#().h#()\nclass A#(models.Model):\n    objects = M#()\n")},
 			{"shop/views.py", lines(n, "from shop.big import A#\nA#.objects.f()\nA#.objects.g#()\n")}}
 	},
+	"query sets of either kind": func(n int) []src {
+		const kinds = 6
+		var b strings.Builder
+		b.WriteString(importModels + lines(kinds, "class Q#(models.QuerySet):\n    x = 1\n") + "class M(models.Manager):\n")
+		for level := range 3 {
+			for i := range kinds {
+				fmt.Fprintf(&b, "    def l%d_%d(self):\n", level, i)
+				for j := range kinds {
+					if level == 0 {
+						fmt.Fprintf(&b, "        if x: return Q%d(self.model)\n", (i+j)%kinds)
+					} else {
+						fmt.Fprintf(&b, "        if x: return self.l%d_%d()\n", level-1, (i+j)%kinds)
+					}
+				}
+			}
+		}
+		b.WriteString("    def long(self):\n        q = self.l2_0()\n" + strings.Repeat("        q"+strings.Repeat(".filter()", 5)+"\n", 20))
+		b.WriteString(lines(n, "class A#(models.Model):\n    objects = M()\n"))
+		return []src{{"shop/big.py", b.String()}, {"shop/views.py", lines(n, "from shop.big import A#\nA#.objects.long()\nA#.objects.l2_0().filter()\n")}}
+	},
 	"nested functions": func(n int) []src {
 		var b strings.Builder
 		for i := range 90 {
@@ -1184,5 +1204,41 @@ func TestDjangoAccessWorkIsLinear(t *testing.T) {
 				t.Errorf("work %d for %d, %d for %d", once, n, twice, 2*n)
 			}
 		})
+	}
+}
+
+// What many callers ask is worked out once: the total for 300 of them stays
+// under a fixed number, which it passes when any of the answers behind it (of
+// a method's facts or effect, a lookup along the bases, an import, a query set
+// of two kinds) is worked out for each caller again.
+func TestDjangoAnswersAreShared(t *testing.T) {
+	const n = 300
+	var bases, steps strings.Builder
+	for i := range 20 {
+		fmt.Fprintf(&bases, "class M%d(M%d): pass\n", i+1, i)
+		fmt.Fprintf(&steps, "    def s%d(self):\n        return self.filter(x=1)\n", i)
+	}
+	files := []src{
+		{"shop/big.py", importModels + "class Q(models.QuerySet): pass\nclass M0(models.Manager):\n" + steps.String() +
+			"    def long(self):\n" + lines(20, "        self.s#()\n") +
+			"    def two(self):\n        return Q(self.model) if x else self.filter()\n" + bases.String() +
+			"class M(M20):\n" + lines(n, "    def m#(self):\n        self.long()\n") + "class A(models.Model):\n    objects = M()\n    class Meta:\n        db_table = \"a\"\n"},
+		{"shop/r0.py", "from shop.big import A\n"},
+	}
+	for i := range 6 {
+		files = append(files, src{fmt.Sprintf("shop/r%d.py", i+1), fmt.Sprintf("from shop.r%d import A\n", i)})
+	}
+	for i := range n {
+		files = append(files, src{fmt.Sprintf("shop/v%d.py", i),
+			fmt.Sprintf("from shop.r6 import A\nA.objects.m%d()\nA.objects.long()\nA.objects.two()%s\n", i, strings.Repeat(".filter()", 20))})
+	}
+	r := newAccessReader(newDjangoIndex(parsePy(t, files...)), 3)
+	r.read()
+	if len(r.accesses) != 3*n {
+		t.Errorf("%d accesses, want %d", len(r.accesses), 3*n)
+	}
+	const limit = 32_000
+	if r.work > limit {
+		t.Errorf("work %d, want at most %d", r.work, limit)
 	}
 }

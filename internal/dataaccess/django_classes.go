@@ -176,9 +176,11 @@ var (
 	allName    = regexp.MustCompile(`\w+`)
 )
 
-// literalAll reads a module's __all__, when it is one list or tuple of plain
-// strings that nothing changes: the rule Symbol.Exported follows.
-func literalAll(f *syntax.FileResult) (map[string]bool, bool) {
+// literalAll reads a module's __all__, when its one binding is a list or tuple
+// of plain strings and nothing else in the module names it. The facts do not
+// show whether that binding stands under a condition.
+func literalAll(fc *fileCtx) (map[string]bool, bool) {
+	f := fc.f
 	n := 0
 	for i := range f.Assigns {
 		if a := &f.Assigns[i]; a.Target == "__all__" {
@@ -187,7 +189,9 @@ func literalAll(f *syntax.FileResult) (map[string]bool, bool) {
 			}
 		}
 	}
-	if n == 0 {
+	if n == 0 || slices.ContainsFunc(f.Uses, func(u syntax.Use) bool { return u.Name == "__all__" }) ||
+		slices.ContainsFunc(f.Locals, func(l syntax.Local) bool { return l.Name == "__all__" && !l.Declared }) ||
+		slices.ContainsFunc(fc.imports, func(r syntax.Reference) bool { return r.Name == "__all__" }) {
 		return nil, false
 	}
 	for i := range f.Calls {

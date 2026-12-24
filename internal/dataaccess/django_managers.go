@@ -111,7 +111,7 @@ func (ix *djangoIndex) addMade(fc *fileCtx, name string, base, queries []string)
 var (
 	basePlain = regexp.MustCompile(`^[\w.]+\s*(\[.*\])?$`)
 	baseMade  = regexp.MustCompile(`^([A-Za-z_][\w.]*)(?:\[.*?\])?\.from_queryset\(\s*(?:queryset_class\s*=\s*)?([A-Za-z_][\w.]*)(?:\[[^()]*\])?\s*(?:,[^()]*)?\)$`)
-	baseKey   = regexp.MustCompile(`^(\w+\s*=[^=]|\*)`)
+	baseKey   = regexp.MustCompile(`^(\w+\s*=[^=]|\*\*)`)
 )
 
 // addMadeBases completes the bases of c. The facts hold only those that are
@@ -564,16 +564,35 @@ func (r *accessReader) stepOf(a *ormAlt, name string, ask asking) calledStep {
 	return out
 }
 
+type eitherKey struct {
+	mgr   *ormManager
+	after *pyClass
+	name  string
+}
+
+// eitherStep is the answer of queryStep for a query set of two kinds.
+type eitherStep struct {
+	def   *methodDef
+	step  ormStep
+	known bool
+}
+
 // queryStep finds method name on query set m: a definition of the project's,
 // or a step whose direction is known or not.
 func (r *accessReader) queryStep(m *ormManager, after *pyClass, name string) (*methodDef, ormStep, bool) {
 	if m.either[0] != nil {
-		def, st, known := r.queryStep(m.either[0], after, name)
-		def2, st2, known2 := r.queryStep(m.either[1], after, name)
-		if def != def2 || st != st2 || known != known2 {
-			return nil, djangoSteps[name], false
+		k := eitherKey{m, after, name}
+		out, ok := r.shared[k]
+		if !ok {
+			r.work++
+			def, st, known := r.queryStep(m.either[0], after, name)
+			out = eitherStep{def, st, known}
+			if def, st, known = r.queryStep(m.either[1], after, name); out != (eitherStep{def, st, known}) {
+				out = eitherStep{step: djangoSteps[name]}
+			}
+			r.shared[k] = out
 		}
-		return def, st, known
+		return out.def, out.step, out.known
 	}
 	if m.cls != nil {
 		switch f := r.along(m.cls, after, name); f.place {

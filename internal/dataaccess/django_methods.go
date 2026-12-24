@@ -101,10 +101,12 @@ type methodKey struct {
 }
 
 // asking is who asks: how many methods deep it may still look for what a
-// method returns, and the budget that pays, nil outside method bodies.
+// method returns, and the budget that pays, nil outside method bodies. An
+// answer in paid was charged to it once already.
 type asking struct {
 	depth  int
 	budget *visits
+	paid   map[returnKey]bool
 }
 
 // --- bodies ---
@@ -114,6 +116,7 @@ type methodBody struct {
 	calls   []*syntax.Call
 	loops   []*syntax.Local
 	returns []*syntax.Return // its own only
+	reads   []string         // the names it reads as `self.name`, not called
 }
 
 func (s *fileScopes) body(sym int) *methodBody {
@@ -152,6 +155,12 @@ func (s *fileScopes) readBodies() map[int]*methodBody {
 		if l := &f.Locals[i]; l.FromSymbol >= 0 && l.From != nil && l.FromKind == syntax.FromIter {
 			b := at(owner[l.FromSymbol])
 			b.loops = append(b.loops, l)
+		}
+	}
+	for i := range f.Uses {
+		if u := &f.Uses[i]; u.FromSymbol >= 0 && u.Self {
+			b := at(owner[u.FromSymbol])
+			b.reads = append(b.reads, u.Name)
 		}
 	}
 	for i := range f.Returns {
@@ -223,10 +232,12 @@ type returnKey struct {
 	depth int
 }
 
-// returned is what a method returns when that is a query set of its model;
-// the zero value is anything else, or unknown.
+// returned is what a method returns when that is a query set of its model, a
+// row of it, or another model's (foreign); the zero value is anything else, or
+// unknown.
 type returned struct {
-	query bool
+	query, row, foreign bool
+
 	mgr   *ormManager
 	plain bool
 	cost  int
@@ -242,7 +253,7 @@ func (r *accessReader) returns(k methodKey, ask asking) returned {
 	ret, ok := r.returnsOf[key]
 	if !ok {
 		budget := &visits{left: r.ix.limits.method}
-		ret = r.scopesOf(k.def.fc).within(k, asking{ask.depth - 1, budget}).readReturns()
+		ret = r.scopesOf(k.def.fc).within(k, asking{ask.depth - 1, budget, map[returnKey]bool{}}).readReturns()
 		if budget.spent {
 			ret = returned{}
 		}
@@ -250,8 +261,15 @@ func (r *accessReader) returns(k methodKey, ask asking) returned {
 		r.work += ret.cost
 		r.returnsOf[key] = ret
 	}
-	if !ask.budget.take(ret.cost) {
+	cost := ret.cost
+	if ask.paid[key] {
+		cost = 1
+	}
+	if !ask.budget.take(cost) {
 		return returned{}
+	}
+	if ask.paid != nil {
+		ask.paid[key] = true
 	}
 	return ret
 }
@@ -268,6 +286,22 @@ func (s *fileScopes) readReturns() returned {
 	v := mergeAll(vs)
 	if v.unknown || v.unseen || v.many {
 		return returned{}
+	}
+	all := func(is func(a *ormAlt) bool) bool {
+		for i := range v.alts {
+			if !is(&v.alts[i]) {
+				return false
+			}
+		}
+		return len(v.alts) > 0
+	}
+	switch {
+	case all(func(a *ormAlt) bool { return a.kind == ormRow && sameTable(a.model, k.model) }):
+		return returned{row: true}
+	case all(func(a *ormAlt) bool {
+		return a.kind != ormOver && a.model.table != "" && k.model.table != "" && a.model.table != k.model.table
+	}):
+		return returned{foreign: true}
 	}
 	var out returned
 	for i := range v.alts {
@@ -417,16 +451,23 @@ func outcomeOf(a *ormAlt, of func(methodKey) effect) (o outcome) {
 type methodFacts struct {
 	effect effect
 	chains []ormAlt
+	maybe  []methodKey // methods the body may call, on something nobody can read or by handing them over
 	calls  []methodKey
 	cost   int
 	spent  bool // too long to read
+}
+
+func (f *methodFacts) maybeCall(k methodKey) {
+	if !slices.Contains(f.maybe, k) {
+		f.maybe = append(f.maybe, k)
+	}
 }
 
 func (r *accessReader) factsOf(k methodKey) *methodFacts {
 	f := r.facts[k]
 	if f == nil {
 		budget := &visits{left: r.ix.limits.method}
-		f = r.scopesOf(k.def.fc).within(k, asking{maxMethodDepth, budget}).readFacts()
+		f = r.scopesOf(k.def.fc).within(k, asking{maxMethodDepth, budget, map[returnKey]bool{}}).readFacts()
 		if budget.spent {
 			f = &methodFacts{spent: true}
 		}
@@ -450,11 +491,22 @@ func (s *fileScopes) readFacts() *methodFacts {
 			f.effect |= mayWrite // raw SQL, or a chain without a root
 			continue
 		}
-		if s.mayWriteRow(c, steps, root) {
-			f.effect |= mayWrite
+		if s.explicit(f, c, steps, root) {
 			continue
 		}
-		v, _ := s.chain(steps, root, c.FromSymbol)
+		last := len(steps) - 1
+		v, _ := s.walk(steps, root, c.FromSymbol, func(from *ormValue, i int) {
+			args := steps[i].args
+			if i == last {
+				args = c.Expr.Args // a spine has none
+			}
+			if s.mayWrite(f, from, steps[i], args) && (root != nil || !s.shared(steps[:i], c.FromSymbol)) {
+				f.effect |= mayWrite
+			}
+		})
+		if v.missed && instanceWrites[c.Expr.Text] && bareArgs(c.Expr.Args) {
+			f.effect |= mayWrite
+		}
 		sure := !v.unknown && !v.unseen && !v.many &&
 			!slices.ContainsFunc(v.alts, func(a ormAlt) bool { return !sameTable(a.model, k.model) })
 		for _, a := range v.alts {
@@ -479,6 +531,21 @@ func (s *fileScopes) readFacts() *methodFacts {
 			}
 		}
 	}
+	for _, name := range body.reads {
+		if !s.tick(1) {
+			return f
+		}
+		s.handedOver(f, name)
+	}
+	for _, k := range f.maybe {
+		if !s.tick(len(f.maybe)) {
+			return f
+		}
+		if !called[k] {
+			called[k] = true
+			f.calls = append(f.calls, k)
+		}
+	}
 	for _, l := range body.loops { // for order in self
 		if !s.tick(1) {
 			return f
@@ -492,29 +559,90 @@ func (s *fileScopes) readFacts() *methodFacts {
 	return f
 }
 
-// mayWriteRow reports a write on a variable of the method that nobody can
-// read, and that may hold a row or query set of the model: `row = self.newest()`,
-// then `row.delete()`. A save() or delete() with positional arguments is
-// another library's.
-func (s *fileScopes) mayWriteRow(c *syntax.Call, steps []chainStep, root *syntax.Expr) bool {
-	if root != nil || len(steps) < 2 || !slices.ContainsFunc(steps[1:], func(st chainStep) bool { return st.called && writing(st.name) }) {
+// mayWrite looks at one step of a chain in the method's body, taken from v,
+// for a write on something nobody can read that may be a row or query set of
+// the model: `rows[0].delete()`. A relation of a row is none, nor is a save()
+// or delete() with a positional argument (`cache.delete("x")`). update() and
+// the like count where v is known to come from the model or to be a query set.
+// A method of the model called on something lost is kept in f.maybe.
+func (s *fileScopes) mayWrite(f *methodFacts, v *ormValue, st chainStep, args []syntax.Expr) bool {
+	if !st.called {
 		return false
 	}
-	k, ok := s.variable(steps[0], c.FromSymbol)
-	if !ok || k.sym < 0 {
+	unread := (v.unknown || v.unseen || v.many) && !v.apart
+	lost := v.lost && !v.apart
+	for i := range v.alts {
+		if a := &v.alts[i]; a.kind == ormOver && !a.apart && sameTable(a.model, s.method.model) {
+			unread, lost = true, lost || a.lost
+		}
+	}
+	switch {
+	case unread && instanceWrites[st.name] && bareArgs(args), (lost || v.queries) && writing(st.name):
+		return true
+	case lost:
+		row := ormAlt{kind: ormRow, model: s.method.model}
+		if def := s.r.instanceMethod(&row, st.name); def != nil {
+			f.maybeCall(methodKey{def: def, model: row.model})
+		}
+	}
+	return false
+}
+
+// shared reports steps that name an object of a module, an import or a
+// module-level variable (`cache`, `settings.store`): not what a method found.
+func (s *fileScopes) shared(steps []chainStep, sym int) bool {
+	if calls(steps) > 0 {
 		return false
 	}
-	v := s.valueOf(k)
-	if len(v.alts) > 0 || !v.unknown {
+	at, ok := s.lookup(sym, steps[0].name)
+	k := scopeName{at, steps[0].name}
+	return ok && !s.elsewhere[k] && (at < 0 || !s.plain[k])
+}
+
+// explicit is a call of a method through its class, `Base.archive(self)`:
+// what it does is not followed, unless Django says it only reads.
+func (s *fileScopes) explicit(f *methodFacts, c *syntax.Call, steps []chainStep, root *syntax.Expr) bool {
+	last := len(steps) - 1
+	if root != nil || last < 1 || calls(steps[:last]) > 0 || len(c.Expr.Args) == 0 || c.Expr.Args[0].Kind != syntax.ExprName {
 		return false
 	}
-	return v.lost || len(steps) == 2 && instanceWrites[steps[1].name] &&
-		!slices.ContainsFunc(c.Expr.Args, func(a syntax.Expr) bool { return a.Key == "" && a.Text != "**" })
+	arg := s.eval(&c.Expr.Args[0], c.FromSymbol)
+	if !slices.ContainsFunc(arg.alts, func(a ormAlt) bool { return a.kind == ormQuery && sameTable(a.model, s.method.model) }) {
+		return false
+	}
+	v, n := s.root(steps[:last], c.FromSymbol)
+	if n != last || v.class == nil {
+		return false
+	}
+	switch _, st, known := s.r.queryStep(v.class, nil, steps[last].name); {
+	case !known || st.dir != "" && st.dir != DirRead:
+		f.effect |= mayWrite
+	case st.dir == DirRead:
+		f.effect |= reads
+	}
+	return true
+}
+
+// handedOver looks at `self.name` where it is not called: whoever gets the
+// method may call it.
+func (s *fileScopes) handedOver(f *methodFacts, name string) {
+	k := s.method
+	if !k.def.self || k.mgr == nil {
+		return
+	}
+	switch c := s.r.stepOf(&ormAlt{kind: ormQuery, model: k.model, mgr: k.mgr}, name, s.ask); {
+	case c.def != nil:
+		f.maybeCall(methodKey{def: c.def, mgr: c.mgr, model: k.model})
+	case writing(name):
+		f.effect |= mayWrite
+	}
 }
 
 // effectOf is what method k does to its model, the project methods it calls
-// included, maxMethodDepth deep. A cycle adds nothing: the answer is the
-// least one that holds for all methods together.
+// included, maxMethodDepth deep. The methods are added up again and again,
+// from no effect at all, until nothing changes, so a cycle adds nothing. A
+// step can also take effects away (a write that follows a read), so this may
+// never settle: after maxSettling rounds the answer is mayWrite, a reference.
 func (r *accessReader) effectOf(k methodKey) effect {
 	e, ok := r.effects[k]
 	if !ok {
@@ -565,6 +693,12 @@ func (r *accessReader) readEffect(top methodKey) effect {
 				r.work++
 				o := outcomeOf(&f.chains[i], of)
 				e |= o.effect
+			}
+			for _, m := range f.maybe {
+				r.work++
+				if got := of(m); got&writes != 0 || m.mgr != nil && got&mayWrite != 0 {
+					e |= mayWrite
+				}
 			}
 			if e != effects[k] {
 				effects[k], settled = e, false

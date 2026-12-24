@@ -139,7 +139,7 @@ func newLimitedIndex(files []syntax.FileResult, l limits) *djangoIndex {
 	modules := map[[2]string]int{}
 	for _, fc := range ix.files {
 		k := [2]string{fc.f.Project, fc.f.Package}
-		all, ok := literalAll(fc.f)
+		all, ok := literalAll(fc)
 		if n := modules[k]; ok && n == 0 {
 			ix.rx.exports[k] = all
 		} else if n > 0 { // shop.py beside shop/__init__.py: either may be it
