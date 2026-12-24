@@ -218,6 +218,29 @@ func TestWalk_MultiLanguage(t *testing.T) {
 	}
 }
 
+// TestWalk_ManagePyIsMarkerAndSource: a Django manage.py marks its directory
+// as a project root and, unlike the other markers, stays in the index.
+func TestWalk_ManagePyIsMarkerAndSource(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "backend/manage.py", "from django.core.management import execute_from_command_line\n")
+	writeFile(t, dir, "backend/shop/models.py", "class Order:\n    pass\n")
+
+	res, err := Walk(dir, classifier.DefaultConfig())
+	if err != nil {
+		t.Fatalf("Walk: %v", err)
+	}
+	for rel, pkg := range map[string]string{"backend/manage.py": "manage", "backend/shop/models.py": "shop.models"} {
+		e := findEntry(t, res, rel)
+		if e == nil {
+			t.Errorf("%s not in census", rel)
+			continue
+		}
+		if e.PackageName != pkg || e.Project.Key != "backend" {
+			t.Errorf("%s: package %q, project %q; want %q, \"backend\"", rel, e.PackageName, e.Project.Key, pkg)
+		}
+	}
+}
+
 func TestWalk_PrunesHiddenAndExcludedDirs(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, "app/main.py", "x = 1\n")

@@ -39,6 +39,10 @@ var pythonMarkers = map[string]bool{
 	"setup.cfg":      true,
 }
 
+// managePy is Django's command-line entry point. Django puts its directory on
+// the import path, so it marks a Python import root when isDjangoRoot agrees.
+const managePy = "manage.py"
+
 // testProjectIDs are the exact, lower-case package and assembly ids that mark a
 // C# test project (research R10). Read-only after init.
 var testProjectIDs = map[string]bool{
@@ -61,16 +65,23 @@ const testSDKName = "mstest.sdk"
 
 // IsProjectMarker reports whether the repo-relative path names a project
 // marker file the census should collect (*.csproj, pyproject.toml, setup.py,
-// setup.cfg).
+// setup.cfg, manage.py). Whether a manage.py counts is BuildProjectIndex's call.
 func IsProjectMarker(relPath string) bool {
 	base := path.Base(relPath)
-	return strings.HasSuffix(base, ".csproj") || pythonMarkers[base]
+	return strings.HasSuffix(base, ".csproj") || pythonMarkers[base] || base == managePy
+}
+
+// IsSourceMarker reports whether a marker file is also source to index, which
+// only manage.py is.
+func IsSourceMarker(relPath string) bool {
+	return path.Base(relPath) == managePy
 }
 
 // BuildProjectIndex builds the project index from marker file paths
 // (repo-relative, slash-separated). readFile reads a marker by that same path;
-// it is used only to classify .csproj files as test projects, and a read error
-// leaves the project classified as non-test.
+// it is used to classify .csproj files as test projects, where a read error
+// leaves the project classified as non-test, and to decide whether a manage.py
+// marks a project, where a read error means it does not.
 func BuildProjectIndex(markers []string, readFile func(string) ([]byte, error)) *ProjectIndex {
 	idx := &ProjectIndex{
 		csharp: make(map[string]Project),
@@ -97,7 +108,35 @@ func BuildProjectIndex(markers []string, readFile func(string) ([]byte, error)) 
 			idx.python[dir] = Project{Language: "python", Key: dir, Root: dir}
 		}
 	}
+	// After the packaging markers, and a parent before its src/ ("manage.py"
+	// sorts before "src/"): isDjangoRoot looks up the project above.
+	for _, m := range sorted {
+		if dir := cleanDir(path.Dir(m)); path.Base(m) == managePy && idx.isDjangoRoot(m, dir, readFile) {
+			idx.python[dir] = Project{Language: "python", Key: dir, Root: dir}
+		}
+	}
 	return idx
+}
+
+// isDjangoRoot reports whether the manage.py at m, in directory dir, marks dir
+// as an import root. Names never resolve across projects, so a wrong yes breaks
+// code that resolves without it. It is no for a manage.py that is not Django's,
+// that sits inside a package (its modules are imported through the package), or
+// that sits in the src/ of the project above, which PythonModulePath already
+// strips.
+func (idx *ProjectIndex) isDjangoRoot(m, dir string, readFile func(string) ([]byte, error)) bool {
+	if readFile == nil {
+		return false
+	}
+	content, err := readFile(m)
+	if err != nil || !bytes.Contains(content, []byte("django.core.management")) && !bytes.Contains(content, []byte("DJANGO_SETTINGS_MODULE")) {
+		return false
+	}
+	if _, err := readFile(path.Join(dir, "__init__.py")); err == nil {
+		return false
+	}
+	// ProjectFor(dir) is the project that owns dir's parent.
+	return dir != path.Join(idx.ProjectFor("python", dir).Root, "src")
 }
 
 // ProjectFor returns the project that owns relPath for lang: the nearest

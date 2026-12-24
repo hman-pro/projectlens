@@ -55,8 +55,9 @@ type Result struct {
 // global exclude pattern matches are pruned without being read. The built-in
 // C# and Python excludes (bin/, obj/, venv/, ...) never prune: they apply per
 // file, so Go files under such directories are still indexed (FR-026). Project markers
-// (*.csproj, pyproject.toml, setup.py, setup.cfg) are collected on the same
-// walk and decide each file's project, C# test status and Python module path.
+// (*.csproj, pyproject.toml, setup.py, setup.cfg, manage.py) are collected on
+// the same walk and decide each file's project, C# test status and Python module
+// path; only manage.py is also indexed.
 func Walk(repoPath string, cfg classifier.Config) (*Result, error) {
 	var sources, markers []string // repo-relative, slash-separated
 
@@ -81,7 +82,9 @@ func Walk(repoPath string, cfg classifier.Config) (*Result, error) {
 		}
 		if syntax.IsProjectMarker(rel) {
 			markers = append(markers, rel)
-			return nil
+			if !syntax.IsSourceMarker(rel) {
+				return nil
+			}
 		}
 		if classifier.LanguageFromPath(rel) != classifier.LangUnknown {
 			sources = append(sources, rel)

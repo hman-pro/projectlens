@@ -251,6 +251,108 @@ func TestIndexer_ModelTables_Incremental(t *testing.T) {
 	assertNoOrphanEdges(t, db)
 }
 
+// managePy is the part of Django's generated manage.py the project rule reads.
+const managePy = "import sys\n\nfrom django.core.management import execute_from_command_line\n\nexecute_from_command_line(sys.argv)\n"
+
+// djangoSubdirRepo is shop-svc's code under backend/, without its packaging
+// file, plus the given files.
+func djangoSubdirRepo(t *testing.T, files map[string]string) string {
+	t.Helper()
+	repo := tempRepo(t, files)
+	copyTree(t, filepath.Join(djangoFixture, "shop-svc", "shop"), filepath.Join(repo, "backend", "shop"))
+	commitAll(t, repo, "backend")
+	return repo
+}
+
+// underBackend moves the file paths of expected rows under backend/.
+func underBackend(rows []string) []string {
+	out := make([]string, len(rows))
+	for i, r := range rows {
+		out[i] = strings.NewReplacer("file:shop/", "file:backend/shop/", "|shop/", "|backend/shop/").Replace(r)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// TestIndexer_ModelTables_ManagePySubdirectory: a Django project in a
+// subdirectory with only manage.py lists the same tables and accesses as one
+// at the repository root, also below a packaging file.
+func TestIndexer_ModelTables_ManagePySubdirectory(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"no other marker":      {"backend/manage.py": managePy},
+		"packaging file above": {"backend/manage.py": managePy, "pyproject.toml": "[tool.ruff]\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := testdb.Scratch(t, "ix_models_managepy")
+			runIndexerWith(t, db, djangoSubdirRepo(t, files), true, Options{})
+			checkRows(t, "edges", ormEdgeRows(t, db), underBackend(shopEdges))
+			checkRows(t, "models", modelRows(t, db), underBackend(shopModels))
+		})
+	}
+}
+
+// TestIndexer_ModelTables_ManagePyAdded: an ordinary run after manage.py
+// appears re-stores the unchanged files under their new names.
+func TestIndexer_ModelTables_ManagePyAdded(t *testing.T) {
+	db := testdb.Scratch(t, "ix_models_managepy_add")
+	repo := djangoSubdirRepo(t, map[string]string{"README.md": "shop\n"})
+	checkPackage := func(want string) {
+		t.Helper()
+		got := queryStrings(t, db, `SELECT package_name FROM files WHERE path = 'backend/shop/models.py'`)
+		if !reflect.DeepEqual(got, []string{want}) {
+			t.Errorf("package = %v, want %s", got, want)
+		}
+	}
+	runIndexerWith(t, db, repo, true, Options{})
+	checkPackage("backend.shop.models")
+
+	writeFile(t, filepath.Join(repo, "backend/manage.py"), managePy)
+	commitAll(t, repo, "add manage.py")
+	runIndexerWith(t, db, repo, false, Options{})
+	checkPackage("shop.models")
+	checkRows(t, "edges", ormEdgeRows(t, db), underBackend(shopEdges))
+	checkRows(t, "models", modelRows(t, db), underBackend(shopModels))
+	assertNoOrphanEdges(t, db)
+	assertMatchesFullRun(t, db, repo)
+}
+
+// TestIndexer_ModelTables_ManagePyBoundary: what docs/operations.md says about
+// code on both sides of a manage.py project. Table accesses follow a package's
+// own name across it and calls do not; accesses through a name that starts with
+// the directory need an __init__.py that keeps the directory a package.
+func TestIndexer_ModelTables_ManagePyBoundary(t *testing.T) {
+	const model = "from django.db import models\n\n\nclass Order(models.Model):\n    pass\n\n\ndef helper():\n    return 1\n"
+	view := func(module string) string {
+		return "from " + module + " import Order, helper\n\n\ndef listing():\n    helper()\n    return Order.objects.all()\n"
+	}
+	for name, tt := range map[string]struct {
+		files           map[string]string
+		accesses, calls int
+	}{
+		"package beside the directory": {map[string]string{
+			"common/models.py": model, "backend/shop/views.py": view("common.models")}, 1, 0},
+		// The call is still found: helper is the only one of that name in the project.
+		"named through the directory": {map[string]string{
+			"backend/shop/models.py": model, "backend/shop/views.py": view("backend.shop.models")}, 0, 1},
+		"named through the directory, kept a package": {map[string]string{
+			"backend/__init__.py": "", "backend/shop/models.py": model, "backend/shop/views.py": view("backend.shop.models")}, 1, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tt.files["backend/manage.py"] = managePy
+			db := testdb.Scratch(t, "ix_models_managepy_edge")
+			runIndexerWith(t, db, tempRepo(t, tt.files), true, Options{})
+			if rows := ormEdgeRows(t, db); len(rows) != tt.accesses {
+				t.Errorf("table accesses = %v, want %d", rows, tt.accesses)
+			}
+			calls := count(t, db, `SELECT count(*) FROM edges e JOIN symbols s ON s.id = e.source_id JOIN symbols g ON g.id = e.target_id
+				WHERE e.edge_type = 'calls' AND e.source_type = 'symbol' AND e.target_type = 'symbol' AND s.name = 'listing' AND g.name = 'helper'`)
+			if calls != tt.calls {
+				t.Errorf("listing -> helper calls = %d, want %d", calls, tt.calls)
+			}
+		})
+	}
+}
+
 // TestIndexer_ModelTables_SharedScip: shop/reports.py and
 // shop/reports/__init__.py both declare python . shop.reports . report(); its
 // orm accesses are skipped, as data accesses are, and the others are stored.
