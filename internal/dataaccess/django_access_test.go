@@ -321,10 +321,10 @@ def i():
 def j():
     parcel = Parcel.objects.first()
     parcel.save()
-`, want: []string{"a reference parcels inferred", "b reference parcels inferred", "c write parcels extracted",
-			"d reference parcels inferred", "e reference parcels inferred", "g write parcels extracted",
-			"h reference orders inferred", "i reference parcels inferred", "i read orders extracted",
-			"j reference parcels inferred", "j write parcels inferred"}},
+`, want: []string{"a write parcels extracted", "b read parcels inferred", "c write parcels extracted",
+			"d read parcels extracted", "e read parcels extracted", "g write parcels extracted",
+			"h reference orders inferred", "i read parcels extracted", "i read orders extracted",
+			"j read parcels extracted", "j write parcels inferred"}},
 		{name: "conditional expressions", code: `
 def a(flag):
     (Order if flag else Item).objects.create()
@@ -1109,6 +1109,50 @@ var hostileShapes = map[string]func(n int) []src{
 		return []src{{"shop/views.py", shopImports + "def f():\n" +
 			lines(n, "    a# = Order.objects.all()\n    b# = a# if x else Order.objects.none()\n    b#.delete()\n    qs = Order.objects.all()\n    qs = qs.exclude()\n    c = qs\n    for o in c: pass\n")}}
 	},
+	"many models with one manager whose method is long": func(n int) []src {
+		return []src{{"shop/big.py", importModels + "class M(models.Manager):\n    def long(self):\n" + lines(n, "        self.filter(x=#)\n") +
+			lines(n, "class M#(models.Model):\n    objects = M()\n")},
+			{"shop/views.py", lines(n, "from shop.big import M#\nM#.objects.long()\n")}}
+	},
+	"a method that calls the next": func(n int) []src {
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, "    def m%d(self):\n        return self.m%d()\n", i, i+1)
+		}
+		return []src{{"shop/big.py", importModels + "class M(models.Manager):\n" + b.String() + "class A(models.Model):\n    objects = M()\n"},
+			{"shop/views.py", "from shop.big import A\n" + lines(n, "A.objects.m#()\n")}}
+	},
+	"methods that call many others": func(n int) []src {
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, "    def m%d(self):\n", i)
+			for j := range 8 {
+				fmt.Fprintf(&b, "        x%d = self.m%d()\n", j, (i*7+j*31+1)%n)
+			}
+			b.WriteString("        return x0 if y else x1\n")
+		}
+		return []src{{"shop/big.py", importModels + "class M(models.Manager):\n" + b.String() + "class A(models.Model):\n    objects = M()\n"},
+			{"shop/views.py", "from shop.big import A\n" + lines(n, "A.objects.m#().delete()\n")}}
+	},
+	"managers deriving from one another": func(n int) []src {
+		var b strings.Builder
+		b.WriteString(importModels + "class M0(models.Manager):\n    def last(self):\n        return self.all()\n")
+		for i := range n {
+			fmt.Fprintf(&b, "class M%d(M%d):\n    def get_queryset(self):\n        return super().get_queryset().filter()\n", i+1, i)
+			fmt.Fprintf(&b, "class A%d(models.Model):\n    objects = M%d()\n", i, i)
+		}
+		return []src{{"shop/big.py", b.String()}, {"shop/views.py", lines(n, "from shop.big import A#\nA#.objects.filter().last()\nA#.objects.last()\n")}}
+	},
+	"instances of many models with one long method": func(n int) []src {
+		return []src{{"shop/big.py", importModels + "class Base(models.Model):\n    class Meta:\n        abstract = True\n    def long(self):\n" +
+			lines(n, "        self.f#()\n") + "        self.save()\n" + lines(n, "class M#(Base): pass\n")},
+			{"shop/views.py", lines(n, "from shop.big import M#\nM#().long()\n")}}
+	},
+	"managers with alternatives": func(n int) []src {
+		return []src{{"shop/big.py", importModels + "if X:\n    class M(models.Manager): pass\nelse:\n    class M(models.Manager):\n        x = 1\n" +
+			lines(n, "class M#(M):\n    def f(self):\n        return self.g#().h#()\nclass A#(models.Model):\n    objects = M#()\n")},
+			{"shop/views.py", lines(n, "from shop.big import A#\nA#.objects.f()\nA#.objects.g#()\n")}}
+	},
 	"nested functions": func(n int) []src {
 		var b strings.Builder
 		for i := range 90 {
@@ -1119,22 +1163,25 @@ var hostileShapes = map[string]func(n int) []src{
 }
 
 // Work grows with the input: twice the code, about twice the steps, the
-// resolution of names included.
+// resolution of names and methods included.
 func TestDjangoAccessWorkIsLinear(t *testing.T) {
+	// Each wildcard takes at least two steps, each statement of a method one:
+	// a question that can has used up its budget at n already, and costs no
+	// more at 2n.
+	const n = 200
+	small := limits{names: 2 * n, method: n}
 	for name, shape := range hostileShapes {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			work := func(n int) int {
-				r := newAccessReader(newDjangoIndex(parsePy(t, append([]src{{"shop/models.py", shopModels}}, shape(n)...)...)), 3)
+				files := parsePy(t, append([]src{{"shop/models.py", shopModels}}, shape(n)...)...)
+				r := newAccessReader(newLimitedIndex(files, small), 3)
 				r.read()
 				return r.work
 			}
-			// Each wildcard takes at least two steps: here a question has
-			// used up maxVisits and costs no more.
-			n := maxVisits / 2
-			small, large := work(n), work(2*n)
-			if small == 0 || large > 2*small+small/4 {
-				t.Errorf("work %d for %d, %d for %d", small, n, large, 2*n)
+			once, twice := work(n), work(2*n)
+			if once == 0 || twice > 2*once+once/4 {
+				t.Errorf("work %d for %d, %d for %d", once, n, twice, 2*n)
 			}
 		})
 	}

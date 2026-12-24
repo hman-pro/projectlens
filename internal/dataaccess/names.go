@@ -229,6 +229,10 @@ type pyReexports struct {
 	// hidden holds (project, qualified name) of each type its module does
 	// not export (a literal __all__ leaves it out): no wildcard carries it.
 	hidden map[[2]string]bool
+	// exports holds, by (project, module), the names of a literal __all__:
+	// no wildcard carries another one, imported names included. Only the
+	// ORM step fills it (djangoIndex); Recognise goes by hidden alone.
+	exports map[[2]string]map[string]bool
 	// modules holds (project, module) of each Python file; defined holds
 	// (project, module, name) of each module-level definition or assignment.
 	modules map[[2]string]bool
@@ -410,7 +414,7 @@ type boundName struct {
 // A module outside the project's files binds names nobody can see: any
 // public name is taken. False when budget is spent.
 func (rx *pyReexports) wildcardCarries(project, module, name string, budget *visits) bool {
-	if strings.HasPrefix(name, "_") || rx.hidden[[2]string{project, joinDot(module, name)}] {
+	if strings.HasPrefix(name, "_") || rx.keeps(project, module, name) {
 		return false
 	}
 	key := [3]string{project, module, name}
@@ -424,6 +428,15 @@ func (rx *pyReexports) wildcardCarries(project, module, name string, budget *vis
 	}
 	rx.bound[key] = b
 	return b.yes
+}
+
+// keeps reports whether module's __all__ leaves name out.
+func (rx *pyReexports) keeps(project, module, name string) bool {
+	if rx.hidden[[2]string{project, joinDot(module, name)}] {
+		return true
+	}
+	all, ok := rx.exports[[2]string{project, module}]
+	return ok && !all[name]
 }
 
 // binds reports whether module binds name; visited stops a wildcard cycle.
@@ -450,7 +463,7 @@ func (rx *pyReexports) binds(project, module, name string, visited map[string]bo
 		if !budget.take(1) {
 			return false
 		}
-		if re := rows[i]; !rx.hidden[[2]string{project, joinDot(re.TargetModule, name)}] &&
+		if re := rows[i]; !rx.keeps(project, re.TargetModule, name) &&
 			rx.binds(project, re.TargetModule, name, visited, budget, cost) {
 			return true
 		}

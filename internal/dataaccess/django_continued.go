@@ -67,11 +67,11 @@ func (c *fileChains) add(e chainEnd, steps []chainStep, root *syntax.Expr) {
 	at, sym := len(c.ends)-1, e.call.FromSymbol
 	switch {
 	case root != nil && root.Kind == syntax.ExprCond && len(steps) > 0:
-		if c.s.r.continues(c.s.eval(root, sym), steps[0]) {
+		if c.s.r.continues(c.s.eval(root, sym), steps[0], c.s.ask) {
 			c.choices = append(c.choices, choice{at, root})
 		}
 	case root == nil && len(steps) > 1:
-		if k, ok := c.s.variable(steps[0], sym); ok && k.sym == sym && c.s.r.continues(c.s.valueOf(k), steps[1]) {
+		if k, ok := c.s.variable(steps[0], sym); ok && k.sym == sym && c.s.r.continues(c.s.valueOf(k), steps[1], c.s.ask) {
 			c.mark(k, at)
 		}
 	}
@@ -86,11 +86,11 @@ func (s *fileScopes) variable(first chainStep, sym int) (scopeName, bool) {
 
 // continues reports whether step st goes on with a query v holds, rather than
 // with an instance.
-func (r *accessReader) continues(v ormValue, st chainStep) bool {
+func (r *accessReader) continues(v ormValue, st chainStep, ask asking) bool {
 	query, others := false, false
 	for i := range v.alts {
 		a := &v.alts[i]
-		switch has := r.has(a, st); {
+		switch has := r.has(a, st, ask); {
 		case a.kind == ormQuery, a.kind == ormRowOrQs && !(st.called && instanceWrites[st.name]):
 			if has {
 				return true
@@ -193,7 +193,7 @@ func (c *fileChains) join() {
 			}
 			// The calls of the root follow the call they are the root of.
 			at, ok := cl.take(sym, e, func(at int) bool { return at > ch.end })
-			if ok && (c.ends[ch.end].reason == "" || c.ends[at].reason != "") {
+			if ok && !c.writes(at) && (c.ends[ch.end].reason == "" || c.ends[at].reason != "") {
 				c.ends[at].dropped = true
 			}
 		}
@@ -214,11 +214,21 @@ func (c *fileChains) join() {
 				continue
 			}
 			at, ok := cl.take(k.sym, e, func(at int) bool { return c.ends[at].call.Line >= a.Line })
+			if ok && c.writes(at) {
+				continue // through a method of the project that returns a query set
+			}
 			if ok && (u.attached > at || c.ends[at].reason != "" && u.missed > at) {
 				c.ends[at].dropped = true
 			}
 		}
 	}
+}
+
+// writes reports a chain that changes rows before anything continues it.
+func (c *fileChains) writes(at int) bool {
+	return slices.ContainsFunc(c.ends[at].accesses, func(a TableAccess) bool {
+		return a.Direction == DirWrite || a.Direction == DirReadWrite
+	})
 }
 
 // bareUses are the variables with a query that are used other than as the

@@ -82,8 +82,7 @@ type appConfig struct {
 //     own project is asked first, then the whole member (FR-012); more than
 //     one answer means the code allows each, and it says when the name may
 //     also be something the member does not show.
-//   - ancestors, derives: the classes a class derives from.
-//   - enclosingModel: the model whose body or method holds a symbol.
+//   - derives: the classes that derive from a class.
 //   - userModels: the configured user model.
 //
 // It reads files only while it is built; queries fill memo tables, so it is
@@ -96,6 +95,9 @@ type djangoIndex struct {
 	classes  map[qname][]*pyClass
 	bySym    map[*fileCtx]map[int]*pyClass
 	values   map[qname][]boundValue
+	funcs    map[qname][]symRef        // module-level functions
+	made     map[*syntax.Expr]*pyClass // by the call of from_queryset in a class-body value
+	limits   limits
 	projects map[string][]string // top-level package -> projects holding it
 	plain    map[qname]bool      // modules that are no package
 	all      []*pyClass          // every class, in file order
@@ -112,7 +114,12 @@ type djangoIndex struct {
 }
 
 func newDjangoIndex(files []syntax.FileResult) *djangoIndex {
+	return newLimitedIndex(files, defaultLimits)
+}
+
+func newLimitedIndex(files []syntax.FileResult, l limits) *djangoIndex {
 	ix := &djangoIndex{
+		limits: l, funcs: map[qname][]symRef{}, made: map[*syntax.Expr]*pyClass{},
 		rx: newPyReexports(files), outside: map[string]*pyClass{},
 		byPath: map[string]*fileCtx{}, classes: map[qname][]*pyClass{},
 		bySym: map[*fileCtx]map[int]*pyClass{}, values: map[qname][]boundValue{},
@@ -127,6 +134,18 @@ func newDjangoIndex(files []syntax.FileResult) *djangoIndex {
 		if f := &files[i]; f.Language == "python" && !noModelFile(f) {
 			ix.addFile(f)
 		}
+	}
+	ix.rx.exports = map[[2]string]map[string]bool{}
+	modules := map[[2]string]int{}
+	for _, fc := range ix.files {
+		k := [2]string{fc.f.Project, fc.f.Package}
+		all, ok := literalAll(fc.f)
+		if n := modules[k]; ok && n == 0 {
+			ix.rx.exports[k] = all
+		} else if n > 0 { // shop.py beside shop/__init__.py: either may be it
+			delete(ix.rx.exports, k)
+		}
+		modules[k]++
 	}
 	for _, c := range ix.all {
 		ix.resolveBases(c)
@@ -193,9 +212,17 @@ func (ix *djangoIndex) addFile(f *syntax.FileResult) {
 	ix.bySym[fc] = syms
 	for i, s := range f.Symbols {
 		if !typeKinds[s.Kind] {
+			switch p := parents[i]; {
+			case s.Kind != "func" && s.Kind != "method":
+			case p < 0:
+				k := qname{f.Project, joinDot(f.Package, s.Name)}
+				ix.funcs[k] = append(ix.funcs[k], symRef{fc: fc, sym: i})
+			case syms[p] != nil:
+				syms[p].methods[s.Name] = append(syms[p].methods[s.Name], i)
+			}
 			continue
 		}
-		c := &pyClass{fc: fc, sym: i, qual: fc.enclosingClass(i), fields: map[string][]syntax.Field{}}
+		c := &pyClass{fc: fc, sym: i, qual: fc.enclosingClass(i), fields: map[string][]syntax.Field{}, methods: map[string][]int{}}
 		if p := parents[i]; p >= 0 {
 			outer := syms[p] // nil for a function
 			c.local = outer == nil || outer.local
@@ -223,6 +250,10 @@ func (ix *djangoIndex) addFile(f *syntax.FileResult) {
 			c.written = append(c.written, strings.Split(joinDot(r.Qualifier, r.Name), "."))
 		}
 	}
+	for _, c := range ix.all[first:len(ix.all):len(ix.all)] {
+		ix.addMadeBases(c)
+	}
+	ix.addMadeNames(fc)
 	bind := func(name string, v boundValue) {
 		k := qname{f.Project, name}
 		ix.values[k] = append(ix.values[k], v)
@@ -617,25 +648,6 @@ func (ix *djangoIndex) unbound(fc *fileCtx, name string) bool {
 		return false
 	}
 	return !ix.rx.defined[[3]string{fc.f.Project, fc.f.Package, name}]
-}
-
-// enclosingModel is the model in whose body or method symbol sym of fc lies
-// (what self and cls stand for there), or nil. A nested class is not its
-// outer class.
-func (ix *djangoIndex) enclosingModel(fc *fileCtx, sym int) *djangoModel {
-	if sym < 0 || sym >= len(fc.f.Symbols) {
-		return nil
-	}
-	if c := ix.classAt(fc, sym); c != nil {
-		return c.model
-	}
-	s := fc.f.Symbols[sym]
-	for _, c := range ix.classes[qname{fc.f.Project, fc.enclosingClass(sym)}] {
-		if cs := c.fc.f.Symbols[c.sym]; c.fc == fc && s.LineStart >= cs.LineStart && s.LineEnd <= cs.LineEnd {
-			return c.model
-		}
-	}
-	return nil
 }
 
 // labelled returns the concrete models an "app_label.Model" reference names:

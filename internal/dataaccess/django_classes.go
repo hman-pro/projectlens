@@ -2,9 +2,11 @@ package dataaccess
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/hman-pro/projectlens/internal/parser"
 	"github.com/hman-pro/projectlens/internal/syntax"
 )
 
@@ -27,6 +29,14 @@ const maxReadings = 32
 // they star nothing: 3000 reaches a name behind some 270 submodules of the
 // first kind, or 1500 of the second.
 const maxVisits = 3000
+
+// limits are the budgets of one question; a test lowers them.
+type limits struct {
+	names  int // maxVisits
+	method int // maxMethodWork
+}
+
+var defaultLimits = limits{names: maxVisits, method: maxMethodWork}
 
 // maxWork bounds the work of one question in all its readings together, in
 // classes looked at and entries merged into resolution orders. An answer cut
@@ -53,7 +63,16 @@ type pyClass struct {
 	local  bool                      // it lies in a function: no other scope can name it
 
 	written [][]string // the dotted names in the base list, in order
-	bases   []baseRef  // what each of them denotes
+	// madeBases are the bases written as X.from_queryset(Q), by position in
+	// written; computed: another base is a call, which nobody follows.
+	madeBases map[int]*pyClass
+	computed  bool
+	// made: X.from_queryset(Q) makes the class; queries names Q, nil when it
+	// has no name. It has no symbol.
+	made    bool
+	queries []string
+	methods map[string][]int // the functions in its body, by name
+	bases   []baseRef        // what each of them denotes
 
 	names  []string // stand-in: the names it may have
 	opaque bool     // stand-in: nobody can say what it defines
@@ -151,6 +170,46 @@ func optionless(q string) bool {
 
 // --- names ---
 
+var (
+	allComment = regexp.MustCompile(`#[^\n]*`)
+	allLiteral = regexp.MustCompile(`^__all__\s*(?::[^=]*)?=\s*(?:\[((?:\s*(?:"\w*"|'\w*')\s*,)*\s*(?:"\w*"|'\w*')?\s*)\]|\(((?:\s*(?:"\w*"|'\w*')\s*,)+\s*(?:"\w*"|'\w*')?\s*)\))\s*;?\s*$`)
+	allName    = regexp.MustCompile(`\w+`)
+)
+
+// literalAll reads a module's __all__, when it is one list or tuple of plain
+// strings that nothing changes: the rule Symbol.Exported follows.
+func literalAll(f *syntax.FileResult) (map[string]bool, bool) {
+	n := 0
+	for i := range f.Assigns {
+		if a := &f.Assigns[i]; a.Target == "__all__" {
+			if n++; a.Aug || n > 1 {
+				return nil, false
+			}
+		}
+	}
+	if n == 0 {
+		return nil, false
+	}
+	for i := range f.Calls {
+		if e := f.Calls[i].Expr.Recv; e != nil && e.Kind == syntax.ExprName && e.Text == "__all__" {
+			return nil, false
+		}
+	}
+	i := slices.IndexFunc(f.Symbols, func(s parser.Symbol) bool { return s.Name == "__all__" && s.Receiver == "" })
+	if i < 0 {
+		return nil, false
+	}
+	m := allLiteral.FindStringSubmatch(allComment.ReplaceAllString(f.Symbols[i].Body, ""))
+	if m == nil {
+		return nil, false
+	}
+	names := map[string]bool{}
+	for _, name := range allName.FindAllString(m[1]+m[2], -1) {
+		names[name] = true
+	}
+	return names, true
+}
+
 // tracer follows one dotted name to its definitions.
 type tracer struct {
 	ix    *djangoIndex
@@ -167,9 +226,9 @@ type tracer struct {
 }
 
 // ask starts the budget of one question; end counts what it used.
-func (ix *djangoIndex) ask() *visits { return &visits{left: maxVisits} }
+func (ix *djangoIndex) ask() *visits { return &visits{left: ix.limits.names} }
 
-func (ix *djangoIndex) end(b *visits) { ix.visits += maxVisits - b.left }
+func (ix *djangoIndex) end(b *visits) { ix.visits += ix.limits.names - b.left }
 
 // note adds q to dead or open, once.
 func (t *tracer) note(list *[]string, prefix, q string) {
@@ -573,8 +632,13 @@ func (c *pyClass) flag(name string) (value, ok bool) {
 // --- classes ---
 
 func (ix *djangoIndex) resolveBases(c *pyClass) {
-	for _, parts := range c.written {
+	for i, parts := range c.written {
 		b := baseRef{}
+		if made := c.madeBases[i]; made != nil {
+			b.classes = []*pyClass{made}
+			c.bases = append(c.bases, b)
+			continue
+		}
 		if n := len(parts) - 1; n > 0 && parts[n] == "Meta" { // class Meta(Parent.Meta)
 			// In the body of `class Order(Order)`, Order is still the import.
 			b.denoted = ix.resolveClass(c.fc, parts[:n], c.owner)
@@ -938,21 +1002,4 @@ func merge(c *pyClass, seqs [][]*pyClass) (out []*pyClass, ok bool) {
 		}
 	}
 	return out, true
-}
-
-// ancestors is c and the member's classes it derives from, in Python's method
-// resolution order. complete is false when that is only one reading: a base
-// has several candidates or may lie outside the member where nobody can read
-// it. line is nil when there is no order (see linear).
-func (ix *djangoIndex) ancestors(c *pyClass) (line []*pyClass, complete bool) {
-	full := ix.newWorld(&budget{left: maxWork}, nil).linear(c)
-	complete = full != nil && !c.lineVaries
-	for _, a := range full {
-		if a.isOutside() {
-			complete = complete && !a.opaque
-		} else {
-			line = append(line, a)
-		}
-	}
-	return line, complete
 }

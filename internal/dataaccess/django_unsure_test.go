@@ -377,7 +377,7 @@ func TestDjangoLayeredMeta(t *testing.T) {
 	if got := refs(ix.models); !reflect.DeepEqual(got, []string{"shop/models.py shop.models.Order shop_order"}) {
 		t.Errorf("models = %q", got)
 	}
-	line, complete := ix.ancestors(ix.models[0].cls.metas[0])
+	line, complete := ancestors(ix, ix.models[0].cls.metas[0])
 	if len(line) != 1+9*8+1 || !complete {
 		t.Errorf("Meta has %d ancestors, complete %v; want 74, each once", len(line), complete)
 	}
@@ -396,6 +396,12 @@ func TestDjangoTooManyReadings(t *testing.T) {
 	if got := modelRows(RecogniseModels(parsePy(t, in...), 5)); !reflect.DeepEqual(got, []string{"shop.models.Order  unreadable"}) {
 		t.Errorf("above the bound: %q", got)
 	}
+}
+
+// ancestors is c and the member's classes it derives from, in resolution order.
+func ancestors(ix *djangoIndex, c *pyClass) (line []*pyClass, complete bool) {
+	a := newAccessReader(ix, 5).ancestry(c)
+	return slices.DeleteFunc(slices.Clone(a.line), (*pyClass).isOutside), a.complete
 }
 
 func TestDjangoAncestors(t *testing.T) {
@@ -420,7 +426,7 @@ class Loop2(Loop1): pass
 		"D": "D B C A true", "E": "E A false", "G": "G F A false", "Loop1": " false",
 	} {
 		c := ix.classesAt(fc, []string{name}).classes[0]
-		line, complete := ix.ancestors(c)
+		line, complete := ancestors(ix, c)
 		var names []string
 		for _, a := range line {
 			names = append(names, lastSegment(a.qual))

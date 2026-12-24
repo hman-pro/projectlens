@@ -547,28 +547,6 @@ func TestDjangoSameModuleInTwoProjects(t *testing.T) {
 	}
 }
 
-func TestDjangoEnclosingModel(t *testing.T) {
-	ix := newDjangoIndex(parsePy(t, src{"shop/models.py", importModels + `
-class Order(models.Model):
-    class Meta:
-        db_table = "orders"
-    def close(self):
-        pass
-def free():
-    pass
-`}))
-	fc := ix.file("shop/models.py")
-	got := map[string]string{}
-	for i, s := range fc.f.Symbols {
-		if m := ix.enclosingModel(fc, i); m != nil {
-			got[s.Name] = m.table
-		}
-	}
-	if want := map[string]string{"Order": "orders", "close": "orders"}; !reflect.DeepEqual(got, want) {
-		t.Errorf("enclosing models = %v, want %v", got, want)
-	}
-}
-
 func TestDjangoUserModel(t *testing.T) {
 	users := importModels + "class Member(models.Model):\n    pass\n"
 	builtin := "- django.contrib.auth.models.User auth_user"
