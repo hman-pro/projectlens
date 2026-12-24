@@ -69,7 +69,8 @@ abstract class O<TDb>(TDb db) : R<Order, TDb>(db) where TDb : DbContext { void M
 			want: []string{"Clear shop_orders write inferred for O"}},
 		// code outside the chain (FR-009)
 		"another object's set": {code: `class O(ShopContext db) : Lib.R<Order>(db) { void M(O other, Lib.R<Order> any) { other.Open.ToList(); any.Open.ToList(); } } class S { void N(O o) { o.Open.ToList(); } }`,
-			want: []string{"Clear shop_orders write inferred for O"}, miss: map[string]int{"generic_entity": 3}},
+			// spec 016: `any` names the entity, `other` and `o` only the subclass
+			want: []string{"Clear shop_orders write inferred for O", "M shop_orders read inferred via R.Open"}, miss: map[string]int{"generic_entity": 2}},
 		"handed-out query": {code: `abstract class R<T>(ShopContext db) { protected IQueryable<T> Query() => db.Set<T>(); }
 class O(ShopContext db) : R<Order>(db) { void M() { Query().ToList(); } }`, want: []string{"Query shop_orders reference inferred for O"}},
 	}, func(code string) sources {

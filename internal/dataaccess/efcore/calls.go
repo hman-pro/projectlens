@@ -231,6 +231,7 @@ func (w *walker) methodOn(v *value, name string, nameNode, n *syntax.Node) (*val
 		return nil, false
 	}
 	vals := w.plain(n)
+	plain := slices.Clone(vals)
 	if v.super && w.baseCalls != nil {
 		w.callsBase(v.in, name, argList(n), vals)
 	}
@@ -247,6 +248,12 @@ func (w *walker) methodOn(v *value, name string, nameNode, n *syntax.Node) (*val
 			return w.enter(m, in, v, s, vals, n), true
 		}
 		w.mapping.renames(m)
+	}
+	if got, ok := w.useCall(v, name, nameNode, n, plain); ok {
+		if got == nil {
+			got = w.r.valueOf(c.ref(m.typeNode, s))
+		}
+		return got, true
 	}
 	if v.is(kObject) && v.tracked && w.r.mutates(v.in, m) {
 		via := m
@@ -949,7 +956,7 @@ func (w *walker) contextCall(v *value, name string, nameNode, n *syntax.Node) (*
 			if row.is(kObject) {
 				rec.of(row)
 			}
-			if w.call == nil {
+			if w.call == nil || w.call.use {
 				rec = w.sink.at(sinkKey{node: nameNode, ent: rec.ent, line: 2}, *rec)
 			}
 			attach(a, []*access{rec})

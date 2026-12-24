@@ -52,6 +52,10 @@ type methodCall struct {
 	// builders are the entities whose builders the methods of the stack got,
 	// nil for the model's.
 	builders []*mapping
+	// use is set while a repository function is walked for a use: its own
+	// accesses count too. in are the classes of the objects walked so.
+	use bool
+	in  []*typ
 }
 
 func (w *walker) via() *member {
@@ -184,6 +188,9 @@ func (w *walker) eval(n *syntax.Node) *value {
 			w.callsBase(v.in, indexerName, nil, nil)
 		}
 		w.all(n.Child("subscript").Kids())
+		if got, ok := w.useMember(v, indexerName, n); ok {
+			return got
+		}
 		return item(v)
 
 	// Transparent and combining expressions.
@@ -301,7 +308,7 @@ func (w *walker) base() *value {
 		return v
 	}
 	in := w.r.c.instance(w.s.typ)
-	in.binds, in.self = w.s.binds, w.self.self
+	in.binds, in.self, in.named = w.s.binds, w.self.self, w.self.named
 	v.super = true
 	v.in, _ = w.r.c.superclass(in)
 	return v
@@ -488,6 +495,9 @@ func (w *walker) declared(v *value, name string, n *syntax.Node) (*value, bool) 
 		}
 		return nil, false
 	}
+	if got, ok := w.useMember(v, name, n); ok {
+		return got, true
+	}
 	switch m.kind {
 	case mMethod, mCtor:
 		return nil, m.kind == mMethod
@@ -510,19 +520,19 @@ func (w *walker) declared(v *value, name string, n *syntax.Node) (*value, bool) 
 	return w.r.valueOf(r), true
 }
 
-// getter is the expression or body a property or field gives its value by.
+// getter is the expression or body a property, field or indexer gives its value by.
 func (m *member) getter() *syntax.Node {
 	switch m.kind {
 	case mField:
 		if l := m.node.Last(); l != m.node.Child("name") {
 			return l
 		}
-	case mProperty:
+	case mProperty, mIndexer:
 		if v := m.node.Child("value"); v != nil {
 			return v
 		}
 		for _, a := range m.node.Child("accessors").Kids() {
-			if a.Child("name").Str() == "get" {
+			if a.Text == "get" {
 				return a.Child("body")
 			}
 		}
@@ -652,7 +662,7 @@ func (w *walker) declaration(n *syntax.Node) {
 		default:
 			v = w.eval(init)
 		}
-		if t := w.typed(typ); v == nil {
+		if t := w.typed(typ); v == nil || w.keepsType(t, v) {
 			v = t
 		} else if t.is(kQuery) && v.is(kQuery) && v.elem == nil {
 			v = v.copy()
@@ -863,8 +873,14 @@ func (w *walker) assign(left *syntax.Node, v *value, right *syntax.Node) {
 		w.target(left, v)
 		return
 	}
-	if left.Kind == "identifier" && w.env.assign(strings.TrimPrefix(left.Text, "@"), v) {
-		return
+	if left.Kind == "identifier" {
+		name := strings.TrimPrefix(left.Text, "@")
+		if old, ok := w.env.get(name); ok && w.keepsType(old, v) {
+			return
+		}
+		if w.env.assign(name, v) {
+			return
+		}
 	}
 	w.write(left, right)
 }
@@ -970,7 +986,7 @@ func (w *walker) record(n *syntax.Node, a access) {
 // on the context itself. Inside a project method the object is not the
 // caller's query, so there is none.
 func (w *walker) rowWrite(v *value, n *syntax.Node, d dir) {
-	if w.call != nil {
+	if w.call != nil && !w.call.use {
 		return
 	}
 	a := access{line: n.Line, ctxs: v.ctxs}

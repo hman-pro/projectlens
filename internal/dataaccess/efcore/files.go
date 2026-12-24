@@ -81,10 +81,41 @@ func (r *reader) reachable() map[*file]bool {
 		h.queue = h.queue[1:]
 		r.c.load(f)
 		for _, t := range f.types {
+			if t.arity > 0 && t.kind != "interface" {
+				h.repository(t)
+			}
+		}
+		for _, t := range f.types {
 			h.carrier(t, f)
 		}
 	}
 	return h.files
+}
+
+// repository notes a generic class that may hold a set of its type parameter,
+// with the generic types it derives from or implements and the generic classes
+// derived from it: code that names one may use it for an entity (spec 016 R6).
+// The files that name it are searched again, as a type of theirs may now give
+// a repository out.
+func (h *reach) repository(t *typ) {
+	if t.arity == 0 || h.r.repos[t] {
+		return
+	}
+	h.r.repos[t] = true
+	h.name(t.name)
+	for _, f := range h.r.names[t.name] {
+		h.queue = append(h.queue, f)
+	}
+	for _, b := range h.r.c.flatBases(t) {
+		for _, o := range b.typs {
+			h.repository(o)
+		}
+	}
+	if t.kind != "interface" {
+		for _, o := range h.children[t] {
+			h.repository(o)
+		}
+	}
 }
 
 func parts(t *typ) []*file {
@@ -157,7 +188,7 @@ func (h *reach) gives(m *member) bool {
 	if v.is(kFunc) {
 		v = v.result
 	}
-	return v.is(kContext) || v.is(kFactory) || v.is(kQuery) && v.isSet
+	return v.is(kContext) || v.is(kFactory) || v.is(kQuery) && v.isSet || v.is(kObject) && h.r.repos[v.in.typ]
 }
 
 // walkFile records what the code of one file does.

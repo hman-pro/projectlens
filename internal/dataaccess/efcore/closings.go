@@ -3,6 +3,7 @@ package efcore
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -45,7 +46,7 @@ func (r *reader) closeBases() {
 	}
 	closed, open := map[typeParam]bool{}, map[typeParam]bool{}
 	out := &baseAccesses{at: map[accessKey]int{}, missed: map[missKey]bool{}}
-	for _, t := range r.below(byType) {
+	for _, t := range r.below(slices.Collect(maps.Keys(byType))) {
 		x := r.c.closure(t)
 		for i, in := range x.chain[1:] {
 			closes := false
@@ -67,7 +68,7 @@ func (r *reader) closeBases() {
 		}
 	}
 	for p, n := range r.held {
-		if !closed[p] || open[p] || !p.of.abstract() {
+		if !r.used[p.of] && (!closed[p] || open[p] || !p.of.abstract()) {
 			r.res.Unattached[missGeneric] += n
 		}
 	}
@@ -81,9 +82,9 @@ func (r *reader) closeBases() {
 	}
 }
 
-// below are the classes that can derive from one of the types, in file order;
+// below are the classes that can derive from one of the types, or implement it, in file order;
 // closure says which do.
-func (r *reader) below(types map[*typ][]function) []*typ {
+func (r *reader) below(types []*typ) []*typ {
 	if len(types) == 0 {
 		return nil
 	}
@@ -102,17 +103,17 @@ func (r *reader) below(types map[*typ][]function) []*typ {
 	down = func(t *typ) {
 		for _, list := range [][]*typ{children[t], named[t.name]} {
 			for _, o := range list {
-				if !in[o] && o.kind != "interface" {
+				if !in[o] {
 					in[o] = true
 					down(o)
 				}
 			}
 		}
 	}
-	for t := range types {
+	for _, t := range types {
 		down(t)
 	}
-	return slices.DeleteFunc(slices.Clone(r.c.types), func(t *typ) bool { return !in[t] })
+	return slices.DeleteFunc(slices.Clone(r.c.types), func(t *typ) bool { return !in[t] || t.kind == "interface" })
 }
 
 // children are the types whose base lists name a type, by that type.
@@ -474,6 +475,7 @@ func (r *reader) close(out *baseAccesses, t *typ, fn function, sym int, s *sink)
 			out.missed[k] = true
 			r.res.Unattached[reason]++
 		}
+		r.listed(a, got)
 		for _, g := range got {
 			k := accessKey{g.File, g.FromSymbol, g.Line, g.Candidates, g.Table, g.Direction, g.Class, g.Via, g.ViaScip}
 			i, ok := out.at[k]

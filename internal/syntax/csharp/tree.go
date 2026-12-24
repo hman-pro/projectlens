@@ -52,10 +52,11 @@ func (p *TreeParser) Parse(src []byte) (*syntax.Node, error) {
 }
 
 // operatorKinds are the nodes whose Text is an anonymous child: an operator,
-// or the `out`, `ref` or `in` of an argument.
+// the `out`, `ref` or `in` of an argument, or the `get` or `set` of an accessor.
 var operatorKinds = map[string]bool{
 	"assignment_expression": true, "binary_expression": true,
 	"prefix_unary_expression": true, "postfix_unary_expression": true, "argument": true,
+	"accessor_declaration": true,
 }
 
 func copyNode(cur *sitter.TreeCursor, src []byte) *syntax.Node {

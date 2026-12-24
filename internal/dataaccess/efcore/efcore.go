@@ -6,7 +6,9 @@
 // give each entity its table; files.go picks the files that can reach a
 // context; values.go, eval.go and calls.go walk a function and record what it
 // does to the sets; closings.go walks the functions of generic base classes for
-// each class that closes them (specs/015-efcore-generic-bases).
+// each class that closes them (specs/015-efcore-generic-bases); uses.go walks a
+// function of a generic repository for the code that calls it, in the class that
+// implement.go finds (specs/016-efcore-open-repositories).
 package efcore
 
 import (
@@ -37,7 +39,8 @@ type Input struct {
 // Recognise finds one member's EF Core tables and the code that accesses them.
 func Recognise(in Input) dataaccess.ORMResult {
 	r := &reader{c: newCode(in), byTyp: map[*typ]*dbContext{}, ents: map[*typ]*entity{}, outside: map[string]*entity{},
-		values: map[*typ]*value{}, mutators: map[*member]bool{}, held: map[typeParam]int{}, res: dataaccess.ORMResult{Unattached: map[string]int{}}}
+		values: map[*typ]*value{}, mutators: map[*member]bool{}, held: map[typeParam]int{}, repos: map[*typ]bool{}, impls: map[string][][]instance{}, walks: map[string]*followed{},
+		regs: map[*typ][]registration{}, used: map[*typ]bool{}, res: dataaccess.ORMResult{Unattached: map[string]int{}}}
 	snapshots := r.c.readSnapshots()
 	types := r.c.findContexts()
 	if len(snapshots) == 0 && len(types) == 0 {
@@ -124,6 +127,11 @@ type reader struct {
 	names    map[string][]*file // files by the type names they hold
 	bases    []function         // base functions (closings.go)
 	held     map[typeParam]int  // their accesses, by the parameter that is the entity
+	repos    map[*typ]bool      // generic types that may stand for a repository (files.go)
+	impls    map[string][][]instance
+	walks    map[string]*followed
+	regs     map[*typ][]registration
+	used     map[*typ]bool // generic classes a listed use went through (uses.go)
 	res      dataaccess.ORMResult
 }
 
@@ -160,7 +168,7 @@ func (r *reader) lookup(name, project string) *entity {
 }
 
 func (r *reader) instanceOf(t tref) instance {
-	in, _ := r.c.bound(t, false)
+	in, _ := r.c.bound(t)
 	return in
 }
 
@@ -272,7 +280,7 @@ func (r *reader) valueIn(t tref, left *int) *value {
 		if v := r.contextValue(t.typs[0]); v != nil {
 			return v
 		}
-		in, _ := r.c.bound(t, false)
+		in, _ := r.c.bound(t)
 		v := r.object(in)
 		v.bind = t.bind
 		return v
@@ -514,6 +522,7 @@ const (
 // results. It reports whether t's own type parameters are the entity of any:
 // those are counted once the classes that close t are known.
 func (r *reader) finish(f *file, t *typ, sym int, s *sink) (base bool) {
+	missed := map[missKey]bool{} // a use can make several accesses at one place
 	for _, a := range s.recs {
 		open := t != nil && a.generic && a.param.of == t
 		if a.line == 0 || open && a.onlyStored() { // a property that only exposes the set
@@ -525,9 +534,11 @@ func (r *reader) finish(f *file, t *typ, sym int, s *sink) (base bool) {
 			continue
 		}
 		got, reason := r.attach(f, sym, a)
-		if reason != "" {
+		if k := (missKey{a.key.node, a.key.line, reason}); reason != "" && !(a.use && missed[k]) {
+			missed[k] = true
 			r.res.Unattached[reason]++
 		}
+		r.listed(a, got)
 		r.res.Accesses = append(r.res.Accesses, got...)
 	}
 	return base
