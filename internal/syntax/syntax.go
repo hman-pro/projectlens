@@ -139,6 +139,11 @@ const (
 // qualified catalog member inside a subscript.
 const MaxExprDepth = 6
 
+// MaxSpineSteps bounds Expr.Spine. A longer chain gets none at all, so it is
+// missed and never half read; the bound keeps the work per call constant on
+// generated or hostile source.
+const MaxSpineSteps = 64
+
 // Expr is a small, bounded expression tree (research R2). Parentheses,
 // `await` and C# `?.` are transparent; `self`/`this` stay as a name receiver.
 type Expr struct {
@@ -161,7 +166,9 @@ type Expr struct {
 	// lost (spec 013 research R1). Set only on the root of a recorded
 	// expression (Call.Expr, Assign.Value, Return.Value, Field.Value,
 	// Local.From); nil when the tree holds the chain, when the chain starts
-	// at neither a name nor a call of a name, and for C#.
+	// at neither a name nor a call of a name, when it has more than
+	// MaxSpineSteps steps, on a Call that is Inner (the outermost call of the
+	// chain carries it), and for C#.
 	Spine []SpineStep
 }
 
@@ -260,7 +267,8 @@ type Call struct {
 	Type string
 	// Inner marks a Python call that is the receiver of a further attribute
 	// or subscript ending in a call: `a.f()` in `a.f().g()`. The outermost
-	// call of a chain has it false (spec 013 research R1).
+	// call of a chain has it false (spec 013 research R1). An Inner Call has
+	// no Expr.Spine.
 	Inner bool
 }
 
@@ -325,7 +333,8 @@ type Local struct {
 	// expression: what `for x in v` (a loop or comprehension) iterates, and
 	// the value whose first item `x, created = v` takes; FromKind says which
 	// (spec 013 research R1). Nil for every other Local, for nested or
-	// starred targets and for an expression that reads as ExprOther.
+	// starred targets and for a source that says nothing: one that reads as
+	// ExprOther, ExprLiteral or ExprNull.
 	From     *Expr
 	FromKind string // FromIter or FromFirst; "" when From is nil
 }

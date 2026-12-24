@@ -792,7 +792,11 @@ func (w *walker) addCallFact(n, fn *sitter.Node) {
 		}
 		pos = append(pos, p)
 	}
-	e.Spine = w.spine(n)
+	// An inner call gets no spine: the outermost call holds the whole chain,
+	// and a copy per call is quadratic in the chain's length.
+	if !w.inner[n.Id()] {
+		e.Spine = w.spine(n)
+	}
 	w.res.Calls = append(w.res.Calls, syntax.Call{
 		Inner:      w.inner[n.Id()],
 		FromSymbol: w.fromSymbol(),
@@ -907,12 +911,14 @@ func (w *walker) firstFrom(n, left *sitter.Node, first int) {
 }
 
 // setFrom sets From and FromKind of Local i, unless value n says nothing
-// (ExprOther).
+// (ExprOther, a literal or None).
 func (w *walker) setFrom(i int, n *sitter.Node, kind string) {
 	if n == nil {
 		return
 	}
-	if e := w.rootExpr(n); e.Kind != syntax.ExprOther {
+	switch e := w.rootExpr(n); e.Kind {
+	case syntax.ExprOther, syntax.ExprLiteral, syntax.ExprNull:
+	default:
 		w.res.Locals[i].From, w.res.Locals[i].FromKind = &e, kind
 	}
 }
@@ -1347,6 +1353,8 @@ func (w *walker) constantClass() string {
 }
 
 // expr builds the bounded expression tree of n at the given depth (root 1).
+// chain repeats the receiver-step classification of expr and callExpr: a
+// change to what either reads as a step belongs there too.
 func (w *walker) expr(n *sitter.Node, depth int) syntax.Expr {
 	if n == nil || depth > syntax.MaxExprDepth || n.IsMissing() {
 		return otherExpr
@@ -1502,7 +1510,7 @@ func (w *walker) rootExpr(n *sitter.Node) syntax.Expr {
 }
 
 // spine is Expr.Spine of n: nil unless its receiver chain is deeper than
-// MaxExprDepth. The chain is measured before any step is allocated.
+// MaxExprDepth and at most MaxSpineSteps long. The chain is measured before any step is allocated.
 func (w *walker) spine(n *sitter.Node) []syntax.SpineStep {
 	depth, ok := w.chain(n, nil)
 	if !ok || depth <= syntax.MaxExprDepth {
@@ -1523,9 +1531,10 @@ func (w *walker) spine(n *sitter.Node) []syntax.SpineStep {
 // chain follows the receiver chain of n from the outermost step to the root,
 // passing visit (when not nil) each step's name node, nil for a subscript. It
 // returns the number of steps, one per level of the tree expr builds, and
-// false when the chain starts at neither a name nor a call of a name.
+// false when the chain starts at neither a name nor a call of a name or has
+// more than MaxSpineSteps steps, where it stops walking.
 func (w *walker) chain(n *sitter.Node, visit func(name *sitter.Node, called bool)) (int, bool) {
-	for depth := 1; ; depth++ {
+	for depth := 1; depth <= syntax.MaxSpineSteps; depth++ {
 		n = w.transparent(n)
 		if n == nil || n.IsMissing() {
 			return 0, false
@@ -1571,6 +1580,7 @@ func (w *walker) chain(n *sitter.Node, visit func(name *sitter.Node, called bool
 		}
 		n = next
 	}
+	return 0, false
 }
 
 // markInner marks the nearest call that callee fn is reached through, if

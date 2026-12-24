@@ -1949,6 +1949,11 @@ async def f(v):
     (nest_a, nest_b), tail = pair()
     *star, after = pair()
     lit_a, lit_b = v, v
+    for num in [1, 2]:
+        pass
+    [e for e in None]
+    pair_a, pair_b = (1, 2)
+    none_a, none_b = None
     with open(v) as handle:
         pass
     if (walrus := v):
@@ -1965,7 +1970,8 @@ async def f(v):
 		"one":     "first pair()",
 		"created": "", "second": "", "two": "", "k": "", "val": "", "m": "", "n": "",
 		"nest_a": "", "nest_b": "", "tail": "", "star": "", "after": "",
-		"lit_a": "", "lit_b": "", "handle": "", "walrus": "", "v": "",
+		"lit_a": "", "lit_b": "", "num": "", "e": "", "pair_a": "", "pair_b": "",
+		"none_a": "", "none_b": "", "handle": "", "walrus": "", "v": "",
 	}
 	seen := map[string]bool{}
 	for _, l := range res.Locals {
@@ -1987,5 +1993,48 @@ async def f(v):
 	}
 	if len(seen) != len(want) {
 		t.Errorf("locals seen = %d, want %d", len(seen), len(want))
+	}
+}
+
+// Spec 013 R1: only the outermost call of a long chain gets the spine; the
+// calls it is reached through would each repeat it.
+func TestSpineInnerCall(t *testing.T) {
+	res := extract(t, "svc/pkg/m.py", "pkg.m", "a.c1().c2().c3().c4().c5().c6().c7().c8()\n")
+	if got, want := spineOf(callNamed(t, res, "c8").Expr), "a c1() c2() c3() c4() c5() c6() c7() c8()"; got != want {
+		t.Errorf("outermost spine = %q, want %q", got, want)
+	}
+	if c := callNamed(t, res, "c7"); !c.Inner || c.Expr.Spine != nil {
+		t.Errorf("c7: Inner = %v, spine = %q, want an inner call without spine", c.Inner, spineOf(c.Expr))
+	}
+}
+
+// Spec 013 R1: a chain of more than MaxSpineSteps steps has no spine.
+func TestSpineStepBound(t *testing.T) {
+	for _, tc := range []struct{ steps, want int }{
+		{syntax.MaxSpineSteps, syntax.MaxSpineSteps},
+		{syntax.MaxSpineSteps + 1, 0},
+	} {
+		// The root name is a step, so steps-1 calls follow it.
+		res := extract(t, "svc/pkg/m.py", "pkg.m", "x = a"+strings.Repeat(".b()", tc.steps-1)+"\n")
+		if got := len(res.Assigns[0].Value.Spine); got != tc.want {
+			t.Errorf("%d steps: spine has %d steps, want %d", tc.steps, got, tc.want)
+		}
+	}
+}
+
+// Spec 013 R1: the indexer reads arbitrary repositories, so a chain of
+// thousands of calls must not cost a spine per call.
+func TestSpineHugeChain(t *testing.T) {
+	const n = 4000
+	res := extract(t, "svc/pkg/m.py", "pkg.m", "x = a"+strings.Repeat(".b()", n)+"\n")
+	if len(res.Calls) != n {
+		t.Fatalf("calls = %d, want %d", len(res.Calls), n)
+	}
+	steps := len(res.Assigns[0].Value.Spine)
+	for _, c := range res.Calls {
+		steps += len(c.Expr.Spine)
+	}
+	if steps != 0 {
+		t.Errorf("total spine steps = %d, want 0", steps)
 	}
 }
