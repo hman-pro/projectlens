@@ -13,13 +13,21 @@ const maxProjectHops = 3
 
 // maxAncestors bounds a class's method resolution order, itself included. A
 // class with more ancestors, or one that derives from itself, has no known
-// order: what depends on it is not shown, never guessed. The bound keeps the
-// work per class constant however deep the chain is.
+// order: what depends on it is not shown, never guessed.
 const maxAncestors = 128
 
 // maxReadings bounds the readings of the source one question is asked in
 // (agreed).
 const maxReadings = 32
+
+// maxWork bounds the work of one question in all its readings together, in
+// classes looked at and entries merged into resolution orders. An answer cut
+// short by it is not shown. Only work that a choice may change is counted
+// (pyClass.lineVaries): the rest is done once for the whole member, within
+// maxAncestors for each class, and counting it would let an answer depend on
+// the questions asked before. Two candidates over twenty ancestors take about
+// a thousand units.
+const maxWork = 20_000
 
 // qname is a qualified name inside one project of the member.
 type qname struct{ project, name string }
@@ -41,10 +49,22 @@ type pyClass struct {
 	names  []string // stand-in: the names it may have
 	opaque bool     // stand-in: nobody can say what it defines
 
+	// Set by classify, before any question: whether a choice may change the
+	// resolution order, and whether the order depends on itself or on one
+	// that does.
+	lineVaries, cyclic bool
+
+	// Memos, only of what is the same in every reading.
 	model    *djangoModel
-	abstract *abstractFlag // memo of world.abstract
-	line     []*pyClass    // memo of world.linear
+	abstract *abstractFlag // world.abstract
+	line     []*pyClass    // world.linear
 	lined    bool
+	texts    map[string]textValue // djangoIndex.field
+}
+
+type textValue struct {
+	value string
+	ok    bool
 }
 
 type abstractFlag struct{ value, ok bool }
@@ -64,7 +84,16 @@ type denoted struct {
 // which is the base. ofMeta marks `X.Meta`: the candidates are those of X.
 type baseRef struct {
 	denoted
-	ofMeta bool
+	ofMeta  bool
+	standIn *pyClass // for the outside names, nil when there are none
+}
+
+// candidates is how many classes the base may be.
+func (b *baseRef) candidates() int {
+	if b.standIn != nil {
+		return len(b.classes) + 1
+	}
+	return len(b.classes)
 }
 
 // boundValue is an expression bound to a module-level or class-body name.
@@ -376,11 +405,19 @@ func (ix *djangoIndex) agree(vals []boundValue, depth int) (string, bool) {
 
 // field is the string the class body c binds to name.
 func (ix *djangoIndex) field(c *pyClass, name string) (string, bool) {
+	if t, ok := c.texts[name]; ok {
+		return t.value, t.ok
+	}
 	var vals []boundValue
 	for _, fd := range c.fields[name] {
 		vals = append(vals, boundValue{fc: c.fc, in: c, expr: fd.Value, aug: fd.Aug})
 	}
-	return ix.agree(vals, 0)
+	value, ok := ix.agree(vals, 0)
+	if c.texts == nil {
+		c.texts = map[string]textValue{}
+	}
+	c.texts[name] = textValue{value, ok}
+	return value, ok
 }
 
 // flag is the boolean the class body c binds to name.
@@ -399,13 +436,75 @@ func (c *pyClass) flag(name string) (value, ok bool) {
 
 func (ix *djangoIndex) resolveBases(c *pyClass) {
 	for _, parts := range c.written {
+		b := baseRef{}
 		if n := len(parts) - 1; n > 0 && parts[n] == "Meta" { // class Meta(Parent.Meta)
-			if d := ix.resolveClass(c.fc, parts[:n], nil, 0); len(d.classes) > 0 {
-				c.bases = append(c.bases, baseRef{d, true})
-				continue
+			// In the body of `class Order(Order)`, Order is still the import.
+			b.denoted = ix.resolveClass(c.fc, parts[:n], c.owner, 0)
+			b.ofMeta = len(b.classes) > 0
+		}
+		if !b.ofMeta {
+			b.denoted = ix.resolveClass(c.fc, parts, c, 0)
+		}
+		if len(b.outside) > 0 {
+			b.standIn = ix.outsideClass(b.outside, b.opaque)
+		}
+		c.bases = append(c.bases, b)
+	}
+}
+
+// classify finds, for every class, whether a choice may change its resolution
+// order, and whether the order depends on itself. It
+// follows what linear and metaAlong ask, through every candidate, from the
+// roots down.
+func (ix *djangoIndex) classify() {
+	type node struct {
+		c    *pyClass
+		meta bool // the Meta attribute, else the order
+	}
+	users := map[node][]node{}
+	waits := map[node]int{}
+	varies := map[node]bool{}
+	for _, c := range ix.all {
+		order, attr := node{c, false}, node{c, true}
+		needs := func(n, on node) {
+			users[on] = append(users[on], n)
+			waits[n]++
+		}
+		needs(attr, order)
+		for _, m := range c.metas {
+			needs(attr, node{m, false})
+		}
+		varies[attr] = len(c.metas) > 1
+		for i := range c.bases {
+			b := &c.bases[i]
+			varies[order] = varies[order] || b.candidates() > 1
+			for _, p := range b.classes {
+				needs(order, node{p, b.ofMeta})
+				if !b.ofMeta {
+					needs(attr, node{p, true})
+				}
 			}
 		}
-		c.bases = append(c.bases, baseRef{ix.resolveClass(c.fc, parts, c, 0), false})
+	}
+	var ready []node
+	for _, c := range ix.all {
+		c.cyclic = true // until its order is reached
+		if n := (node{c, false}); waits[n] == 0 {
+			ready = append(ready, n)
+		}
+	}
+	for len(ready) > 0 {
+		n := ready[len(ready)-1]
+		ready = ready[:len(ready)-1]
+		if !n.meta {
+			n.c.lineVaries, n.c.cyclic = varies[n], false
+		}
+		for _, u := range users[n] {
+			varies[u] = varies[u] || varies[n]
+			if waits[u]--; waits[u] == 0 {
+				ready = append(ready, u)
+			}
+		}
 	}
 }
 
@@ -463,25 +562,53 @@ func (ix *djangoIndex) derives(is func(string) bool) map[*pyClass]bool {
 // candidates, one of them. The first question about each makes the choice,
 // and the reading keeps to it.
 type world struct {
-	ix      *djangoIndex
-	plan    []int       // the choices to make, in order; 0 beyond its end
-	made    [][2]int    // the choices made: which, of how many
-	picks   map[any]int // by what was asked about
-	asked   int         // questions with more than one answer, repeated ones included
-	line    map[*pyClass][]*pyClass
-	pending map[any]bool // under computation: a cycle has no answer
+	ix     *djangoIndex
+	budget *budget
+	plan   []int       // the choices to make, in order; 0 beyond its end
+	made   [][2]int    // the choices made: which, of how many
+	picks  map[any]int // by what was asked about
+	line   map[*pyClass][]*pyClass
+	shared int // above 0: computing what is the same in every reading
+}
+
+// budget is what is left of maxWork for one question.
+type budget struct {
+	left  int
+	spent bool // more was needed: the answer is cut short
+}
+
+func (ix *djangoIndex) newWorld(b *budget, plan []int) *world {
+	return &world{ix: ix, budget: b, plan: plan, picks: map[any]int{}, line: map[*pyClass][]*pyClass{}}
+}
+
+// charge takes n units of work from the budget and reports whether it had
+// them. Work whose result every reading shares is free.
+func (w *world) charge(n int) bool {
+	if w.shared > 0 {
+		return true
+	}
+	if w.budget.spent || n > w.budget.left {
+		w.budget.spent = true
+		return false
+	}
+	w.budget.left -= n
+	w.ix.work += n
+	return true
 }
 
 // agreed asks f in every reading of the source and returns the first answer;
-// ok is false when another differs or there are more than maxReadings.
+// ok is false when another differs, there are more than maxReadings, or
+// maxWork does not suffice (first is then no answer at all).
 func agreed[T comparable](ix *djangoIndex, f func(*world) T) (first T, ok bool) {
 	var plan []int
+	b := &budget{left: maxWork}
 	for n := 0; n < maxReadings; n++ {
-		w := &world{ix: ix, plan: plan, picks: map[any]int{}, line: map[*pyClass][]*pyClass{}, pending: map[any]bool{}}
+		w := ix.newWorld(b, plan)
 		v := f(w)
 		if n == 0 {
 			first = v
-		} else if v != first {
+		}
+		if b.spent || v != first {
 			return first, false
 		}
 		last := len(w.made) - 1
@@ -505,7 +632,6 @@ func (w *world) pick(key any, n int) int {
 	if n < 2 {
 		return 0
 	}
-	w.asked++
 	if i, ok := w.picks[key]; ok {
 		return i
 	}
@@ -518,23 +644,22 @@ func (w *world) pick(key any, n int) int {
 	return i
 }
 
-// basesOf are c's bases in this reading.
-func (w *world) basesOf(c *pyClass) []*pyClass {
+// basesOf are c's bases in this reading, nil and false when the budget is
+// spent.
+func (w *world) basesOf(c *pyClass) ([]*pyClass, bool) {
+	if !w.charge(1 + len(c.bases)) {
+		return nil, false
+	}
 	var out []*pyClass
 	for i := range c.bases {
 		b := &c.bases[i]
-		n := len(b.classes)
-		if len(b.outside) > 0 {
-			n++
-		}
+		n := b.candidates()
 		if n == 0 {
 			continue
 		}
-		var base *pyClass
+		base := b.standIn
 		if j := w.pick(b, n); j < len(b.classes) {
 			base = b.classes[j]
-		} else {
-			base = w.ix.outsideClass(b.outside, b.opaque)
 		}
 		if b.ofMeta && !base.isOutside() {
 			meta, known := w.metaAlong(w.linear(base))
@@ -547,69 +672,57 @@ func (w *world) basesOf(c *pyClass) []*pyClass {
 		}
 		out = addNew(out, base)
 	}
-	return out
+	return out, true
 }
 
 // linear is Python's method resolution order of c, itself first (C3). Where
 // Python would refuse the class, every class still comes before its bases,
-// bases in written order. Nil when c has more than maxAncestors or derives
-// from itself.
+// bases in written order. Nil when c has more than maxAncestors, derives
+// from itself, or the budget is spent.
 func (w *world) linear(c *pyClass) []*pyClass {
-	if c.isOutside() {
+	switch {
+	case c.isOutside():
 		return []*pyClass{c}
-	}
-	if c.lined {
+	case c.cyclic || len(c.bases) >= maxAncestors:
+		return nil
+	case c.lined:
+		return c.line
+	case !c.lineVaries:
+		w.shared++
+		c.line, c.lined = w.linearise(c), true
+		w.shared--
 		return c.line
 	}
-	if line, ok := w.line[c]; ok {
-		return line
-	}
-	if w.pending[c] {
-		return nil
-	}
-	w.pending[c] = true
-	asked := w.asked
-	line := w.linearise(c)
-	delete(w.pending, c)
-	if w.asked == asked { // the same in every reading
-		c.line, c.lined = line, true
-	} else {
+	line, ok := w.line[c]
+	if !ok {
+		line = w.linearise(c)
 		w.line[c] = line
 	}
 	return line
 }
 
 func (w *world) linearise(c *pyClass) []*pyClass {
-	bases := w.basesOf(c)
-	if len(bases) >= maxAncestors {
+	bases, ok := w.basesOf(c)
+	if !ok {
 		return nil
 	}
 	seqs := make([][]*pyClass, 0, len(bases)+1)
+	entries := len(bases)
 	for _, b := range bases {
 		line := w.linear(b)
 		if line == nil || len(line) >= maxAncestors {
 			return nil
 		}
 		seqs = append(seqs, line)
+		entries += len(line)
+	}
+	// Each class merged looks at the head of every list.
+	if !w.charge(entries + min(entries, maxAncestors)*len(bases)) {
+		return nil
 	}
 	out, ok := merge(c, append(seqs, bases))
 	if !ok {
-		out = []*pyClass{}
-		seen := map[*pyClass]bool{}
-		var visit func(*pyClass, []*pyClass)
-		visit = func(c *pyClass, bases []*pyClass) {
-			seen[c] = true
-			for _, b := range slices.Backward(bases) {
-				if !seen[b] && !b.isOutside() {
-					visit(b, w.basesOf(b))
-				} else if !seen[b] {
-					visit(b, nil)
-				}
-			}
-			out = append(out, c)
-		}
-		visit(c, bases)
-		slices.Reverse(out)
+		out = w.inWrittenOrder(c)
 	}
 	if len(out) > maxAncestors {
 		return nil
@@ -617,7 +730,43 @@ func (w *world) linearise(c *pyClass) []*pyClass {
 	return out
 }
 
-// merge is the C3 merge of seqs behind c; ok is false when there is none.
+// inWrittenOrder is linear's order for a class C3 has none for, nil when it
+// would be too long or the budget is spent.
+func (w *world) inWrittenOrder(c *pyClass) []*pyClass {
+	var out []*pyClass
+	seen := map[*pyClass]bool{}
+	var visit func(*pyClass) bool
+	visit = func(c *pyClass) bool {
+		if seen[c] {
+			return true
+		}
+		if len(seen) >= maxAncestors {
+			return false
+		}
+		seen[c] = true
+		if !c.isOutside() {
+			bases, ok := w.basesOf(c)
+			if !ok {
+				return false
+			}
+			for _, b := range slices.Backward(bases) {
+				if !visit(b) {
+					return false
+				}
+			}
+		}
+		out = append(out, c)
+		return true
+	}
+	if !visit(c) {
+		return nil
+	}
+	slices.Reverse(out)
+	return out
+}
+
+// merge is the C3 merge of seqs behind c, broken off above maxAncestors; ok
+// is false when there is none.
 func merge(c *pyClass, seqs [][]*pyClass) (out []*pyClass, ok bool) {
 	out = append(out, c)
 	if len(seqs) == 2 { // one base
@@ -633,7 +782,7 @@ func merge(c *pyClass, seqs [][]*pyClass) (out []*pyClass, ok bool) {
 			}
 		}
 	}
-	for left > 0 {
+	for left > 0 && len(out) <= maxAncestors {
 		i := slices.IndexFunc(seqs, func(s []*pyClass) bool { return len(s) > 0 && inTail[s[0]] == 0 })
 		if i < 0 {
 			return nil, false
@@ -655,12 +804,11 @@ func merge(c *pyClass, seqs [][]*pyClass) (out []*pyClass, ok bool) {
 
 // ancestors is c and the member's classes it derives from, in Python's method
 // resolution order. complete is false when that is only one reading: a base
-// has several candidates, may lie outside the member where nobody can read
-// it, or c has more than maxAncestors (then nil).
+// has several candidates or may lie outside the member where nobody can read
+// it. line is nil when there is no order (see linear).
 func (ix *djangoIndex) ancestors(c *pyClass) (line []*pyClass, complete bool) {
-	w := &world{ix: ix, picks: map[any]int{}, line: map[*pyClass][]*pyClass{}, pending: map[any]bool{}}
-	full := w.linear(c)
-	complete = full != nil && w.asked == 0
+	full := ix.newWorld(&budget{left: maxWork}, nil).linear(c)
+	complete = full != nil && !c.lineVaries
 	for _, a := range full {
 		if a.isOutside() {
 			complete = complete && !a.opaque

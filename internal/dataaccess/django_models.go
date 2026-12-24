@@ -101,6 +101,7 @@ type djangoIndex struct {
 	all      []*pyClass          // every class, in file order
 	outside  map[string]*pyClass // stand-ins for bases outside the member (outsideClass)
 	isModel  map[*pyClass]bool   // the classes that reach one of Django's models
+	work     int                 // units charged to all questions (maxWork), for tests
 	configs  map[qname]appConfig // by app package
 	builtins map[string]*djangoModel
 	users    map[string][]string // project -> AUTH_USER_MODEL literals
@@ -127,6 +128,7 @@ func newDjangoIndex(files []syntax.FileResult) *djangoIndex {
 	for _, c := range ix.all {
 		ix.resolveBases(c)
 	}
+	ix.classify()
 	ix.isModel = ix.derives(isDjangoModelName)
 	for c := range ix.isModel {
 		if djangoRoots[c.qual] { // a member's own copy of Django
@@ -259,13 +261,16 @@ func (w *world) ownMeta(c *pyClass) *pyClass {
 
 // metaAlong is the attribute Meta as Python finds it along classes: Django
 // removes it from a concrete model and keeps it on an abstract one. known is
-// false when a class nobody can read comes first; such a class may carry any
-// options (FR-003).
+// false when a class nobody can read, or a model that may or may not be
+// abstract, comes first: either may carry any options (FR-003).
 func (w *world) metaAlong(classes []*pyClass) (meta *pyClass, known bool) {
 	if classes == nil {
 		return nil, false
 	}
 	for _, c := range classes {
+		if !w.charge(1) {
+			return nil, false
+		}
 		switch {
 		case c.isOutside():
 			if c.opaque {
@@ -277,7 +282,11 @@ func (w *world) metaAlong(classes []*pyClass) (meta *pyClass, known bool) {
 		case len(c.metas) == 0:
 			continue
 		case w.ix.isModel[c]:
-			if abstract, _ := w.abstract(c); !abstract {
+			abstract, ok := w.abstract(c)
+			if !ok {
+				return nil, false
+			}
+			if !abstract {
 				continue
 			}
 		}
@@ -306,6 +315,9 @@ func (w *world) textOption(meta *pyClass, name string) (value string, ok bool) {
 		return "", true
 	}
 	line := w.linear(meta)
+	if !w.charge(len(line)) {
+		return "", false
+	}
 	for _, m := range line {
 		if m.opaque {
 			return "", false
@@ -325,6 +337,9 @@ func (w *world) flagOption(meta *pyClass, name string) (value, ok bool) {
 		return false, true
 	}
 	line := w.linear(meta)
+	if !w.charge(len(line)) {
+		return false, false
+	}
 	for i, m := range line {
 		// Django sets abstract = False on an abstract model's own Meta
 		// before a subclass can see it.
@@ -344,17 +359,16 @@ func (w *world) abstract(c *pyClass) (value, ok bool) {
 	if c.abstract != nil {
 		return c.abstract.value, c.abstract.ok
 	}
-	type key struct{ abstract *pyClass }
-	if w.pending[key{c}] { // a Meta that extends itself
+	if len(c.fields["Meta"]) > 0 {
 		return false, false
 	}
-	w.pending[key{c}] = true
-	asked := w.asked
-	if len(c.fields["Meta"]) == 0 {
-		value, ok = w.flagOption(w.ownMeta(c), "abstract")
+	varies := len(c.metas) > 1 || len(c.metas) == 1 && c.metas[0].lineVaries
+	if !varies {
+		w.shared++
 	}
-	delete(w.pending, key{c})
-	if w.asked == asked { // the same in every reading
+	value, ok = w.flagOption(w.ownMeta(c), "abstract")
+	if !varies {
+		w.shared--
 		c.abstract = &abstractFlag{value, ok}
 	}
 	return value, ok
@@ -366,6 +380,9 @@ func (w *world) abstract(c *pyClass) (value, ok bool) {
 // when the source does not show it.
 func (w *world) attr(c *pyClass, name string) (value string, set, ok bool) {
 	line := w.linear(c)
+	if !w.charge(len(line)) {
+		return "", true, false
+	}
 	for _, a := range line {
 		if a.opaque {
 			return "", true, false
@@ -529,7 +546,11 @@ func (w *world) tableOf(c *pyClass) tableName {
 
 // concreteParent is the nearest concrete model c derives from, or nil.
 func (w *world) concreteParent(c *pyClass) *djangoModel {
-	for _, a := range w.linear(c)[1:] {
+	line := w.linear(c) // not nil: tableOf has asked
+	if !w.charge(len(line)) {
+		return nil
+	}
+	for _, a := range line[1:] {
 		if a.isOutside() {
 			for _, q := range a.names {
 				if m := w.ix.builtins[q]; m != nil && !a.opaque {

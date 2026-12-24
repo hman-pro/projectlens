@@ -3,6 +3,7 @@ package dataaccess
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -252,6 +253,35 @@ class Other(Base):
         pass
 `}}, []string{"shop.models.Order shop_order default"}},
 
+		{"parent whose abstract is computed", []src{{"shop/models.py", importModels + `
+class Base(models.Model):
+    class Meta:
+        abstract = pick()
+        app_label = "desk"
+        db_table = "t"
+class Order(Base):
+    pass
+class Item(Base):
+    class Meta(Base.Meta):
+        pass
+class Line(Base):
+    class Meta:
+        db_table = "lines"
+`}}, []string{"shop.models.Base  unreadable", "shop.models.Item  unreadable",
+			"shop.models.Line lines explicit", "shop.models.Order  unreadable"}},
+		{"parent whose Meta has too many ancestors", []src{{"shop/models.py", importModels + plainChain(200) + `
+class Base(models.Model):
+    class Meta(P199):
+        abstract = True
+        app_label = "desk"
+class Order(Base):
+    pass
+`}}, []string{"shop.models.Base  unreadable", "shop.models.Order  unreadable"}},
+		{"Meta extends that of the import its class replaces", []src{
+			{"core/models.py", base(`app_label = "core"`)},
+			{"shop/models.py", "from core.models import Base\nclass Base(Base):\n    class Meta(Base.Meta):\n        ordering = []\n"},
+		}, []string{"shop.models.Base core_base default"}},
+
 		// M3
 		{"config below the app package", []src{
 			{"backend/shop/config/apps.py", "from django.apps import AppConfig\nclass C(AppConfig):\n    name = \"shop\"\n    label = \"store\"\n"},
@@ -271,6 +301,16 @@ class Other(Base):
 			}
 		})
 	}
+}
+
+// plainChain is n plain classes P0.., each deriving from the one before.
+func plainChain(n int) string {
+	var b strings.Builder
+	b.WriteString("class P0:\n    x = 1\n")
+	for i := 1; i < n; i++ {
+		fmt.Fprintf(&b, "class P%d(P%d):\n    x = 1\n", i, i-1)
+	}
+	return b.String()
 }
 
 // chain is n models, each deriving from the one before; meta is the Meta of
@@ -392,5 +432,65 @@ class Loop2(Loop1): pass
 	managers := ix.derives(func(q string) bool { return q == "django.db.models.Manager" })
 	if len(managers) != 8 { // both F
 		t.Errorf("%d classes derive from Manager, want 8", len(managers))
+	}
+}
+
+// ambiguousRoot is n definitions of one abstract model Root, alike in all
+// that matters to a table name.
+func ambiguousRoot(n int) []string {
+	out := []string{importModels}
+	for range n {
+		out = append(out, "if X:\n    class Root(models.Model):\n        class Meta:\n            abstract = True\n            app_label = \"desk\"\n")
+	}
+	return out
+}
+
+// The work one question may take is bounded in all its readings together, and
+// an answer cut short is unreadable. What a question is given does not depend
+// on the questions before it: classes written in reverse order, so asked in
+// reverse order, get the same names.
+func TestDjangoWorkIsBounded(t *testing.T) {
+	deep := ambiguousRoot(32)
+	parent := "Root"
+	for i := range 500 {
+		deep = append(deep, fmt.Sprintf("class C%d(%s):\n    x = 1\n", i, parent))
+		parent = fmt.Sprintf("C%d", i)
+	}
+	wide := ambiguousRoot(2)
+	all := []string{"Root"}
+	for i := range 99 {
+		wide = append(wide, fmt.Sprintf("class C%d(%s):\n    x = 1\n", i, strings.Join(all, ", ")))
+		all = slices.Insert(all, 0, fmt.Sprintf("C%d", i)) // the latest first: C3 has an order
+	}
+	for i := range 20 {
+		wide = append(wide, fmt.Sprintf("class Leaf%d(%s):\n    x = 1\n", i, strings.Join(all, ", ")))
+	}
+	for name, code := range map[string][]string{"deep chain": deep, "every earlier class": wide} {
+		t.Run(name, func(t *testing.T) {
+			ix := newDjangoIndex(parsePy(t, src{"shop/models.py", strings.Join(code, "")}))
+			got := refs(ix.models)
+			// Two questions a model: its label and its table.
+			if limit := 2 * len(ix.models) * maxWork; ix.work > limit {
+				t.Errorf("work = %d for %d models, want at most %d", ix.work, len(ix.models), limit)
+			}
+			tables := map[string]string{}
+			for _, m := range ix.models {
+				tables[lastSegment(m.qual)] = m.table
+				if !m.abstract && m.table != "" && m.table != "desk_"+strings.ToLower(lastSegment(m.qual)) {
+					t.Errorf("%s has the table %q", m.qual, m.table)
+				}
+			}
+			last := "C499"
+			if name != "deep chain" {
+				last = "Leaf19"
+			}
+			if tables["C0"] != "desk_c0" || tables["C2"] != "desk_c2" || tables[last] != "" {
+				t.Errorf("C0 %q, C2 %q, %s %q", tables["C0"], tables["C2"], last, tables[last])
+			}
+			slices.Reverse(code)
+			if rev := refs(newDjangoIndex(parsePy(t, src{"shop/models.py", strings.Join(code, "")})).models); !reflect.DeepEqual(rev, got) {
+				t.Errorf("asked in reverse order, the names differ")
+			}
+		})
 	}
 }
