@@ -117,15 +117,8 @@ func TestIndexer_ModelTables(t *testing.T) {
 			runIndexerWith(t, db, djangoRepo(t, "shop-svc"), true, opts)
 			checkRows(t, "edges", ormEdgeRows(t, db), shopEdges)
 			checkRows(t, "models", modelRows(t, db), shopModels)
-			m, ok, err := db.ModelTablesMeta(context.Background())
-			if err != nil || !ok || m.Version != storage.ModelTablesVersion {
-				t.Fatalf("meta = %+v, %v, %v", m, ok, err)
-			}
-			want := map[string]any{"tables": 5.0, "models_without_table": 1.0, "accesses": 11.0,
-				"unattached": map[string]any{"no_table_name": 1.0}}
-			if !reflect.DeepEqual(m.Metrics, want) {
-				t.Errorf("metrics = %v, want %v", m.Metrics, want)
-			}
+			checkCounts(t, db, map[string]any{"tables": 5.0, "models_without_table": 1.0, "accesses": 11.0,
+				"unattached": map[string]any{"no_table_name": 1.0}})
 		})
 	}
 }

@@ -210,9 +210,8 @@ func joinedLines(lines []storage.DataAccessLine, rows []storage.DataNodeRow) []s
 	return lines
 }
 
-// modelFactsMissing reports whether the member holds Python files and no
-// current model tables: it was indexed before spec 013, or by another
-// version of it.
+// modelFactsMissing reports whether the member holds Python or C# files
+// and no current model tables: it was indexed before spec 013 or 014.
 func (m *member) modelFactsMissing(ctx context.Context) (bool, error) {
 	meta, _, err := m.db.ModelTablesMeta(ctx)
 	if err != nil {
@@ -221,7 +220,7 @@ func (m *member) modelFactsMissing(ctx context.Context) (bool, error) {
 	if meta.Current() {
 		return false, nil
 	}
-	return m.db.HasFiles(ctx, classifier.LangPython)
+	return m.db.HasFiles(ctx, classifier.LangCSharp, classifier.LangPython)
 }
 
 // matchDataNodes matches one member's data nodes, its mapped tables joined,
@@ -778,7 +777,7 @@ func renderDataContext(p DataContextPayload, members []string) string {
 	switch {
 	case p.NotFound:
 		fmt.Fprintf(&b, "No data container or table named %q in %s.\n", p.Name, strings.Join(members, ", "))
-		b.WriteString("SQL tables come from 'lens index-datastore' (.sql migrations) and from Django model classes through 'lens reindex'; " +
+		b.WriteString("SQL tables come from 'lens index-datastore' (.sql migrations) and from Django model classes and EF Core entities through 'lens reindex'; " +
 			"data containers from the workspace's data declaration and 'lens reindex'.\n")
 		writeUnresolved(&b, p)
 		writeUnresolvedCalls(&b, p)

@@ -3,25 +3,83 @@ package indexer
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/hman-pro/projectlens/internal/census"
+	"github.com/hman-pro/projectlens/internal/classifier"
 	"github.com/hman-pro/projectlens/internal/dataaccess"
+	"github.com/hman-pro/projectlens/internal/dataaccess/efcore"
 	"github.com/hman-pro/projectlens/internal/logger"
 	"github.com/hman-pro/projectlens/internal/storage"
 	"github.com/hman-pro/projectlens/internal/syntax"
+	"github.com/hman-pro/projectlens/internal/syntax/csharp"
 )
 
 // modelTablesCurrent reports whether the member's stored model facts need no
-// refresh.
-func (idx *Indexer) modelTablesCurrent(ctx context.Context) (bool, error) {
+// refresh: they are of this version and read from the same snapshots, which
+// the work list does not know as they are generated code.
+func (idx *Indexer) modelTablesCurrent(ctx context.Context, snapshots []string) (bool, error) {
 	m, _, err := idx.db.ModelTablesMeta(ctx)
 	if err != nil {
 		return false, fmt.Errorf("indexer: %w", err)
 	}
-	return m.Current(), nil
+	return m.Current() && m.Metrics["snapshots"] == idx.snapshotDigest(snapshots), nil
+}
+
+// modelSnapshots returns the paths of EF Core's model snapshots, sorted. They
+// are generated code, so they are no candidates of the code stage.
+func modelSnapshots(files []census.FileEntry) []string {
+	var out []string
+	for _, f := range files {
+		if f.Language == classifier.LangCSharp && !f.Classification.IsTest && strings.HasSuffix(f.RelPath, "ModelSnapshot.cs") {
+			out = append(out, filepath.ToSlash(f.RelPath))
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// snapshotDigest identifies the snapshots' contents; "" when there are none.
+func (idx *Indexer) snapshotDigest(snapshots []string) string {
+	if len(snapshots) == 0 {
+		return ""
+	}
+	h := sha256.New()
+	for _, p := range snapshots {
+		src, err := idx.source(p)
+		fmt.Fprintf(h, "%s\x00%d\x00%t\x00", p, len(src), err == nil)
+		h.Write(src)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (idx *Indexer) source(rel string) ([]byte, error) {
+	return os.ReadFile(filepath.Join(idx.repo, filepath.FromSlash(rel)))
+}
+
+// recogniseModels runs the reader of each ORM over the member's parse.
+func (idx *Indexer) recogniseModels(files []syntax.FileResult, snapshots []string) (dataaccess.ORMResult, error) {
+	res := dataaccess.RecogniseModels(files, idx.ambiguityCap)
+	if len(snapshots) == 0 && !slices.ContainsFunc(files, func(f syntax.FileResult) bool { return f.Language == classifier.LangCSharp }) {
+		return res, nil
+	}
+	trees, err := csharp.NewTreeParser()
+	if err != nil {
+		return res, fmt.Errorf("indexer: C# trees: %w", err)
+	}
+	defer trees.Close()
+	return res.Merge(efcore.Recognise(efcore.Input{
+		Files: files, Snapshots: snapshots, Source: idx.source, Parse: trees.Parse, AmbiguityCap: idx.ambiguityCap,
+	})), nil
 }
 
 // checkMigrated fails when the storage schema lacks the newest tables a code
@@ -36,11 +94,15 @@ func (idx *Indexer) checkMigrated(ctx context.Context) error {
 }
 
 // modelTablesStep replaces the member's mapped tables, models and orm edges
-// with those of the C#/Python parse (spec 013 research R7). It needs no data
-// declaration, and a declaration's exclusions do not apply to it (FR-013).
-func (idx *Indexer) modelTablesStep(ctx context.Context, files []syntax.FileResult) error {
+// with those of the C#/Python parse and of EF Core's snapshots (spec 013
+// research R7, spec 014 plan). It needs no data declaration, and a
+// declaration's exclusions do not apply to it (spec 013 FR-013).
+func (idx *Indexer) modelTablesStep(ctx context.Context, files []syntax.FileResult, snapshots []string) error {
 	start := time.Now()
-	res := dataaccess.RecogniseModels(files, idx.ambiguityCap)
+	res, err := idx.recogniseModels(files, snapshots)
+	if err != nil {
+		return err
+	}
 	edges, err := idx.modelEdges(ctx, files, res.Accesses)
 	if err != nil {
 		return err
@@ -59,11 +121,13 @@ func (idx *Indexer) modelTablesStep(ctx context.Context, files []syntax.FileResu
 		}
 	}
 	facts.Metrics = map[string]any{"tables": len(tables), "models_without_table": unreadable,
-		"accesses": len(edges), "unattached": res.Unattached}
+		"accesses": len(edges), "unattached": res.Unattached, "snapshots": idx.snapshotDigest(snapshots)}
 	if err := idx.db.ReplaceModelTables(ctx, facts); err != nil {
 		return fmt.Errorf("indexer: store model tables: %w", err)
 	}
-	logger.Info("stored model tables", append(flatten(facts.Metrics), "elapsed", time.Since(start).Round(time.Millisecond))...)
+	logged := maps.Clone(facts.Metrics)
+	logged["snapshots"] = len(snapshots)
+	logger.Info("stored model tables", append(flatten(logged), "elapsed", time.Since(start).Round(time.Millisecond))...)
 	return nil
 }
 

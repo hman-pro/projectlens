@@ -12,10 +12,10 @@ import (
 
 // Reasons of ORMResult.Unattached (data-model.md).
 const (
-	missUnknownModel    = "unknown_model"
-	missNoTableName     = "no_table_name"
+	missUnknownModel    = MissUnknownModel
+	missNoTableName     = MissNoTableName
 	missAbstractModel   = "abstract_model"
-	missTooManyModels   = "too_many_models"
+	missTooManyModels   = MissTooManyModels
 	missUnknownInstance = "unknown_instance"
 )
 

@@ -21,11 +21,11 @@ type FileRecord struct {
 	IndexedAt        time.Time `json:"indexed_at"`
 }
 
-// HasFiles reports whether any file of the language is stored.
-func (db *DB) HasFiles(ctx context.Context, language string) (bool, error) {
+// HasFiles reports whether any file of one of the languages is stored.
+func (db *DB) HasFiles(ctx context.Context, languages ...string) (bool, error) {
 	var ok bool
-	if err := db.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM files WHERE language = $1)`, language).Scan(&ok); err != nil {
-		return false, fmt.Errorf("storage: has %s files: %w", language, err)
+	if err := db.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM files WHERE language = ANY($1))`, languages).Scan(&ok); err != nil {
+		return false, fmt.Errorf("storage: has %v files: %w", languages, err)
 	}
 	return ok, nil
 }
