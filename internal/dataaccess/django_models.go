@@ -91,7 +91,6 @@ type djangoIndex struct {
 	files    []*fileCtx
 	models   []*djangoModel // the member's own, abstract ones included, in file order
 	rx       *pyReexports   // the shared re-export resolver
-	byPath   map[string]*fileCtx
 	classes  map[qname][]*pyClass
 	bySym    map[*fileCtx]map[int]*pyClass
 	values   map[qname][]boundValue
@@ -121,8 +120,7 @@ func newLimitedIndex(files []syntax.FileResult, l limits) *djangoIndex {
 	ix := &djangoIndex{
 		limits: l, funcs: map[qname][]symRef{}, made: map[*syntax.Expr]*pyClass{},
 		rx: newPyReexports(files), outside: map[string]*pyClass{},
-		byPath: map[string]*fileCtx{}, classes: map[qname][]*pyClass{},
-		bySym: map[*fileCtx]map[int]*pyClass{}, values: map[qname][]boundValue{},
+		classes: map[qname][]*pyClass{}, bySym: map[*fileCtx]map[int]*pyClass{}, values: map[qname][]boundValue{},
 		projects: map[string][]string{}, plain: map[qname]bool{},
 		configs: map[qname]appConfig{}, builtins: map[string]*djangoModel{},
 		users: map[string][]string{}, consts: map[constKey]textValue{},
@@ -198,7 +196,6 @@ func lastSegment(q string) string { return q[strings.LastIndexByte(q, '.')+1:] }
 func (ix *djangoIndex) addFile(f *syntax.FileResult) {
 	fc := newFileCtx(f)
 	ix.files = append(ix.files, fc)
-	ix.byPath[f.Path] = fc
 	if top, _, _ := strings.Cut(f.Package, "."); !slices.Contains(ix.projects[top], f.Project) {
 		ix.projects[top] = append(ix.projects[top], f.Project)
 	}
@@ -526,6 +523,10 @@ func (ix *djangoIndex) appLabel(f *syntax.FileResult) string {
 // model is abstract.
 type tableName struct{ table, source string }
 
+// maxTableName is the longest db_table, in bytes, that is stored: a longer
+// one is no database's table name, and can exceed what an index entry holds.
+const maxTableName = 255
+
 var unreadableName = tableName{source: NameUnreadable}
 
 // modelOf is the model class c is, or nil. What the readings of the source
@@ -583,7 +584,7 @@ func (w *world) tableOf(c *pyClass) tableName {
 	name, ok := w.textOption(meta, "db_table")
 	// Quotes let a name carry its schema: '"sales"."orders"'.
 	name = strings.ReplaceAll(name, `"`, "")
-	if !ok {
+	if !ok || len(name) > maxTableName {
 		return unreadableName
 	}
 	if name != "" {
@@ -622,10 +623,6 @@ func (w *world) concreteParent(c *pyClass) *djangoModel {
 }
 
 // --- queries ---
-
-// file returns the file at a repo-relative path, nil when it is not one of
-// ix.files.
-func (ix *djangoIndex) file(path string) *fileCtx { return ix.byPath[path] }
 
 // classAt is the class symbol sym of fc declares, or nil.
 func (ix *djangoIndex) classAt(fc *fileCtx, sym int) *pyClass { return ix.bySym[fc][sym] }

@@ -421,7 +421,7 @@ class G(F): pass
 class Loop1(Loop2): pass
 class Loop2(Loop1): pass
 `}))
-	fc := ix.file("shop/managers.py")
+	fc := fileAt(ix, "shop/managers.py")
 	for name, want := range map[string]string{
 		"D": "D B C A true", "E": "E A false", "G": "G F A false", "Loop1": " false",
 	} {

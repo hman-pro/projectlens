@@ -466,10 +466,20 @@ func refs(ms []*djangoModel) []string {
 	return out
 }
 
+// fileAt is the file of ix at a repo-relative path, nil when there is none.
+func fileAt(ix *djangoIndex, path string) *fileCtx {
+	for _, fc := range ix.files {
+		if fc.f.Path == path {
+			return fc
+		}
+	}
+	return nil
+}
+
 // modelsAt is what a dotted name in the file at path denotes for code in the
 // function named scope, "" for the module: the rule the accesses are read by.
 func modelsAt(ix *djangoIndex, path, scope, name string) (models []*djangoModel, complete bool) {
-	fc := ix.file(path)
+	fc := fileAt(ix, path)
 	s := newAccessReader(ix, 5).scopes(fc)
 	sym := slices.IndexFunc(fc.f.Symbols, func(s parser.Symbol) bool { return s.Name == scope })
 	var steps []chainStep
@@ -578,5 +588,20 @@ func TestDjangoUserModel(t *testing.T) {
 				t.Errorf("got  %q\nwant %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// A db_table too long for the table index is an unreadable name.
+func TestDjangoTableNameLength(t *testing.T) {
+	for _, tc := range []struct {
+		length int
+		want   string
+	}{{255, NameExplicit}, {256, NameUnreadable}} {
+		files := parsePy(t, src{"shop/models.py", "from django.db import models\nclass Order(models.Model):\n" +
+			"    class Meta:\n        db_table = \"" + strings.Repeat("a", tc.length) + "\"\n"})
+		got := RecogniseModels(files, 3).Models
+		if len(got) != 1 || got[0].NameSource != tc.want || (tc.want == NameExplicit) != (len(got[0].Table) == tc.length) {
+			t.Errorf("%d bytes: models = %+v, want name source %s", tc.length, got, tc.want)
+		}
 	}
 }
