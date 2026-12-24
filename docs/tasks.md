@@ -46,7 +46,7 @@ Set 2026-12-10; every new feature follows it.
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
-| — | None. EF Core tables through generic base repositories is next. | — | — | — |
+| — | None. | — | — | — |
 
 ## Planned Tasks
 
@@ -94,7 +94,11 @@ Set 2026-12-10; every new feature follows it.
 | `P3` | Callers of an accessing function as indirect readers and writers | Planned | Spec 013 lists only the code that makes the access, unlike declared containers, which list callers up to 3 hops. Decide whether agents need it, given that `get_symbol_context` lists the callers. | A decision row here; if yes, callers are marked with `via` and `hops` and rank below direct lines. |
 | `P3` | Which database a mapped table is in | Planned | Spec 013 shows one table per member and name: `using(...)` and routers are ignored, and several services on one physical database each show their own table. Needs a declaration, since the code does not show the physical database. | A workspace can declare that members share a database, and its tables are then one; `using("archive")` with a literal names the database. |
 | `P3` | Django table names the reader gets wrong or leaves out | Planned | An `AppConfig` with a computed name outside its app's package is recorded under its own package, so the app can get a default label; Django shortens a name above the database's limit (63 characters on PostgreSQL), the index keeps the full one. | Each case gives Django's name or counts as a model without a table name, with tests. |
-| `P1` | EF Core tables through generic base repositories | Planned | Split from spec 014. `Repository<T>` with `Set<T>()` or a `DbSet<T>` member: calls on the inherited members in concrete subclasses, and the base's own methods for each entity it is closed over. Counted as `generic_entity` today (67 accesses in Bitwarden, and all 7 of the loaded-row functions spec 014 misses there). | `get_data_context` on a table lists the functions that reach it through a generic base, and says through which method. |
+| `P1` | EF Core tables through generic bases used without a subclass | Planned | Out of scope of [spec 015](../specs/015-efcore-generic-bases/): `IRepository<Order>` injected through an open-generic registration, or `new Repository<Order>(db)`. No class closes the base; the use names the entity. Counted as `generic_entity`; SimplCommerce works this way. | `get_data_context` on a table lists the code that uses such a repository for it, with the direction of the function it calls. |
+| `P2` | Callers of a generic base function, by table | Planned | Out of scope of spec 015: `orders.DeleteAsync(x)` calls `Repository<T>.DeleteAsync`, and the call edge does not say for which closing class, so "who deletes orders" needs the reader to filter the callers. | A caller of a base function names the closing class it goes through, or that it is unknown. |
+| `P2` | EF Core queries handed out by a member | Planned | Out of scope of spec 015, generic or not: `protected IQueryable<T> Query()`. The member is a `reference`; what its callers do with the query, a write included, is not listed. With it: a row loaded through a called function and then changed. | A function that filters or deletes through such a query, or changes such a row, is a reader or writer of the table. |
+| `P3` | EF Core: type parameters of methods, and generic contexts | Planned | Out of scope of spec 015: `Get<T>()` called as `Get<Order>()`, and `ShopContext : TenantContext<Order>`. Counted as `generic_entity`. | Each is attached to the table its use names, or a row here records why not. |
+| `P3` | EF Core generic bases in a library or another member | Planned | Out of scope of spec 015: a subclass of a base the member does not hold uses sets nobody sees. With the rows on models, contexts and entities of another member. | A subclass in one member of a base in another lists the base's functions for its table. |
 | `P2` | EF Core tables reached through a relation, and accesses to join tables | Planned | Out of scope of spec 014: `Include(o => o.Items)`, `order.Items.Add(...)`, and rows of a many-to-many join table no code names. With the Django row on relations above. | Such an access is listed for the related or join table, `inferred`. |
 | `P2` | Columns, keys and relations from EF Core entities | Planned | Out of scope of spec 014. The model snapshot states columns, keys and relations; migrations need no replay. | `get_data_context` on a table a snapshot names returns its columns and foreign keys. |
 | `P2` | EF Core contexts and entities of another member | Planned | Out of scope of spec 014: a context or entity in a library member is not seen from its consumer, and one member that writes one table name in several databases shows one table. With the rows on models from another member and on which database a table is in. | A consumer of a library member's context is listed for its tables. |
@@ -190,7 +194,7 @@ Additional future-spec inputs:
 
 ## Suggested Sequence
 
-1. Now: EF Core tables through generic base repositories, then inherited library helpers; the HTTP value-set
+1. Now: EF Core tables through generic bases used without a subclass, then inherited library helpers; the HTTP value-set
    follow-ups (memory, list size, residuals) when callers work resumes.
 2. Revisit Confluence only if external document/context ingestion becomes
    a product priority again.

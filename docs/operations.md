@@ -492,12 +492,12 @@ Django model classes and Entity Framework Core entities give a member its SQL ta
   | `no_table_name` | The model's table name is not readable. |
   | `abstract_model` | The code names only an abstract model (`cls.objects` in one, for example). |
   | `too_many_models` | More models are possible than `resolution.ambiguity_cap`. |
-  | `generic_entity` | C#: the entity is a type parameter, as in a generic base repository (`Set<T>()`). |
+  | `generic_entity` | C#: the entity is a type parameter that no subclass gives a type, a method's own type parameter (`Get<T>()`), or the set of another object seen through its generic base. An access in a generic base class that is not abstract counts even when subclasses close it, because the class can also be used without one ([below](#generic-base-classes)). |
   | `raw_sql` | C#: the rows of a set come from a SQL string (`FromSql`, `FromSqlRaw`, `FromSqlInterpolated`). |
   | `no_table` | C#: the entity maps to a view, a query or nothing. |
   | `unknown_instance` | `save()` or `delete()` on a name that holds a model instance in one place and something unknown in another, or on what a manager method of the project returns when its body does not show a row of the model. |
 
-- **Members indexed before this feature** have no model facts: `model_tables` is `null` (text: `model tables: unknown, re-index`), and the same holds for members last indexed before EF Core was read (spec 014), and `get_data_context` and `list_data_containers` name those that hold Python or C# files in `model_tables_missing[]`. Unknown does not mean no tables. Run `lens migrate`, then `lens reindex` for each; `--full` is not needed.
+- **Members indexed before this feature** have no model facts: `model_tables` is `null` (text: `model tables: unknown, re-index`), and the same holds for members last indexed before EF Core (spec 014) or its generic base classes (spec 015) were read, and `get_data_context` and `list_data_containers` name those that hold Python or C# files in `model_tables_missing[]`. Unknown does not mean no tables. Run `lens migrate`, then `lens reindex` for each; `--full` is not needed.
 - **Django projects marked only by `manage.py`**, in a member indexed before `manage.py` counted, change module names and symbol ids (`backend.shop.models` becomes `shop.models`). The next `lens reindex` stores them again; `--full` is not needed. Saved under the old names, these stay behind: knowledge on one of those symbols, workspace knowledge on one of those packages, and package summaries (run `lens index-summarize` for the new names, if summarization is on).
 - **Limits.** Not covered (for C#, see also [EF Core](#ef-core-entities)):
   - SQLAlchemy, EF6, Dapper, and raw SQL in C#/Python (cursors, and the SQL inside `raw()`).
@@ -520,8 +520,15 @@ A class is a context when its bases reach EF Core's `DbContext`, or one of ASP.N
 - **A new or changed snapshot** is picked up by the next `lens reindex`, also when no other file changed.
 - **Readers and writers.** Queries on a set or on `Set<Order>()`, in method chains or query expressions, are reads; `Add`, `Update`, `Remove`, `Attach` with a state, `ExecuteUpdate`, `ExecuteDelete` and their variants are writes, on the set or on the context. **A function that changes a loaded row is a writer** (a property set, or a method of the entity that sets one), shown as `both`, whether or not it calls `SaveChanges` itself. A row loaded with `AsNoTracking`, or a `[NotMapped]` property, does not count. A call to a project method that takes the query or the row gets its direction from that method's body, named in `via`.
 - **Trust.** `extracted`: the code names the set or the entity, and the table name is stated in a snapshot or in the mapping code. `inferred`: the table name is EF Core's default, or the entity is known through a variable, a loaded row, a type or a project method. `ambiguous` and `reference` are as above; an unknown extension method on a set is a `reference`.
+- <a id="generic-base-classes"></a>**Generic base classes** (`class OrderRepository : Repository<Order>`), all `inferred`:
+  - A function of the subclass that uses the set it inherits is a reader or writer of the entity's table.
+  - A function of the base (`Repository<T>.DeleteAsync`) has one line under each table, ending in `for OrderRepository, ArchiveRepository`: the subclasses whose base list gives `T` that entity (`for_classes`). A function that also touches the table for itself has no `for`.
+  - A subclass that overrides the function is left out, unless its code calls the base's version (`base.DeleteAsync(order)`).
+  - **Callers are not split by table.** `orders.DeleteAsync(order)` makes nobody a writer of the orders table; `get_symbol_context` on the base function lists the callers for all its tables together.
 - **Not covered.**
-  - Generic base repositories: `Set<T>()` in the base, and what a subclass reaches through the base's members, are counted as `generic_entity` or not seen. **A table whose only access goes through such a base shows no readers or writers.**
+  - Generic bases used without a subclass: `IRepository<Order>` registered as an open generic, or `new Repository<Order>(db)`. **A table reached only that way shows no readers or writers.** Its accesses are in `generic_entity`.
+  - A query a member hands out (`protected IQueryable<T> Query()`): the member is listed as a `reference`, what its callers do with the query is not, a write included.
+  - Type parameters of methods, generic contexts (`ShopContext : TenantContext<Order>`), and a generic base in a library or another member.
   - Raw SQL, Dapper, stored procedures, EF6 (`System.Data.Entity`), linq2db without EF Core, and library services over a context such as `UserManager`.
   - Tables reached only through a relation (`Include`, `order.Items`), and accesses to many-to-many join tables. Join tables a snapshot names are listed.
   - Rows that arrive as a parameter and are changed without a call on a context; the function that loads them is listed.
@@ -1027,6 +1034,8 @@ Model tables (additive, spec 013; contract: [`contracts/mcp-tools.md`](../specs/
 | Edges | New `provenance: orm` on `reads_table`, `writes_table` and `references_table`. |
 
 EF Core entities (additive, spec 014; contract: [`contracts/mcp-tools.md`](../specs/014-efcore-model-tables/contracts/mcp-tools.md)): the same tools and fields also answer for tables EF Core entities map; `model_tables_missing[]` also names members with C# files; `unattached` has the new reasons `generic_entity`, `raw_sql` and `no_table`. Every indexed member shows `model_tables: null` until its next `lens reindex`.
+
+Generic base classes in EF Core (additive, spec 015; contract: [`contracts/mcp-tools.md`](../specs/015-efcore-generic-bases/contracts/mcp-tools.md)): the lines of `get_data_context` and the `data_access[]` of `get_symbol_context` have the new optional `for_classes[]`. `get_symbol_context` lists at most 200 `data_access[]` entries; `data_access_count` is the full number when some are cut. Indexed members show `model_tables: null` until their next `lens reindex`.
 
 Exact symbol resolution changes (breaking; design: [`2026-11-30-exact-symbol-resolution-design.md`](2026-11-30-exact-symbol-resolution-design.md)):
 
