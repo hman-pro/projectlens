@@ -187,6 +187,7 @@ func (ix *djangoIndex) addFile(f *syntax.FileResult) {
 	}
 
 	first := len(ix.all)
+	parents := symbolParents(f)
 	syms := map[int]*pyClass{}
 	ix.bySym[fc] = syms
 	for i, s := range f.Symbols {
@@ -194,6 +195,10 @@ func (ix *djangoIndex) addFile(f *syntax.FileResult) {
 			continue
 		}
 		c := &pyClass{fc: fc, sym: i, qual: fc.enclosingClass(i), fields: map[string][]syntax.Field{}}
+		if p := parents[i]; p >= 0 {
+			outer := syms[p] // nil for a function
+			c.local = outer == nil || outer.local
+		}
 		syms[i] = c
 		k := qname{f.Project, c.qual}
 		ix.classes[k] = append(ix.classes[k], c)

@@ -433,13 +433,16 @@ func TestRecogniseModelsResult(t *testing.T) {
 		src{"shop/users.py", "from django.contrib.auth.models import User\nUser.objects.all()\n"})
 	files = append(files, syntax.FileResult{Path: "Shop/Order.cs", Language: "csharp", Package: "Shop"})
 	res := RecogniseModels(files, 5)
-	want := []MappedModel{{Framework: "django", Model: "shop.models.Order", Table: "shop_order",
-		NameSource: "default", File: "shop/models.py", Line: 3}}
+	want := []MappedModel{
+		{Framework: "django", Model: "django.contrib.auth.models.User", Table: "auth_user", NameSource: "builtin"},
+		{Framework: "django", Model: "shop.models.Order", Table: "shop_order", NameSource: "default", File: "shop/models.py", Line: 3},
+	}
 	if !reflect.DeepEqual(res.Models, want) {
 		t.Errorf("models = %+v, want %+v", res.Models, want)
 	}
-	if len(res.Accesses) != 0 || res.Unattached == nil || len(res.Unattached) != 0 {
-		t.Errorf("accesses %v, unattached %v: want none, and a usable map", res.Accesses, res.Unattached)
+	access := []TableAccess{{File: "shop/users.py", FromSymbol: -1, Line: 2, Table: "auth_user", Direction: DirRead, Class: ClassExtracted}}
+	if !reflect.DeepEqual(res.Accesses, access) || res.Unattached == nil || len(res.Unattached) != 0 {
+		t.Errorf("accesses %v, unattached %v: want %v, and a usable map", res.Accesses, res.Unattached, access)
 	}
 }
 

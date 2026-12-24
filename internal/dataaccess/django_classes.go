@@ -42,6 +42,7 @@ type pyClass struct {
 	fields map[string][]syntax.Field // class-body bindings by name, in source order
 	metas  []*pyClass                // the Meta classes in its body: more than one are alternatives
 	owner  *pyClass                  // for a Meta class: the class whose body holds it
+	local  bool                      // it lies in a function: no other scope can name it
 
 	written [][]string // the dotted names in the base list, in order
 	bases   []baseRef  // what each of them denotes
@@ -142,9 +143,21 @@ type tracer struct {
 	final func(qname) bool // it replaces what the same module imports under the name
 	memo  map[traceKey]bool
 	found []qname
-	dead  []string // targets of explicit imports that lead to no definition
-	open  []string // the same for wildcards and for modules that hide the import
+	dead  []string        // targets of explicit imports that lead to no definition
+	open  []string        // the same for wildcards and for modules that hide the import
+	seen  map[string]bool // what dead and open hold, each under its own prefix
 }
+
+// note adds q to dead or open, once.
+func (t *tracer) note(list *[]string, prefix, q string) {
+	if key := prefix + q; !t.seen[key] {
+		t.seen[key] = true
+		*list = append(*list, q)
+	}
+}
+
+func (t *tracer) addDead(q string) { t.note(&t.dead, "dead ", q) }
+func (t *tracer) addOpen(q string) { t.note(&t.open, "open ", q) }
 
 type traceKey struct {
 	project string
@@ -191,10 +204,10 @@ func (t *tracer) visit(project string, n rxName, depth, hops int) bool {
 			// when pkg itself imports something called names.
 			submodule := (depth > 0 || hops > 0) && t.ix.rx.modules[[2]string{project, joinDot(by.module, by.name)}]
 			if wildcard || submodule {
-				t.open = addNew(t.open, to.q)
+				t.addOpen(to.q)
 				return
 			}
-			t.dead = addNew(t.dead, to.q)
+			t.addDead(to.q)
 			led = true
 		})
 	}
@@ -223,15 +236,18 @@ func segments(module string) int {
 // behind them (pyReexports). A project is left only for a name none of its
 // modules holds.
 func (ix *djangoIndex) search(fc *fileCtx, parts []string, has, final func(qname) bool) *tracer {
-	t := &tracer{ix: ix, has: has, final: final, memo: map[traceKey]bool{}}
+	t := &tracer{ix: ix, has: has, final: final, memo: map[traceKey]bool{}, seen: map[string]bool{}}
 	project, pkg := fc.f.Project, fc.f.Package
 	path := strings.Join(parts, ".")
 	own := qname{project, joinDot(pkg, path)}
-	// The rows of the module are its `from` imports.
-	t.visit(project, rxName{q: own.name, from: segments(pkg)}, 0, 0)
-	hasOwn := has(own)
-	if hasOwn && final(own) {
-		return t
+	hasOwn := false
+	if fc.only == nil {
+		// The rows of the module are its `from` imports.
+		t.visit(project, rxName{q: own.name, from: segments(pkg)}, 0, 0)
+		hasOwn = has(own)
+		if hasOwn && final(own) {
+			return t
+		}
 	}
 	rest := strings.Join(parts[1:], ".")
 	follow := func(r syntax.Reference) {
@@ -251,16 +267,19 @@ func (ix *djangoIndex) search(fc *fileCtx, parts []string, has, final func(qname
 			return
 		}
 		if r.Name == "*" {
-			t.open = addNew(t.open, to.q)
+			t.addOpen(to.q)
 		} else {
-			t.dead = addNew(t.dead, to.q)
+			t.addDead(to.q)
 		}
+	}
+	for _, r := range fc.only {
+		follow(r)
 	}
 	for _, nested := range []bool{false, true} {
 		if nested && len(t.found)+len(t.dead) > 0 {
 			break // an import inside a function binds no name of the module
 		}
-		for _, r := range fc.imports {
+		for _, r := range fc.importsOf(parts[0]) {
 			// `from` imports are rows already, except in a module without a
 			// name (an __init__.py at the root).
 			row := r.Member != "" || r.Name == "*"
@@ -316,6 +335,13 @@ func (ix *djangoIndex) resolveClass(fc *fileCtx, parts []string, not *pyClass, d
 		})
 
 	var d denoted
+	outside := map[string]bool{}
+	addOutside := func(q string) {
+		if !outside[q] {
+			outside[q] = true
+			d.outside = append(d.outside, q)
+		}
+	}
 	seen := map[*pyClass]bool{}
 	add := func(cs []*pyClass) {
 		for _, c := range cs {
@@ -338,13 +364,13 @@ func (ix *djangoIndex) resolveClass(fc *fileCtx, parts []string, not *pyClass, d
 			more := ix.resolveClass(v.fc, ps, not, depth+1)
 			add(more.classes)
 			for _, q := range more.outside {
-				d.outside = addNew(d.outside, q)
+				addOutside(q)
 			}
 			d.opaque = d.opaque || more.opaque
 		}
 	}
 	for _, q := range t.dead {
-		d.outside = addNew(d.outside, q)
+		addOutside(q)
 		d.opaque = d.opaque || !optionless(q)
 	}
 	if len(d.classes) > 0 || len(d.outside) > 0 {

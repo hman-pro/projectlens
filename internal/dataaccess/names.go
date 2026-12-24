@@ -1,6 +1,7 @@
 package dataaccess
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/hman-pro/projectlens/internal/syntax"
@@ -20,6 +21,12 @@ type fileCtx struct {
 	f       *syntax.FileResult
 	imports []syntax.Reference
 	assigns map[int][]syntax.Assign // by FromSymbol, in source order
+	// only, when set, are the imports of one name in one function: a name is
+	// followed through them alone (djangoIndex.search).
+	only []syntax.Reference
+	// byName holds the positions in imports by bound name ("*" for a
+	// wildcard); importsOf fills it.
+	byName map[string][]int
 	// catalogFile marks a file that defines a declared catalog: its own
 	// definitions beside the class (partition-key or index tables)
 	// contribute nothing (rule 1).
@@ -40,6 +47,36 @@ func newFileCtx(f *syntax.FileResult) *fileCtx {
 		fc.assigns[a.FromSymbol] = append(fc.assigns[a.FromSymbol], a)
 	}
 	return fc
+}
+
+// importsOf returns the imports that may bind name, wildcards included, in
+// source order.
+func (fc *fileCtx) importsOf(name string) []syntax.Reference {
+	if fc.byName == nil {
+		fc.byName = map[string][]int{}
+		for i, r := range fc.imports {
+			fc.byName[r.Name] = append(fc.byName[r.Name], i)
+		}
+	}
+	at := inOrder(fc.byName[name], fc.byName["*"])
+	out := make([]syntax.Reference, len(at))
+	for i, j := range at {
+		out[i] = fc.imports[j]
+	}
+	return out
+}
+
+// inOrder merges two ascending lists of positions.
+func inOrder(a, b []int) []int {
+	if len(b) == 0 {
+		return a
+	}
+	if len(a) == 0 {
+		return b
+	}
+	out := append(slices.Clone(a), b...)
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 func joinDot(parts ...string) string {
@@ -175,6 +212,8 @@ const maxReexportDepth = 8
 // only inside the project that holds them.
 type pyReexports struct {
 	rows map[[2]string][]resolve.Reexport // (project, module) -> its re-exports
+	// named holds, by (project, module, bound name), the positions in rows.
+	named map[[3]string][]int
 	// hidden holds (project, qualified name) of each type its module does
 	// not export (a literal __all__ leaves it out): no wildcard carries it.
 	hidden map[[2]string]bool
@@ -189,7 +228,7 @@ type pyReexports struct {
 
 func newPyReexports(files []syntax.FileResult) *pyReexports {
 	rx := &pyReexports{
-		rows: map[[2]string][]resolve.Reexport{}, hidden: map[[2]string]bool{},
+		rows: map[[2]string][]resolve.Reexport{}, named: map[[3]string][]int{}, hidden: map[[2]string]bool{},
 		modules: map[[2]string]bool{}, defined: map[[3]string]bool{},
 		bound: map[[3]string]bool{}, memo: map[[2]string][]string{},
 	}
@@ -223,6 +262,8 @@ func newPyReexports(files []syntax.FileResult) *pyReexports {
 	for project, fs := range byProject {
 		for _, re := range resolve.Reexports(fs) {
 			k := [2]string{project, re.Module}
+			n := [3]string{project, re.Module, re.Name}
+			rx.named[n] = append(rx.named[n], len(rx.rows[k]))
 			rx.rows[k] = append(rx.rows[k], re)
 		}
 	}
@@ -298,7 +339,12 @@ func (rx *pyReexports) step(project string, n rxName, yield func(to rxName, by r
 	segs := strings.Split(n.q, ".")
 	for k := max(n.from, 1); k < len(segs); k++ {
 		mod, name, rest := strings.Join(segs[:k], "."), segs[k], strings.Join(segs[k+1:], ".")
-		for _, re := range rx.rows[[2]string{project, mod}] {
+		rows := rx.rows[[2]string{project, mod}]
+		if len(rows) == 0 {
+			continue
+		}
+		for _, i := range inOrder(rx.named[[3]string{project, mod, name}], rx.named[[3]string{project, mod, "*"}]) {
+			re := rows[i]
 			from := strings.Count(re.TargetModule, ".") + 1
 			switch {
 			case re.Name == "*":

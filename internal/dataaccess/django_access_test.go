@@ -1,0 +1,788 @@
+package dataaccess
+
+import (
+	"fmt"
+	"reflect"
+	"slices"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/hman-pro/projectlens/internal/syntax"
+)
+
+// shopModels is the model file most cases query.
+const shopModels = importModels + `
+from django.db.models import Manager, QuerySet
+class Order(models.Model):
+    class Meta:
+        db_table = "orders"
+class Item(models.Model):
+    class Meta:
+        db_table = "items"
+class Invoice(models.Model):
+    pass
+class Base(models.Model):
+    class Meta:
+        abstract = True
+class Odd(models.Model):
+    class Meta:
+        db_table = f"{X}_odd"
+class ParcelManager(Manager):
+    def open(self):
+        return self.filter(open=True)
+class ParcelQuery(QuerySet):
+    pass
+class Parcel(models.Model):
+    objects = ParcelManager()
+    plain = Manager()
+    fast = ParcelQuery.as_manager()
+    mixed = ParcelManager.from_queryset(ParcelQuery)()
+    size = models.IntegerField()
+    class Meta:
+        db_table = "parcels"
+class Tool:
+    objects = []
+`
+
+const shopImports = "from shop.models import Order, Item, Invoice, Base, Odd, Parcel, Tool\n"
+
+// accessRows renders accesses as "<symbol> <direction> <table> <class>",
+// "-" for module-level code, "/n" the candidates of an ambiguous one.
+func accessRows(files []syntax.FileResult, res ORMResult) []string {
+	byPath := map[string]*syntax.FileResult{}
+	for i := range files {
+		byPath[files[i].Path] = &files[i]
+	}
+	out := []string{}
+	for _, a := range res.Accesses {
+		sym := "-"
+		if a.FromSymbol >= 0 {
+			s := byPath[a.File].Symbols[a.FromSymbol]
+			sym = joinDot(s.Receiver, s.Name)
+		}
+		r := fmt.Sprintf("%s %s %s %s", sym, a.Direction, a.Table, a.Class)
+		if a.Candidates > 0 {
+			r += fmt.Sprintf("/%d", a.Candidates)
+		}
+		out = append(out, r)
+	}
+	sort.Strings(out)
+	return out
+}
+
+type accessCase struct {
+	name string
+	code string // shop/views.py, after shopImports
+	want []string
+	miss map[string]int // Unattached; nil: none
+}
+
+func runAccessCases(t *testing.T, cases []accessCase, more ...src) {
+	t.Helper()
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			in := append([]src{{"shop/models.py", shopModels}, {"shop/views.py", shopImports + tt.code}}, more...)
+			files := parsePy(t, in...)
+			res := RecogniseModels(files, 3)
+			sort.Strings(tt.want)
+			if got := accessRows(files, res); !slices.Equal(got, tt.want) {
+				t.Errorf("accesses\n got  %q\n want %q", got, tt.want)
+			}
+			if tt.miss == nil {
+				tt.miss = map[string]int{}
+			}
+			if !reflect.DeepEqual(res.Unattached, tt.miss) {
+				t.Errorf("unattached = %v, want %v", res.Unattached, tt.miss)
+			}
+		})
+	}
+}
+
+func TestDjangoSteps(t *testing.T) {
+	for dir, steps := range map[string]string{
+		DirRead: "all filter exclude get first last latest earliest count exists aggregate values values_list " +
+			"dates datetimes in_bulk iterator contains explain order_by annotate alias distinct none only defer " +
+			"select_related prefetch_related select_for_update using union reverse extra get_queryset " +
+			"aget afirst alast alatest aearliest acount aexists aaggregate ain_bulk aiterator acontains aexplain",
+		DirWrite:     "create bulk_create update bulk_update delete acreate abulk_create aupdate abulk_update adelete",
+		DirReadWrite: "get_or_create update_or_create aget_or_create aupdate_or_create",
+		DirReference: "raw custom acustom afilter",
+	} {
+		for _, step := range strings.Fields(steps) {
+			files := parsePy(t, src{"shop/models.py", shopModels},
+				src{"shop/views.py", shopImports + "def f():\n    Order.objects." + step + "(1)\n"})
+			class := ClassExtracted
+			if strings.HasSuffix(step, "custom") || step == "afilter" {
+				class = ClassInferred
+			}
+			want := []string{"f " + dir + " orders " + class}
+			if got := accessRows(files, RecogniseModels(files, 3)); !slices.Equal(got, want) {
+				t.Errorf("%s: got %q, want %q", step, got, want)
+			}
+		}
+	}
+}
+
+func TestDjangoChains(t *testing.T) {
+	long := "Order.objects" + strings.Repeat(".filter(a=1)", 20)
+	runAccessCases(t, []accessCase{
+		{name: "one access per chain, the last deciding step wins", code: `
+def a():
+    return Order.objects.filter(x=1).exclude(y=2)
+def b():
+    Order.objects.filter(x=1).delete()
+def c():
+    Order.objects.select_for_update().filter(x=1).update(y=2)
+async def d():
+    await Order.objects.filter(x=1).adelete()
+async def e():
+    (await Order.objects.aget(x=1)).total()
+`, want: []string{"a read orders extracted", "b write orders extracted", "c write orders extracted",
+			"d write orders extracted", "e read orders extracted"}},
+		{name: "a default table name is inferred", code: `
+def a():
+    Invoice.objects.create()
+`, want: []string{"a write shop_invoice inferred"}},
+		{name: "a chain the tree cannot hold", code: "def a():\n    " + long + ".delete()\ndef b():\n    " + long + "\n",
+			want: []string{"a write orders extracted", "b read orders extracted"}},
+		{name: "a chain without a spine is counted, never half read", code: "def a():\n    Order.objects" +
+			strings.Repeat(".filter(a=1)", 70) + ".delete()\n    Item.objects.all().first()\ndef b():\n    make()()" + strings.Repeat(".f()", 80) + "\n",
+			want: []string{"a read items extracted"}, miss: map[string]int{"unknown_model": 1}},
+		{name: "arguments are accesses of their own", code: `
+def a():
+    Order.objects.filter(item__in=Item.objects.filter(x=1).values("id")).update(n=Invoice.objects.count())
+`, want: []string{"a read items extracted", "a read shop_invoice inferred", "a write orders extracted"}},
+		{name: "a row of a chain", code: `
+def a():
+    Order.objects.get(id=1).delete()
+def b():
+    Order.objects.filter(x=1).first().save()
+def c():
+    Order.objects.order_by("x")[0].delete()
+def d():
+    Order.objects.get(id=1).items.create(x=1)
+def e():
+    Order.objects.get_or_create(x=1)[0].save()
+def f():
+    Order.objects.all()[:5].count()
+def g():
+    Order.objects.values("a").first().update(x=1)
+def h(i):
+    Order.objects.all()[i - 1].save()
+def i():
+    Order.objects.all()[:5][0].save()
+`, want: []string{"h write orders extracted", "i write orders extracted", "a write orders extracted", "b write orders extracted", "c write orders extracted",
+			"d read orders extracted", "e write orders extracted", "f read orders extracted", "g read orders extracted"}},
+		{name: "related tables are left out", code: `
+def a():
+    Order.objects.select_related("item").filter(item__name="x")
+def b(order: Order):
+    order.items.all()
+    order.item.save()
+`, want: []string{"a read orders extracted"}},
+		{name: "module-level code and class bodies", code: `
+FIRST = Order.objects.first()
+qs = Order.objects.all()
+qs.delete()
+class View:
+    queryset = Item.objects.all()
+    def get(self, q=Invoice.objects.all()):
+        pass
+`, want: []string{"- read orders extracted", "- read orders extracted", "- write orders inferred",
+			"View read items extracted", "View read shop_invoice inferred"}},
+		{name: "a variable continues the chain", code: `
+def a(flag):
+    qs = Order.objects.filter(x=1)
+    if flag:
+        qs = qs.exclude(y=1)
+    qs.delete()
+def b():
+    manager = Order.objects
+    manager.create()
+def c():
+    model = Order
+    model.objects.count()
+def d():
+    qs = Order.objects.all()
+    def inner():
+        return qs.count()
+    def other(qs):
+        return qs.count()
+`, want: []string{"a read orders extracted", "a read orders inferred", "a write orders inferred",
+			"b write orders inferred", "c read orders inferred", "d read orders extracted", "inner read orders inferred"}},
+		{name: "a variable of the module does not reach into functions", code: `
+qs = Order.objects.all()
+def a():
+    qs.delete()
+`, want: []string{"- read orders extracted"}},
+		{name: "a variable with two models, or one unknown value", code: `
+def a(flag):
+    qs = Order.objects.all()
+    if flag:
+        qs = Item.objects.all()
+    qs.delete()
+def b(qs):
+    if not qs:
+        qs = Order.objects.all()
+    qs.delete()
+def c():
+    p = Order.objects.all()
+    q = p.all()
+    p = q.all()
+    p.delete()
+`, want: []string{"a read items extracted", "a read orders extracted", "a write items ambiguous/2", "a write orders ambiguous/2",
+			"b read orders extracted", "c read orders extracted"},
+			miss: map[string]int{"unknown_model": 3}},
+		{name: "names that are not the model", code: `
+def a(Order):
+    Order.objects.all()
+def b():
+    for Order in things():
+        Order.objects.all()
+def c():
+    class Order:
+        pass
+    Order.objects.all()
+def d():
+    def Order(): pass
+    Order.objects.all()
+def e():
+    from elsewhere import Order
+    Order.objects.all()
+def f():
+    Tool.objects.all()
+    Tool().objects.all()
+`, miss: map[string]int{"unknown_model": 3}},
+		{name: "imports inside a function", code: `
+def a():
+    from shop.models import Item as Order
+    Order.objects.all()
+def b():
+    import shop.models
+    shop.models.Item.objects.all()
+def c():
+    from shop import models as m
+    m.Order.objects.all()
+    m.Order(x=1).save()
+    def inner():
+        m.Item.objects.all()
+def d():
+    from shop.models import ParcelQuery as Late
+    Late.objects.all()
+def e():
+    Late.objects.all()
+`, want: []string{"a read items extracted", "b read items extracted", "c read orders extracted", "c write orders extracted",
+			"inner read items extracted"}, miss: map[string]int{"unknown_model": 1}},
+		{name: "a name that may be something unseen", code: `
+try:
+    from vendor import Fancy
+except ImportError:
+    Fancy = Order
+if X:
+    Made = Item
+else:
+    Made = build()
+def a():
+    Fancy.objects.all()
+    Made.objects.all()
+`, want: []string{"a read items ambiguous/2", "a read orders ambiguous/2"}},
+		{name: "unattached reasons", code: `
+from vendor.models import Ghost
+def a(model):
+    Ghost.objects.all()
+    model.objects.filter(x=1)
+    self.model.objects.filter(x=1)
+    Base.objects.all()
+    Odd.objects.create()
+    Odd().save()
+    bag.objects.append(1)
+`, miss: map[string]int{"unknown_model": 3, "abstract_model": 1, "no_table_name": 2}},
+		{name: "managers that are not Django's plain one", code: `
+def a():
+    Parcel.objects.filter(x=1).delete()
+def b():
+    Parcel.objects.open()
+def c():
+    Parcel.plain.create()
+def d():
+    Parcel.fast.all()
+def e():
+    Parcel.mixed.all()
+def f():
+    Parcel.size.all()
+def g():
+    Parcel.objects.get(id=1).delete()
+def h():
+    Order.objects.custom().delete()
+def i():
+    Parcel._default_manager.all()
+    Order._default_manager.all()
+def j():
+    parcel = Parcel.objects.first()
+    parcel.save()
+`, want: []string{"a reference parcels inferred", "b reference parcels inferred", "c write parcels extracted",
+			"d reference parcels inferred", "e reference parcels inferred", "g write parcels extracted",
+			"h reference orders inferred", "i reference parcels inferred", "i read orders extracted",
+			"j reference parcels inferred", "j write parcels inferred"}},
+		{name: "conditional expressions", code: `
+def a(flag):
+    (Order if flag else Item).objects.create()
+def b(flag):
+    qs = Order.objects.all() if flag else None
+    qs.delete()
+`, want: []string{"a write items ambiguous/2", "a write orders ambiguous/2", "b read orders extracted", "b write orders inferred"}},
+	})
+}
+
+func TestDjangoInsideModels(t *testing.T) {
+	files := parsePy(t, src{"shop/models.py", importModels + `
+class Base(models.Model):
+    class Meta:
+        abstract = True
+    def touch(self):
+        self.save()
+        super().save()
+    @classmethod
+    def any(cls):
+        return cls.objects.all()
+class Order(Base):
+    class Meta:
+        db_table = "orders"
+    @classmethod
+    def make(cls):
+        cls.objects.create()
+        cls().save()
+    @staticmethod
+    def static(self):
+        self.save()
+    def close(self):
+        self.__class__.objects.count()
+        type(self).objects.count()
+        self.save()
+        self.helper.save()
+        def later():
+            self.delete()
+    def save(self, *args):
+        super().save(*args)
+    def delete(self):
+        super(Order, self).delete()
+        super().clean()
+class Mixin:
+    def close(self):
+        self.save()
+        super().save()
+class Outer(models.Model):
+    class Form:
+        def go(self):
+            self.save()
+`})
+	res := RecogniseModels(files, 3)
+	want := []string{
+		"Order.close read orders inferred", "Order.close read orders inferred", "Order.close write orders inferred",
+		"Order.delete write orders inferred", "Order.later write orders inferred",
+		"Order.make write orders inferred", "Order.make write orders inferred", "Order.save write orders inferred",
+	}
+	if got := accessRows(files, res); !slices.Equal(got, want) {
+		t.Errorf("accesses\n got  %q\n want %q", got, want)
+	}
+	if want := map[string]int{"abstract_model": 3}; !reflect.DeepEqual(res.Unattached, want) {
+		t.Errorf("unattached = %v, want %v", res.Unattached, want)
+	}
+}
+
+func TestDjangoInstanceWrites(t *testing.T) {
+	runAccessCases(t, []accessCase{
+		{name: "built here", code: `
+def a():
+    order = Order(x=1)
+    order.total = 3
+    order.save()
+def b():
+    Order(x=1).save()
+async def c():
+    order = Invoice()
+    await order.asave()
+    await order.adelete()
+def d():
+    order = Order.objects.model(x=1)
+    order.save()
+`, want: []string{"a write orders inferred", "b write orders extracted", "c write shop_invoice inferred",
+			"c write shop_invoice inferred", "d write orders inferred"}},
+		{name: "taken from a query", code: `
+def a():
+    order = Order.objects.get(id=1)
+    order.save()
+def b():
+    qs = Item.objects.filter(x=1)
+    item = qs.first()
+    item.delete()
+def c():
+    order, created = Order.objects.get_or_create(x=1)
+    order.save()
+def d():
+    order = Order.objects.create()
+    order.save()
+def e():
+    order = Order.objects.all()[0]
+    order.save()
+def f():
+    pair = Order.objects.update_or_create(x=1)
+    pair[0].save()
+`, want: []string{"a read orders extracted", "a write orders inferred", "b read items extracted", "b read items inferred",
+			"b write items inferred", "c readwrite orders extracted", "c write orders inferred",
+			"d write orders extracted", "d write orders inferred", "e read orders extracted", "e write orders inferred",
+			"f readwrite orders extracted", "f write orders inferred"}},
+		{name: "loops and comprehensions", code: `
+def a():
+    for order in Order.objects.filter(x=1):
+        order.save()
+def b():
+    qs = Item.objects.all()
+    [item.delete() for item in qs.iterator()]
+def c():
+    for order in Order.objects.values("id"):
+        order.save()
+def d():
+    for order in Order.objects.in_bulk([1]):
+        order.save()
+def e():
+    for order in Order.objects.values_list("id").distinct():
+        order.save()
+def f():
+    for order in Order.objects.bulk_create(rows):
+        order.save()
+`, want: []string{"a read orders extracted", "a write orders inferred", "b read items extracted", "b read items inferred",
+			"b write items inferred", "c read orders extracted", "d read orders extracted", "e read orders extracted",
+			"f write orders extracted", "f write orders inferred"}},
+		{name: "declared types", code: `
+from typing import Optional, Union
+def a(order: Order):
+    order.save()
+def b(order: "Optional[Order]" = None):
+    order.delete()
+def c(thing: Order | Item):
+    thing.save()
+def d():
+    order: Order = load()
+    order.save()
+def e(orders: list[Order]):
+    orders.save()
+def f(*orders: Order):
+    orders.save()
+def g(thing: Union[Order, Tool]):
+    thing.save()
+def h(order: Order):
+    def inner():
+        order.save()
+def i(Order: Order):
+    Order.save()
+`, want: []string{"a write orders inferred", "b write orders inferred", "c write items ambiguous/2", "c write orders ambiguous/2",
+			"d write orders inferred", "inner write orders inferred", "i write orders inferred"},
+			miss: map[string]int{"unknown_instance": 1}},
+		{name: "bindings that disagree", code: `
+def a(flag):
+    x = Order()
+    if flag:
+        x = Item()
+    x.save()
+def b(x):
+    if not x:
+        x = Order()
+    x.save()
+def c():
+    x = Order.objects.filter(a=1)
+    x = x.first()
+    x.save()
+def d():
+    x = None
+    x = Order()
+    x.save()
+def e():
+    x = Order()
+    x = load()
+    x.save()
+def f():
+    global x
+    x = Order()
+    x.save()
+`, want: []string{"a write items ambiguous/2", "a write orders ambiguous/2", "c read orders extracted", "c read orders inferred",
+			"c write orders inferred", "d write orders inferred"}, miss: map[string]int{"unknown_instance": 3}},
+		{name: "no model at all", code: `
+order = Order()
+def a(form, x: Tool):
+    form.save()
+    x.save()
+    load().save()
+    self.thing.save()
+    order.save()
+    Order.save(x)
+`},
+		{name: "above the cap", code: `
+def a(x: Order | Item | Invoice | Parcel):
+    x.save()
+def b(x: Order | Item | Invoice):
+    x.save()
+`, want: []string{"b write items ambiguous/3", "b write orders ambiguous/3", "b write shop_invoice ambiguous/3"},
+			miss: map[string]int{"too_many_models": 1}},
+	})
+}
+
+func TestDjangoUserAccesses(t *testing.T) {
+	member := src{"users/models.py", importModels + "class Member(models.Model):\n    class Meta:\n        db_table = \"members\"\n"}
+	views := src{"shop/views.py", `
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.contrib import auth
+from django.contrib.auth.models import AnonymousUser
+User = get_user_model()
+def a():
+    User.objects.filter(x=1)
+def b():
+    get_user_model().objects.create_user("x")
+def c(user: settings.AUTH_USER_MODEL):
+    user.save()
+def d(user: User | AnonymousUser):
+    user.save()
+def e():
+    auth.get_user_model().objects.get(id=1)
+def f():
+    U = get_user_model()
+    U().save()
+`}
+	other := src{"shop/other.py", "from shop.views import User\ndef g():\n    User.objects.all()\n"}
+	direct := src{"shop/direct.py", "from django.contrib.auth.models import User, Group\ndef h(g: Group):\n    User.objects.all()\n"}
+	rowsOf := func(table string) []string {
+		return []string{"a read " + table + " inferred", "c write " + table + " inferred", "d write " + table + " inferred",
+			"e read " + table + " inferred", "f write " + table + " inferred", "g read " + table + " inferred"}
+	}
+	for _, tt := range []struct {
+		name   string
+		in     []src
+		want   []string
+		models []string
+		miss   map[string]int
+	}{
+		{"Django's user", []src{views, other}, append(rowsOf("auth_user"), "b write auth_user inferred"),
+			[]string{"django.contrib.auth.models.User auth_user builtin"}, map[string]int{}},
+		{"a configured one", []src{member, views, other, {"conf/settings.py", `AUTH_USER_MODEL = "users.Member"`}},
+			append(rowsOf("members"), "b reference members inferred"),
+			[]string{"users.models.Member members explicit"}, map[string]int{}},
+		{"a built-in named by the code", []src{direct}, []string{"h read auth_user extracted"},
+			[]string{"django.contrib.auth.models.User auth_user builtin"}, map[string]int{}},
+		{"an unknown configured one", []src{{"conf/settings.py", `AUTH_USER_MODEL = "gone.Member"`}, other, views},
+			[]string{}, []string{}, map[string]int{"unknown_model": 4}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			files := parsePy(t, tt.in...)
+			res := RecogniseModels(files, 3)
+			sort.Strings(tt.want)
+			if got := accessRows(files, res); !slices.Equal(got, tt.want) {
+				t.Errorf("accesses\n got  %q\n want %q", got, tt.want)
+			}
+			if got := modelRows(res); !slices.Equal(got, tt.models) {
+				t.Errorf("models = %q, want %q", got, tt.models)
+			}
+			if !reflect.DeepEqual(res.Unattached, tt.miss) {
+				t.Errorf("unattached = %v, want %v", res.Unattached, tt.miss)
+			}
+		})
+	}
+}
+
+// The managers Django gives its own models keep their directions on the
+// member's models that use them.
+func TestDjangoOwnManagers(t *testing.T) {
+	files := parsePy(t, src{"people/models.py", importModels + `
+from django.contrib.auth.models import AbstractUser, UserManager
+from vendor import LibModel
+class Member(AbstractUser):
+    class Meta:
+        db_table = "members"
+class Guest(models.Model):
+    objects = UserManager()
+    class Meta:
+        db_table = "guests"
+class Odd(LibModel, models.Model):
+    class Meta:
+        db_table = "odd"
+class Renamed(models.Model):
+    objects = models.Manager()
+    class Meta:
+        db_table = "renamed"
+        base_manager_name = "objects"
+def f():
+    Member.objects.create_user("x")
+    Guest.objects.get_by_natural_key("x")
+    Member.objects.normalize_email("x")
+    Odd.objects.all()
+    Renamed._base_manager.all()
+    Renamed.objects.all()
+`})
+	want := []string{"f read guests extracted", "f read renamed extracted", "f reference odd inferred",
+		"f reference renamed inferred", "f write members extracted"}
+	if got := accessRows(files, RecogniseModels(files, 3)); !slices.Equal(got, want) {
+		t.Errorf("accesses\n got  %q\n want %q", got, want)
+	}
+}
+
+// A module of very many wildcard imports: any may bring the name.
+func TestDjangoManyWildcards(t *testing.T) {
+	for n, want := range map[int]int{maxWildcards: 1, maxWildcards + 1: 0} {
+		res := RecogniseModels(parsePy(t, src{"shop/models.py", shopModels}, src{"shop/views.py",
+			strings.Repeat("from shop.models import *\n", n) + "Order.objects.all()\n"}), 3)
+		if len(res.Accesses) != want || res.Unattached[missUnknownModel] != 1-want {
+			t.Errorf("%d wildcards: accesses %v, unattached %v", n, res.Accesses, res.Unattached)
+		}
+	}
+}
+
+func TestDjangoAccessProjects(t *testing.T) {
+	order := importModels + "class Order(models.Model):\n    class Meta:\n        db_table = \"%s\"\n"
+	use := "from shop.models import Order\ndef f():\n    Order.objects.create()\n"
+	for _, tt := range []struct {
+		name string
+		in   []src
+		want []string
+		miss map[string]int
+	}{
+		{"defined in another project", []src{{"a:shop/models.py", fmt.Sprintf(order, "x")}, {"b:jobs/run.py", use}},
+			[]string{"f write x extracted"}, map[string]int{}},
+		{"two projects, two tables", []src{{"a:shop/models.py", fmt.Sprintf(order, "x")}, {"b:shop/models.py", fmt.Sprintf(order, "y")}, {"c:jobs/run.py", use}},
+			[]string{"f write x ambiguous/2", "f write y ambiguous/2"}, map[string]int{}},
+		{"two projects, one table", []src{{"a:shop/models.py", fmt.Sprintf(order, "x")}, {"b:shop/models.py", fmt.Sprintf(order, "x")}, {"c:jobs/run.py", use}},
+			[]string{"f write x extracted"}, map[string]int{}},
+		{"tests and migrations", []src{{"shop/models.py", fmt.Sprintf(order, "x")}, {"tests/test_run.py", use}, {"shop/migrations/0002_fill.py", use}},
+			[]string{}, map[string]int{}},
+		{"another member's model", []src{{"jobs/run.py", use}}, []string{}, map[string]int{"unknown_model": 1}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			files := parsePy(t, tt.in...)
+			res := RecogniseModels(files, 3)
+			if got := accessRows(files, res); !slices.Equal(got, tt.want) {
+				t.Errorf("accesses\n got  %q\n want %q", got, tt.want)
+			}
+			if !reflect.DeepEqual(res.Unattached, tt.miss) {
+				t.Errorf("unattached = %v, want %v", res.Unattached, tt.miss)
+			}
+			slices.Reverse(files)
+			if rev := RecogniseModels(files, 3); !reflect.DeepEqual(rev, res) {
+				t.Errorf("the files in reverse order give\n%+v, want\n%+v", rev, res)
+			}
+		})
+	}
+}
+
+func TestDjangoAccessLine(t *testing.T) {
+	files := parsePy(t, src{"shop/models.py", shopModels}, src{"shop/views.py", shopImports + `
+def f():
+    return (
+        Order.objects
+        .filter(x=1)
+        .delete()
+    )
+`})
+	want := []TableAccess{{File: "shop/views.py", FromSymbol: 0, Line: 7, Table: "orders", Direction: DirWrite, Class: ClassExtracted}}
+	if got := RecogniseModels(files, 3).Accesses; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+// Two functions that happen to share a name, a global statement, and a name
+// only a class body binds.
+func TestDjangoScopes(t *testing.T) {
+	runAccessCases(t, []accessCase{
+		{name: "one function's names are not another's", code: `
+def a():
+    x = Order()
+    x.save()
+def b():
+    x = Item()
+    x.save()
+`, want: []string{"a write orders inferred", "b write items inferred"}},
+		{name: "global in one function leaves others alone", code: `
+def a():
+    global x
+    x = Order()
+    x.save()
+def b():
+    x = Item()
+    x.save()
+`, want: []string{"b write items inferred"}, miss: map[string]int{"unknown_instance": 1}},
+		{name: "nonlocal reaches the function around", code: `
+def a():
+    x = Order()
+    def inner():
+        nonlocal x
+        x = load()
+    x.save()
+`, miss: map[string]int{"unknown_instance": 1}},
+		{name: "a class body's names stay in it", code: `
+class View:
+    Order = Item
+    rows = Order.objects.all()
+    def get(self):
+        Order.objects.count()
+`, want: []string{"View read items inferred", "View.get read orders extracted"}},
+		{name: "a model inside a function", code: `
+from django.db import models
+def a():
+    class Local(models.Model):
+        class Meta:
+            db_table = "local"
+    Local.objects.create()
+def b():
+    Local.objects.create()
+`, want: []string{"a write local extracted"}, miss: map[string]int{"unknown_model": 1}},
+	})
+}
+
+// Work grows with the input: twice the code, about twice the steps.
+func TestDjangoAccessWorkIsLinear(t *testing.T) {
+	shapes := map[string]func(n int) string{
+		"one variable bound and used often": func(n int) string {
+			return "def f():\n" + strings.Repeat("    qs = Order.objects.all()\n    qs.delete()\n", n)
+		},
+		"a chain of variables": func(n int) string {
+			var b strings.Builder
+			b.WriteString("def f():\n    v0 = Order.objects.all()\n")
+			for i := 1; i <= n; i++ {
+				fmt.Fprintf(&b, "    v%d = v%d.filter() if x else v%d.exclude()\n", i, i-1, i-1)
+			}
+			return b.String()
+		},
+		"the chain asked from its end": func(n int) string {
+			var b strings.Builder
+			b.WriteString("def f():\n")
+			for i := n; i > 0; i-- {
+				fmt.Fprintf(&b, "    v%d = v%d.filter() if x else v%d.exclude()\n", i, i-1, i-1)
+			}
+			b.WriteString("    v0 = Order.objects.all()\n")
+			return b.String()
+		},
+		"many functions": func(n int) string {
+			return strings.Repeat("def f(a, b: Order):\n    a.save()\n    b.save()\n", n)
+		},
+		"nested functions": func(n int) string {
+			var b strings.Builder
+			for i := range min(n, 90) {
+				fmt.Fprintf(&b, "%sdef f%d():\n%sOrder.objects.all()\n", strings.Repeat(" ", i), i, strings.Repeat(" ", i+1))
+			}
+			return b.String()
+		},
+	}
+	for name, shape := range shapes {
+		t.Run(name, func(t *testing.T) {
+			work := func(n int) int {
+				ix := newDjangoIndex(parsePy(t, src{"shop/models.py", shopModels}, src{"shop/views.py", shopImports + shape(n)}))
+				r := newAccessReader(ix, 3)
+				r.read()
+				return r.work
+			}
+			small, large := work(200), work(400)
+			if small == 0 || large > 2*small+small/4 {
+				t.Errorf("work %d for 200, %d for 400", small, large)
+			}
+		})
+	}
+}

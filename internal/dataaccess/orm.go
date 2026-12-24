@@ -17,7 +17,7 @@ const (
 // ORMResult is what RecogniseModels found in one member (spec 013).
 type ORMResult struct {
 	Models   []MappedModel // sorted by file and line
-	Accesses []TableAccess
+	Accesses []TableAccess // sorted by file and line
 	// Unattached counts the accesses whose table could not be determined,
 	// by reason. Never nil.
 	Unattached map[string]int
@@ -43,27 +43,37 @@ type TableAccess struct {
 	Class      string // a Class* constant
 	Via        string // display name of the project method the access goes through
 	ViaScip    string // that method's SCIP id
-	Candidates int    // ambiguous: how many tables the code allows
+	Candidates int    // ambiguous: how many tables the code allows, an unseen one included; else 0
 }
 
-// RecogniseModels finds the ORM models of one member and the tables they map
-// (specs/013-django-model-tables). It needs no declaration. ambiguityCap
-// bounds the candidates of an ambiguous access. The framework's own models
-// are tables only of a member that accesses them, so they are not in Models
-// unless an access names them.
+// RecogniseModels finds the ORM models of one member, the tables they map and
+// the code that accesses them (specs/013-django-model-tables). It needs no
+// declaration. ambiguityCap bounds the candidates of an ambiguous access: one
+// with more is unattached. The framework's own models are tables only of a
+// member that accesses them, so they are not in Models unless an access names
+// them.
 func RecogniseModels(files []syntax.FileResult, ambiguityCap int) ORMResult {
-	res := ORMResult{Unattached: map[string]int{}}
-	for _, m := range newDjangoIndex(files).models {
+	ix := newDjangoIndex(files)
+	r := newAccessReader(ix, ambiguityCap)
+	r.read()
+	res := ORMResult{Accesses: r.accesses, Unattached: r.missed}
+	for _, m := range ix.models {
 		if !m.abstract {
 			res.Models = append(res.Models, m.mapped())
 		}
+	}
+	for m := range r.builtins {
+		res.Models = append(res.Models, m.mapped())
 	}
 	sort.SliceStable(res.Models, func(i, j int) bool {
 		a, b := res.Models[i], res.Models[j]
 		if a.File != b.File {
 			return a.File < b.File
 		}
-		return a.Line < b.Line
+		if a.Line != b.Line {
+			return a.Line < b.Line
+		}
+		return a.Model < b.Model
 	})
 	return res
 }
