@@ -27,8 +27,8 @@ type file struct {
 	usings        []using
 	types         []*typ // declared here, in source order
 	bySym         map[int]*typ
-	src           []byte
-	read, parsed  bool
+	parsed        bool
+	convention    bool // it calls a Use...NamingConvention
 	tree          *syntax.Node
 	extMembers    map[string][]*member // extension methods by name, once parsed
 }
@@ -98,10 +98,11 @@ type scope struct {
 
 // tref is a use of a type.
 type tref struct {
-	name string // simple name; "[]" for an array and "()" for a tuple
-	full string // dotted as written, without type arguments
-	typs []*typ // the member's types it denotes
-	args []tref
+	name  string // simple name; "[]" for an array and "()" for a tuple
+	full  string // dotted as written, without type arguments
+	typs  []*typ // the member's types it denotes
+	args  []tref
+	names []string // of a tuple's elements, "" for one without
 	// param is the name of an open type parameter, and bounds its constraints.
 	param  string
 	bounds []tref
@@ -343,13 +344,13 @@ func (c *code) derives(t, o *typ) bool {
 	return up(t)
 }
 
-// text returns the file's source, nil when it cannot be read.
-func (f *file) text(c *code) []byte {
-	if !f.read {
-		f.read = true
-		f.src, _ = c.in.Source(f.path)
+// source returns the file's text, nil when it cannot be read.
+func (c *code) source(f *file) []byte {
+	src, err := c.in.Source(f.path)
+	if err != nil {
+		return nil
 	}
-	return f.src
+	return src
 }
 
 // load parses the file and gives its types their declarations. A file that
@@ -359,8 +360,7 @@ func (c *code) load(f *file) *syntax.Node {
 		return f.tree
 	}
 	f.parsed = true
-	src := f.text(c)
-	f.src = nil
+	src := c.source(f)
 	if src == nil {
 		return nil
 	}
@@ -548,6 +548,7 @@ func (c *code) ref(n *syntax.Node, s scope) tref {
 		for _, e := range n.Children {
 			a := c.ref(e.Child("type"), s)
 			r.args = append(r.args, a)
+			r.names = append(r.names, e.Child("name").Str())
 		}
 		return r
 	case n.Is("predefined_type"):

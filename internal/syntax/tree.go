@@ -55,6 +55,14 @@ func (n *Node) Str() string {
 	return n.Text
 }
 
+// Kids returns the children, none for no node.
+func (n *Node) Kids() []*Node {
+	if n == nil {
+		return nil
+	}
+	return n.Children
+}
+
 // Last returns the last child, or nil.
 func (n *Node) Last() *Node {
 	if n == nil || len(n.Children) == 0 {
