@@ -15,9 +15,15 @@ import (
 // tree-sitter parser: one per goroutine, and Close it.
 type TreeParser struct {
 	parser *sitter.Parser
-	// The names of the grammar by id. Asking the parser copies the name each
-	// time, for every token.
-	kinds, fields map[uint16]string
+	// What the grammar says of a kind or a field, by id. Each question to the
+	// parser is a call into C, and there are several for every token.
+	kinds  map[uint16]nodeKind
+	fields map[uint16]string
+}
+
+type nodeKind struct {
+	name         string
+	named, error bool
 }
 
 // NewTreeParser returns a TreeParser with its own tree-sitter parser.
@@ -27,7 +33,7 @@ func NewTreeParser() (*TreeParser, error) {
 		p.Close()
 		return nil, fmt.Errorf("csharp: set language: %w", err)
 	}
-	return &TreeParser{parser: p, kinds: map[uint16]string{}, fields: map[uint16]string{}}, nil
+	return &TreeParser{parser: p, kinds: map[uint16]nodeKind{}, fields: map[uint16]string{}}, nil
 }
 
 // Close frees the parser; calling it again is a no-op.
@@ -51,7 +57,8 @@ func (p *TreeParser) Parse(src []byte) (*syntax.Node, error) {
 	defer tree.Close()
 	cur := tree.Walk()
 	defer cur.Close()
-	return p.copyNode(cur, src), nil
+	n := cur.Node()
+	return p.copyNode(cur, n, p.kind(n).name, src), nil
 }
 
 // operatorKinds are the nodes whose Text is an anonymous child: an operator,
@@ -62,11 +69,11 @@ var operatorKinds = map[string]bool{
 	"accessor_declaration": true,
 }
 
-func (p *TreeParser) kind(n *sitter.Node) string {
+func (p *TreeParser) kind(n *sitter.Node) nodeKind {
 	id := n.KindId()
 	k, ok := p.kinds[id]
 	if !ok {
-		k = n.Kind()
+		k = nodeKind{name: n.Kind(), named: n.IsNamed(), error: n.IsError()}
 		p.kinds[id] = k
 	}
 	return k
@@ -82,9 +89,9 @@ func (p *TreeParser) field(cur *sitter.TreeCursor) string {
 	return f
 }
 
-func (p *TreeParser) copyNode(cur *sitter.TreeCursor, src []byte) *syntax.Node {
-	n := cur.Node()
-	out := &syntax.Node{Kind: p.kind(n), Field: p.field(cur),
+// copyNode copies n, the node of this kind that the cursor is at.
+func (p *TreeParser) copyNode(cur *sitter.TreeCursor, n *sitter.Node, kind string, src []byte) *syntax.Node {
+	out := &syntax.Node{Kind: kind, Field: p.field(cur),
 		Line: int(n.StartPosition().Row) + 1, EndLine: int(n.EndPosition().Row) + 1}
 	switch out.Kind {
 	case "string_literal", "verbatim_string_literal", "raw_string_literal":
@@ -94,17 +101,21 @@ func (p *TreeParser) copyNode(cur *sitter.TreeCursor, src []byte) *syntax.Node {
 	if cur.GotoFirstChild() {
 		for {
 			c := cur.Node()
-			kind := p.kind(c)
+			k := p.kind(c)
+			kind := k.name
+			operator := operatorKinds[out.Kind] && out.Text == "" && kind != ":"
 			switch {
-			case c.IsError() || c.IsMissing() || c.IsExtra() && kind == "comment":
-			case c.IsNamed():
-				out.Children = append(out.Children, p.copyNode(cur, src))
+			case k.error || kind == "comment" && c.IsExtra():
+			case !k.named && !operator && kind != "this" && kind != "base" && kind != "=": // punctuation
+			case c.IsMissing():
+			case k.named:
+				out.Children = append(out.Children, p.copyNode(cur, c, kind, src))
 			case kind == "this" || kind == "base":
 				out.Children = append(out.Children, &syntax.Node{Kind: kind, Field: p.field(cur), Text: kind, Line: out.Line, EndLine: out.EndLine})
 			case kind == "=" && out.Kind == "anonymous_object_creation_expression" && len(out.Children) > 0:
 				// `new { N = x }` writes the name and the value as siblings.
 				out.Children[len(out.Children)-1].Field = "name"
-			case operatorKinds[out.Kind] && out.Text == "" && kind != ":":
+			case operator:
 				out.Text = kind
 			}
 			if !cur.GotoNextSibling() {
