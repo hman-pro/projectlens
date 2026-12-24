@@ -60,15 +60,13 @@ func (w *walker) useMember(v *value, name string, n *syntax.Node, list []arg) (*
 		}})
 }
 
-// setItem is useMember for `repository[key] = v`. It reports that nothing else
-// is to be read from the assignment.
-func (w *walker) setItem(left *syntax.Node, v *value) bool {
-	obj := w.eval(left.Child("expression"))
+// setItem is useMember for `obj[key] = v`. It reports that nothing else is to be
+// read from the assignment.
+func (w *walker) setItem(obj *value, left *syntax.Node, v *value) bool {
 	if !obj.is(kObject) || obj.super || obj.in.typ == nil {
 		return false
 	}
 	keys := left.Child("subscript")
-	w.all(keys.Kids())
 	list := args(keys)
 	_, ok := w.use(obj, use{name: indexerName, node: keys, line: left.Line, list: list, vals: make([]*value, len(list)), kinds: []string{mIndexer},
 		walk: func(t target, sub *walker) *value {
@@ -378,7 +376,7 @@ func (w *walker) targets(in instance, u use, face, from *typ) []target {
 	// `new` in an interface hides the member that a base interface declares.
 	hidden := func(m *member, in instance) bool {
 		of := w.r.implemented(m, in)
-		return slices.ContainsFunc(faces, func(i instance) bool {
+		return face != nil && of != nil && slices.ContainsFunc(faces, func(i instance) bool {
 			return i.typ != of && w.r.c.derives(face, i.typ) && w.r.c.derives(i.typ, of) &&
 				slices.ContainsFunc(i.typ.members[u.name], func(o *member) bool { return w.r.sameParams(o, i, m, in) })
 		})

@@ -35,6 +35,8 @@ static class Reg { static void Add(Svc s) { s.AddScoped(typeof(IO<>), typeof(Bel
 			[]string{w + " via A.Delete"}},
 		"10 a member that an interface hides": {`interface IRead<T> { IQueryable<T> Query(); } interface IBoth<T> : IRead<T> { new IQueryable<T> Query(); } class Q<T>(ShopContext db) : IBoth<T> where T : class { IQueryable<T> IRead<T>.Query() => db.Set<T>().AsNoTracking(); public IQueryable<T> Query() => db.Set<T>(); } class S(IBoth<Order> r) { void M() { r.Query().First().Status = "s"; } }`,
 			[]string{r + " via Q.Query", w}},
+		"10 an explicit implementation beside another interface": {`interface IA<T> { void Remove(T x); } interface IB { } class Q<T>(ShopContext db) : IB, IA<T> where T : class { void IA<T>.Remove(T x) { db.Set<T>().Find(1); } public void Remove(T x) { db.Set<T>().Remove(x); } } class S(Q<Order> q) { void M(Order o) { q.Remove(o); } }`,
+			[]string{w + " via Q.Remove"}},
 		"11 an indexer that is set": {`class I<T>(ShopContext db) where T : class { public T this[int i] { get { return db.Set<T>().Find(i); } set { db.Set<T>().Update(value); } } } class S(I<Order> r) { void M(Order o) { r[1] = o; } }`,
 			[]string{w + " via I.this[]"}},
 		"9 an id behind Value": {`class A<T>(ShopContext db) where T : class { public void Delete(int id) { var e = db.Set<T>().Find(id); Delete(e); } public void Delete(T x) => db.Set<T>().Remove(x); } class S(A<Order> r) { void M(int? id) { r.Delete(id.Value); } }`,

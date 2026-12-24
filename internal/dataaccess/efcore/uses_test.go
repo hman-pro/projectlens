@@ -365,14 +365,15 @@ func TestUsesAreSeparate(t *testing.T) {
 	}
 }
 
-// The arguments of a call on a name that keeps its written type are evaluated
-// once, however deep the calls nest.
-func TestNestedCallsAreCheap(t *testing.T) {
-	call := "o"
+// Calls and assignments that nest are evaluated once, however deep: the
+// arguments of a call on a name that keeps its written type, and what is
+// assigned to.
+func TestNestedCodeIsCheap(t *testing.T) {
+	call, item := "o", "1"
 	for range 40 {
-		call = "s.Same(" + call + ")"
+		call, item = "s.Same("+call+")", "a["+item+"] = 1"
 	}
-	in := shop(`interface IStore<K> { Order Same(Order o); } class Store<K> : IStore<K> { public Order Same(Order o) => o; } class S(ShopContext db) { void M(Order o) { db.Set<Order>(); IStore<int> s = new Store<int>(); ` + call + `; } }`).input(t)
+	in := shop(`interface IStore<K> { Order Same(Order o); } class Store<K> : IStore<K> { public Order Same(Order o) => o; } class Bag { public int this[int i] { get => i; set { } } } class S(ShopContext db) { void M(Order o, Bag a) { db.Set<Order>(); IStore<Order> s = new Store<Order>(); ` + call + "; " + item + `; } }`).input(t)
 	done := make(chan bool, 1)
 	go func() { Recognise(in); done <- true }()
 	select {
