@@ -194,7 +194,8 @@ type ormValue struct {
 	void   bool // None and the like: says nothing about a variable
 	// missed: a manager chain on a model nobody can tell.
 	missed bool
-	// userFunc: it is get_user_model itself.
+	// userFunc: it is, or beside something unseen may be, Django's
+	// get_user_model itself.
 	userFunc bool
 }
 
@@ -782,12 +783,20 @@ func (r *accessReader) classesValue(project string, d denoted) (v ormValue) {
 			v.add(ormAlt{kind: ormClass, model: m, named: !d.alias[q]})
 		case q == djangoAnonymous:
 			v.void = true // its save() and delete() raise
-		case q == djangoUserName || r.userVariable(project, q):
+		case q == djangoUserName:
 			v.merge(r.userModel(project))
+		case q == djangoGetUser:
+			v.userFunc = true
 		default:
-			v.unseen = true
-			v.userFunc = v.userFunc || q == djangoGetUser
+			is, sure := r.userVariable(project, q)
+			if is {
+				v.merge(r.userModel(project))
+			}
+			v.unseen = v.unseen || !is || !sure
 		}
+	}
+	if v.userFunc && len(d.classes) > 0 {
+		v.unseen = true
 	}
 	v.settle(others)
 	return v
@@ -816,30 +825,34 @@ func (r *accessReader) userModel(project string) ormValue {
 }
 
 // userVariable reports a module-level variable of project that only ever
-// holds get_user_model().
-func (r *accessReader) userVariable(project, q string) bool {
+// holds get_user_model(); sure is false when that function may also be one
+// nobody can see.
+func (r *accessReader) userVariable(project, q string) (is, sure bool) {
 	k := qname{project, q}
-	is, ok := r.userVars[k]
+	v, ok := r.userVars[k]
 	if !ok {
-		is = r.readUserVariable(r.ix.values[k])
-		r.userVars[k] = is
+		v.is, v.sure = r.readUserVariable(r.ix.values[k])
+		r.userVars[k] = v
 	}
-	return is
+	return v.is, v.sure
 }
 
-func (r *accessReader) readUserVariable(vals []boundValue) bool {
+type userVariable struct{ is, sure bool }
+
+func (r *accessReader) readUserVariable(vals []boundValue) (is, sure bool) {
 	seen := map[classKey]bool{} // a binding written again is read once
+	sure = true
 	for _, v := range vals {
 		r.work++
 		e := v.expr
 		if v.in != nil || v.aug || e.Kind != syntax.ExprCall || e.Text != "get_user_model" {
-			return false
+			return false, false
 		}
 		parts := []string{e.Text}
 		if e.Recv != nil {
 			head, ok := dotted(e.Recv)
 			if !ok {
-				return false
+				return false, false
 			}
 			parts = append(head, e.Text)
 		}
@@ -848,11 +861,13 @@ func (r *accessReader) readUserVariable(vals []boundValue) bool {
 			continue
 		}
 		seen[k] = true
-		if !slices.Contains(r.ix.classesAt(v.fc, parts).outside, djangoGetUser) {
-			return false
+		d := r.ix.classesAt(v.fc, parts)
+		if !slices.Contains(d.outside, djangoGetUser) {
+			return false, false
 		}
+		sure = sure && len(d.outside) == 1 && len(d.classes) == 0 && !d.unseen
 	}
-	return len(vals) > 0
+	return len(vals) > 0, sure
 }
 
 // root evaluates the start of a chain written in scope sym: a variable, or
@@ -921,7 +936,10 @@ func (s *fileScopes) dottedClass(fc *fileCtx, steps []chainStep) (ormValue, int)
 		s.r.work++
 		v := s.classRef(fc, parts)
 		if st.called && v.userFunc {
-			return s.r.userModel(s.fc.f.Project), i + 1
+			u := s.r.userModel(s.fc.f.Project)
+			// A function of that name nobody can see may return any model.
+			u.unseen = u.unseen || v.unseen || len(v.alts) > 0
+			return u, i + 1
 		}
 		if !v.unseen || len(v.alts) > 0 {
 			if st.called {
@@ -1084,18 +1102,54 @@ func (r *accessReader) findManager(m *djangoModel, name string) *ormManager {
 	return &ormManager{known: true, extra: extra}
 }
 
-// ownManagers reports whether c's body declares a manager that is not
-// certainly Django's own.
+// ownManagers reports whether c's body declares, or may declare, a manager
+// that is not certainly Django's own.
 func (r *accessReader) ownManagers(c *pyClass) bool {
 	own, ok := r.owns[c]
 	if !ok {
 		for field := range c.fields {
 			mgr := r.declared(c, field)
-			own = own || mgr != nil && !mgr.known
+			own = own || mgr != nil && !mgr.known || mgr == nil && r.maybeManager(c, field)
 		}
 		r.owns[c] = own
 	}
 	return own
+}
+
+// maybeManager reports whether c's body binds field, which is not known to be
+// a manager, to a call of something nobody can see: it may make one.
+func (r *accessReader) maybeManager(c *pyClass, field string) bool {
+	return slices.ContainsFunc(c.fields[field], func(fd syntax.Field) bool { return r.unseenCall(c, fd.Value) })
+}
+
+func (r *accessReader) unseenCall(c *pyClass, e *syntax.Expr) bool {
+	if e.Kind != syntax.ExprCall {
+		return false
+	}
+	parts, ok := dotted(e.Recv)
+	if e.Text == "" || e.Recv != nil && !ok {
+		return true // the callee is itself computed
+	}
+	parts = append(parts, e.Text)
+	if len(parts) == 1 && r.ix.unbound(c.fc, e.Text) {
+		return false // property() and the like
+	}
+	d := r.ix.classesAt(c.fc, parts)
+	return d.unseen || d.opaque || slices.ContainsFunc(d.classes, func(k *pyClass) bool { return !r.ancestry(k).complete })
+}
+
+// maybeHeld reports whether an attribute of model m, which is no known
+// manager, may be one.
+func (r *accessReader) maybeHeld(m *djangoModel, name string) bool {
+	if m.cls == nil {
+		return false
+	}
+	for _, c := range r.ancestry(m.cls).line {
+		if len(c.fields[name]) > 0 {
+			return r.maybeManager(c, name)
+		}
+	}
+	return false
 }
 
 type declaredKey struct {
@@ -1183,7 +1237,7 @@ type accessReader struct {
 	owns      map[*pyClass]bool           // memo of ownManagers
 	lines     map[*pyClass]ancestry
 	users     map[string]ormValue
-	userVars  map[qname]bool         // memo of userVariable
+	userVars  map[qname]userVariable // memo of userVariable
 	imports   map[importKey]ormValue // memo of imported
 	accesses  []TableAccess
 	missed    map[string]int
@@ -1195,7 +1249,7 @@ type accessReader struct {
 func newAccessReader(ix *djangoIndex, ambiguityCap int) *accessReader {
 	return &accessReader{
 		ix: ix, cap: ambiguityCap, managers: map[managerKey]*ormManager{}, fields: map[declaredKey]*ormManager{}, owns: map[*pyClass]bool{}, lines: map[*pyClass]ancestry{},
-		users: map[string]ormValue{}, userVars: map[qname]bool{}, imports: map[importKey]ormValue{}, missed: map[string]int{}, builtins: map[*djangoModel]bool{},
+		users: map[string]ormValue{}, userVars: map[qname]userVariable{}, imports: map[importKey]ormValue{}, missed: map[string]int{}, builtins: map[*djangoModel]bool{},
 		isManager: ix.derives(func(q string) bool { _, ok := djangoManagers[q]; return ok }),
 	}
 }
@@ -1323,12 +1377,12 @@ func (s *fileScopes) chain(steps []chainStep, root *syntax.Expr, sym int) (v orm
 				continue
 			}
 			// The model is unknown: a manager only if a query follows.
-			if i+1 < len(steps) && steps[i+1].called && !v.other() {
-				_, query := djangoSteps[steps[i+1].name]
-				_, user := djangoUserSteps[steps[i+1].name]
-				v.missed = query || user
-			}
+			v.missed = !v.other() && queried(steps[i+1:])
 			return v, first && v.missed
+		}
+		if !st.called && queried(steps[i+1:]) && s.r.maybeManagers(v, st) {
+			// Its manager, or another table's: nobody can tell.
+			return ormValue{missed: true}, first
 		}
 		if st.called && first {
 			first = false
@@ -1337,6 +1391,30 @@ func (s *fileScopes) chain(steps []chainStep, root *syntax.Expr, sym int) (v orm
 		v = s.r.apply(v, st)
 	}
 	return v, started
+}
+
+// queried reports whether steps go on with a query of Django's.
+func queried(steps []chainStep) bool {
+	if len(steps) == 0 || !steps[0].called {
+		return false
+	}
+	_, query := djangoSteps[steps[0].name]
+	_, user := djangoUserSteps[steps[0].name]
+	return query || user
+}
+
+// maybeManagers reports whether attribute st of v, a model class, may be a
+// manager while none is known to be.
+func (r *accessReader) maybeManagers(v ormValue, st chainStep) bool {
+	maybe := false
+	for i := range v.alts {
+		a := &v.alts[i]
+		if a.kind != ormClass || r.manager(a.model, st.name) != nil {
+			return false
+		}
+		maybe = maybe || r.maybeHeld(a.model, st.name)
+	}
+	return maybe
 }
 
 // apply takes one step from everything v may hold. Where only some of it has

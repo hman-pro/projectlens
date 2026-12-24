@@ -611,6 +611,14 @@ func (ix *djangoIndex) classesAt(fc *fileCtx, parts []string) denoted {
 	return ix.resolveClass(fc, parts, nil)
 }
 
+// unbound reports whether nothing in fc's module binds name: it is a builtin.
+func (ix *djangoIndex) unbound(fc *fileCtx, name string) bool {
+	for range fc.importsOf(name) {
+		return false
+	}
+	return !ix.rx.defined[[3]string{fc.f.Project, fc.f.Package, name}]
+}
+
 // enclosingModel is the model in whose body or method symbol sym of fc lies
 // (what self and cls stand for there), or nil. A nested class is not its
 // outer class.
