@@ -160,6 +160,13 @@ var managerNames = map[string]bool{"objects": true, "_default_manager": true, "_
 // instanceWrites are Django's methods that change the row of an instance.
 var instanceWrites = map[string]bool{"save": true, "asave": true, "delete": true, "adelete": true}
 
+// builtinValues are the built-in functions and types whose result is a value
+// of a built-in type.
+var builtinValues = map[string]bool{
+	"all": true, "any": true, "bool": true, "bytes": true, "dict": true, "float": true, "frozenset": true, "int": true, "len": true,
+	"list": true, "repr": true, "set": true, "sorted": true, "str": true, "tuple": true, "zip": true, "enumerate": true,
+}
+
 // scalarTypes are the built-in types whose values have no method a query set
 // or an instance has.
 var scalarTypes = map[string]bool{"int": true, "float": true, "bool": true, "complex": true, "str": true, "bytes": true}
@@ -207,6 +214,8 @@ type ormValue struct {
 	lost bool
 	// apart: all that is unknown is apart (ormAlt).
 	apart bool
+	// data: it may be a value of a builtin type: a literal, len(x), list(x).
+	data bool
 	// queries: declared as a query set or manager, of a model nobody can tell.
 	queries bool
 	// stray: a save() or delete() on something lost.
@@ -255,6 +264,7 @@ func (v *ormValue) merge(o ormValue) {
 	v.unseen = v.unseen || o.unseen
 	v.many = v.many || o.many
 	v.queries = v.queries || o.queries
+	v.data = v.data || o.data
 	v.userFunc = v.userFunc || o.userFunc
 }
 
@@ -264,6 +274,7 @@ func mergeAll(vs []ormValue) ormValue {
 	var out ormValue
 	others, voids := 0, 0
 	for i := range vs {
+		out.data = out.data || vs[i].data
 		switch v := &vs[i]; {
 		case v.void:
 			voids++
@@ -288,6 +299,7 @@ type chainStep struct {
 	name   string
 	called bool
 	args   []syntax.Expr // when the tree holds the step
+	cut    bool          // it does not: the arguments are unknown
 }
 
 // chainOf returns the steps of e, root first. A root that is no name (a
@@ -297,7 +309,7 @@ func chainOf(e *syntax.Expr) (out []chainStep, root *syntax.Expr, lost bool) {
 	if len(e.Spine) > 0 {
 		out = make([]chainStep, len(e.Spine))
 		for i, s := range e.Spine {
-			out[i] = chainStep{name: s.Name, called: s.Called}
+			out[i] = chainStep{name: s.Name, called: s.Called, cut: true}
 		}
 		return out, nil, false
 	}
@@ -371,7 +383,8 @@ type fileScopes struct {
 	imports   map[scopeName]*fileCtx
 	classes   map[classKey]ormValue
 	supers    map[int]ormValue
-	wildcards bool // the module has wildcard imports
+	superArgs map[int]bool // memo of namesSuper
+	wildcards bool         // the module has wildcard imports
 	bodies    map[int]*methodBody
 
 	// Set on the scopes one method body is read in (within).
@@ -603,7 +616,7 @@ func (s *fileScopes) bindings(k scopeName) ormValue {
 // held is v as a variable holds it: the model is no longer named, and a new
 // chain starts.
 func held(v ormValue) ormValue {
-	out := ormValue{unseen: v.unseen, many: v.many, void: v.void, queries: v.queries}
+	out := ormValue{unseen: v.unseen, many: v.many, void: v.void, queries: v.queries, data: v.data}
 	if v.unknown || v.missed {
 		out.lose(v.lost, v.apart)
 	}
@@ -648,7 +661,7 @@ func itemOf(v ormValue, kind string) ormValue {
 		ok := kind == syntax.FromFirst && a.kind == ormPair ||
 			kind == syntax.FromIter && !a.plain && (a.kind == ormQuery || a.kind == ormRows || a.kind == ormRowOrQs)
 		if !ok {
-			out.lose(a.lost, a.apart)
+			out.lose(a.lost, a.apart || a.plain)
 			continue
 		}
 		out.add(ormAlt{kind: ormRow, model: a.model})
@@ -698,7 +711,7 @@ func (s *fileScopes) typed(sym int, l *syntax.Local) ormValue {
 	for _, t := range types {
 		if scalarTypes[t] {
 			if at, ok := s.lookup(sym, t); ok && len(s.bound[scopeName{at, t}]) == 0 {
-				vs = append(vs, ormValue{void: true}) // like a number written out
+				vs = append(vs, ormValue{void: true, data: true}) // like a number written out
 				continue
 			}
 		}
@@ -946,7 +959,16 @@ func (s *fileScopes) root(steps []chainStep, sym int) (ormValue, int) {
 	if len(s.bound[k]) == 0 && first.called {
 		switch {
 		case first.name == "super":
-			return s.super(sym), 1
+			v := s.super(sym)
+			switch {
+			case len(first.args) > 0:
+				v = s.superOf(v, &first.args[0], sym)
+			case first.cut && s.namesSuper(sym): // it may be that one
+				v = s.superOf(v, &syntax.Expr{Kind: syntax.ExprOther}, sym)
+			}
+			return v, 1
+		case builtinValues[first.name]:
+			return ormValue{unseen: true, data: true}, 1
 		case first.name == "type" && len(first.args) == 1:
 			return classOf(s.eval(&first.args[0], sym)), 1
 		}
@@ -1084,6 +1106,57 @@ func (s *fileScopes) readSuper(sym int) ormValue {
 		sym = s.parent[sym]
 	}
 	return ormValue{unknown: true}
+}
+
+// nowhereClass is in no resolution order: nothing is found behind it.
+var nowhereClass = &pyClass{}
+
+// superOf is super(e, self) for v, the value of super(): methods are looked up
+// behind the one class e names.
+func (s *fileScopes) superOf(v ormValue, e *syntax.Expr, sym int) ormValue {
+	v.alts = slices.Clone(v.alts)
+	for i := range v.alts {
+		v.alts[i].after = s.classNamed(e, v.alts[i].after, sym)
+	}
+	return v
+}
+
+// namesSuper reports whether function sym calls super() with arguments.
+func (s *fileScopes) namesSuper(sym int) bool {
+	if s.superArgs == nil {
+		s.superArgs = map[int]bool{}
+		for i := range s.fc.f.Calls {
+			if c := &s.fc.f.Calls[i]; c.Expr.Text == "super" && c.Expr.Recv == nil && len(c.Expr.Args) > 0 {
+				s.superArgs[c.FromSymbol] = true
+			}
+		}
+	}
+	return s.superArgs[sym]
+}
+
+// classNamed is the class e names in scope sym: own when it may be that one,
+// nowhereClass when it is no single class.
+func (s *fileScopes) classNamed(e *syntax.Expr, own *pyClass, sym int) *pyClass {
+	parts, ok := dotted(e)
+	if !ok {
+		return nowhereClass
+	}
+	at, ok := s.lookup(sym, parts[0])
+	k := scopeName{at, parts[0]}
+	if !ok || s.elsewhere[k] {
+		return nowhereClass
+	}
+	if len(parts) == 1 && slices.ContainsFunc(s.bound[k], func(b nameBinding) bool { return b.class >= 0 && s.r.ix.classAt(s.fc, b.class) == own }) {
+		return own
+	}
+	if s.plain[k] {
+		return nowhereClass
+	}
+	d := s.r.ix.classesAt(s.importer(k), parts)
+	if len(d.classes) != 1 || len(d.outside) > 0 || d.unseen || d.opaque {
+		return nowhereClass
+	}
+	return d.classes[0]
 }
 
 // --- managers ---
@@ -1402,12 +1475,16 @@ func calls(steps []chainStep) int {
 // eval is what an expression in scope sym holds.
 func (s *fileScopes) eval(e *syntax.Expr, sym int) ormValue {
 	switch e.Kind {
-	case syntax.ExprNull, syntax.ExprString:
+	case syntax.ExprNull:
 		return ormValue{void: true}
+	case syntax.ExprString:
+		return ormValue{void: true, data: true}
+	case syntax.ExprConcat:
+		return ormValue{unknown: true, data: true}
 	case syntax.ExprLiteral:
 		// A number has no method a query set or instance has; a list or
 		// dict does.
-		return ormValue{void: e.Text != "", unknown: e.Text == ""}
+		return ormValue{void: e.Text != "", unknown: e.Text == "", data: true}
 	case syntax.ExprCond:
 		vs := make([]ormValue, len(e.Args))
 		for i := range e.Args {
@@ -1521,7 +1598,7 @@ func (r *accessReader) apply(v ormValue, st chainStep, ask asking) ormValue {
 		some = some || has[i]
 	}
 	out := v
-	out.alts = nil
+	out.alts, out.data = nil, false
 	apart := v.apart || !v.unknown && !v.unseen && !v.many
 	for i, a := range v.alts {
 		if some && !has[i] && !a.made() {
@@ -1630,7 +1707,7 @@ func (r *accessReader) follow(a ormAlt, st chainStep, ask asking) (ormAlt, bool)
 	case ormQuery:
 		switch {
 		case st.name == "[]" && a.plain:
-			// A dict or a tuple.
+			a.apart = true // a dict or a tuple
 		case st.name == "[]":
 			a.kind = ormRowOrQs // qs[:5] reads as ExprOther, as qs[i-1] does
 			if len(st.args) == 1 && st.args[0].Kind != syntax.ExprOther {
@@ -1681,8 +1758,8 @@ func (a ormAlt) pass(k methodKey) ormAlt {
 
 // query is a call of a manager or query-set method. What a method of the
 // project returns is known when its body shows a query set or row of the
-// model, or when the method stands in for one of Django's and the body shows
-// no other model's.
+// model. A method that stands in for one of Django's returns what that does,
+// unless its body shows something else.
 func (r *accessReader) query(a ormAlt, name string, ask asking) (ormAlt, bool) {
 	c := r.stepOf(&a, name, ask)
 	a.after = nil
@@ -1700,13 +1777,13 @@ func (r *accessReader) query(a ormAlt, name string, ask asking) (ormAlt, bool) {
 		case ret.foreign:
 			a.kind, a.lost, a.apart = ormOver, true, true
 			return a, true
-		case django:
-			c.step = ormStep{gives: st.gives, plain: st.plain}
 		case ret.query:
 			c.step = ormStep{gives: ormQuery}
 		case ret.row:
 			a.kind, a.plain = ormRow, false
 			return a, true
+		case django && !ret.other && (ret.items == ormOver || ret.items == st.gives):
+			c.step = ormStep{gives: st.gives, plain: st.plain}
 		default:
 			a.kind, a.lost = ormOver, true
 			return a, true
@@ -1727,6 +1804,8 @@ func (r *accessReader) query(a ormAlt, name string, ask asking) (ormAlt, bool) {
 	if a.plain && a.kind != ormQuery && a.kind != ormRows {
 		a.kind = ormOver // the first of values() is a dict
 	}
+	// A number, a dict of values: only in_bulk() holds rows.
+	a.apart = a.kind == ormOver && (c.known || a.plain) && !strings.HasSuffix(name, "in_bulk")
 	return a, a.kind != ormOver || a.made()
 }
 

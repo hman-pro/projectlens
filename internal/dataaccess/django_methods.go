@@ -185,7 +185,8 @@ func (r *accessReader) scopesOf(fc *fileCtx) *fileScopes {
 // within is s as the body of one method sees it. What a variable holds
 // depends on the call, so nothing of that is shared.
 func (s *fileScopes) within(k methodKey, ask asking) *fileScopes {
-	s.body(k.def.sym)
+	s.body(k.def.sym) // read once, for all copies
+	s.namesSuper(k.def.sym)
 	in := *s
 	in.method, in.ask = &k, ask
 	in.values, in.supers, in.active = map[scopeName]*scopeValue{}, map[int]ormValue{}, nil
@@ -232,14 +233,21 @@ type returnKey struct {
 	depth int
 }
 
-// returned is what a method returns when that is a query set of its model, a
-// row of it, or another model's (foreign); the zero value is anything else, or
-// unknown.
+// returned is what the return statements of a method show, None aside: each a
+// query set of its model, each a row of it, or each something apart from the
+// model (foreign: another model's, a relation, a number). All are false where
+// nobody can read one of them or they differ.
 type returned struct {
 	query, row, foreign bool
 
 	mgr   *ormManager
 	plain bool
+
+	// other: some return is neither a row nor a query set of the model, or
+	// they are of both kinds.
+	other bool
+	// items: some return is a list of rows (ormRows) or a pair (ormPair).
+	items ormKind
 	cost  int
 }
 
@@ -276,48 +284,91 @@ func (r *accessReader) returns(k methodKey, ask asking) returned {
 
 func (s *fileScopes) readReturns() returned {
 	k := s.method
-	var vs []ormValue
+	var out returned
+	unread, rows, foreign, data := false, false, false, false
+	var queries []ormAlt
+	read := func(e *syntax.Expr) {
+		v := s.eval(e, k.def.sym)
+		if v.data { // it may be a list of rows
+			data = true
+			return
+		}
+		if len(v.alts) == 0 {
+			switch {
+			case v.void:
+			case v.unknown && v.apart && !v.unseen && !v.many:
+				foreign = true
+			default:
+				unread = true
+			}
+			return
+		}
+		unread = unread || v.unknown || v.unseen || v.many
+		for i := range v.alts {
+			a := &v.alts[i]
+			own := sameTable(a.model, k.model)
+			switch {
+			case a.kind == ormOver && a.apart:
+				foreign = true
+			case a.kind == ormOver && e.Kind == syntax.ExprCall && strings.HasSuffix(e.Text, "in_bulk"):
+				data = true // a dict of rows
+			case a.kind == ormOver, own && a.kind == ormRowOrQs, !own && (a.model.table == "" || k.model.table == ""):
+				unread = true
+			case !own:
+				foreign = true
+			case a.kind == ormRow:
+				rows = true
+			case a.kind == ormQuery:
+				queries = append(queries, *a)
+				out.plain = out.plain || a.plain
+			case a.kind == ormRows, a.kind == ormPair:
+				data = data || out.items != ormOver && out.items != a.kind
+				out.items = a.kind
+			default: // the class
+				data = true
+			}
+		}
+	}
 	for _, ret := range s.body(k.def.sym).returns {
 		if !s.tick(1) || ret.Yield {
 			return returned{}
 		}
-		vs = append(vs, s.eval(&ret.Value, k.def.sym))
-	}
-	v := mergeAll(vs)
-	if v.unknown || v.unseen || v.many {
-		return returned{}
-	}
-	all := func(is func(a *ormAlt) bool) bool {
-		for i := range v.alts {
-			if !is(&v.alts[i]) {
-				return false
-			}
+		for _, e := range branches(&ret.Value) {
+			read(e)
 		}
-		return len(v.alts) > 0
 	}
+	items, some := out.items != ormOver, len(queries) > 0
 	switch {
-	case all(func(a *ormAlt) bool { return a.kind == ormRow && sameTable(a.model, k.model) }):
+	case unread || data || items:
+	case rows && !some && !foreign:
 		return returned{row: true}
-	case all(func(a *ormAlt) bool {
-		return a.kind != ormOver && a.model.table != "" && k.model.table != "" && a.model.table != k.model.table
-	}):
+	case some && !rows && !foreign:
+		out.query = true
+		for i := range queries {
+			m := queries[i].mgr
+			if !m.query && len(queries) > 1 { // `return self` beside a query
+				m = s.r.nextQueries(&queries[i], s.ask)
+			}
+			if i > 0 {
+				m = s.r.eitherOf(out.mgr, m)
+			}
+			out.mgr = m
+		}
+		return out
+	case foreign && !rows && !some:
 		return returned{foreign: true}
 	}
-	var out returned
-	for i := range v.alts {
-		a := &v.alts[i]
-		if a.kind != ormQuery || !sameTable(a.model, k.model) {
-			return returned{}
-		}
-		m := a.mgr
-		if !m.query && len(v.alts) > 1 { // `return self` beside a query
-			m = s.r.nextQueries(a, s.ask)
-		}
-		if i > 0 {
-			m = s.r.eitherOf(out.mgr, m)
-		}
-		out.mgr = m
-		out.query, out.plain = true, out.plain || a.plain
+	return returned{other: data || foreign || rows && some || items && (rows || some), items: out.items}
+}
+
+// branches are the expressions e is one of: `a if x else b` is a or b.
+func branches(e *syntax.Expr) []*syntax.Expr {
+	if e.Kind != syntax.ExprCond {
+		return []*syntax.Expr{e}
+	}
+	var out []*syntax.Expr
+	for i := range e.Args {
+		out = append(out, branches(&e.Args[i])...)
 	}
 	return out
 }
@@ -504,7 +555,7 @@ func (s *fileScopes) readFacts() *methodFacts {
 				f.effect |= mayWrite
 			}
 		})
-		if v.missed && instanceWrites[c.Expr.Text] && bareArgs(c.Expr.Args) {
+		if v.missed && instanceWrites[c.Expr.Text] && bareArgs(c.Expr.Args) && (root != nil || !s.otherClass(steps, c.FromSymbol)) {
 			f.effect |= mayWrite
 		}
 		sure := !v.unknown && !v.unseen && !v.many &&
@@ -597,6 +648,29 @@ func (s *fileScopes) shared(steps []chainStep, sym int) bool {
 	at, ok := s.lookup(sym, steps[0].name)
 	k := scopeName{at, steps[0].name}
 	return ok && !s.elsewhere[k] && (at < 0 || !s.plain[k])
+}
+
+// otherClass reports a chain that starts at the name of a class that is not
+// the model of the method: one the member shows, or an import it cannot see
+// that has not the model's name.
+func (s *fileScopes) otherClass(steps []chainStep, sym int) bool {
+	at, ok := s.lookup(sym, steps[0].name)
+	k := scopeName{at, steps[0].name}
+	if !ok || s.elsewhere[k] || s.plain[k] || len(s.bound[k]) == 0 {
+		return false
+	}
+	model := s.method.model
+	v, n := s.root(steps, sym)
+	if len(v.alts) > 0 {
+		return !v.unknown && !v.unseen && !v.many && !slices.ContainsFunc(v.alts, func(a ormAlt) bool { return sameTable(a.model, model) })
+	}
+	name := lastSegment(model.qual)
+	for _, st := range steps[:max(n, slices.IndexFunc(steps, func(st chainStep) bool { return managerNames[st.name] }))] {
+		if st.called || st.name == name {
+			return false
+		}
+	}
+	return !slices.ContainsFunc(s.bound[k], func(b nameBinding) bool { return b.imported == nil || b.imported.Member == name })
 }
 
 // explicit is a call of a method through its class, `Base.archive(self)`:

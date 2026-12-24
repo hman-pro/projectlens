@@ -1057,3 +1057,176 @@ def fetch(): return Order.objects.first()
 		}
 	}
 }
+
+// An override of one of Django's methods returns what Django's does, unless
+// its body shows something else.
+func TestDjangoOverridesThatReturnSomethingElse(t *testing.T) {
+	const code = importModels + `
+class M(models.Manager):
+    def get(self, **kw):
+        %s
+class Order(models.Model):
+    objects = M()
+    class Meta:
+        db_table = "orders"
+`
+	for _, c := range []struct {
+		body  string
+		write bool
+	}{
+		{"super().get(**kw)", true},
+		{"load(self)", true}, // nobody can read it: it keeps the contract
+		{"super().get(**kw) if x else None", true},
+		{"load(self) if x else super().get(**kw)", true},
+		{"super().get(**kw).item", false},
+		{"self.values().first()", false},
+		{"self.values()[0]", false},
+		{`{"a": 1}`, false},
+		{`[super().get(**kw)]`, false},
+		{`"x"`, false},
+		{`f"x{kw}"`, false},
+		{"3", false},
+		{"list(self.all())", false},
+		{"len(self.all())", false},
+		{"self.count()", false},
+		{"self.in_bulk([1])", false},
+		{"self.get_or_create(**kw)", false},
+		{"self.model", false},
+		{`super().get(**kw) if x else {"a": 1}`, false},
+		{`load(self) if x else super().get(**kw).item`, false},
+		{"found\n        found = {}", false},
+		{"found\n        found = super().get(**kw).item", false},
+		{"found\n        found = self.count()", false},
+	} {
+		files := parsePy(t, src{"shop/models.py", fmt.Sprintf(code, "return "+c.body)},
+			src{"shop/views.py", "from shop.models import Order\ndef f():\n    o = Order.objects.get()\n    o.save()\n"})
+		res := RecogniseModels(files, 5)
+		write := slices.ContainsFunc(res.Accesses, func(a TableAccess) bool { return a.Direction == DirWrite })
+		missed := res.Unattached["unknown_instance"]
+		if write != c.write || (missed == 1) == c.write {
+			t.Errorf("return %s: write %v, %d unknown_instance, want write %v", c.body, write, missed, c.write)
+		}
+	}
+}
+
+// An override that shows a query set gives one, and its save() is of no row.
+func TestDjangoOverrideThatReturnsQuerySet(t *testing.T) {
+	runStatements(t, []src{{"shop/models.py", importModels + `
+class M(models.Manager):
+    def get(self, **kw): return self.filter(**kw)
+    def values(self, *a): return super().values(*a)
+    def iterator(self): return super().iterator()
+    def get_or_create(self, **kw): return super().get_or_create(**kw)
+class Order(models.Model):
+    objects = M()
+    class Meta:
+        db_table = "orders"
+`}}, "from shop.models import Order\n", [][2]string{
+		{"Order.objects.get().delete()", "write orders inferred via M.get"},
+		{"o = Order.objects.get()\no.save()", "reference orders inferred"},
+		{"for o in Order.objects.values(): o.save()", "read orders inferred via M.values"},
+		{"for o in Order.objects.iterator(): o.save()", "read orders inferred via M.iterator; write orders inferred"},
+		{"o, new = Order.objects.get_or_create(x=1)\no.save()", "readwrite orders inferred via M.get_or_create; write orders inferred"},
+	})
+}
+
+// super(P, self) starts behind P, wherever it is written.
+func TestDjangoSuperOfAnotherClass(t *testing.T) {
+	runStatements(t, []src{{"shop/models.py", fmt.Sprintf(importModels+`
+from vendor import Other
+class Base(models.Manager):
+    def wipe(self): self.all().delete()
+    def look(self): return self.count()
+class P(Base):
+    def wipe(self): return self.count()
+    def look(self): self.all().delete()
+class M(P):
+    def own(self): return super(M, self).look()
+    def plain(self): return super().look()
+    def skip_look(self): return super(P, self).look()
+    def skip_wipe(self): return super(P, self).wipe()
+    def far(self): return super(P, self).get_queryset()%[1]s
+    def far_look(self): return super(P, self).look()%[1]s
+    def far_own(self): return super().get_queryset()%[1]s.delete()
+    def skip_django(self): return super(Base, self).filter(x=1)
+    def past(self): return super(Base, self).look()
+    def computed(self): return super(type(self), self).look()
+    def unseen(self):
+        self.count()
+        super(Other, self).wipe()
+    def elsewhere(self):
+        self.count()
+        super(Order, self).wipe()
+class Order(models.Model):
+    objects = M()
+    class Meta:
+        db_table = "orders"
+`, strings.Repeat(".filter(x=1)", 8))}}, "from shop.models import Order\n", [][2]string{
+		// Of a long chain the facts hold no arguments but the last call's.
+		{"Order.objects.far()", "reference orders inferred via M.far"},
+		{"Order.objects.far_look()", "reference orders inferred via M.far_look"},
+		{"Order.objects.far_own()", "write orders inferred via M.far_own"},
+		{"Order.objects.own()", "write orders inferred via M.own"},
+		{"Order.objects.plain()", "write orders inferred via M.plain"},
+		{"Order.objects.skip_look()", "read orders inferred via M.skip_look"},
+		{"Order.objects.skip_wipe()", "write orders inferred via M.skip_wipe"},
+		{"Order.objects.skip_django()", "read orders inferred via M.skip_django"},
+		{"Order.objects.past()", "reference orders inferred via M.past"},
+		{"Order.objects.computed()", "reference orders inferred via M.computed"},
+		{"Order.objects.unseen()", "reference orders inferred via M.unseen"},
+		{"Order.objects.elsewhere()", "reference orders inferred via M.elsewhere"},
+	})
+}
+
+// A write on the manager of another class is none of this model.
+func TestDjangoWritesOfOtherManagers(t *testing.T) {
+	runStatements(t, []src{{"shop/models.py", importModels + `
+from vendor import Remote, VendorManager, Order as Theirs
+import vendor
+class Item(models.Model):
+    archive = VendorManager()
+class M(models.Manager):
+    def remote_delete(self):
+        self.count()
+        Remote.objects.filter(x=1).delete()
+    def remote_dotted(self):
+        self.count()
+        vendor.models.Remote.objects.filter(x=1).delete()
+    def remote_create(self):
+        self.count()
+        Remote.objects.create(x=1)
+    def item_archive(self):
+        self.count()
+        Item.archive.filter(x=1).delete()
+    def own_archive(self):
+        self.count()
+        Order.archive.filter(x=1).delete()
+    def model_archive(self):
+        self.count()
+        self.model.archive.filter(x=1).delete()
+    def same_name(self):
+        self.count()
+        Theirs.objects.filter(x=1).delete()
+    def given(self, model):
+        self.count()
+        model.objects.filter(x=1).delete()
+    def loaded(self):
+        self.count()
+        vendor.pick(self).objects.filter(x=1).delete()
+class Order(models.Model):
+    objects = M()
+    archive = VendorManager()
+    class Meta:
+        db_table = "orders"
+`}}, "from shop.models import Order\n", [][2]string{
+		{"Order.objects.remote_delete()", "read orders inferred via M.remote_delete"},
+		{"Order.objects.remote_dotted()", "read orders inferred via M.remote_dotted"},
+		{"Order.objects.remote_create()", "read orders inferred via M.remote_create"},
+		{"Order.objects.item_archive()", "read orders inferred via M.item_archive"},
+		{"Order.objects.own_archive()", "reference orders inferred via M.own_archive"},
+		{"Order.objects.model_archive()", "reference orders inferred via M.model_archive"},
+		{"Order.objects.same_name()", "reference orders inferred via M.same_name"},
+		{"Order.objects.given(x)", "reference orders inferred via M.given"},
+		{"Order.objects.loaded()", "reference orders inferred via M.loaded"},
+	})
+}
