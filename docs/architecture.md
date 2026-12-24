@@ -230,5 +230,5 @@ Each topic has one canonical home:
 | Commands, workspaces, TUI, MCP usage, Docker, troubleshooting | `docs/operations.md` |
 | Implementation pipeline, storage model, and internals | `docs/internals.md` |
 | Agent wiring | `docs/AGENT_SETUP.md` |
-| Maintainer conventions | `AGENTS.md` |
+| Maintainer conventions | `CLAUDE.md` |
 | Shipped designs, plans, reviews and lessons | `docs/history/` |
