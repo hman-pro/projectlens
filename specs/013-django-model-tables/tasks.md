@@ -88,7 +88,7 @@ table name, asked for each.
 ## Phase 8: Polish and validation
 
 - [x] T014 [P] Docs in docs/operations.md, docs/internals.md, docs/architecture.md, AGENTS.md (the data-container rule, FR-019) and agent/skills/use-projectlens/SKILL.md; the P3 row on graph export and knowledge anchors in docs/tasks.md names mapped tables; new rows for every Out of Scope item without one
-- [ ] T015 Measure Sentry and record SC-001 to SC-004 and SC-007 in specs/013-django-model-tables/quickstart.md; fix what fails its bar; check SC-006 with every existing fixture
+- [x] T015 Measure Sentry and record SC-001 to SC-004 and SC-007 in specs/013-django-model-tables/quickstart.md; fix what fails its bar; check SC-006 with every existing fixture
 - [ ] T016 Quality gates: `make build`, `make test`, `make vet`, vet with the `integration` and `smoke` tags, all integration tests, a code review of the whole branch and its fixes; the `docs/tasks.md` row to Done
 
 ---
