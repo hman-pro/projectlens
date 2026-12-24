@@ -353,7 +353,7 @@ After upgrading to a build with receiver types from declarations (migration 014)
 
 After upgrading to a build with interface dispatch (migration 016), the next code run of each member rebuilds its C#/Python edges and stores its dispatch facts, changed files or not. Until every member of the workspace has run, answers name the others in `reindex_needed` and call no dispatch certain.
 
-After upgrading to a build with model tables (migration 017), run `lens reindex` once per member, changed files or not; until then its [model tables](#model-tables) are unknown.
+After upgrading to a build with model tables (migration 017), run `lens migrate`, then `lens reindex` once per member, changed files or not; until then its [model tables](#model-tables) are unknown. `lens reindex` on a member at migration 016 fails and names `lens migrate`. Restart `lens-mcp` after the upgrade, and do not index with an older `lens` binary afterwards; if you did, run `lens reindex --full` with the new one.
 
 After upgrading to a build with exact Go edge matching, run `lens reindex --full` once per member. A run that finds no changed files exits early and never rebuilds the Go edges, and methods on receivers with several type parameters in unchanged files keep their old symbol ids until a full reindex.
 
@@ -482,7 +482,9 @@ Django model classes give a member its SQL tables, and the code that queries a m
   {"tables": 12, "models_without_table": 1, "accesses": 40, "unattached": {"unknown_model": 3}}
   ```
 
-  The text line is `model tables: 12 (1 model without a table name), 40 accesses, 3 unattached (unknown_model=3)`. `accesses` counts stored edges, one per function (or file), table and edge type. `unattached` counts accesses in the source. They are not parts of one total, so do not compute a share from them.
+  The text line is `model tables: 12 (1 model without a table name), 40 accesses, 3 unattached (unknown_model=3)`. `accesses` counts stored edges, one per function (or file), table and edge type. `unattached` counts accesses in the source. They are not parts of one total, so do not compute a share from them. `tables` counts the table names the models map, before the join with migration tables, so it can exceed the number of tables a list shows.
+
+  An access in a symbol whose SCIP id several files declare, or that has no stored row, is not stored. The code run logs the number (`model tables: skipped accesses`), and it is in neither `accesses` nor `unattached`.
 
   | Reason | The access was not attached because |
   |---|---|
@@ -492,13 +494,15 @@ Django model classes give a member its SQL tables, and the code that queries a m
   | `too_many_models` | More models are possible than `resolution.ambiguity_cap`. |
   | `unknown_instance` | `save()` or `delete()` on a name that holds a model instance in one place and something unknown in another, or on what a manager method of the project returns when its body does not show a row of the model. |
 
-- **Members indexed before this feature** have no model facts: `model_tables` is `null` (text: `model tables: unknown, re-index`), and `get_data_context` and `list_data_containers` name those that hold Python files in `model_tables_missing[]`. Unknown does not mean no tables. Run `lens reindex` for each; `--full` is not needed.
+- **Members indexed before this feature** have no model facts: `model_tables` is `null` (text: `model tables: unknown, re-index`), and `get_data_context` and `list_data_containers` name those that hold Python files in `model_tables_missing[]`. Unknown does not mean no tables. Run `lens migrate`, then `lens reindex` for each; `--full` is not needed.
 - **Limits.** Not covered:
   - EF Core, SQLAlchemy, and raw SQL in C#/Python (cursors, and the SQL inside `raw()`).
   - Columns, keys and relations from model fields; Django migrations are not replayed, so a table known only from a model has no `columns`.
   - Tables reached through a relation (`select_related`, `order.items`, `filter(user__name=...)`) and the join tables of many-to-many fields.
   - Callers of an accessing function. Only the code that makes the access is listed.
   - A model defined in another member (its accesses are `unknown_model`), and a class whose only model base comes from an installed library (it is not listed as a model).
+  - Django code in a subdirectory (`backend/manage.py`) with no `pyproject.toml`, `setup.py` or `setup.cfg` there. Modules are then named from the repository root (`backend.shop.models`), so `from shop.models import Order` does not resolve: most accesses are missing, and a model whose abstract base is imported that way, or a save on its instance, is not even counted. Workaround: add one of those marker files to the directory and run `lens reindex --full` (the symbol ids change).
+  - Telling a declared `sql` container without a `database` from a mapped table of the same name in one member: the answer is ambiguous, and no second call picks one.
   - Which database: `using(...)` and routers are ignored, and services that share one database each show their own table.
   - Tests and Django `migrations` packages.
   - Some instances. `save()` or `delete()` on a name that nothing in the function ties to a model is neither listed nor counted.
@@ -1110,10 +1114,10 @@ A non-zero result indicates a writer that is not yet attaching trust fields; add
 | HTTP links say `no HTTP facts, re-index` | `<repo>: no HTTP facts, re-index` in `lens index-links` or an MCP answer, and the repo in `members_without_facts`. | The member has no stored facts: it was indexed before this feature, its facts step failed, its schema lacks the HTTP fact tables, or it is not ready to read (`lens status` says why). Run `lens migrate --workspace <ws>` if its schema is behind, then `make reindex REPO=<slug>`; the reindex runs the link step itself (`lens index-links` alone does not extract facts). Treat the member as unknown, not as having no callers. |
 | Turn the model step off | You want no model contacted during indexing. | Set `http_links.decider.enabled: false`. Rules and external links still run; the rest is `unresolved` with note `model_off`. |
 | `get_http_links` says the catalog has no HTTP link tables | Tool error naming `lens migrate --workspace <ws>`. | Run `lens migrate --workspace <ws>`, then `lens index-links`. |
-| Model tables unknown | `model tables: unknown, re-index` in status, or a repo in `model_tables_missing`. | Run `make reindex REPO=<slug>`. See [Model Tables](#model-tables). |
+| Model tables unknown | `model tables: unknown, re-index` in status, a repo in `model_tables_missing`, or a code run that fails with `the schema is not migrated`. | Run `make migrate REPO=<slug>`, then `make reindex REPO=<slug>`. See [Model Tables](#model-tables). |
 | Go readers or writers of a SQL table are gone | `get_data_context` lists no `sql_scanner` lines after a code run. | Run `make index-datastore REPO=<slug>`; it must run after the code stage. See [Model Tables](#model-tables). |
 | Edge trust NULLs in report | Edge Trust section shows non-zero `Unknown` column, or the NULL-count psql query above returns > 0. | Run `lens index-backfill-provenance`. If non-zero rows remain, a writer is not attaching trust fields — add it to the writer table in `docs/internals.md`. |
-| Edge CHECK constraint violation | INSERT fails with `edges_confidence_class_check` or `edges_provenance_check`. | A writer is emitting a value outside the documented vocabulary. Fix the writer or extend the CHECK in a new migration (and document the new producer). |
+| Edge CHECK constraint violation | INSERT fails with `edges_confidence_class_check` or `edges_provenance_check`. | First check that the schema is migrated: after an upgrade, an unmigrated schema rejects new values (`make migrate REPO=<slug>`). On a migrated schema, a writer is emitting a value outside the documented vocabulary. Fix the writer or extend the CHECK in a new migration (and document the new producer). |
 
 ## Docs Review Checklist
 

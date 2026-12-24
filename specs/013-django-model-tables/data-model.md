@@ -46,8 +46,9 @@ name nothing connects to a model is not an access and is not counted.
 
 The code stage replaces mapped tables, models, `orm` edges and the meta row in one transaction, after
 the syntax edges and before the data step. Table ids stay stable by upsert; a table no model maps is
-deleted with its edges. A source whose SCIP id several files declare, or that has no row, is skipped
-and counted, as for data access.
+deleted with its edges. A source whose SCIP id several files declare, or that has no row, is skipped,
+as for data access. The run logs the number skipped; they are in neither the `accesses` nor the
+`unattached` metric.
 
 ## In memory
 

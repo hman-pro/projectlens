@@ -40,5 +40,8 @@ byte the same.
   The rule for rows returned by a project manager method (R5) was missing from the first
   implementation and was restored after the sample's categories, not its cases, were known to the
   coordinator; the implementers never saw the sample.
+- **SC-006**: no expectation or fixture that existed before the branch was changed or removed. Four
+  earlier test files only gained lines: new tests, and in the graph export test a mapped table seeded
+  to show that the export leaves it out. All 51 unit and 52 integration packages pass.
 - **SC-007**: full code index without embeddings or summaries, runs alternating with `main`. The
   model step takes 0.4 s; peak memory stays within the spread between runs (about 2.5 GB).

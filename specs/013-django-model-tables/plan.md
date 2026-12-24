@@ -67,8 +67,12 @@ migrations/017_model_tables.{up,down}.sql
 internal/syntax/syntax.go                  # Expr.Spine, Call.Inner, Local.From
 internal/syntax/python/extractor.go        # the three facts
 internal/dataaccess/orm.go                 # result types, entry point (new)
-internal/dataaccess/django_models.go       # models, table names, managers (new)
-internal/dataaccess/django_access.go       # chains, instance writes, project methods (new)
+internal/dataaccess/django_models.go       # index, models, table names (new)
+internal/dataaccess/django_classes.go      # classes, names through imports, method resolution (new)
+internal/dataaccess/django_access.go       # scopes, manager lookup, chains, instance writes (new)
+internal/dataaccess/django_continued.go    # query sets continued through a variable (new)
+internal/dataaccess/django_managers.go     # project managers and query sets (new)
+internal/dataaccess/django_methods.go      # what a project method returns and writes (new)
 internal/storage/modeltables.go            # replace and read (new)
 internal/indexer/modeltables.go            # index step (new)
 internal/indexer/indexer.go
