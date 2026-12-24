@@ -197,6 +197,12 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 	pipelineStart := time.Now()
 	stats := &Stats{}
 
+	// Before anything is stored: files a failed run stored count as unchanged
+	// in the next run, which would then not embed them.
+	if err := idx.checkMigrated(ctx); err != nil {
+		return nil, err
+	}
+
 	// ── Step 1: Census ──────────────────────────────────────────────────
 	logger.Step("Step 1: Census")
 	stepStart := time.Now()

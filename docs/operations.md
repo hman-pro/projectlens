@@ -353,7 +353,7 @@ After upgrading to a build with receiver types from declarations (migration 014)
 
 After upgrading to a build with interface dispatch (migration 016), the next code run of each member rebuilds its C#/Python edges and stores its dispatch facts, changed files or not. Until every member of the workspace has run, answers name the others in `reindex_needed` and call no dispatch certain.
 
-After upgrading to a build with model tables (migration 017), run `lens migrate`, then `lens reindex` once per member, changed files or not; until then its [model tables](#model-tables) are unknown. `lens reindex` on a member at migration 016 fails and names `lens migrate`. Restart `lens-mcp` after the upgrade, and do not index with an older `lens` binary afterwards; if you did, run `lens reindex --full` with the new one.
+After upgrading to a build with model tables (migration 017), run `lens migrate`, then `lens reindex` once per member, changed files or not; until then its [model tables](#model-tables) are unknown. `lens reindex` on a member without that migration stops before it stores anything and names `lens migrate`. Restart `lens-mcp` after the upgrade, and do not index with an older `lens` binary afterwards; if you did, run `lens reindex --full` with the new one.
 
 After upgrading to a build with exact Go edge matching, run `lens reindex --full` once per member. A run that finds no changed files exits early and never rebuilds the Go edges, and methods on receivers with several type parameters in unchanged files keep their old symbol ids until a full reindex.
 
