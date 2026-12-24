@@ -19,8 +19,8 @@ import (
 //
 // Version 2 added EF Core (spec 014), version 3 the functions of generic base
 // classes (spec 015), version 4 the code that uses a generic repository for an
-// entity (spec 016).
-const ModelTablesVersion = "4"
+// entity (spec 016), version 5 corrected which of its functions runs.
+const ModelTablesVersion = "5"
 
 const ormProvenance = "orm"
 

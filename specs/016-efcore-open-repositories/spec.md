@@ -87,6 +87,18 @@ Answered from the code, earlier specs and an independent review:
 - Q: Does a generic repository still count as a gap when it can be used without a subclass? → A: Only while no
   naming use of it is listed. From then on what remains is counted at the use that cannot be attached.
 
+Answered after merging, from the third review:
+
+- Q: A class written for one entity wraps the repository it stands for (`CachedOrders(IRepository<Order> inner) :
+  IRepository<Order>`). Where does `inner` lead? → A: To the next class that FR-009 finds, not to `CachedOrders`
+  itself, as long as there is one. `CachedOrders.Remove` is listed; its callers are not, as for any class that
+  writes its entity out.
+- Q: Is a use of a generic class with no entity among its type arguments (`Cache<int>`) followed? → A: No. It names
+  no entity, so nothing changes for it.
+- Q: `DbSet<Order> Orders { get { return db.Orders; } }` names the context's own set in a block. What is an access
+  through it? → A: `extracted`, on that context's table, as for `=> db.Orders`. Before, the block was not
+  read, and the answer was `inferred`, or `ambiguous` when two contexts map the entity.
+
 Answered in the clarify pass, from the code:
 
 - Q: A function reads through `Query` and writes through `Remove`. Which one does its line name? → A: Today's merge
@@ -280,7 +292,9 @@ as its own type parameter.
   (1) a registration of the interface for that entity; (2) open-generic registrations of the interface;
   (3) the generic classes, not abstract, that implement it and leave the entity open; (4) the closing classes that
   implement it for that entity. The first step that gives a class decides. Only classes and registrations of the
-  member's own code count, tests excluded.
+  member's own code count, tests excluded. The class that holds the use counts only when no other is found.
+  Among overloads the one meant MUST be looked for as C# does, from the declared type upwards without
+  overrides, and then the last override of it runs.
 - **FR-010**: A registration MUST be recognised by what it names, not by the container's method name: one call
   that names the interface and an implementing class as its type arguments or as `typeof` arguments, or
   `RegisterGeneric(typeof(C<>))` with `As(typeof(I<>))` in the same call chain. Calls that follow each other in a
@@ -297,7 +311,8 @@ as its own type parameter.
   when the function sets the property itself, the entity's method when it calls one. Where an answer line stands
   for several accesses, today's merge rules apply.
 - **FR-013**: Every access found today MUST keep its table, direction, trust and closing classes. An answer
-  line that stands for both kinds MAY gain a direction, and shows the least trusted class, as today.
+  line that stands for both kinds MAY gain a direction, and shows the least trusted class, as today. The one
+  exception is an access through a getter written as a block, which is read like `=>` (see Clarifications).
 - **FR-014**: The repository functions MUST NOT get lines for the entities that naming uses name. The operations
   guide and the skill MUST say that these tables are found from the function's callers.
 - **FR-015**: `get_data_context`, `list_data_containers`, `get_symbol_context`, `index_status` and `lens status` MUST
