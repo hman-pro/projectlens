@@ -7,3 +7,21 @@
 3. End to end on `testdata/efcore-workspace` (`desk-svc`): `get_data_context` lists the functions that use the
    open-generic repository, with `via`. Expected: [contracts/mcp-tools.md](contracts/mcp-tools.md).
 4. Measure as [research.md](research.md) R9 says and record SC-001 to SC-007 here.
+
+## Results on public code
+
+Five public codebases, the reader of `main` against this branch; expected pairs written down from the source
+before the reader changed.
+
+| Criterion | Result |
+|---|---|
+| SC-001 expected pairs | 384 of 384 pairs of function and table in SimplCommerce, no other; every direction agrees. Two overloads of `ProductOptionApiController.Get` are one pair on the list: one reads, the other only hands the query on and is a `reference`. |
+| SC-002 calls through a subclass | None of the 8 makes its caller a reader or writer. |
+| SC-003 blind sample of 50 | 50 tables right. 48 directions as the judges had them; the other 2 follow rules of spec 014 the judges were not told (a query passed to a project method takes that method's direction; a filtered query is a read), so none is wrong. |
+| SC-004 `generic_entity` | 4 to 0. |
+| SC-005 existing accesses | 0 lost or changed on all five; 0 new on the four regression codebases. |
+| SC-006 other fixtures | Unchanged. |
+| SC-007 full code index | bitwarden-server -0.7% (18.54 s to 18.40 s, 3 runs each); SimplCommerce +9.1% (2.78 s to 3.03 s, 9 runs each). |
+
+SimplCommerce tables with at least one line: 9 to 69 of 85. 23 accesses are `unknown_model`: their entities
+are in the Notifications module, which the solution and the snapshot leave out.
