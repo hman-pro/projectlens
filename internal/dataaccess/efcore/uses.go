@@ -536,12 +536,16 @@ func (c *code) lists(t, face *typ) bool {
 }
 
 // fitting are the members that fit best, abstract ones only when asked for. As
-// in C# the nearest type with a member that fits decides; where an argument of
-// unknown type leaves that open, the types behind it are looked at too.
+// in C# a type with a member that fits hides those it derives from; where an
+// argument of unknown type leaves that open, they are looked at too.
 func (w *walker) fitting(types []instance, u use, face *typ, may func(*member, instance) bool, abstract bool) []target {
 	var plain, loose []target // loose: of the nearest type with some that take as many arguments
 	best, counting := 0, true
+	var decided []*typ
 	for _, i := range types {
+		if slices.ContainsFunc(decided, func(t *typ) bool { return t.kind != "interface" || w.r.c.derives(t, i.typ) }) {
+			continue
+		}
 		var explicit, counted []target
 		most, nearer, sure := 0, len(plain), false
 		for _, m := range i.typ.members[u.name] {
@@ -584,7 +588,7 @@ func (w *walker) fitting(types []instance, u use, face *typ, may func(*member, i
 			return explicit
 		}
 		if sure {
-			break
+			decided = append(decided, i.typ)
 		}
 		if counting && len(counted) > 0 {
 			loose, counting = counted, false
@@ -722,12 +726,16 @@ func (w *walker) fits(m *member, owner instance, list []arg, vals []*value) (sco
 func (w *walker) fitArg(n *syntax.Node, v *value, t tref, m *member) (score int, known bool) {
 	a := w.argType(n)
 	builtin := numbers[a.name] || plains[a.name]
-	if v == nil || builtin && v.is(kObject) && v.in.typ == nil {
-		return w.fitPlain(a, t, m), builtin || a.name == lambdaType
-	}
 	open := t.param != "" || t.name == "object" || t.name == "dynamic"
+	if v == nil || builtin && v.is(kObject) {
+		f := w.fitPlain(a, t, m)
+		return f, f != 0 || open && (builtin || a.name == lambdaType)
+	}
 	if v.is(kObject) && v.in.typ != nil && !open && len(t.typs) == 0 && (numbers[t.name] || plains[t.name] || t.isValueType()) {
-		return never, true
+		if w.r.mapped(v.ent) {
+			return never, true
+		}
+		return 0, false // an id or an enum may convert
 	}
 	if (v.is(kString) || v.is(kUnclear)) && !open && t.csName() != "string" && (numbers[t.name] || plains[t.name] || t.isValueType() && len(t.typs) == 0) {
 		return never, true
@@ -751,6 +759,12 @@ func (w *walker) argType(n *syntax.Node) tref {
 		return tref{name: "int"}
 	case "boolean_literal":
 		return tref{name: "bool"}
+	case "string_literal", "verbatim_string_literal", "raw_string_literal", "interpolated_string_expression":
+		return tref{name: "string"}
+	case "binary_expression": // "o-" + id
+		if n.Text == "+" && (w.argType(n.Child("left")).name == "string" || w.argType(n.Child("right")).name == "string") {
+			return tref{name: "string"}
+		}
 	case "character_literal":
 		return tref{name: "char"}
 	case "identifier":
