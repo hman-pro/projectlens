@@ -704,7 +704,10 @@ func (ix *djangoIndex) modelOf(c *pyClass) *djangoModel {
 func (ix *djangoIndex) tableOf(m *djangoModel, meta *pyClass) (table, source string) {
 	_, abstractOK := ix.flagOption(ix.ownMeta(m.cls), "abstract")
 	proxy, proxyOK := ix.flagOption(meta, "proxy")
-	if !abstractOK || !proxyOK {
+	// `Meta = Other` is not followed: its options are unknown, here and in
+	// the classes that may inherit it.
+	assigned := slices.ContainsFunc(m.cls.mro, func(c *pyClass) bool { return len(c.fields["Meta"]) > 0 })
+	if !abstractOK || !proxyOK || assigned {
 		return "", NameUnreadable
 	}
 	if proxy {

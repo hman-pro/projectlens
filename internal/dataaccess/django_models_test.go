@@ -307,6 +307,14 @@ class Order(models.Model):
         abstract = pick()
         db_table = "t"
 `}}, []string{"shop.models.Order  unreadable"}},
+		{"assigned Meta is not followed, nor guessed past", []src{{"shop/models.py", importModels + `
+class Options:
+    db_table = "t"
+class Order(models.Model):
+    Meta = Options
+class Child(Order):
+    pass
+`}}, []string{"shop.models.Child  unreadable", "shop.models.Order  unreadable"}},
 		{"Meta from an unknown library", []src{{"shop/models.py", importModels + `
 from django.contrib.auth.models import AbstractUser
 from django_stubs_ext.db.models import TypedModelMeta
