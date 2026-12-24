@@ -1095,6 +1095,11 @@ class Order(models.Model):
 		{`super().get(**kw) if x else {"a": 1}`, false},
 		{`load(self) if x else super().get(**kw).item`, false},
 		{"found\n        found = {}", false},
+		{"found\n        found = 3", false},
+		{"found\n        found = len(kw)", false},
+		{"found\n        found = ''\n        found = super().get(**kw)", true},
+		{"found\n        found = False\n        if x:\n            found = super().get(**kw)", true},
+		{"found\n        found = []\n        found = super().get(**kw)", false},
 		{"found\n        found = super().get(**kw).item", false},
 		{"found\n        found = self.count()", false},
 	} {
@@ -1116,6 +1121,16 @@ class M(models.Manager):
     def get(self, **kw): return self.filter(**kw)
     def values(self, *a): return super().values(*a)
     def iterator(self): return super().iterator()
+    def bulk_create(self, objs):
+        objs = list(objs)
+        super().bulk_create(objs)
+        return objs
+    def update_or_create(self, **kw):
+        obj, created = super().update_or_create(**kw)
+        return (obj, created)
+    def aget_or_create(self, **kw):
+        super().get_or_create(**kw)
+        return len(kw)
     def get_or_create(self, **kw): return super().get_or_create(**kw)
 class Order(models.Model):
     objects = M()
@@ -1124,6 +1139,9 @@ class Order(models.Model):
 `}}, "from shop.models import Order\n", [][2]string{
 		{"Order.objects.get().delete()", "write orders inferred via M.get"},
 		{"o = Order.objects.get()\no.save()", "reference orders inferred"},
+		{"for o in Order.objects.bulk_create(x): o.save()", "write orders inferred; write orders inferred via M.bulk_create"},
+		{"o, new = Order.objects.update_or_create(x=1)\no.save()", "readwrite orders inferred via M.update_or_create; write orders inferred"},
+		{"o, new = Order.objects.aget_or_create(x=1)\no.save()", "readwrite orders inferred via M.aget_or_create"},
 		{"for o in Order.objects.values(): o.save()", "read orders inferred via M.values"},
 		{"for o in Order.objects.iterator(): o.save()", "read orders inferred via M.iterator; write orders inferred"},
 		{"o, new = Order.objects.get_or_create(x=1)\no.save()", "readwrite orders inferred via M.get_or_create; write orders inferred"},
@@ -1148,6 +1166,7 @@ class M(P):
     def far(self): return super(P, self).get_queryset()%[1]s
     def far_look(self): return super(P, self).look()%[1]s
     def far_own(self): return super().get_queryset()%[1]s.delete()
+    def far_type(self): return super(type(self), self).get_queryset()%[1]s
     def skip_django(self): return super(Base, self).filter(x=1)
     def past(self): return super(Base, self).look()
     def computed(self): return super(type(self), self).look()
@@ -1165,6 +1184,7 @@ class Order(models.Model):
 		// Of a long chain the facts hold no arguments but the last call's.
 		{"Order.objects.far()", "reference orders inferred via M.far"},
 		{"Order.objects.far_look()", "reference orders inferred via M.far_look"},
+		{"Order.objects.far_type()", "reference orders inferred via M.far_type"},
 		{"Order.objects.far_own()", "write orders inferred via M.far_own"},
 		{"Order.objects.own()", "write orders inferred via M.own"},
 		{"Order.objects.plain()", "write orders inferred via M.plain"},
@@ -1178,10 +1198,30 @@ class Order(models.Model):
 	})
 }
 
+// super(M, self) in M is super(), however long the chain behind it.
+func TestDjangoSuperOfTheOwnClass(t *testing.T) {
+	for _, n := range []int{0, 1, 2, 3, 4, 5, 6, 8} {
+		runStatements(t, []src{{"shop/models.py", importModels + `
+class M(models.Manager):
+    def get_queryset(self):
+        return super(M, self).get_queryset()` + strings.Repeat(".filter(x=1)", n) + `
+class Order(models.Model):
+    objects = M()
+    class Meta:
+        db_table = "orders"
+`}}, "from shop.models import Order\n", [][2]string{
+			{"Order.objects.filter(x=1).delete()", "write orders extracted"},
+			{"Order.objects.count()", "read orders extracted"},
+		})
+	}
+}
+
 // A write on the manager of another class is none of this model.
 func TestDjangoWritesOfOtherManagers(t *testing.T) {
 	runStatements(t, []src{{"shop/models.py", importModels + `
 from vendor import Remote, VendorManager, Order as Theirs
+from shop.registry import Current
+from shop import registry
 import vendor
 class Item(models.Model):
     archive = VendorManager()
@@ -1204,6 +1244,24 @@ class M(models.Manager):
     def model_archive(self):
         self.count()
         self.model.archive.filter(x=1).delete()
+    def vendored(self):
+        self.count()
+        from vendor.models import Current as Seen
+        Seen.objects.filter(x=1).delete()
+    def registered(self):
+        self.count()
+        Current.objects.filter(x=1).delete()
+    def registered_dotted(self):
+        self.count()
+        registry.Current.objects.filter(x=1).delete()
+    def registered_inside(self):
+        self.count()
+        from shop.registry import Current as Inner
+        Inner.objects.filter(x=1).delete()
+    def registered_near(self):
+        self.count()
+        from .registry import Current as Near
+        Near.objects.filter(x=1).delete()
     def same_name(self):
         self.count()
         Theirs.objects.filter(x=1).delete()
@@ -1218,13 +1276,18 @@ class Order(models.Model):
     archive = VendorManager()
     class Meta:
         db_table = "orders"
-`}}, "from shop.models import Order\n", [][2]string{
+`}, {"shop/registry.py", "from django.apps import apps\nCurrent = apps.get_model(\"shop\", \"Order\")\n"}}, "from shop.models import Order\n", [][2]string{
 		{"Order.objects.remote_delete()", "read orders inferred via M.remote_delete"},
 		{"Order.objects.remote_dotted()", "read orders inferred via M.remote_dotted"},
 		{"Order.objects.remote_create()", "read orders inferred via M.remote_create"},
 		{"Order.objects.item_archive()", "read orders inferred via M.item_archive"},
 		{"Order.objects.own_archive()", "reference orders inferred via M.own_archive"},
 		{"Order.objects.model_archive()", "reference orders inferred via M.model_archive"},
+		{"Order.objects.vendored()", "read orders inferred via M.vendored"},
+		{"Order.objects.registered()", "reference orders inferred via M.registered"},
+		{"Order.objects.registered_dotted()", "reference orders inferred via M.registered_dotted"},
+		{"Order.objects.registered_inside()", "reference orders inferred via M.registered_inside"},
+		{"Order.objects.registered_near()", "reference orders inferred via M.registered_near"},
 		{"Order.objects.same_name()", "reference orders inferred via M.same_name"},
 		{"Order.objects.given(x)", "reference orders inferred via M.given"},
 		{"Order.objects.loaded()", "reference orders inferred via M.loaded"},

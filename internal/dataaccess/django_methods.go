@@ -246,6 +246,8 @@ type returned struct {
 	// other: some return is neither a row nor a query set of the model, or
 	// they are of both kinds.
 	other bool
+	// seq: some return is a list, tuple or dict of anything.
+	seq bool
 	// items: some return is a list of rows (ormRows) or a pair (ormPair).
 	items ormKind
 	cost  int
@@ -289,8 +291,8 @@ func (s *fileScopes) readReturns() returned {
 	var queries []ormAlt
 	read := func(e *syntax.Expr) {
 		v := s.eval(e, k.def.sym)
-		if v.data { // it may be a list of rows
-			data = true
+		if v.data || v.seq {
+			data, out.seq = data || v.data, out.seq || v.seq
 			return
 		}
 		if len(v.alts) == 0 {
@@ -311,7 +313,7 @@ func (s *fileScopes) readReturns() returned {
 			case a.kind == ormOver && a.apart:
 				foreign = true
 			case a.kind == ormOver && e.Kind == syntax.ExprCall && strings.HasSuffix(e.Text, "in_bulk"):
-				data = true // a dict of rows
+				out.seq = true // a dict of rows
 			case a.kind == ormOver, own && a.kind == ormRowOrQs, !own && (a.model.table == "" || k.model.table == ""):
 				unread = true
 			case !own:
@@ -339,7 +341,7 @@ func (s *fileScopes) readReturns() returned {
 	}
 	items, some := out.items != ormOver, len(queries) > 0
 	switch {
-	case unread || data || items:
+	case unread || data || items || out.seq:
 	case rows && !some && !foreign:
 		return returned{row: true}
 	case some && !rows && !foreign:
@@ -358,7 +360,7 @@ func (s *fileScopes) readReturns() returned {
 	case foreign && !rows && !some:
 		return returned{foreign: true}
 	}
-	return returned{other: data || foreign || rows && some || items && (rows || some), items: out.items}
+	return returned{other: data || foreign || rows && some || items && (rows || some), seq: out.seq, items: out.items}
 }
 
 // branches are the expressions e is one of: `a if x else b` is a or b.
@@ -652,7 +654,8 @@ func (s *fileScopes) shared(steps []chainStep, sym int) bool {
 
 // otherClass reports a chain that starts at the name of a class that is not
 // the model of the method: one the member shows, or an import it cannot see
-// that has not the model's name.
+// that has not the model's name. An import from the member's own packages may
+// be a variable that holds any model.
 func (s *fileScopes) otherClass(steps []chainStep, sym int) bool {
 	at, ok := s.lookup(sym, steps[0].name)
 	k := scopeName{at, steps[0].name}
@@ -670,7 +673,9 @@ func (s *fileScopes) otherClass(steps []chainStep, sym int) bool {
 			return false
 		}
 	}
-	return !slices.ContainsFunc(s.bound[k], func(b nameBinding) bool { return b.imported == nil || b.imported.Member == name })
+	return !slices.ContainsFunc(s.bound[k], func(b nameBinding) bool {
+		return b.imported == nil || b.imported.Member == name || s.r.ix.holds(b.imported.Imported)
+	})
 }
 
 // explicit is a call of a method through its class, `Base.archive(self)`:

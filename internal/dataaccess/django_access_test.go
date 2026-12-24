@@ -1153,6 +1153,11 @@ var hostileShapes = map[string]func(n int) []src{
 			lines(n, "class M#(M):\n    def f(self):\n        return self.g#().h#()\nclass A#(models.Model):\n    objects = M#()\n")},
 			{"shop/views.py", lines(n, "from shop.big import A#\nA#.objects.f()\nA#.objects.g#()\n")}}
 	},
+	"super of other classes": func(n int) []src {
+		return []src{{"shop/base.py", importModels + "class P(models.Manager): pass\n"}, {"shop/big.py", importModels + "from shop.base import P\nclass M(P):\n" +
+			lines(n, "    def m#(self):\n        return super(P, self).all()"+strings.Repeat(".filter()", 8)+"\n") +
+			"class A(models.Model):\n    objects = M()\n"}, {"shop/views.py", "from shop.big import A\n" + lines(n, "A.objects.m#()\n")}}
+	},
 	"query sets of either kind": func(n int) []src {
 		const kinds = 6
 		var b strings.Builder

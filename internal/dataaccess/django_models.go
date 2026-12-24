@@ -701,3 +701,9 @@ func (ix *djangoIndex) userModels(project string) []*djangoModel {
 	}
 	return out
 }
+
+// holds reports a module of one of the member's own top-level packages.
+func (ix *djangoIndex) holds(module string) bool {
+	top, _, _ := strings.Cut(module, ".")
+	return len(ix.projects[top]) > 0
+}

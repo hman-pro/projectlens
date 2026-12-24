@@ -161,11 +161,12 @@ var managerNames = map[string]bool{"objects": true, "_default_manager": true, "_
 var instanceWrites = map[string]bool{"save": true, "asave": true, "delete": true, "adelete": true}
 
 // builtinValues are the built-in functions and types whose result is a value
-// of a built-in type.
-var builtinValues = map[string]bool{
-	"all": true, "any": true, "bool": true, "bytes": true, "dict": true, "float": true, "frozenset": true, "int": true, "len": true,
-	"list": true, "repr": true, "set": true, "sorted": true, "str": true, "tuple": true, "zip": true, "enumerate": true,
-}
+// of a built-in type, builtinSeqs those that make a list or the like.
+var (
+	builtinValues = map[string]bool{"all": true, "any": true, "bool": true, "bytes": true, "dict": true, "float": true, "int": true,
+		"len": true, "repr": true, "str": true}
+	builtinSeqs = map[string]bool{"enumerate": true, "frozenset": true, "list": true, "set": true, "sorted": true, "tuple": true, "zip": true}
+)
 
 // scalarTypes are the built-in types whose values have no method a query set
 // or an instance has.
@@ -214,8 +215,12 @@ type ormValue struct {
 	lost bool
 	// apart: all that is unknown is apart (ormAlt).
 	apart bool
-	// data: it may be a value of a builtin type: a literal, len(x), list(x).
+	// data: it may be a number, a string or the like, written out or made by a
+	// built-in function.
 	data bool
+	// seq: it may be a list, tuple or dict written out, or list(x) and the
+	// like: rows may be in it.
+	seq bool
 	// queries: declared as a query set or manager, of a model nobody can tell.
 	queries bool
 	// stray: a save() or delete() on something lost.
@@ -264,7 +269,7 @@ func (v *ormValue) merge(o ormValue) {
 	v.unseen = v.unseen || o.unseen
 	v.many = v.many || o.many
 	v.queries = v.queries || o.queries
-	v.data = v.data || o.data
+	v.data, v.seq = v.data || o.data, v.seq || o.seq
 	v.userFunc = v.userFunc || o.userFunc
 }
 
@@ -272,9 +277,11 @@ func (v *ormValue) merge(o ormValue) {
 // no model's beside a model's makes it unknown, None says nothing.
 func mergeAll(vs []ormValue) ormValue {
 	var out ormValue
-	others, voids := 0, 0
+	others, voids, written := 0, 0, false
 	for i := range vs {
-		out.data = out.data || vs[i].data
+		written = written || vs[i].void && vs[i].data
+		out.data = out.data || vs[i].data && !vs[i].void
+		out.seq = out.seq || vs[i].seq
 		switch v := &vs[i]; {
 		case v.void:
 			voids++
@@ -291,6 +298,7 @@ func mergeAll(vs []ormValue) ormValue {
 		out.unknown = true
 	}
 	out.void = voids > 0 && voids == len(vs)
+	out.data = out.data || written && voids+others == len(vs) // `row = ""` before `row = qs.first()` says nothing
 	return out
 }
 
@@ -616,7 +624,7 @@ func (s *fileScopes) bindings(k scopeName) ormValue {
 // held is v as a variable holds it: the model is no longer named, and a new
 // chain starts.
 func held(v ormValue) ormValue {
-	out := ormValue{unseen: v.unseen, many: v.many, void: v.void, queries: v.queries, data: v.data}
+	out := ormValue{unseen: v.unseen, many: v.many, void: v.void, queries: v.queries, data: v.data, seq: v.seq}
 	if v.unknown || v.missed {
 		out.lose(v.lost, v.apart)
 	}
@@ -961,14 +969,15 @@ func (s *fileScopes) root(steps []chainStep, sym int) (ormValue, int) {
 		case first.name == "super":
 			v := s.super(sym)
 			switch {
-			case len(first.args) > 0:
+			case len(first.args) > 0 && first.args[0].Kind != syntax.ExprOther:
 				v = s.superOf(v, &first.args[0], sym)
-			case first.cut && s.namesSuper(sym): // it may be that one
+			case (first.cut || len(first.args) > 0) && s.namesSuper(sym):
+				// The chain is too long for the tree to hold the argument.
 				v = s.superOf(v, &syntax.Expr{Kind: syntax.ExprOther}, sym)
 			}
 			return v, 1
-		case builtinValues[first.name]:
-			return ormValue{unseen: true, data: true}, 1
+		case builtinValues[first.name], builtinSeqs[first.name]:
+			return ormValue{unseen: true, data: builtinValues[first.name], seq: builtinSeqs[first.name]}, 1
 		case first.name == "type" && len(first.args) == 1:
 			return classOf(s.eval(&first.args[0], sym)), 1
 		}
@@ -1121,17 +1130,31 @@ func (s *fileScopes) superOf(v ormValue, e *syntax.Expr, sym int) ormValue {
 	return v
 }
 
-// namesSuper reports whether function sym calls super() with arguments.
+// namesSuper reports whether function sym calls super() for another class than
+// the one it is in.
 func (s *fileScopes) namesSuper(sym int) bool {
 	if s.superArgs == nil {
 		s.superArgs = map[int]bool{}
 		for i := range s.fc.f.Calls {
 			if c := &s.fc.f.Calls[i]; c.Expr.Text == "super" && c.Expr.Recv == nil && len(c.Expr.Args) > 0 {
-				s.superArgs[c.FromSymbol] = true
+				own := s.classAround(c.FromSymbol)
+				if own == nil || s.classNamed(&c.Expr.Args[0], own, c.FromSymbol) != own {
+					s.superArgs[c.FromSymbol] = true
+				}
 			}
 		}
 	}
 	return s.superArgs[sym]
+}
+
+// classAround is the class whose body holds sym, nil for none.
+func (s *fileScopes) classAround(sym int) *pyClass {
+	for n := 0; sym >= 0 && n < maxNesting; sym, n = s.parent[sym], n+1 {
+		if s.isClass(sym) {
+			return s.r.ix.classAt(s.fc, sym)
+		}
+	}
+	return nil
 }
 
 // classNamed is the class e names in scope sym: own when it may be that one,
@@ -1484,7 +1507,7 @@ func (s *fileScopes) eval(e *syntax.Expr, sym int) ormValue {
 	case syntax.ExprLiteral:
 		// A number has no method a query set or instance has; a list or
 		// dict does.
-		return ormValue{void: e.Text != "", unknown: e.Text == "", data: true}
+		return ormValue{void: e.Text != "", unknown: e.Text == "", data: e.Text != "", seq: e.Text == ""}
 	case syntax.ExprCond:
 		vs := make([]ormValue, len(e.Args))
 		for i := range e.Args {
@@ -1598,7 +1621,7 @@ func (r *accessReader) apply(v ormValue, st chainStep, ask asking) ormValue {
 		some = some || has[i]
 	}
 	out := v
-	out.alts, out.data = nil, false
+	out.alts, out.data, out.seq = nil, false, false
 	apart := v.apart || !v.unknown && !v.unseen && !v.many
 	for i, a := range v.alts {
 		if some && !has[i] && !a.made() {
@@ -1782,7 +1805,7 @@ func (r *accessReader) query(a ormAlt, name string, ask asking) (ormAlt, bool) {
 		case ret.row:
 			a.kind, a.plain = ormRow, false
 			return a, true
-		case django && !ret.other && (ret.items == ormOver || ret.items == st.gives):
+		case django && !ret.other && (!ret.seq || st.gives == ormRows || st.gives == ormPair) && (ret.items == ormOver || ret.items == st.gives):
 			c.step = ormStep{gives: st.gives, plain: st.plain}
 		default:
 			a.kind, a.lost = ormOver, true
