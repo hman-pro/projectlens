@@ -316,6 +316,43 @@ func TestIndexer_ModelTables_ManagePyAdded(t *testing.T) {
 	assertMatchesFullRun(t, db, repo)
 }
 
+// TestIndexer_ModelTables_ManagePyBoundary: what docs/operations.md says about
+// code on both sides of a manage.py project. Table accesses follow a package's
+// own name across it and calls do not; accesses through a name that starts with
+// the directory need an __init__.py that keeps the directory a package.
+func TestIndexer_ModelTables_ManagePyBoundary(t *testing.T) {
+	const model = "from django.db import models\n\n\nclass Order(models.Model):\n    pass\n\n\ndef helper():\n    return 1\n"
+	view := func(module string) string {
+		return "from " + module + " import Order, helper\n\n\ndef listing():\n    helper()\n    return Order.objects.all()\n"
+	}
+	for name, tt := range map[string]struct {
+		files           map[string]string
+		accesses, calls int
+	}{
+		"package beside the directory": {map[string]string{
+			"common/models.py": model, "backend/shop/views.py": view("common.models")}, 1, 0},
+		// The call is still found: helper is the only one of that name in the project.
+		"named through the directory": {map[string]string{
+			"backend/shop/models.py": model, "backend/shop/views.py": view("backend.shop.models")}, 0, 1},
+		"named through the directory, kept a package": {map[string]string{
+			"backend/__init__.py": "", "backend/shop/models.py": model, "backend/shop/views.py": view("backend.shop.models")}, 1, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tt.files["backend/manage.py"] = managePy
+			db := testdb.Scratch(t, "ix_models_managepy_edge")
+			runIndexerWith(t, db, tempRepo(t, tt.files), true, Options{})
+			if rows := ormEdgeRows(t, db); len(rows) != tt.accesses {
+				t.Errorf("table accesses = %v, want %d", rows, tt.accesses)
+			}
+			calls := count(t, db, `SELECT count(*) FROM edges e JOIN symbols s ON s.id = e.source_id JOIN symbols g ON g.id = e.target_id
+				WHERE e.edge_type = 'calls' AND e.source_type = 'symbol' AND e.target_type = 'symbol' AND s.name = 'listing' AND g.name = 'helper'`)
+			if calls != tt.calls {
+				t.Errorf("listing -> helper calls = %d, want %d", calls, tt.calls)
+			}
+		})
+	}
+}
+
 // TestIndexer_ModelTables_SharedScip: shop/reports.py and
 // shop/reports/__init__.py both declare python . shop.reports . report(); its
 // orm accesses are skipped, as data accesses are, and the others are stored.

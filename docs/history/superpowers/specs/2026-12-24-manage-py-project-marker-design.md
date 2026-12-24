@@ -53,11 +53,13 @@ at the repository root changes nothing.
 - Saved knowledge attached to a symbol whose id changes loses its anchor (existing behavior).
 - **New limit:** code outside the directory is another project. An `example/manage.py` project that
   imports a library from the repository root, or a `backend/` that imports a shared package beside it,
-  no longer resolves those names. Documented in `docs/operations.md`.
+  loses its calls into that package; table accesses still resolve. Imports that name the directory
+  (`backend.shop.models`) stop resolving. Documented in `docs/operations.md`. (Corrected after review.)
 - No schema change, no change to the symbol id format, no new config key. So no Spec Kit spec.
 
 ## Calls made for you
 
 - The Django check looks for the two exact strings rather than the word "django", so a comment in an
   unrelated script does not count.
-- There is no config switch. The remedy for a wrong guess is a packaging file in the right directory.
+- There is no config switch. A missed root is fixed by a packaging file in it, and a wrong one by an
+  `__init__.py` beside `manage.py`. (Corrected after review.)
