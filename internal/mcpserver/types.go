@@ -320,9 +320,9 @@ type DataContextPayload struct {
 	Scope     *ScopeReport `json:"scope"`
 	// ReindexNeeded: see SymbolContextPayload.
 	ReindexNeeded []string `json:"reindex_needed,omitempty"`
-	// ModelTablesMissing lists the members in scope that hold Python files
-	// and whose model tables are missing or old: until they are indexed
-	// again, their models' tables and accesses are not shown (spec 013).
+	// ModelTablesMissing lists the members in scope that hold Python or C#
+	// files and whose model tables are missing or old: until they are indexed
+	// again, their models' tables and accesses are not shown (specs 013, 014).
 	ModelTablesMissing []string `json:"model_tables_missing,omitempty"`
 }
 

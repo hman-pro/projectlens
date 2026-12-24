@@ -171,10 +171,10 @@ func TestProjectMethodsOnQueries(t *testing.T) {
 `
 	for body, want := range map[string][]string{
 		`_db.Orders.Open().ToList();`:      {"M shop_orders read extracted"},
-		`var x = _db.Orders.Open();`:       {"M shop_orders read inferred via Open"},
-		`await _db.Orders.Page(3);`:        {"M shop_orders read inferred via Page"},
-		`await _db.Orders.Open().Purge();`: {"M shop_orders write inferred via Purge"},
-		`await _db.Orders.PurgeOpen();`:    {"M shop_orders write inferred via PurgeOpen"},
+		`var x = _db.Orders.Open();`:       {"M shop_orders read inferred via Ext.Open"},
+		`await _db.Orders.Page(3);`:        {"M shop_orders read inferred via Ext.Page"},
+		`await _db.Orders.Open().Purge();`: {"M shop_orders write inferred via Ext.Purge"},
+		`await _db.Orders.PurgeOpen();`:    {"M shop_orders write inferred via Ext.PurgeOpen"},
 		`var x = _db.Customers.Open();`:    {"M crm.Customers reference extracted"},
 		`_db.Orders.Loop();`:               {"M shop_orders reference extracted"},
 	} {
@@ -183,7 +183,7 @@ func TestProjectMethodsOnQueries(t *testing.T) {
 			s["Ext.cs"] = "using Shop; namespace App; " + ext
 			res, in := recognise(t, s)
 			// PurgeOpen itself deletes from the set it is given.
-			diffLines(t, "accesses", accessLines(res, in), append(want, "PurgeOpen shop_orders write inferred via Purge"))
+			diffLines(t, "accesses", accessLines(res, in), append(want, "PurgeOpen shop_orders write inferred via Ext.Purge"))
 		})
 	}
 }

@@ -72,7 +72,7 @@ func TestReplaceModelTables(t *testing.T) {
 		t.Errorf("model rows of the documented shape = %d", n)
 	}
 	meta, ok, err := db.ModelTablesMeta(ctx)
-	if err != nil || !ok || meta.Version != "1" || !reflect.DeepEqual(meta.Metrics, facts.Metrics) {
+	if err != nil || !ok || meta.Version != facts.Version || !reflect.DeepEqual(meta.Metrics, facts.Metrics) {
 		t.Fatalf("meta = %+v %v %v", meta, ok, err)
 	}
 	lines, err := db.DataAccessLines(ctx, []int64{first["app_user"]})

@@ -514,7 +514,7 @@ func (r *reader) attach(f *file, sym int, a *access) string {
 		via = cmp.Or(via, a.read.through())
 	}
 	if via != nil {
-		out.Via = via.name
+		out.Via = via.owner.name + "." + via.name
 		if i := via.symbol(); i >= 0 {
 			out.ViaScip = via.f.facts.Symbols[i].Scip
 		}
