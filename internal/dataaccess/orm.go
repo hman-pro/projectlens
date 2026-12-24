@@ -72,6 +72,9 @@ type TableAccess struct {
 	Via        string // display name of the project method the access goes through
 	ViaScip    string // that method's SCIP id
 	Candidates int    // ambiguous: how many tables the code allows, an unseen one included; else 0
+	// For names the classes a function of a generic base class makes the access
+	// for, sorted; nil for any other access (spec 015).
+	For []string
 }
 
 // RecogniseModels finds the ORM models of one member, the tables they map and

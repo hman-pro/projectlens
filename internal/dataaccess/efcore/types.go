@@ -31,6 +31,7 @@ type file struct {
 	convention    bool // it calls a Use...NamingConvention
 	tree          *syntax.Node
 	extMembers    map[string][]*member // extension methods by name, once parsed
+	symbols       map[symKey]int       // see index
 }
 
 type using struct {
@@ -74,7 +75,10 @@ const (
 	mMethod   = "method"
 	mCtor     = "constructor"
 	mParam    = "parameter" // of a primary constructor
+	mIndexer  = "indexer"   // named indexerName
 )
+
+const indexerName = "this[]"
 
 // member is one member of a type.
 type member struct {
@@ -103,18 +107,32 @@ type tref struct {
 	typs  []*typ // the member's types it denotes
 	args  []tref
 	names []string // of a tuple's elements, "" for one without
-	// param is the name of an open type parameter, and bounds its constraints.
-	param  string
-	bounds []tref
-	// viaParam marks a type written as a type parameter that a derived class
-	// binds.
-	viaParam bool
+	// param is the name of an open type parameter, paramOf the type that
+	// declares it (nil for a method's), and bounds its constraints.
+	param   string
+	paramOf *typ
+	bounds  []tref
+	// bind says who bound the type parameter this type stands for.
+	bind binding
+	// outside marks one seen from outside: as a member of an object that is not
+	// the one whose class is walked (spec 015 research R1).
+	outside bool
 }
+
+// binding says how a type parameter got its type.
+type binding int
+
+const (
+	bindNone      binding = iota // no type parameter: the type is written out
+	bindInherited                // by a base list in the chain of the class walked
+	bindClosed                   // by the closing class a base function is walked for
+)
 
 // instance is a type with what its type parameters stand for.
 type instance struct {
 	typ   *typ
 	binds map[string]tref
+	self  bool // the object whose class is walked, seen as this type
 }
 
 func newCode(in Input) *code {
@@ -452,6 +470,8 @@ func (c *code) addMembers(f *file, t *typ, n *syntax.Node) {
 				add(mProperty, ch.Child("name").Str(), ch, ch, ch.Child("type"))
 			case "method_declaration":
 				add(mMethod, ch.Child("name").Str(), ch, ch, ch.Child("returns"))
+			case "indexer_declaration":
+				add(mIndexer, indexerName, ch, ch, ch.Child("type"))
 			case "constructor_declaration":
 				add(mCtor, ".ctor", ch, ch, nil)
 			default:
@@ -587,15 +607,15 @@ func (c *code) ref(n *syntax.Node, s scope) tref {
 }
 
 // typeParams binds the parameters declared by a type or method declaration n
-// to themselves, open, with their constraints.
-func (c *code) typeParams(n *syntax.Node, s scope, into map[string]tref) {
+// to themselves, open, with their constraints. of is the type, nil for a method.
+func (c *code) typeParams(n *syntax.Node, s scope, of *typ, into map[string]tref) {
 	list := n.Of("type_parameter_list")
 	if list == nil {
 		return
 	}
 	for _, p := range list.Children {
 		name := p.Child("name").Str()
-		into[name] = tref{name: name, full: name, param: name}
+		into[name] = tref{name: name, full: name, param: name, paramOf: of}
 	}
 	s.binds = into
 	for _, cl := range n.Children {
@@ -630,19 +650,21 @@ func (c *code) instance(t *typ) instance {
 	for o := t; o != nil; o = o.outer {
 		c.loadType(o)
 		for _, d := range o.decls {
-			c.typeParams(d.node, o.scopeIn(d.f), in.binds)
+			c.typeParams(d.node, o.scopeIn(d.f), o, in.binds)
 		}
 	}
 	return in
 }
 
 // bound is the instance a reference to a member type denotes: its parameters
-// stand for the reference's arguments.
-func (c *code) bound(r tref) (instance, bool) {
+// stand for the reference's arguments. self says that it is the object walked,
+// seen as one of its bases.
+func (c *code) bound(r tref, self bool) (instance, bool) {
 	if len(r.typs) == 0 {
 		return instance{}, false
 	}
 	in := c.instance(r.typs[0])
+	in.self = self
 	if len(in.typ.decls) == 0 {
 		return in, true
 	}
@@ -650,7 +672,10 @@ func (c *code) bound(r tref) (instance, bool) {
 		for i, p := range list.Children {
 			if i < len(r.args) {
 				a := r.args[i]
-				a.viaParam = true
+				a.outside = !self
+				if self {
+					a.bind = max(a.bind, bindInherited)
+				}
 				in.binds[p.Child("name").Str()] = a
 			}
 		}
@@ -682,6 +707,16 @@ func (c *code) bases(in instance) []tref {
 	return out
 }
 
+// superclass is the class in derives from, when the member has it.
+func (c *code) superclass(in instance) (instance, bool) {
+	for _, b := range c.bases(in) {
+		if i, ok := c.bound(b, in.self); ok && i.typ.kind != "interface" {
+			return i, true
+		}
+	}
+	return instance{}, false
+}
+
 // ancestry calls f for in and every type it derives from or implements,
 // nearest first, until f returns false. Bases outside the member come as a
 // reference without types.
@@ -695,7 +730,7 @@ func (c *code) ancestry(in instance, f func(instance, tref) bool) {
 		next := queue[0]
 		queue = queue[1:]
 		for _, b := range c.bases(next) {
-			bi, ok := c.bound(b)
+			bi, ok := c.bound(b, next.self)
 			if ok && seen[bi.typ] {
 				continue
 			}
@@ -746,7 +781,7 @@ func (c *code) memberScope(m *member, in instance) scope {
 		for k, v := range in.binds {
 			binds[k] = v
 		}
-		c.typeParams(m.node, s, binds)
+		c.typeParams(m.node, s, nil, binds)
 		s.binds = binds
 	}
 	return s

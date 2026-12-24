@@ -48,7 +48,9 @@ type value struct {
 	super   bool     // written `base`: in is the base class
 	in      instance // in.typ is nil for a type the member does not define
 	ent     *entity
-	generic bool      // its type is an open type parameter
+	generic bool // its type is an open type parameter: param, when a type declares it
+	param   typeParam
+	bind    binding   // how the type parameter that is its type was bound
 	tracked bool      // a loaded or attached row
 	from    []*access // the sets it was loaded from
 
@@ -58,6 +60,12 @@ type value struct {
 	result *value   // kFunc: what a call gives
 	str    string   // kString, and the name of a kType
 	of     *mapping // kEntity
+}
+
+// typeParam names a type parameter of a type.
+type typeParam struct {
+	of   *typ
+	name string
 }
 
 func (v *value) is(k kind) bool { return v != nil && v.kind == k }
@@ -140,7 +148,7 @@ func merge(a, b *value) *value {
 			}
 			return b
 		}
-		m.tracked, m.from = a.tracked || b.tracked, union(a.from, b.from)
+		m.tracked, m.from, m.bind = a.tracked || b.tracked, union(a.from, b.from), max(a.bind, b.bind)
 	case kEntry, kEntryPart, kEntryAll:
 		m.row = merge(a.row, b.row)
 	}
@@ -178,6 +186,9 @@ type access struct {
 	line    int
 	ent     *entity
 	generic bool
+	param   typeParam // of a generic one, when a type declares it
+	closed  bool      // the closing class of the walk gives the entity
+	stored  bool      // see onlyStored
 	ctxs    []*dbContext
 	sure    bool // the code names a set of these contexts
 	raw     bool // raw SQL starts at the set
@@ -185,7 +196,32 @@ type access struct {
 	run     mark // a method that runs it, or iteration
 	write   mark
 	via     *member // the project method a write of its own goes through
+	key     sinkKey
 }
+
+// of sets the entity of an access to that of a row.
+func (a *access) of(row *value) {
+	if row.is(kObject) {
+		a.ent, a.generic, a.param = row.ent, row.generic, row.param
+	}
+	a.closed = row != nil && row.bind == bindClosed
+}
+
+// onlyStored reports a set that went to a member, was compared with null or is
+// what an accessor gives, and nothing else: whatever uses that member makes the access (spec 015 FR-005).
+func (a *access) onlyStored() bool { return a.stored && !a.touched() }
+
+// stored marks the set v is; see onlyStored.
+func stored(v *value) {
+	if v.is(kQuery) && v.isSet {
+		for _, a := range v.recs {
+			a.stored = true
+		}
+	}
+}
+
+// touched reports that the function did something to the set.
+func (a *access) touched() bool { return a.read.on || a.run.on || a.write.on || a.raw }
 
 // mark says that something happened to a set, and in which project method when
 // the function itself did nothing of the kind.
@@ -232,6 +268,7 @@ func (s *sink) at(k sinkKey, a access) *access {
 	if got := s.byNode[k]; got != nil {
 		return got
 	}
+	a.key = k
 	s.byNode[k] = &a
 	s.recs = append(s.recs, &a)
 	return &a

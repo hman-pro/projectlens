@@ -231,6 +231,9 @@ func (w *walker) methodOn(v *value, name string, nameNode, n *syntax.Node) (*val
 		return nil, false
 	}
 	vals := w.plain(n)
+	if v.super && w.baseCalls != nil {
+		w.callsBase(v.in, name, argList(n), vals)
+	}
 	fit := w.overloads(ms, in, vals)
 	m := fit[0]
 	s := w.withTypeArgs(m, c.memberScope(m, in), nameNode)
@@ -273,23 +276,7 @@ func (w *walker) overloads(ms []*member, in instance, vals []*value) []*member {
 	var out []*member
 	best := -1
 	for _, m := range ms {
-		if !accepts(m, len(vals), 0) {
-			continue
-		}
-		score := 0
-		s := w.r.c.memberScope(m, in)
-		for i, p := range params(m.node.Child("parameters")) {
-			if i >= len(vals) || p.variadic || p.typeNode == nil {
-				break
-			}
-			f := w.r.fit(vals[i], w.r.c.ref(p.typeNode, s))
-			if f < 0 {
-				score = -1
-				break
-			}
-			score += f
-		}
-		switch {
+		switch score := w.score(m, in, vals); {
 		case score < 0 || score < best:
 		case score == best:
 			out = append(out, m)
@@ -308,6 +295,27 @@ func (w *walker) overloads(ms []*member, in instance, vals []*value) []*member {
 		return ms[:1]
 	}
 	return out
+}
+
+// score says how well a method fits a call with these arguments, -1 when it
+// does not.
+func (w *walker) score(m *member, in instance, vals []*value) int {
+	if !accepts(m, len(vals), 0) {
+		return -1
+	}
+	score := 0
+	s := w.r.c.memberScope(m, in)
+	for i, p := range params(m.node.Child("parameters")) {
+		if i >= len(vals) || p.variadic || p.typeNode == nil {
+			break
+		}
+		f := w.r.fit(vals[i], w.r.c.ref(p.typeNode, s))
+		if f < 0 {
+			return -1
+		}
+		score += f
+	}
+	return score
 }
 
 // fit says how well an argument fits a parameter's type: -1 when it does not,
@@ -909,9 +917,10 @@ func (w *walker) contextCall(v *value, name string, nameNode, n *syntax.Node) (*
 		if a := argNodes(n); len(a) == 1 && a[0].Kind == "string_literal" { // a shared-type entity
 			elem = &value{kind: kObject, ent: w.r.named(entityName(a[0].Text))}
 		}
-		if r.param != "" || r.viaParam || elem == nil {
-			elem = &value{kind: kObject, generic: r.param != "" || r.viaParam}
+		if r.outside || elem == nil {
+			elem = &value{kind: kObject, generic: r.param != "" || r.outside}
 		}
+		elem = boundBy(elem, r)
 		w.args(n, nil)
 		return w.newSet(nameNode, elem, v.ctxs, v.sure), true
 	case base == "Find" && len(targs) == 1:
@@ -938,7 +947,7 @@ func (w *walker) contextCall(v *value, name string, nameNode, n *syntax.Node) (*
 				row = a.elem
 			}
 			if row.is(kObject) {
-				rec.ent, rec.generic = row.ent, row.generic
+				rec.of(row)
 			}
 			if w.call == nil {
 				rec = w.sink.at(sinkKey{node: nameNode, ent: rec.ent, line: 2}, *rec)

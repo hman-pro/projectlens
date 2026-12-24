@@ -189,6 +189,8 @@ type SymbolContextPayload struct {
 	// DataAccess lists the data containers and SQL tables the target reads,
 	// writes or references (spec 003).
 	DataAccess []DataAccessHit `json:"data_access,omitempty"`
+	// DataAccessCount is the full number when DataAccess is cut at 200.
+	DataAccessCount int `json:"data_access_count,omitempty"`
 	// HTTP lists the HTTP endpoints the symbol serves and the calls it
 	// makes (spec 009); omitted when it does neither.
 	HTTP  *SymbolHTTP `json:"http,omitempty"`
@@ -382,6 +384,9 @@ type DataLine struct {
 	// Through is the interface or abstract method the access passes
 	// through (spec 012).
 	Through string `json:"through,omitempty"`
+	// ForClasses is set on a function of a generic base class: the
+	// subclasses it touches the table for (spec 015).
+	ForClasses []string `json:"for_classes,omitempty"`
 }
 
 // DataAccessHit is one data container or table a symbol touches. Name is
@@ -411,6 +416,8 @@ type DataAccessHit struct {
 	// Through is the interface or abstract method the access passes
 	// through (spec 012).
 	Through string `json:"through,omitempty"`
+	// ForClasses: see DataLine.
+	ForClasses []string `json:"for_classes,omitempty"`
 	// mapped marks a model's table, which stays apart from a declared
 	// container of its kind and name; not part of the payload.
 	mapped bool

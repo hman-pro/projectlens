@@ -89,8 +89,15 @@ class Orders : Repo<Db, Order> {}`}.input(t))
 		t.Fatal("Ctx not found")
 	}
 	r := c.ref(m.typeNode, c.memberScope(m, in))
-	if len(r.typs) != 1 || r.typs[0].full != "N.Db" || !r.viaParam {
+	if len(r.typs) != 1 || r.typs[0].full != "N.Db" || !r.outside {
 		t.Errorf("Ctx is %+v", r)
+	}
+	// Seen from inside the class, the parameter is inherited.
+	self := c.instance(c.byFull["N.Orders"][0])
+	self.self = true
+	m, in = c.member(self, "One")
+	if r = c.ref(m.typeNode, c.memberScope(m, in)); r.full != "Order" || r.outside || r.bind != bindInherited {
+		t.Errorf("One, from inside, is %+v", r)
 	}
 	// In the base itself the parameter is open and keeps its constraint.
 	m, in = c.member(c.instance(c.byFull["N.Repo"][0]), "Ctx")

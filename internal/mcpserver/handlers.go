@@ -337,10 +337,7 @@ func (m *member) symbolContext(ctx context.Context, a symbolContextArgs) (Symbol
 			values, more = a.values(ctx)
 			skipped = append(skipped, more...)
 		}
-		payload.DataAccess = buildSymbolDataHits(lines, linked, values)
-		if len(payload.DataAccess) > 0 {
-			b.WriteString(dataAccessText(payload.DataAccess))
-		}
+		b.WriteString(payload.setDataAccess(buildSymbolDataHits(lines, linked, values)))
 		if len(skipped) > 0 {
 			// Unmapped catalog accesses may only be unread values: say so.
 			payload.Scope = &ScopeReport{Requested: m.slug, Members: []string{m.slug}, Counts: map[string]int{m.slug: 1}, Skipped: skipped}

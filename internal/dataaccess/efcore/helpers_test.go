@@ -79,7 +79,7 @@ func modelLines(res dataaccess.ORMResult) []string {
 }
 
 // accessLines renders the accesses as "function table direction class", with
-// " via M" and " 1/n" where they apply; function is "-" for the file.
+// " via M", " 1/n" and " for C" where they apply; function is "-" for the file.
 func accessLines(res dataaccess.ORMResult, in Input) []string {
 	names := map[string][]string{}
 	for _, f := range in.Files {
@@ -99,6 +99,9 @@ func accessLines(res dataaccess.ORMResult, in Input) []string {
 		}
 		if a.Candidates > 0 {
 			s += fmt.Sprintf(" 1/%d", a.Candidates)
+		}
+		if len(a.For) > 0 {
+			s += " for " + strings.Join(a.For, ", ")
 		}
 		out = append(out, s)
 	}

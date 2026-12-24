@@ -176,6 +176,7 @@ func (idx *Indexer) modelEdges(ctx context.Context, files []syntax.FileResult, a
 	slices.SortStableFunc(sorted, compareTableAccess)
 	seen := map[edgeKey]bool{}
 	accessed := map[sourceTable]bool{}
+	classes := map[sourceTable]*forClasses{}
 	var kept []storage.TableEdge
 	for _, a := range sorted {
 		srcType, srcID, ok, err := sources.of(ctx, a.File, a.FromSymbol)
@@ -185,8 +186,13 @@ func (idx *Indexer) modelEdges(ctx context.Context, files []syntax.FileResult, a
 		if !ok {
 			continue
 		}
+		st := sourceTable{srcType, srcID, a.Table}
+		if classes[st] == nil {
+			classes[st] = &forClasses{}
+		}
+		classes[st].add(a.For)
 		for _, et := range dataEdgeTypes(a.Direction) {
-			k := edgeKey{sourceTable{srcType, srcID, a.Table}, et}
+			k := edgeKey{st, et}
 			if seen[k] {
 				continue
 			}
@@ -199,9 +205,29 @@ func (idx *Indexer) modelEdges(ctx context.Context, files []syntax.FileResult, a
 		}
 	}
 	sources.logSkipped("model tables: skipped accesses")
+	for _, e := range kept {
+		if c := classes[sourceTable{e.SourceType, e.SourceID, e.Table}]; !c.own {
+			e.Properties["for_classes"] = c.names
+		}
+	}
 	return slices.DeleteFunc(kept, func(e storage.TableEdge) bool {
 		return e.EdgeType == edgeReferencesTable && accessed[sourceTable{e.SourceType, e.SourceID, e.Table}]
 	}), nil
+}
+
+// forClasses are the classes a function touches a table for (spec 015 FR-013).
+type forClasses struct {
+	names []string // sorted
+	own   bool     // it also touches the table for itself: no class is named
+}
+
+func (c *forClasses) add(names []string) {
+	c.own = c.own || len(names) == 0
+	for _, n := range names {
+		if i, ok := slices.BinarySearch(c.names, n); !ok {
+			c.names = slices.Insert(c.names, i, n)
+		}
+	}
 }
 
 // modelConfidence is 1.0 extracted, 0.8 inferred and 1/n ambiguous, n being
@@ -217,7 +243,7 @@ func modelConfidence(a dataaccess.TableAccess) float64 {
 }
 
 // modelProperties is the edge's properties: line, plus via and via_scip for
-// an access through a project method.
+// an access through a project method. modelEdges adds for_classes.
 func modelProperties(a dataaccess.TableAccess) map[string]any {
 	p := map[string]any{"line": a.Line}
 	if a.Via != "" {

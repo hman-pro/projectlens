@@ -365,10 +365,17 @@ These are the recurring shapes. Follow them — don't reinvent.
      unknown until `lens reindex` runs there. A `not_found` or an empty
      answer proves nothing about them.
    - C#: a function that loads a row and changes it is a writer (`both`),
-     with or without `SaveChanges`. Accesses through a generic base
-     repository (`Set<T>()`) are not attached to a table: when
-     `index_status` shows `generic_entity` in `unattached`, Read/Grep the
-     repositories before saying that nothing uses a table.
+     with or without `SaveChanges`.
+   - C#, `for_classes` on a line (`for OrderRepository` in the text): the
+     symbol is a function of a generic base class (`Repository<T>`), and it
+     touches this table for objects of those subclasses only. Its callers
+     are not split by table: `get_symbol_context` on it lists the callers
+     for every table, so keep those that use a class in `for_classes`.
+   - C#: a generic repository used without a subclass (`IRepository<Order>`
+     from the container, `new Repository<Order>(db)`) and a query handed
+     out by a member are not attached. When `index_status` shows
+     `generic_entity` in `unattached`, Grep for `<Order>` before saying
+     that nothing uses the table.
    - Lines are the code that makes the access, never its callers: use
      `get_symbol_context` on a reader or writer for those.
    - Go lines (`sql_scanner`) are missing if `index-datastore` has not run
@@ -526,9 +533,9 @@ payload — text is for humans, fields are for you.
 |------|--------------|----------------|
 | `find_symbol` | `FindSymbolPayload` | `hits[].repo`, `hits[].scip_symbol`, `hits[].evidence{file_path,line_start,line_end}`, `hits[].language`, `scope` |
 | `search_code` | `SearchCodePayload` | `hits[].repo`, `hits[].scip_symbol`, `degradation{degraded,reason,fallback}`, `hits[].evidence`, `hits[].language`, `scope` |
-| `get_symbol_context` | `SymbolContextPayload` | `repo`, `target.scip_symbol`, `target.evidence`, `callers[]`, `callees[]`, `implementors[]`, `bases[]`, `derived[]` (each with `scip_symbol`, `provenance`, `confidence_class`), `data_access[]` (`direction`, `kind`, `database`, `name`, `line`, `confidence_class`, `provenance`, `via`, `hops`, `via_scip`, `calls`, `via_repo`, `through`, `candidate_databases`; absent when none), `dispatch{through,through_scip,through_repo,implementations}` on dispatched `callers[]`/`callees[]`, `dispatch_over_cap[]`, `reindex_needed[]`, `trust.worst_class`; or `ambiguous`, `candidates[]`, `candidate_count` |
+| `get_symbol_context` | `SymbolContextPayload` | `repo`, `target.scip_symbol`, `target.evidence`, `callers[]`, `callees[]`, `implementors[]`, `bases[]`, `derived[]` (each with `scip_symbol`, `provenance`, `confidence_class`), `data_access[]` (`direction`, `kind`, `database`, `name`, `line`, `confidence_class`, `provenance`, `via`, `hops`, `via_scip`, `calls`, `via_repo`, `through`, `candidate_databases`, `for_classes`; absent when none; at most 200, `data_access_count` is the full number when cut), `dispatch{through,through_scip,through_repo,implementations}` on dispatched `callers[]`/`callees[]`, `dispatch_over_cap[]`, `reindex_needed[]`, `trust.worst_class`; or `ambiguous`, `candidates[]`, `candidate_count` |
 | `get_package_summary` | `PackageSummaryListPayload` | `packages[]` (each: `repo`, `generated_at`, `age_minutes`, `stale`, `exported_symbols[]`), home first; `scope` |
-| `get_data_context` | `DataContextPayload` | `name`, `kind`, `database`, `not_found`, `ambiguous` + `candidates[]` (`kind`, `database`, `repo` for SQL tables), `columns[]` (SQL tables from migrations), `models[]` (`repo`, `model`, `file_path`, `line`, `name_source`), `repos[]` (`repo`, `readers`, `writers`, `references` (full counts), `lines[]`, `reference_lines[]`: `direction` ∈ `read\|write\|both\|reference`, `symbol`, `kind`, `scip_symbol`, `file_path`, `line`, `confidence_class`, `provenance` ∈ `data_access\|sql_scanner\|orm`, `via`, `via_scip`, `calls`, `via_repo`, `hops`, `through`, `candidate_databases`), `unresolved[]` + `unresolved_count`, `unresolved_calls[]` (`repo`, `symbol`, `file_path`, `line`, `name`, `candidates`, `through`) + `unresolved_call_count`, `reindex_needed[]`, `model_tables_missing[]`, `truncated` (lines capped at 200), `trust.worst_class`, `scope` |
+| `get_data_context` | `DataContextPayload` | `name`, `kind`, `database`, `not_found`, `ambiguous` + `candidates[]` (`kind`, `database`, `repo` for SQL tables), `columns[]` (SQL tables from migrations), `models[]` (`repo`, `model`, `file_path`, `line`, `name_source`), `repos[]` (`repo`, `readers`, `writers`, `references` (full counts), `lines[]`, `reference_lines[]`: `direction` ∈ `read\|write\|both\|reference`, `symbol`, `kind`, `scip_symbol`, `file_path`, `line`, `confidence_class`, `provenance` ∈ `data_access\|sql_scanner\|orm`, `via`, `via_scip`, `calls`, `via_repo`, `hops`, `through`, `candidate_databases`, `for_classes`), `unresolved[]` + `unresolved_count`, `unresolved_calls[]` (`repo`, `symbol`, `file_path`, `line`, `name`, `candidates`, `through`) + `unresolved_call_count`, `reindex_needed[]`, `model_tables_missing[]`, `truncated` (lines capped at 200), `trust.worst_class`, `scope` |
 | `list_data_containers` | `DataListPayload` | `databases[]` (`kind`, `database`, `containers[]`: `name`, `repo` (SQL tables only), `readers`, `writers`, `references`, `repos[]`), `unresolved_count`, `unresolved_call_count`, `reindex_needed[]`, `model_tables_missing[]`, `scope` |
 | `get_http_links` | `HTTPCallersPayload` (callers), `HTTPDependenciesPayload`, `HTTPDependentsPayload`, `HTTPMapPayload` | `mode`, `endpoint{identity,repo,methods,route,handler,scip_symbol}`, `callers{matched,model_linked,possible}[]`, `unresolved[]`, `unresolved_total`, `unresolved_capped`, `ambiguous`, `candidates[]`, `not_found`; `not_ruled_out[]`, `not_ruled_out_total`, `not_ruled_out_by_member`, `not_ruled_out_capped`, `not_fit[]` (empty unless `not_fit_repo` is given), `not_fit_total`, `not_fit_by_member`, `host_map_declared`, `members_without_path_state[]`, `members_without_value_sets[]`; callers carry `label`, `provenance`, `confidence_class`, `confidence`, `endpoint`, `evidence`, `rank`, `external_host`, `path_state`, `path_source`, `path_source_name`, `path_values`, `path_patterns`, `path_open_reason`, `measured`; `members_without_facts[]`, `link_run` |
 | `get_change_history` | `ChangeHistoryPayload` | `repo`, `target_kind` ∈ `file\|symbol`, `evidence` (set when symbol), `records[]`; or `ambiguous`, `candidates[]`, `candidate_count` |
