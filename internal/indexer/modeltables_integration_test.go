@@ -206,22 +206,42 @@ func TestIndexer_ModelTables_Incremental(t *testing.T) {
 		[]string{"auth_user", "sales_orders", "shop_customer", "shop_tag", "tasks"})
 
 	edit("shop/orders.py", "def close_orders():\n    Order.objects.filter(total=0).delete()\n", "")
-	want := slices.DeleteFunc(renamed(shopEdges), func(r string) bool { return strings.HasPrefix(r, "close_orders|") })
-	got := ormEdgeRows(t, db)
-	// The lines below the removed function moved up.
-	sources := func(rows []string) []string {
-		out := make([]string, len(rows))
-		for i, r := range rows {
-			out[i] = r[:strings.LastIndexByte(r, '|')]
-		}
-		slices.Sort(out)
-		return out
+	// Two lines shorter from close_orders on.
+	want := []string{
+		"add_order|writes_table|inferred|0.80|sales_orders|17",
+		"customers|reads_table|inferred|0.80|shop_customer|27",
+		"file:shop/orders.py|reads_table|extracted|1.00|sales_orders|6",
+		"legacy_orders|reads_table|extracted|1.00|sales_orders|5",
+		"open_orders|reads_table|extracted|1.00|sales_orders|10",
+		"pending_jobs|reads_table|extracted|1.00|tasks|38",
+		"replace_order|writes_table|extracted|1.00|sales_orders|23",
+		"reset|writes_table|ambiguous|0.50|sales_orders|34",
+		"reset|writes_table|ambiguous|0.50|shop_customer|34",
+		"users|reads_table|extracted|1.00|auth_user|42",
 	}
-	checkRows(t, "removed function: edges", sources(got), sources(want))
+	checkRows(t, "removed function: edges", ormEdgeRows(t, db), want)
+
+	// Two models swap their tables: functions of unchanged files survive and
+	// stop accessing a table that survives too. Their symbols keep their ids,
+	// so only replacing the edges drops the old ones (a changed file's symbols
+	// are new, and their old edges go as orphans).
+	mapped := func(order, job string) string {
+		return "db_table = \"" + order + "\"\n\n\nclass Customer(models.Model):\n    name = models.TextField()\n\n\n" +
+			"class Job(models.Model):\n    class Meta:\n        db_table = \"" + job + "\""
+	}
+	swapped := make([]string, len(want))
+	for i, r := range want {
+		swapped[i] = strings.NewReplacer("|sales_orders|", "|tasks|", "|tasks|", "|sales_orders|").Replace(r)
+	}
+	slices.Sort(swapped)
+	edit("shop/models.py", mapped("sales_orders", "tasks"), mapped("tasks", "sales_orders"))
+	checkRows(t, "swapped tables: edges", ormEdgeRows(t, db), swapped)
+	edit("shop/models.py", mapped("tasks", "sales_orders"), mapped("sales_orders", "tasks"))
+	checkRows(t, "swapped back: edges", ormEdgeRows(t, db), want)
 
 	edit("shop/models.py", "class Job(models.Model):\n    class Meta:\n        db_table = \"tasks\"\n", "")
 	want = slices.DeleteFunc(want, func(r string) bool { return strings.HasPrefix(r, "pending_jobs|") })
-	checkRows(t, "removed model: edges", sources(ormEdgeRows(t, db)), sources(want))
+	checkRows(t, "removed model: edges", ormEdgeRows(t, db), want)
 	if rows := modelRows(t, db); len(rows) != len(shopModels)-1 || slices.ContainsFunc(rows, func(r string) bool { return strings.HasPrefix(r, "shop.models.Job|") }) {
 		t.Errorf("removed model: models = %v", rows)
 	}
