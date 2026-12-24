@@ -131,8 +131,7 @@ func TestIndexer_ModelTables(t *testing.T) {
 }
 
 // TestIndexer_ModelTables_NoOp: with no file changed, facts that are missing
-// or of another version are stored again, current ones are left alone, and an
-// a current one costs nothing.
+// or of another version are stored again, and current ones are left alone.
 func TestIndexer_ModelTables_NoOp(t *testing.T) {
 	db := testdb.Scratch(t, "ix_models_noop")
 	ctx := context.Background()
@@ -167,6 +166,88 @@ func TestIndexer_ModelTables_NoOp(t *testing.T) {
 	rerun()
 	if rows := modelRows(t, db); len(rows) != 0 {
 		t.Errorf("current facts were stored again: %v", rows)
+	}
+}
+
+// TestIndexer_ModelTables_Incremental: an ordinary run after one file changed
+// moves the edges of the unchanged files to a renamed table, and drops the rows
+// of a removed function and a removed model.
+func TestIndexer_ModelTables_Incremental(t *testing.T) {
+	db := testdb.Scratch(t, "ix_models_incr")
+	repo := djangoRepo(t, "shop-svc")
+	runIndexerWith(t, db, repo, true, Options{})
+	edit := func(path, old, new string) {
+		t.Helper()
+		full := filepath.Join(repo, path)
+		src, err := os.ReadFile(full)
+		if err != nil || !strings.Contains(string(src), old) {
+			t.Fatalf("setup: %s lacks %q: %v", path, old, err)
+		}
+		writeFile(t, full, strings.Replace(string(src), old, new, 1))
+		commitAll(t, repo, "edit "+path)
+		stats, err := New(db, nil, nil, repo, classifier.DefaultConfig(), Options{}).Run(context.Background(), false)
+		if err != nil || stats.FilesProcessed != 1 {
+			t.Fatalf("setup: incremental run = %+v, %v; want one file", stats, err)
+		}
+	}
+	renamed := func(rows []string) []string {
+		out := make([]string, len(rows))
+		for i, r := range rows {
+			out[i] = strings.Replace(r, "shop_orders", "sales_orders", 1)
+		}
+		slices.Sort(out)
+		return out
+	}
+
+	edit("shop/models.py", `db_table = "shop_orders"`, `db_table = "sales_orders"`)
+	// legacy.py and orders.py are unchanged; their edges follow the new name.
+	checkRows(t, "renamed: edges", ormEdgeRows(t, db), renamed(shopEdges))
+	checkRows(t, "renamed: tables", queryStrings(t, db, `SELECT name FROM datastore_tables WHERE origin = 'model' ORDER BY name COLLATE "C"`),
+		[]string{"auth_user", "sales_orders", "shop_customer", "shop_tag", "tasks"})
+
+	edit("shop/orders.py", "def close_orders():\n    Order.objects.filter(total=0).delete()\n", "")
+	want := slices.DeleteFunc(renamed(shopEdges), func(r string) bool { return strings.HasPrefix(r, "close_orders|") })
+	got := ormEdgeRows(t, db)
+	// The lines below the removed function moved up.
+	sources := func(rows []string) []string {
+		out := make([]string, len(rows))
+		for i, r := range rows {
+			out[i] = r[:strings.LastIndexByte(r, '|')]
+		}
+		slices.Sort(out)
+		return out
+	}
+	checkRows(t, "removed function: edges", sources(got), sources(want))
+
+	edit("shop/models.py", "class Job(models.Model):\n    class Meta:\n        db_table = \"tasks\"\n", "")
+	want = slices.DeleteFunc(want, func(r string) bool { return strings.HasPrefix(r, "pending_jobs|") })
+	checkRows(t, "removed model: edges", sources(ormEdgeRows(t, db)), sources(want))
+	if rows := modelRows(t, db); len(rows) != len(shopModels)-1 || slices.ContainsFunc(rows, func(r string) bool { return strings.HasPrefix(r, "shop.models.Job|") }) {
+		t.Errorf("removed model: models = %v", rows)
+	}
+	if n := count(t, db, `SELECT count(*) FROM datastore_tables WHERE origin = 'model' AND name = 'tasks'`); n != 0 {
+		t.Errorf("removed model: its table is still stored")
+	}
+	assertNoOrphanEdges(t, db)
+}
+
+// TestIndexer_ModelTables_SharedScip: shop/reports.py and
+// shop/reports/__init__.py both declare python . shop.reports . report(); its
+// orm accesses are skipped, as data accesses are, and the others are stored.
+func TestIndexer_ModelTables_SharedScip(t *testing.T) {
+	db := testdb.Scratch(t, "ix_models_shared")
+	source := "from shop.models import Order\n\n\ndef report():\n    return Order.objects.all()\n"
+	repo := tempRepo(t, map[string]string{
+		"shop/__init__.py":         "",
+		"shop/models.py":           "from django.db import models\n\n\nclass Order(models.Model):\n    pass\n",
+		"shop/reports.py":          source,
+		"shop/reports/__init__.py": source,
+		"shop/single.py":           "from shop.models import Order\n\n\ndef single():\n    Order.objects.create()\n",
+	})
+	runIndexer(t, db, repo, true)
+	checkRows(t, "edges", ormEdgeRows(t, db), []string{"single|writes_table|inferred|0.80|shop_order|5"})
+	if n := count(t, db, `SELECT count(*) FROM symbols WHERE name = 'report'`); n == 0 {
+		t.Fatal("setup: report() is not stored, so the skip is not the shared id's")
 	}
 }
 
