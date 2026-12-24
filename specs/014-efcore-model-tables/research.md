@@ -63,6 +63,8 @@ documentation on 2026-12-24.
   builder counts as passed to unknown code, and a result is known only when all give the same.
 - Called methods have a budget of 300,000 evaluated nodes for each function, and for the mapping code
   of each context. When it runs out, every name of the context is unreadable.
+  Joined strings are cut off at 4,096 characters (then unreadable) and the type arguments a value is
+  made from at 500.
 - `Ignore<T>()` and `[NotMapped]` map nothing. The name `TableNameFromDbSetConvention` in the context
   (its removal) turns set names off.
 - Identity: `Users`, `Roles`, `UserClaims`, `UserRoles`, `UserLogins`, `RoleClaims`, `UserTokens`, tables

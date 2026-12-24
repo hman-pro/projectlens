@@ -74,16 +74,27 @@ func (m *mapper) closed(e *entity, t tref) *mapping {
 	return p
 }
 
-// form renders a type with its arguments.
+// form renders a type with its arguments, cut off when it is very long.
 func (t tref) form() string {
-	out := t.full
-	if len(t.typs) > 0 {
-		out = t.typs[0].full
+	var b strings.Builder
+	var add func(tref)
+	add = func(t tref) {
+		if b.Len() > maxText {
+			return
+		}
+		name := t.full
+		if len(t.typs) > 0 {
+			name = t.typs[0].full
+		}
+		b.WriteString(name)
+		for _, a := range t.args {
+			b.WriteByte('<')
+			add(a)
+			b.WriteByte('>')
+		}
 	}
-	for _, a := range t.args {
-		out += "<" + a.form() + ">"
-	}
-	return out
+	add(t)
+	return b.String()
 }
 
 func (m *mapper) entity(e *entity) *mapping {

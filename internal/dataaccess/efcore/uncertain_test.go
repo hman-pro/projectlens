@@ -249,3 +249,58 @@ func TestQueryWorkIsBounded(t *testing.T) {
 		t.Errorf("accesses = %q", got)
 	}
 }
+
+// A set known only by a cast has no access of its own.
+func TestCastSets(t *testing.T) {
+	for _, body := range []string{
+		`_db.Orders.Where(o => c).Insert((DbSet<Customer>)x, o => new Customer());`,
+		`_db.Orders.Where(o => c).Into((DbSet<Customer>)x).Insert();`,
+		`((DbSet<Order>)x).Add(order); ((DbSet<Order>)x).Attach(order); (x as DbSet<Order>).ToList();`,
+		`foreach (DbSet<Order> s in x) { s.Add(order); s.Attach(order); }`,
+	} {
+		recognise(t, inMethod(body)) // must not panic
+	}
+	res, in := recognise(t, inMethod(`_db.Orders.Where(o => c).Insert((DbSet<Customer>)x, o => new Customer());`))
+	diffLines(t, "accesses", accessLines(res, in), []string{"M shop_orders read extracted", "M crm.Customers write inferred"})
+}
+
+// Strings that double cost no memory: no name is that long.
+func TestLongStrings(t *testing.T) {
+	for name, step := range map[string]string{"+=": `n += n;`, "+": `n = n + n;`, "$": `n = $"{n}{n}";`} {
+		start := time.Now()
+		got := tables(t, mapped(`var n = "abcdefgh"; `+strings.Repeat(step, 22)+` modelBuilder.Entity<Order>().ToTable(n);`, ""))
+		if d := time.Since(start); d > 5*time.Second {
+			t.Errorf("%s took %v", name, d)
+		}
+		for i, l := range got {
+			got[i] = l[:min(len(l), 60)]
+		}
+		diffLines(t, name, got, []string{"Order  unreadable", "Customer Customers default"})
+	}
+}
+
+// A string that overflowed does not start again as another name.
+func TestLongInterpolation(t *testing.T) {
+	body := `modelBuilder.Entity<Order>().ToTable($"` + strings.Repeat("x", 5000) + `{"tail"}\t_end");`
+	diffLines(t, "tables", tables(t, mapped(body, "")), []string{"Order  unreadable", "Customer Customers default"})
+}
+
+// Values and types that hold the one before twice are walked once each.
+func TestDoublingValues(t *testing.T) {
+	objects := `var x = new { a = order, b = order }; ` + strings.Repeat(`x = new { a = x, b = x }; `, 30) + `_db.Orders.Select(o => x).AsNoTracking().ToList();`
+	bases := "class S0<T> { protected T V; }\n"
+	for i := range 30 {
+		bases += fmt.Sprintf("class S%d<T> : S%d<(T, T)> { }\n", i+1, i)
+	}
+	bases += "class Last : S30<Order> { void N(ShopContext db) { var v = V; db.Orders.ToList(); } }"
+	for name, s := range map[string]sources{"objects": inMethod(objects), "types": shop(bases)} {
+		done := make(chan bool)
+		in := s.input(t)
+		go func() { Recognise(in); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s: not done after 5 s", name)
+		}
+	}
+}

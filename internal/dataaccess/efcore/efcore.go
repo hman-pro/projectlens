@@ -224,17 +224,29 @@ var listTypes = map[string]bool{"IEnumerable": true, "ICollection": true, "IList
 	"Stack": true, "ImmutableList": true, "ImmutableArray": true, "ReadOnlyCollection": true, "LinkedList": true, "[]": true, "Span": true, "ReadOnlySpan": true,
 	"IGrouping": true}
 
+// maxTypeArgs bounds the nested type arguments a value is made from: generic
+// base classes can double them at each step.
+const maxTypeArgs = 500
+
 // valueOf is a value of a type, by the type alone.
 func (r *reader) valueOf(t tref) *value {
+	left := maxTypeArgs
+	return r.valueIn(t, &left)
+}
+
+func (r *reader) valueIn(t tref, left *int) *value {
+	if *left--; *left < 0 {
+		return nil
+	}
 	arg := func(i int) *value {
 		if i < len(t.args) {
-			return r.valueOf(t.args[i])
+			return r.valueIn(t.args[i], left)
 		}
 		return nil
 	}
 	if t.param != "" {
 		for _, b := range t.bounds {
-			if v := r.valueOf(b); v.is(kContext) {
+			if v := r.valueIn(b, left); v.is(kContext) {
 				w := *v
 				w.sure = false
 				return &w

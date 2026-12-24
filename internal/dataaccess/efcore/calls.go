@@ -690,7 +690,7 @@ func (w *walker) queryCall(q *value, name string, nameNode, n *syntax.Node) *val
 		return nil
 	case writes:
 		vals := w.args(n, each(elem.copy()))
-		if strings.HasPrefix(base, "Insert") && len(vals) > 1 && vals[0].is(kQuery) && vals[0].isSet { // linq2db: from q into a set
+		if strings.HasPrefix(base, "Insert") && len(vals) > 1 && vals[0].is(kQuery) && vals[0].isSet && len(vals[0].recs) > 0 { // linq2db: from q into a set
 			w.runs(q)
 			q = vals[0]
 		}
@@ -845,7 +845,7 @@ func (w *walker) otherQueryCall(q *value, name string, nameNode, n *syntax.Node)
 	}
 	elem := q.elem
 	if name == "Into" { // linq2db: what follows writes the set it names
-		if vals := w.args(n, nil); len(vals) > 0 && vals[0].is(kQuery) && vals[0].isSet {
+		if vals := w.args(n, nil); len(vals) > 0 && vals[0].is(kQuery) && vals[0].isSet && len(vals[0].recs) > 0 {
 			w.runs(q)
 			return vals[0]
 		}

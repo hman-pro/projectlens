@@ -196,9 +196,9 @@ func (w *walker) eval(n *syntax.Node) *value {
 		}
 		return nil
 	case "cast_expression":
-		return w.cast(w.eval(n.Child("value")), n.Child("type"))
+		return w.mention(w.cast(w.eval(n.Child("value")), n.Child("type")), n)
 	case "as_expression":
-		return w.cast(w.eval(n.Child("left")), n.Child("right"))
+		return w.mention(w.cast(w.eval(n.Child("left")), n.Child("right")), n)
 	case "conditional_expression":
 		w.eval(n.Child("condition"))
 		var a, b *value
@@ -211,7 +211,7 @@ func (w *walker) eval(n *syntax.Node) *value {
 		case n.Text == "??":
 			return either(l, r)
 		case n.Text == "+" && l.is(kString) && r.is(kString):
-			return &value{kind: kString, str: l.str + r.str}
+			return text(l.str, r.str)
 		}
 		return nil
 	case "is_pattern_expression":
@@ -808,7 +808,7 @@ func (w *walker) assignment(n *syntax.Node) *value {
 		if old, ok := w.env.get(strings.TrimPrefix(left.Text, "@")); ok {
 			switch {
 			case old.is(kString) && v.is(kString):
-				v = &value{kind: kString, str: old.str + v.str}
+				v = text(old.str, v.str)
 			case old.is(kString):
 				v = &value{kind: kUnclear}
 			default:
@@ -1041,11 +1041,15 @@ func (w *walker) tuple(n *syntax.Node) *value {
 }
 
 func (w *walker) interpolated(n *syntax.Node) *value {
-	out, known := "", true
+	out, known := text(), true
+	add := func(s string) {
+		out = text(out.str, s)
+		known = known && out.is(kString)
+	}
 	for _, c := range n.Children {
 		switch c.Kind {
 		case "string_content", "escape_sequence":
-			out += c.Text
+			add(c.Text)
 		case "interpolation":
 			for _, x := range c.Children {
 				switch x.Kind {
@@ -1054,7 +1058,7 @@ func (w *walker) interpolated(n *syntax.Node) *value {
 					known = false
 				default:
 					if v := w.eval(x); v.is(kString) {
-						out += v.str
+						add(v.str)
 					} else {
 						known = false
 					}
@@ -1065,7 +1069,7 @@ func (w *walker) interpolated(n *syntax.Node) *value {
 	if !known {
 		return nil
 	}
-	return &value{kind: kString, str: out}
+	return out
 }
 
 // query evaluates `from x in xs ... select y`.

@@ -2,6 +2,7 @@ package efcore
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/hman-pro/projectlens/internal/syntax"
 )
@@ -64,20 +65,27 @@ func (v *value) is(k kind) bool { return v != nil && v.kind == k }
 // untracked is v with rows that are not loaded rows.
 func (v *value) untracked() *value { return v.track(false) }
 
-func (v *value) track(on bool) *value {
+func (v *value) track(on bool) *value { return v.trackOnce(on, map[*value]*value{}) }
+
+// trackOnce visits a value that several names share once.
+func (v *value) trackOnce(on bool, done map[*value]*value) *value {
 	if v == nil {
 		return nil
 	}
+	if w, ok := done[v]; ok {
+		return w
+	}
 	w := *v
+	done[v] = &w
 	switch v.kind {
 	case kObject:
 		w.tracked = on && len(v.from) > 0
 	case kQuery:
-		w.elem = v.elem.track(on)
+		w.elem = v.elem.trackOnce(on, done)
 	case kParts:
 		w.parts = make(map[string]*value, len(v.parts))
 		for k, p := range v.parts {
-			w.parts[k] = p.track(on)
+			w.parts[k] = p.trackOnce(on, done)
 		}
 	}
 	return &w
@@ -137,6 +145,22 @@ func merge(a, b *value) *value {
 		m.row = merge(a.row, b.row)
 	}
 	return &m
+}
+
+// maxText bounds the strings the reader puts together: no table name is near
+// as long, and code can double a string again and again.
+const maxText = 4096
+
+// text is the parts joined to one string.
+func text(parts ...string) *value {
+	n := 0
+	for _, p := range parts {
+		n += len(p)
+	}
+	if n > maxText {
+		return &value{kind: kUnclear}
+	}
+	return &value{kind: kString, str: strings.Join(parts, "")}
 }
 
 // either is a value that is a or b, where nil is a value nobody knows: a
