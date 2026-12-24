@@ -5,7 +5,8 @@
 // contexts.go finds the contexts and their sets; snapshot.go and mapping.go
 // give each entity its table; files.go picks the files that can reach a
 // context; values.go, eval.go and calls.go walk a function and record what it
-// does to the sets.
+// does to the sets; closings.go walks the functions of generic base classes for
+// each class that closes them (specs/015-efcore-generic-bases).
 package efcore
 
 import (
@@ -36,7 +37,7 @@ type Input struct {
 // Recognise finds one member's EF Core tables and the code that accesses them.
 func Recognise(in Input) dataaccess.ORMResult {
 	r := &reader{c: newCode(in), byTyp: map[*typ]*dbContext{}, ents: map[*typ]*entity{}, outside: map[string]*entity{},
-		values: map[*typ]*value{}, mutators: map[*member]bool{}, res: dataaccess.ORMResult{Unattached: map[string]int{}}}
+		values: map[*typ]*value{}, mutators: map[*member]bool{}, held: map[typeParam]int{}, res: dataaccess.ORMResult{Unattached: map[string]int{}}}
 	snapshots := r.c.readSnapshots()
 	types := r.c.findContexts()
 	if len(snapshots) == 0 && len(types) == 0 {
@@ -75,6 +76,7 @@ func Recognise(in Input) dataaccess.ORMResult {
 			r.walkFile(f)
 		}
 	}
+	r.closeBases()
 	slices.SortFunc(r.res.Models, dataaccess.CompareModels)
 	slices.SortStableFunc(r.res.Accesses, func(a, b dataaccess.TableAccess) int {
 		return cmp.Or(cmp.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line))
@@ -120,7 +122,8 @@ type reader struct {
 	values   map[*typ]*value    // contextValue
 	mutators map[*member]bool
 	names    map[string][]*file // files by the type names they hold
-	symbols  map[symKey]int     // of the file being walked
+	bases    []function         // base functions (closings.go)
+	held     map[typeParam]int  // their accesses, by the parameter that is the entity
 	res      dataaccess.ORMResult
 }
 
@@ -157,7 +160,7 @@ func (r *reader) lookup(name, project string) *entity {
 }
 
 func (r *reader) instanceOf(t tref) instance {
-	in, _ := r.c.bound(t)
+	in, _ := r.c.bound(t, false)
 	return in
 }
 
@@ -252,14 +255,16 @@ func (r *reader) valueIn(t tref, left *int) *value {
 				return &w
 			}
 		}
-		return &value{kind: kObject, generic: true}
+		return &value{kind: kObject, generic: true, param: typeParam{t.paramOf, t.param}}
 	}
 	if len(t.typs) > 0 {
 		if v := r.contextValue(t.typs[0]); v != nil {
 			return v
 		}
-		in, _ := r.c.bound(t)
-		return r.object(in)
+		in, _ := r.c.bound(t, false)
+		v := r.object(in)
+		v.bind = t.bind
+		return v
 	}
 	last := len(t.args) - 1
 	switch {
@@ -269,7 +274,7 @@ func (r *reader) valueIn(t tref, left *int) *value {
 		return &value{kind: kContext, ctxs: r.contexts}
 	case t.isSet():
 		elem := arg(0)
-		if t.args[0].viaParam {
+		if t.args[0].outside {
 			elem = &value{kind: kObject, generic: true}
 		}
 		return &value{kind: kQuery, isSet: true, typed: true, elem: elem}
@@ -307,7 +312,7 @@ func (r *reader) valueIn(t tref, left *int) *value {
 	case t.full == t.name && t.name == strings.ToLower(t.name): // int, string, object
 		return nil
 	}
-	return &value{kind: kObject, ent: r.named(t.full)}
+	return &value{kind: kObject, ent: r.named(t.full), bind: t.bind}
 }
 
 // mutates reports whether an entity's method sets one of its members in its
@@ -494,27 +499,38 @@ const (
 	missNoTable = "no_table"
 )
 
-// finish turns the accesses of one function into results.
-func (r *reader) finish(f *file, sym int, s *sink) {
+// finish turns the accesses of one function of type t (nil at top level) into
+// results. It reports whether t's own type parameters are the entity of any:
+// those are counted once the classes that close t are known.
+func (r *reader) finish(f *file, t *typ, sym int, s *sink) (base bool) {
 	for _, a := range s.recs {
-		if a.line == 0 { // a property that only exposes the set
+		open := t != nil && a.generic && a.param.of == t
+		if a.line == 0 || open && a.onlyStored() { // a property that only exposes the set
 			continue
 		}
-		if reason := r.attach(f, sym, a); reason != "" {
+		if open {
+			r.held[a.param]++
+			base = true
+			continue
+		}
+		got, reason := r.attach(f, sym, a)
+		if reason != "" {
 			r.res.Unattached[reason]++
 		}
+		r.res.Accesses = append(r.res.Accesses, got...)
 	}
+	return base
 }
 
-// attach finds the table of an access (FR-020) and returns why there is none.
-func (r *reader) attach(f *file, sym int, a *access) string {
+// attach gives an access its tables (FR-020), or returns why there is none.
+func (r *reader) attach(f *file, sym int, a *access) ([]dataaccess.TableAccess, string) {
 	switch {
 	case a.generic:
-		return missGeneric
+		return nil, missGeneric
 	case a.raw:
-		return missRaw
+		return nil, missRaw
 	case a.ent == nil:
-		return dataaccess.MissUnknownModel
+		return nil, dataaccess.MissUnknownModel
 	}
 	var maps []*mapping
 	for _, x := range a.ctxs {
@@ -523,7 +539,7 @@ func (r *reader) attach(f *file, sym int, a *access) string {
 		}
 	}
 	if len(maps) == 0 {
-		return dataaccess.MissUnknownModel
+		return nil, dataaccess.MissUnknownModel
 	}
 	var tables []string
 	explicit, hidden := true, false
@@ -538,11 +554,11 @@ func (r *reader) attach(f *file, sym int, a *access) string {
 	}
 	switch {
 	case len(tables) == 0 && hidden:
-		return dataaccess.MissNoTableName
+		return nil, dataaccess.MissNoTableName
 	case len(tables) == 0:
-		return missNoTable
+		return nil, missNoTable
 	case n > r.c.in.AmbiguityCap && n > 1:
-		return dataaccess.MissTooManyModels
+		return nil, dataaccess.MissTooManyModels
 	}
 	out := dataaccess.TableAccess{File: f.path, FromSymbol: sym, Line: a.line, Direction: dataaccess.DirReference}
 	via := a.via
@@ -574,11 +590,12 @@ func (r *reader) attach(f *file, sym int, a *access) string {
 	default:
 		out.Class = dataaccess.ClassInferred
 	}
+	var all []dataaccess.TableAccess
 	for _, t := range tables {
 		out.Table = t
-		r.res.Accesses = append(r.res.Accesses, out)
+		all = append(all, out)
 	}
-	return ""
+	return all, ""
 }
 
 // symbol is the index of the member's own symbol in its file, or -1.

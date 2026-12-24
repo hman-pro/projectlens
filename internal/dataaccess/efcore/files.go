@@ -1,6 +1,7 @@
 package efcore
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/hman-pro/projectlens/internal/syntax"
@@ -60,14 +61,7 @@ func eachIdentifier(src []byte, f func([]byte)) {
 }
 
 func (r *reader) reachable() map[*file]bool {
-	h := &reach{r: r, children: map[*typ][]*typ{}, files: map[*file]bool{}, named: map[string]bool{}}
-	for _, t := range r.c.types {
-		for _, b := range r.c.flatBases(t) {
-			for _, o := range b.typs {
-				h.children[o] = append(h.children[o], t)
-			}
-		}
-	}
+	h := &reach{r: r, children: r.c.children(), files: map[*file]bool{}, named: map[string]bool{}}
 	for _, n := range []string{"DbContext", "DbSet", "IDbContextFactory"} {
 		h.name(n)
 	}
@@ -169,19 +163,8 @@ func (h *reach) gives(m *member) bool {
 // walkFile records what the code of one file does.
 func (r *reader) walkFile(f *file) {
 	r.c.load(f)
-	r.symbols = map[symKey]int{}
-	for i, s := range f.facts.Symbols {
-		k := symKey{s.Name, s.LineStart, typeKind(s.Kind)}
-		if _, ok := r.symbols[k]; !ok {
-			r.symbols[k] = i
-		}
-	}
 	for i, t := range f.types {
-		seen := false
-		for _, o := range f.types[:i] {
-			seen = seen || o == t
-		}
-		if !seen {
+		if !slices.Contains(f.types[:i], t) {
 			r.walkType(f, t)
 		}
 	}
@@ -191,7 +174,7 @@ func (r *reader) walkFile(f *file) {
 			top.eval(n)
 		}
 	}
-	r.finish(f, -1, top.sink)
+	r.finish(f, nil, -1, top.sink)
 }
 
 type symKey struct {
@@ -209,78 +192,113 @@ func typeKind(kind string) bool {
 	return false
 }
 
+// index is the file's symbol of a name at a line, or -1.
+func (f *file) index(k symKey) int {
+	if f.symbols == nil {
+		f.symbols = map[symKey]int{}
+		for i, s := range f.facts.Symbols {
+			k := symKey{s.Name, s.LineStart, typeKind(s.Kind)}
+			if _, ok := f.symbols[k]; !ok {
+				f.symbols[k] = i
+			}
+		}
+	}
+	if i, ok := f.symbols[k]; ok {
+		return i
+	}
+	return -1
+}
+
 func (r *reader) walkType(f *file, t *typ) {
 	if r.configuration(t) || r.generated(t) {
 		return
 	}
 	in := r.c.instance(t)
-	_, context := r.byTyp[t]
+	in.self = true
 	for _, d := range t.decls {
 		if d.f != f {
 			continue
 		}
-		own := -1
-		if i, ok := r.symbols[symKey{t.name, d.node.Line, true}]; ok {
-			own = i
-		}
 		eachMember(d.node.Child("body"), func(n *syntax.Node) {
-			s := t.scopeIn(f)
-			s.binds = in.binds
-			w := &walker{r: r, s: s, self: &in, env: newEnv(nil, false), sink: newSink()}
-			name := n.Child("name").Str()
-			switch n.Kind {
-			case "field_declaration", "event_field_declaration":
-				for _, v := range n.Of("variable_declaration").Kids() {
-					if v.Kind != "variable_declarator" || v.Last() == v.Child("name") {
-						continue
-					}
-					w.sink = newSink()
-					w.eval(v.Last())
-					r.finish(f, r.symbol(v.Child("name").Str(), n.Line, own), w.sink)
-				}
-				return
-			case "property_declaration", "event_declaration", "indexer_declaration":
-				var got *value
-				if v := n.Child("value"); v != nil {
-					got = w.eval(v)
-				}
-				for _, a := range n.Child("accessors").Kids() {
-					w.rets = nil
-					w.block(false, func() {
-						v := w.eval(a.Child("body"))
-						if a.Child("name").Str() == "get" {
-							got = merge(got, merge(v, w.rets))
-						}
-					})
-				}
-				// A property that only exposes a set makes no access.
-				if got.is(kQuery) && got.isSet {
-					for _, a := range got.recs {
-						if !a.read.on && !a.run.on && !a.write.on && !a.raw {
-							a.line = 0
-						}
-					}
-				}
-			case "method_declaration", "constructor_declaration", "operator_declaration", "conversion_operator_declaration", "destructor_declaration":
-				if context && (name == "OnModelCreating" || name == "OnConfiguring" || name == "ConfigureConventions") || mapsModels(n) {
-					return
-				}
-				if n.Of("type_parameter_list") != nil {
-					binds := map[string]tref{}
-					for k, v := range s.binds {
-						binds[k] = v
-					}
-					r.c.typeParams(n, s, binds)
-					w.s.binds = binds
-				}
-				w.declareParams(n.Child("parameters"), nil)
-				w.eval(n.Child("body"))
-			default:
-				return
+			fn := function{d: d, t: t, node: n}
+			base := false
+			r.walkFunction(fn, in, nil, func(sym int, s *sink) { base = r.finish(f, t, sym, s) || base })
+			if base {
+				r.bases = append(r.bases, fn)
 			}
-			r.finish(f, r.symbol(name, n.Line, own), w.sink)
 		})
 	}
+}
+
+// function is one member declaration of a type that has code of its own.
+type function struct {
+	d    decl
+	t    *typ
+	node *syntax.Node
+}
+
+// walkFunction walks a function in an instance of its type and hands over what
+// it does, with the symbol that holds it: one sink, or one for each field of a
+// declaration. calls collects the members it calls through `base`, when set.
+func (r *reader) walkFunction(fn function, in instance, calls map[*member]bool, done func(sym int, s *sink)) {
+	f, t, n := fn.d.f, fn.t, fn.node
+	symbol := func(name string) int {
+		if i := f.index(symKey{name, n.Line, false}); i >= 0 {
+			return i
+		}
+		return f.index(symKey{t.name, fn.d.node.Line, true})
+	}
+	s := t.scopeIn(f)
+	s.binds = in.binds
+	w := &walker{r: r, s: s, self: &in, env: newEnv(nil, false), sink: newSink(), baseCalls: calls}
+	name := n.Child("name").Str()
+	switch n.Kind {
+	case "field_declaration", "event_field_declaration":
+		for _, v := range n.Of("variable_declaration").Kids() {
+			if v.Kind != "variable_declarator" || v.Last() == v.Child("name") {
+				continue
+			}
+			w.sink = newSink()
+			stored(w.given(v.Last()))
+			done(symbol(v.Child("name").Str()), w.sink)
+		}
+		return
+	case "property_declaration", "event_declaration", "indexer_declaration":
+		var got *value
+		if v := n.Child("value"); v != nil {
+			got = w.eval(v)
+		}
+		for _, a := range n.Child("accessors").Kids() {
+			w.rets = nil
+			w.block(false, func() { stored(merge(w.eval(a.Child("body")), w.rets)) })
+		}
+		// A property that only exposes a set makes no access.
+		if got.is(kQuery) && got.isSet {
+			for _, a := range got.recs {
+				if !a.touched() {
+					a.line = 0
+				}
+			}
+		}
+	case "method_declaration", "constructor_declaration", "operator_declaration", "conversion_operator_declaration", "destructor_declaration":
+		_, context := r.byTyp[t]
+		if context && (name == "OnModelCreating" || name == "OnConfiguring" || name == "ConfigureConventions") || mapsModels(n) {
+			return
+		}
+		if n.Of("type_parameter_list") != nil {
+			binds := map[string]tref{}
+			for k, v := range s.binds {
+				binds[k] = v
+			}
+			r.c.typeParams(n, s, nil, binds)
+			w.s.binds = binds
+		}
+		w.declareParams(n.Child("parameters"), nil)
+		w.eval(n.Child("body"))
+	default:
+		return
+	}
+	done(symbol(name), w.sink)
 }
 
 // generated reports migrations and snapshots.
@@ -302,11 +320,4 @@ func mapsModels(n *syntax.Node) bool {
 		}
 	}
 	return false
-}
-
-func (r *reader) symbol(name string, line, own int) int {
-	if i, ok := r.symbols[symKey{name, line, false}]; ok {
-		return i
-	}
-	return own
 }

@@ -195,9 +195,10 @@ func TestUnattachedReasons(t *testing.T) {
 		access []string
 	}{
 		"generic base": {`class Repo<T> where T : class { protected ShopContext Db; protected DbSet<T> Table => Db.Set<T>(); void A(T x) { Db.Set<T>().Add(x); } void B() { Table.ToList(); } }
-class Orders : Repo<Order> { void C() { Table.ToList(); Db.Orders.ToList(); } }`, map[string]int{"generic_entity": 3}, []string{"C shop_orders read extracted"}},
+class Orders : Repo<Order> { void C() { Table.ToList(); Db.Orders.ToList(); } }`, map[string]int{"generic_entity": 2}, []string{"C shop_orders read extracted", "C shop_orders read inferred",
+			"A shop_orders write inferred for Orders", "B shop_orders read inferred for Orders"}},
 		"delegate in a generic base": {`class Repo<T> where T : class { protected Repo(Func<ShopContext, DbSet<T>> get) { Get = get; } protected Func<ShopContext, DbSet<T>> Get { get; } protected ShopContext Db; }
-class Orders : Repo<Order> { Orders() : base(db => db.Orders) { } void C() { Get(Db).ToList(); } }`, map[string]int{"generic_entity": 1}, nil},
+class Orders : Repo<Order> { Orders() : base(db => db.Orders) { } void C() { Get(Db).ToList(); } }`, nil, []string{"C shop_orders read inferred"}},
 		"raw sql": {`class S { void M(ShopContext db) { db.Orders.FromSqlRaw("select 1").ToList(); db.Orders.FromSqlInterpolated($"x").Where(o => true).ToList(); } }`, map[string]int{"raw_sql": 2}, nil},
 		"unknown": {`class Other { } class S { void M(ShopContext db) { db.Set<Other>().ToList(); db.Add(What()); } }`, map[string]int{"unknown_model": 2}, nil},
 	} {

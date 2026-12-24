@@ -158,7 +158,7 @@ func (x *dbContext) addIdentity(b tref) {
 		of := tref{name: s.entity, full: identityNamespace + s.entity}
 		if arg < len(b.args) {
 			of = b.args[arg]
-			of.viaParam = false
+			of.outside = false
 		}
 		x.sets = append(x.sets, &set{name: s.set, of: of})
 	}

@@ -38,6 +38,8 @@ type walker struct {
 	// steps counts the nodes evaluated in called methods; the walkers of one
 	// function share it.
 	steps *int
+	// baseCalls collects the members the function calls through `base`, when set.
+	baseCalls map[*member]bool
 }
 
 // methodCall is the call of a project method that is being looked into. What
@@ -208,6 +210,9 @@ func (w *walker) eval(n *syntax.Node) *value {
 	case "binary_expression":
 		l, r := w.eval(n.Child("left")), w.eval(n.Child("right"))
 		switch {
+		case n.Text == "==" || n.Text == "!=": // a set compared: with null
+			stored(l)
+			stored(r)
 		case n.Text == "??":
 			return either(l, r)
 		case n.Text == "+" && l.is(kString) && r.is(kString):
@@ -215,7 +220,11 @@ func (w *walker) eval(n *syntax.Node) *value {
 		}
 		return nil
 	case "is_pattern_expression":
-		w.bind(n.Child("pattern"), w.eval(n.Child("expression")))
+		v := w.eval(n.Child("expression"))
+		if n.Child("pattern").Is("constant_pattern", "negated_pattern") { // is null
+			stored(v)
+		}
+		w.bind(n.Child("pattern"), v)
 		return nil
 	case "switch_expression":
 		return w.switchExpression(n)
@@ -288,15 +297,10 @@ func (w *walker) base() *value {
 	if v == nil || w.s.typ == nil {
 		return v
 	}
-	v.super, v.in = true, instance{}
 	in := w.r.c.instance(w.s.typ)
-	in.binds = w.s.binds
-	for _, b := range w.r.c.bases(in) {
-		if i, ok := w.r.c.bound(b); ok && i.typ.kind != "interface" {
-			v.in = i
-			break
-		}
-	}
+	in.binds, in.self = w.s.binds, w.self.self
+	v.super = true
+	v.in, _ = w.r.c.superclass(in)
 	return v
 }
 
@@ -386,8 +390,9 @@ func (w *walker) newSet(n *syntax.Node, elem *value, ctxs []*dbContext, sure boo
 		a.line = l.Line
 	}
 	row := elem.copy()
-	if row.is(kObject) {
-		a.ent, a.generic = row.ent, row.generic
+	a.of(row)
+	if row.is(kObject) && row.bind != bindNone {
+		a.sure = false // the code names a type parameter
 	}
 	rec := w.sink.at(sinkKey{node: n, ent: a.ent}, a)
 	if row.is(kObject) {
@@ -410,7 +415,7 @@ func (w *walker) memberOf(v *value, name string, n *syntax.Node) (*value, bool) 
 	case kContext:
 		if s, ctxs := setOf(v.ctxs, name); s != nil {
 			elem := w.r.valueOf(s.of)
-			if s.of.param != "" || s.of.viaParam {
+			if s.of.param != "" || s.of.outside {
 				elem = &value{kind: kObject, generic: true}
 			}
 			return w.newSet(n, elem, ctxs, v.sure), true
@@ -469,6 +474,9 @@ func setOf(ctxs []*dbContext, name string) (*set, []*dbContext) {
 func (w *walker) declared(v *value, name string, n *syntax.Node) (*value, bool) {
 	c := w.r.c
 	m, in := c.member(v.in, name)
+	if v.super && w.baseCalls != nil {
+		w.callsBase(v.in, name, nil, false)
+	}
 	if m == nil {
 		if v.in.typ != nil && v.kind == kType {
 			if t := c.byFull[v.in.typ.full+"."+name]; len(t) > 0 {
@@ -658,7 +666,7 @@ func (w *walker) localFunction(n *syntax.Node) {
 		for k, v := range s.binds {
 			binds[k] = v
 		}
-		w.r.c.typeParams(n, s, binds)
+		w.r.c.typeParams(n, s, nil, binds)
 		s.binds = binds
 	}
 	ret := w.r.valueOf(w.r.c.ref(n.Child("type"), s))
@@ -800,7 +808,14 @@ func (w *walker) assignment(n *syntax.Node) *value {
 		return nil
 	}
 	right := n.Child("right")
-	v := w.eval(right)
+	own := w.ownMember(left)
+	v := w.given(right)
+	if right.Is("lambda_expression", "anonymous_method_expression") {
+		if own {
+			stored(v)
+		}
+		v = nil
+	}
 	switch {
 	case n.Text == "??=":
 		v = either(w.eval(left), v)
@@ -816,8 +831,28 @@ func (w *walker) assignment(n *syntax.Node) *value {
 			}
 		}
 	}
+	if own {
+		stored(v)
+	}
 	w.assign(left, v, right)
 	return v
+}
+
+// ownMember reports a name of the object the code is in, no local's.
+func (w *walker) ownMember(left *syntax.Node) bool {
+	if left.Is("identifier") {
+		_, local := w.env.get(strings.TrimPrefix(left.Text, "@"))
+		return !local
+	}
+	return left.Is("member_access_expression") && left.Child("expression").Is("this", "base")
+}
+
+// given is what an expression holds, or what a lambda gives.
+func (w *walker) given(n *syntax.Node) *value {
+	if n.Is("lambda_expression", "anonymous_method_expression") {
+		return w.lambda(n, nil)
+	}
+	return w.eval(n)
 }
 
 func (w *walker) assign(left *syntax.Node, v *value, right *syntax.Node) {
@@ -855,6 +890,7 @@ func (w *walker) write(left, right *syntax.Node) {
 		if v.is(kEntryPart) {
 			w.rowWrite(v, left, dirWrite)
 		}
+		stored(v) // a new set in a member is no use of the old one
 		return
 	}
 	switch {
@@ -907,7 +943,8 @@ func (w *walker) changed(row *value, line int, n *syntax.Node, via *member) {
 	if row.generic {
 		return // its set is already counted as one of an open type
 	}
-	a := access{line: line, ent: row.ent, via: via}
+	a := access{line: line, via: via}
+	a.of(row)
 	for _, f := range row.from {
 		a.ctxs = union(a.ctxs, f.ctxs)
 	}
@@ -934,9 +971,7 @@ func (w *walker) rowWrite(v *value, n *syntax.Node, d dir) {
 		return
 	}
 	a := access{line: n.Line, ctxs: v.ctxs}
-	if row := v.row; row.is(kObject) {
-		a.ent, a.generic = row.ent, row.generic
-	}
+	a.of(v.row)
 	if d == dirWrite {
 		a.write.set(nil)
 	}
