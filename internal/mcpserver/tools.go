@@ -168,7 +168,7 @@ func getPackageSummaryTool() mcp.Tool {
 // get_table_context; spec 003).
 func getDataContextTool() mcp.Tool {
 	return mcp.NewTool("get_data_context",
-		mcp.WithDescription("Who reads and writes one SQL table or data container (e.g. a document-database container), across every member of the workspace by default. Lines are grouped by repo with direction (read, write, both, reference), symbol, file:line and trust (extracted, inferred with the helper it goes through, which may be defined in another repo (via_repo), ambiguous with its candidate databases); per-repo counts are always complete, lines are capped at 200. unresolved_calls lists calls that several helpers match; none is attributed. SQL tables also return their columns. When a name exists in more than one database the answer is ambiguous and lists the candidates: call again with database (and kind)."),
+		mcp.WithDescription("Who reads and writes one SQL table or data container (e.g. a document-database container), across every member of the workspace by default. Lines are grouped by repo with direction (read, write, both, reference), symbol, file:line and trust (extracted, inferred with the helper it goes through, which may be defined in another repo (via_repo), ambiguous with its candidate databases); per-repo counts are always complete, lines are capped at 200. unresolved_calls lists calls that several helpers match; none is attributed. SQL tables come from .sql migrations (with columns) and from Django model classes (models lists the classes; their lines have provenance orm, and a reference there is an access of unknown direction). When a name exists in more than one database, or the same table name in several repos, the answer is ambiguous and lists the candidates: call again with database (and kind), or with repo. model_tables_missing lists repos to re-index before trusting that no Python code uses a table."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithString("repo",
@@ -182,7 +182,7 @@ func getDataContextTool() mcp.Tool {
 			mcp.Description("Optional database; needed when the name exists in more than one database"),
 		),
 		mcp.WithString("kind",
-			mcp.Description("Optional store kind (e.g. 'postgres', 'cosmos')"),
+			mcp.Description("Optional store kind (e.g. 'postgres', 'cosmos'; 'sql' for tables of Django models)"),
 		),
 	)
 }
@@ -190,14 +190,14 @@ func getDataContextTool() mcp.Tool {
 // listDataContainersTool defines the list_data_containers tool (spec 003).
 func listDataContainersTool() mcp.Tool {
 	return mcp.NewTool("list_data_containers",
-		mcp.WithDescription("List every data container and SQL table across the workspace, grouped by store kind and database, with the number of readers, writers and references of each and the repos that touch it. Use it to see what data the workspace has before asking get_data_context about one container; a database of '' holds SQL migration tables and containers whose database is unknown. unresolved_count is the number of catalog members that no indexed member gives a value; unresolved_call_count is the number of calls that several helpers match or that match no definition."),
+		mcp.WithDescription("List every data container and SQL table across the workspace, grouped by store kind and database, with the number of readers, writers and references of each and the repos that touch it. Use it to see what data the workspace has before asking get_data_context about one container; a database of '' holds SQL tables (from .sql migrations and Django model classes, listed per repo even when no code uses them) and containers whose database is unknown. model_tables_missing lists repos whose model tables are unknown until they are re-indexed. unresolved_count is the number of catalog members that no indexed member gives a value; unresolved_call_count is the number of calls that several helpers match or that match no definition."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithString("repo",
 			mcp.Description(`Optional workspace member whose accesses to count, or "*". Default: every member, even on a member endpoint.`),
 		),
 		mcp.WithString("kind",
-			mcp.Description("Optional store kind (e.g. 'postgres', 'cosmos')"),
+			mcp.Description("Optional store kind (e.g. 'postgres', 'cosmos'; 'sql' for tables of Django models)"),
 		),
 		mcp.WithString("database",
 			mcp.Description("Optional database"),
@@ -208,7 +208,7 @@ func listDataContainersTool() mcp.Tool {
 // indexStatusTool defines the index_status tool.
 func indexStatusTool() mcp.Tool {
 	return mcp.NewTool("index_status",
-		mcp.WithDescription("Check index freshness per workspace member: state, indexed commit vs git HEAD, staleness, last run, per-stage freshness, per-language results, the latest workspace run, and provider health. The home member by default; repo \"*\" lists every member, including missing and not-indexed ones. Returns a human-readable summary plus structured content with fields workspace, home, members[].{repo, state, last_indexed_at, indexed_commit, head, dirty, stale, last_run, stages.<stage>.{status, age_minutes, completed_at, metrics}, languages.<lang>.{files, symbols, edges, status, reason}}, workspace_run, providers, and scope."),
+		mcp.WithDescription("Check index freshness per workspace member: state, indexed commit vs git HEAD, staleness, last run, per-stage freshness, per-language results, the latest workspace run, and provider health. The home member by default; repo \"*\" lists every member, including missing and not-indexed ones. Returns a human-readable summary plus structured content with fields workspace, home, members[].{repo, state, last_indexed_at, indexed_commit, head, dirty, stale, last_run, stages.<stage>.{status, age_minutes, completed_at, metrics}, languages.<lang>.{files, symbols, edges, status, reason}, data.{accesses, extracted, inferred, ambiguous, references, unresolved} (when the workspace declares its data), model_tables.{tables, models_without_table, accesses, unattached.<reason>} (null: re-index the member)}, data_declarations_unmatched, workspace_run, providers, and scope."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 		repoParam(),

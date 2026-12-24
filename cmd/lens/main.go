@@ -648,6 +648,10 @@ var edgeProvenanceDefaults = []struct {
 	{"reads_table", "data_access", "extracted"},
 	{"writes_table", "data_access", "extracted"},
 	{"references_table", "data_access", "extracted"},
+	// Spec 013 model-table edges: likewise always written in full.
+	{"reads_table", "orm", "extracted"},
+	{"writes_table", "orm", "extracted"},
+	{"references_table", "orm", "extracted"},
 }
 
 func newIndexBackfillProvenanceCmd() *cobra.Command {
