@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"path"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
 
+	"github.com/hman-pro/projectlens/internal/parser"
 	"github.com/hman-pro/projectlens/internal/syntax"
 	"github.com/hman-pro/projectlens/internal/syntax/python"
 )
@@ -464,6 +466,23 @@ func refs(ms []*djangoModel) []string {
 	return out
 }
 
+// modelsAt is what a dotted name in the file at path denotes for code in the
+// function named scope, "" for the module: the rule the accesses are read by.
+func modelsAt(ix *djangoIndex, path, scope, name string) (models []*djangoModel, complete bool) {
+	fc := ix.file(path)
+	s := newAccessReader(ix, 5).scopes(fc)
+	sym := slices.IndexFunc(fc.f.Symbols, func(s parser.Symbol) bool { return s.Name == scope })
+	var steps []chainStep
+	for _, p := range strings.Split(name, ".") {
+		steps = append(steps, chainStep{name: p})
+	}
+	v, _ := s.root(steps, sym)
+	for _, a := range v.alts {
+		models = append(models, a.model)
+	}
+	return models, !v.unseen && !v.unknown
+}
+
 func TestDjangoModelsAt(t *testing.T) {
 	order := importModels + "class Order(models.Model):\n    pass\n"
 	ix := newDjangoIndex(parsePy(t,
@@ -501,7 +520,11 @@ def f():
 		{"c/jobs/soft.py", "User", []string{"- django.contrib.auth.models.User auth_user"}, true},
 		{"c/jobs/soft.py", "Inner", []string{"a/shop/models.py shop.models.Order shop_order", "b/shop/models.py shop.models.Order shop_order"}, false},
 	} {
-		ms, complete := ix.modelsAt(ix.file(tt.file), strings.Split(tt.name, "."))
+		scope := ""
+		if tt.name == "Inner" {
+			scope = "f"
+		}
+		ms, complete := modelsAt(ix, tt.file, scope, tt.name)
 		if got := refs(ms); !reflect.DeepEqual(got, tt.want) || complete == tt.partial {
 			t.Errorf("%s in %s = %q, complete %v, want %q, partial %v", tt.name, tt.file, got, complete, tt.want, tt.partial)
 		}
@@ -517,7 +540,7 @@ func TestDjangoSameModuleInTwoProjects(t *testing.T) {
 		src{"b:shop/views.py", "from shop.models import Order\n"},
 	))
 	for _, f := range []string{"b/shop/models.py", "b/shop/views.py"} {
-		ms, _ := ix.modelsAt(ix.file(f), []string{"Order"})
+		ms, _ := modelsAt(ix, f, "", "Order")
 		if got := refs(ms); len(got) != 0 {
 			t.Errorf("Order in %s = %q, want none", f, got)
 		}

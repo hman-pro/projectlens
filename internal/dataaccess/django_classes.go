@@ -20,6 +20,12 @@ const maxAncestors = 128
 // (agreed).
 const maxReadings = 32
 
+// maxVisits bounds the steps of following one name to its definitions, in
+// imports, modules and bindings looked at. A name that needs more is unseen.
+// A name through a package of a hundred wildcard imports takes some three
+// hundred.
+const maxVisits = 1000
+
 // maxWork bounds the work of one question in all its readings together, in
 // classes looked at and entries merged into resolution orders. An answer cut
 // short by it is not shown. Only work that a choice may change is counted
@@ -86,6 +92,9 @@ type denoted struct {
 	classes []*pyClass
 	outside []string
 	opaque  bool
+	// alias holds the classes and outside names known through a variable
+	// (`Alias = Order`), not named by an import.
+	alias map[any]bool
 }
 
 // baseRef is one written base: its candidates are alternatives, only one of
@@ -146,7 +155,15 @@ type tracer struct {
 	dead  []string        // targets of explicit imports that lead to no definition
 	open  []string        // the same for wildcards and for modules that hide the import
 	seen  map[string]bool // what dead and open hold, each under its own prefix
+	// budget is shared by all searches of one question. Once it is spent
+	// the name is unseen: what was found by then is no answer.
+	budget *visits
 }
+
+// ask starts the budget of one question; end counts what it used.
+func (ix *djangoIndex) ask() *visits { return &visits{left: maxVisits} }
+
+func (ix *djangoIndex) end(b *visits) { ix.visits += maxVisits - b.left }
 
 // note adds q to dead or open, once.
 func (t *tracer) note(list *[]string, prefix, q string) {
@@ -185,13 +202,16 @@ func (t *tracer) visit(project string, n rxName, depth, hops int) bool {
 	}
 	t.memo[key] = true // a cycle adds nothing
 	k := qname{project, n.q}
+	if !t.budget.take(1 + len(t.ix.classes[k]) + len(t.ix.values[k])) {
+		return false
+	}
 	has := t.has(k)
 	led := has
 	if has {
 		t.found = addNew(t.found, k)
 	}
 	if !has || !t.final(k) {
-		t.ix.rx.step(project, n, func(to rxName, by rxStep) {
+		t.ix.rx.step(project, n, t.budget, func(to rxName, by rxStep) {
 			wildcard := by.name == "*"
 			if wildcard && has {
 				return
@@ -231,12 +251,26 @@ func segments(module string) int {
 	return strings.Count(module, ".") + 1
 }
 
+// importedName is what a dotted name that import r binds stands for.
+func importedName(r syntax.Reference, parts []string) rxName {
+	path, rest := strings.Join(parts, "."), strings.Join(parts[1:], ".")
+	switch {
+	case r.Name == "*":
+		return rxName{joinDot(r.Imported, path), segments(r.Imported)}
+	case r.Member != "":
+		return rxName{joinDot(r.Imported, r.Member, rest), segments(r.Imported)}
+	case r.Imported != r.Name && !strings.HasPrefix(r.Imported, r.Name+"."):
+		return rxName{q: joinDot(r.Imported, rest)} // import a.b as x
+	}
+	return rxName{q: path} // import a.b binds a
+}
+
 // search follows a dotted name of fc's module to the definitions has accepts:
 // through the module's own imports and, project by project, the re-exports
 // behind them (pyReexports). A project is left only for a name none of its
 // modules holds.
-func (ix *djangoIndex) search(fc *fileCtx, parts []string, has, final func(qname) bool) *tracer {
-	t := &tracer{ix: ix, has: has, final: final, memo: map[traceKey]bool{}, seen: map[string]bool{}}
+func (ix *djangoIndex) search(fc *fileCtx, parts []string, budget *visits, has, final func(qname) bool) *tracer {
+	t := &tracer{ix: ix, has: has, final: final, memo: map[traceKey]bool{}, seen: map[string]bool{}, budget: budget}
 	project, pkg := fc.f.Project, fc.f.Package
 	path := strings.Join(parts, ".")
 	own := qname{project, joinDot(pkg, path)}
@@ -244,25 +278,19 @@ func (ix *djangoIndex) search(fc *fileCtx, parts []string, has, final func(qname
 	if fc.only == nil {
 		// The rows of the module are its `from` imports.
 		t.visit(project, rxName{q: own.name, from: segments(pkg)}, 0, 0)
+		if budget.spent {
+			return t
+		}
 		hasOwn = has(own)
 		if hasOwn && final(own) {
 			return t
 		}
 	}
-	rest := strings.Join(parts[1:], ".")
 	follow := func(r syntax.Reference) {
-		to := rxName{q: path} // import a.b binds a
-		switch {
-		case r.Name == "*":
-			to = rxName{joinDot(r.Imported, path), segments(r.Imported)}
-			if hasOwn {
-				return
-			}
-		case r.Member != "":
-			to = rxName{joinDot(r.Imported, r.Member, rest), segments(r.Imported)}
-		case r.Imported != r.Name && !strings.HasPrefix(r.Imported, r.Name+"."):
-			to = rxName{q: joinDot(r.Imported, rest)} // import a.b as x
+		if r.Name == "*" && hasOwn {
+			return
 		}
+		to := importedName(r, parts)
 		if t.visit(project, to, 0, 0) {
 			return
 		}
@@ -279,7 +307,10 @@ func (ix *djangoIndex) search(fc *fileCtx, parts []string, has, final func(qname
 		if nested && len(t.found)+len(t.dead) > 0 {
 			break // an import inside a function binds no name of the module
 		}
-		for _, r := range fc.importsOf(parts[0]) {
+		for r := range fc.importsOf(parts[0]) {
+			if !budget.take(1) {
+				return t
+			}
 			// `from` imports are rows already, except in a module without a
 			// name (an __init__.py at the root).
 			row := r.Member != "" || r.Name == "*"
@@ -308,8 +339,20 @@ func (ix *djangoIndex) owns(k qname) bool {
 
 // resolveClass returns what a dotted name denotes in fc, module-level aliases
 // (`Base = models.Model`) followed. not is left out: the class whose base is
-// being resolved (`class Order(Order)`).
-func (ix *djangoIndex) resolveClass(fc *fileCtx, parts []string, not *pyClass, depth int) denoted {
+// being resolved (`class Order(Order)`). A name that takes more than
+// maxVisits steps to follow is unseen.
+func (ix *djangoIndex) resolveClass(fc *fileCtx, parts []string, not *pyClass) denoted {
+	budget := ix.ask()
+	defer ix.end(budget)
+	d := ix.follow(fc, parts, not, 0, budget)
+	if budget.spent {
+		return denoted{outside: []string{joinDot(fc.f.Package, strings.Join(parts, "."))}, opaque: true}
+	}
+	return d
+}
+
+// follow is resolveClass, depth aliases in.
+func (ix *djangoIndex) follow(fc *fileCtx, parts []string, not *pyClass, depth int, budget *visits) denoted {
 	aliases := func(k qname) (out []boundValue) {
 		if depth >= maxAliasDepth {
 			return nil
@@ -324,7 +367,7 @@ func (ix *djangoIndex) resolveClass(fc *fileCtx, parts []string, not *pyClass, d
 	declared := func(k qname, ok func(*pyClass) bool) bool {
 		return slices.ContainsFunc(ix.classes[k], func(c *pyClass) bool { return c != not && ok(c) })
 	}
-	t := ix.search(fc, parts,
+	t := ix.search(fc, parts, budget,
 		func(k qname) bool {
 			return declared(k, func(*pyClass) bool { return true }) || len(aliases(k)) > 0
 		},
@@ -352,6 +395,9 @@ func (ix *djangoIndex) resolveClass(fc *fileCtx, parts []string, not *pyClass, d
 		}
 	}
 	followed := map[string]bool{}
+	if budget.spent {
+		return d
+	}
 	for _, k := range t.found {
 		add(ix.classes[k])
 		for _, v := range aliases(k) {
@@ -361,10 +407,20 @@ func (ix *djangoIndex) resolveClass(fc *fileCtx, parts []string, not *pyClass, d
 				continue
 			}
 			followed[to] = true
-			more := ix.resolveClass(v.fc, ps, not, depth+1)
+			more := ix.follow(v.fc, ps, not, depth+1, budget)
+			if budget.spent {
+				return d
+			}
 			add(more.classes)
+			if d.alias == nil {
+				d.alias = map[any]bool{}
+			}
+			for _, c := range more.classes {
+				d.alias[c] = true
+			}
 			for _, q := range more.outside {
 				addOutside(q)
+				d.alias[q] = true
 			}
 			d.opaque = d.opaque || more.opaque
 		}
@@ -413,10 +469,12 @@ func (ix *djangoIndex) text(fc *fileCtx, in *pyClass, e *syntax.Expr, depth int)
 		}
 	}
 	if len(names) == 0 {
-		t := ix.search(fc, parts,
+		budget := ix.ask()
+		t := ix.search(fc, parts, budget,
 			func(k qname) bool { return len(ix.values[k]) > 0 },
 			func(qname) bool { return false })
-		if len(t.dead) > 0 {
+		ix.end(budget)
+		if budget.spent || len(t.dead) > 0 {
 			return "", false
 		}
 		names = t.found
@@ -506,11 +564,11 @@ func (ix *djangoIndex) resolveBases(c *pyClass) {
 		b := baseRef{}
 		if n := len(parts) - 1; n > 0 && parts[n] == "Meta" { // class Meta(Parent.Meta)
 			// In the body of `class Order(Order)`, Order is still the import.
-			b.denoted = ix.resolveClass(c.fc, parts[:n], c.owner, 0)
+			b.denoted = ix.resolveClass(c.fc, parts[:n], c.owner)
 			b.ofMeta = len(b.classes) > 0
 		}
 		if !b.ofMeta {
-			b.denoted = ix.resolveClass(c.fc, parts, c, 0)
+			b.denoted = ix.resolveClass(c.fc, parts, c)
 		}
 		if len(b.outside) > 0 {
 			b.standIn = ix.outsideClass(b.outside, b.opaque)

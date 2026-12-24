@@ -78,9 +78,9 @@ type appConfig struct {
 // hold no model and no access (FR-014).
 //
 //   - files, file: the files to look for accesses in.
-//   - classesAt, modelsAt: what a dotted name denotes in a file. The file's
+//   - classesAt: what a dotted name denotes in a file. The file's
 //     own project is asked first, then the whole member (FR-012); more than
-//     one answer means the code allows each, and both say when the name may
+//     one answer means the code allows each, and it says when the name may
 //     also be something the member does not show.
 //   - ancestors, derives: the classes a class derives from.
 //   - enclosingModel: the model whose body or method holds a symbol.
@@ -102,6 +102,7 @@ type djangoIndex struct {
 	outside  map[string]*pyClass // stand-ins for bases outside the member (outsideClass)
 	isModel  map[*pyClass]bool   // the classes that reach one of Django's models
 	work     int                 // units charged to all questions (maxWork), for tests
+	visits   int                 // steps taken to follow names (maxVisits)
 	reads    int                 // string expressions evaluated (text), for tests
 	consts   map[constKey]textValue
 	configs  map[qname]appConfig // by app package
@@ -607,32 +608,7 @@ func (ix *djangoIndex) classAt(fc *fileCtx, sym int) *pyClass { return ix.bySym[
 // name. An import inside a function counts only when nothing at module level
 // binds the name.
 func (ix *djangoIndex) classesAt(fc *fileCtx, parts []string) denoted {
-	return ix.resolveClass(fc, parts, nil, 0)
-}
-
-// modelsAt returns the models a dotted name denotes in fc, abstract ones
-// (they map no table) and Django's own included. complete is false when the
-// name may also be something the member does not show, so that the models are
-// only some of the answers, or none: an access through it is no certain one.
-// No model with complete true is a class known to be none. It has classesAt's
-// limits.
-func (ix *djangoIndex) modelsAt(fc *fileCtx, parts []string) (models []*djangoModel, complete bool) {
-	d := ix.classesAt(fc, parts)
-	for _, c := range d.classes {
-		if c.model != nil {
-			models = append(models, c.model)
-		}
-	}
-	complete = true
-	for _, q := range d.outside {
-		m := ix.builtins[q]
-		if m == nil {
-			complete = false
-		} else if !slices.Contains(models, m) {
-			models = append(models, m)
-		}
-	}
-	return models, complete
+	return ix.resolveClass(fc, parts, nil)
 }
 
 // enclosingModel is the model in whose body or method symbol sym of fc lies

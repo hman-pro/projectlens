@@ -31,9 +31,8 @@ const (
 	// maxRounds bounds how often a variable bound to itself
 	// (`qs = qs.first()`) is read again.
 	maxRounds = 4
-	// maxWildcards bounds the wildcard imports of a module whose names are
-	// looked up: each may bring any name.
-	maxWildcards = 64
+	// maxImports bounds the imports one function has for one name.
+	maxImports = 16
 )
 
 const (
@@ -76,7 +75,7 @@ func steps(into map[string]ormStep, s ormStep, async bool, names string) {
 var djangoSteps = func() map[string]ormStep {
 	m := map[string]ormStep{}
 	steps(m, ormStep{dir: DirRead, gives: ormQuery}, false, `all filter exclude annotate alias order_by reverse
-		distinct none union intersection difference select_related prefetch_related extra defer only using
+		distinct none fetch_mode union intersection difference select_related prefetch_related extra defer only using
 		select_for_update complex_filter get_queryset db_manager`)
 	steps(m, ormStep{dir: DirRead, gives: ormQuery, plain: true}, false, "values values_list dates datetimes")
 	steps(m, ormStep{dir: DirRead, gives: ormRows}, true, "iterator")
@@ -155,6 +154,10 @@ var managerNames = map[string]bool{"objects": true, "_default_manager": true, "_
 // instanceWrites are Django's methods that change the row of an instance.
 var instanceWrites = map[string]bool{"save": true, "asave": true, "delete": true, "adelete": true}
 
+// scalarTypes are the built-in types whose values have no method a query set
+// or an instance has.
+var scalarTypes = map[string]bool{"int": true, "float": true, "bool": true, "complex": true, "str": true, "bytes": true}
+
 // ormManager is a manager of a model. Only of Django's own (known) are the
 // methods and their directions certain; extra holds what it adds to
 // djangoSteps.
@@ -191,6 +194,8 @@ type ormValue struct {
 	void   bool // None and the like: says nothing about a variable
 	// missed: a manager chain on a model nobody can tell.
 	missed bool
+	// userFunc: it is get_user_model itself.
+	userFunc bool
 }
 
 // other reports a value known to hold nothing of a model's.
@@ -221,6 +226,7 @@ func (v *ormValue) merge(o ormValue) {
 	v.unknown = v.unknown || o.unknown
 	v.unseen = v.unseen || o.unseen
 	v.many = v.many || o.many
+	v.userFunc = v.userFunc || o.userFunc
 }
 
 // mergeAll is what a name with these bindings may hold: a thing known to be
@@ -320,6 +326,9 @@ type fileScopes struct {
 	module *fileCtx // fc without the imports inside functions
 	parent []int    // enclosing function or class of each symbol, -1 for none
 	bound  map[scopeName][]nameBinding
+	// plain holds the names some binding gives a value, rather than an import
+	// or, at module level, a class.
+	plain map[scopeName]bool
 	// elsewhere are names a global or nonlocal statement of a function makes
 	// one with those of the scopes around it.
 	elsewhere map[scopeName]bool
@@ -327,17 +336,22 @@ type fileScopes struct {
 	active    []scopeName // the variables being evaluated, innermost last
 	imports   map[scopeName]*fileCtx
 	classes   map[classKey]ormValue
+	supers    map[int]ormValue
+	wildcards bool // the module has wildcard imports
 }
 
 func (r *accessReader) scopes(fc *fileCtx) *fileScopes {
 	f := fc.f
 	s := &fileScopes{
-		r: r, fc: fc, parent: symbolParents(f), bound: map[scopeName][]nameBinding{}, elsewhere: map[scopeName]bool{},
-		values: map[scopeName]*scopeValue{}, imports: map[scopeName]*fileCtx{}, classes: map[classKey]ormValue{},
+		r: r, fc: fc, parent: symbolParents(f), bound: map[scopeName][]nameBinding{}, elsewhere: map[scopeName]bool{}, plain: map[scopeName]bool{},
+		values: map[scopeName]*scopeValue{}, imports: map[scopeName]*fileCtx{}, classes: map[classKey]ormValue{}, supers: map[int]ormValue{},
 	}
 	bind := func(sym int, name string, b nameBinding) {
 		k := scopeName{sym, name}
 		s.bound[k] = append(s.bound[k], b)
+		if b.imported == nil && (b.class < 0 || sym >= 0) {
+			s.plain[k] = true
+		}
 	}
 	children := map[int][]int{}
 	for i, sym := range f.Symbols {
@@ -359,6 +373,7 @@ func (r *accessReader) scopes(fc *fileCtx) *fileScopes {
 			sym = enclosingAt(f, children, imp.Line)
 		} else {
 			s.module.imports = append(s.module.imports, *imp)
+			s.wildcards = s.wildcards || imp.Name == "*"
 		}
 		bind(sym, imp.Name, nameBinding{line: imp.Line, class: -1, imported: imp})
 	}
@@ -485,11 +500,13 @@ func (s *fileScopes) bindings(k scopeName) ormValue {
 		vs = append(vs, ormValue{unknown: true})
 	}
 	// `x: Order = load()`: the declaration says what the value is.
+	// A later `x = load()` does not change it, though another model does.
 	declared := map[int]bool{}
+	var typed []ormValue
 	for _, b := range bs {
 		if b.local != nil && b.local.Declared {
 			if v := s.typed(k.sym, b.local); len(v.alts) > 0 {
-				vs = append(vs, v)
+				typed = append(typed, v)
 				declared[b.line] = true
 			}
 		}
@@ -514,6 +531,18 @@ func (s *fileScopes) bindings(k scopeName) ormValue {
 		case !b.local.Declared:
 			vs = append(vs, s.local(k.sym, b.local))
 		}
+	}
+	if len(typed) > 0 {
+		for _, v := range vs {
+			if len(v.alts) > 0 {
+				v.unknown = false
+				typed = append(typed, v)
+			}
+		}
+		if s.elsewhere[k] {
+			typed = append(typed, ormValue{unknown: true})
+		}
+		return mergeAll(typed)
 	}
 	if len(vs) == 0 {
 		return ormValue{unknown: true}
@@ -547,7 +576,12 @@ func (s *fileScopes) local(sym int, l *syntax.Local) ormValue {
 			return v
 		}
 	}
-	return s.typed(s.parent[sym], l) // written outside the function
+	// The type and the default are written outside the function.
+	v := s.typed(s.parent[sym], l)
+	if l.Default != nil && l.Type == "" && l.Union == nil {
+		v = mergeAll([]ormValue{v, held(s.eval(l.Default, s.parent[sym]))})
+	}
+	return v
 }
 
 // itemOf is an item of what v holds: any (FromIter) or the first of a pair
@@ -603,6 +637,12 @@ func (s *fileScopes) typed(sym int, l *syntax.Local) ormValue {
 	}
 	vs := make([]ormValue, 0, len(types))
 	for _, t := range types {
+		if scalarTypes[t] {
+			if at, ok := s.lookup(sym, t); ok && len(s.bound[scopeName{at, t}]) == 0 {
+				vs = append(vs, ormValue{void: true}) // like a number written out
+				continue
+			}
+		}
 		parts := strings.Split(t, ".")
 		steps := make([]chainStep, len(parts))
 		for i, p := range parts {
@@ -626,21 +666,37 @@ func (s *fileScopes) typed(sym int, l *syntax.Local) ormValue {
 	return mergeAll(vs)
 }
 
-// importer is the file as the imports of name in its scope see it: those of
-// a function alone, or the module's.
+// importer is the file as the name k sees it: a name that only imports bind
+// is followed through them alone, one of the module that has other bindings
+// or may come from a wildcard through the whole module.
 func (s *fileScopes) importer(k scopeName) *fileCtx {
-	if k.sym < 0 {
+	if k.sym < 0 && (s.wildcards || s.plain[k] || len(s.bound[k]) == 0) {
 		return s.module
 	}
-	fc := s.imports[k]
-	if fc == nil {
-		fc = &fileCtx{f: s.fc.f}
-		for _, b := range s.bound[k] {
-			if b.imported != nil {
-				fc.only = append(fc.only, *b.imported)
+	if fc := s.imports[k]; fc != nil {
+		return fc
+	}
+	fc := &fileCtx{f: s.fc.f}
+	s.imports[k] = fc
+	type written struct{ module, member string }
+	seen := map[written]bool{}
+	for _, b := range s.bound[k] {
+		s.r.work++
+		if b.imported == nil {
+			if k.sym < 0 { // a class of the module beside its imports
+				s.imports[k] = s.module
+				return s.module
 			}
+			continue
 		}
-		s.imports[k] = fc
+		if w := (written{b.imported.Imported, b.imported.Member}); !seen[w] {
+			seen[w] = true
+			fc.only = append(fc.only, *b.imported)
+		}
+		if len(fc.only) > maxImports {
+			fc.crowded = true
+			break
+		}
 	}
 	return fc
 }
@@ -667,34 +723,82 @@ func (s *fileScopes) classRef(fc *fileCtx, parts []string) ormValue {
 	if ok {
 		return v
 	}
-	d := s.r.ix.classesAt(fc, parts)
+	switch {
+	case fc.crowded:
+		v.unseen = true
+	case fc.only == nil:
+		v = s.r.classesValue(fc.f.Project, s.r.ix.classesAt(fc, parts))
+	default:
+		others := false
+		for i := range fc.only {
+			t := s.r.imported(fc, fc.only[i:i+1], parts)
+			others = others || t.other()
+			v.void = v.void || t.void
+			v.merge(t)
+		}
+		v.settle(others)
+	}
+	s.classes[k] = v
+	return v
+}
+
+type importKey struct {
+	project string
+	to      rxName
+}
+
+// imported is what a dotted name holds through one import. All functions and
+// files of a project that import the same thing share the answer.
+func (r *accessReader) imported(fc *fileCtx, one []syntax.Reference, parts []string) ormValue {
+	k := importKey{fc.f.Project, importedName(one[0], parts)}
+	v, ok := r.imports[k]
+	if !ok {
+		v = r.classesValue(fc.f.Project, r.ix.classesAt(&fileCtx{f: fc.f, only: one}, parts))
+		r.imports[k] = v
+	}
+	return v
+}
+
+// classesValue is what a name of project that denotes d holds.
+func (r *accessReader) classesValue(project string, d denoted) (v ormValue) {
+	inner := !slices.ContainsFunc(d.classes, func(c *pyClass) bool { return !c.local })
 	others := false
 	for _, c := range d.classes {
-		cv := classValue(s.r, c)
 		if c.local { // a function's own class: this name does not reach it
-			cv = ormValue{unseen: true}
+			v.unseen = v.unseen || inner
+			continue
 		}
+		cv := classValue(r, c)
 		others = others || cv.other()
+		for i := range cv.alts {
+			cv.alts[i].named = !d.alias[c]
+		}
 		v.merge(cv)
 	}
 	for _, q := range d.outside {
-		switch m := s.r.ix.builtins[q]; {
+		switch m := r.ix.builtins[q]; {
 		case m != nil:
-			v.add(ormAlt{kind: ormClass, model: m, named: true})
+			v.add(ormAlt{kind: ormClass, model: m, named: !d.alias[q]})
 		case q == djangoAnonymous:
 			v.void = true // its save() and delete() raise
-		case q == djangoUserName || s.r.userVariable(fc.f.Project, q):
-			v.merge(s.r.userModel(s.fc.f.Project))
+		case q == djangoUserName || r.userVariable(project, q):
+			v.merge(r.userModel(project))
 		default:
 			v.unseen = true
+			v.userFunc = v.userFunc || q == djangoGetUser
 		}
 	}
+	v.settle(others)
+	return v
+}
+
+// settle ends the reading of a name; others: it may also be a class that is
+// no model.
+func (v *ormValue) settle(others bool) {
 	if len(v.alts) > 0 {
 		v.unseen = v.unseen || others
 		v.void = false
 	}
-	s.classes[k] = v
-	return v
 }
 
 // userModel is get_user_model() in project.
@@ -713,8 +817,19 @@ func (r *accessReader) userModel(project string) ormValue {
 // userVariable reports a module-level variable of project that only ever
 // holds get_user_model().
 func (r *accessReader) userVariable(project, q string) bool {
-	vals := r.ix.values[qname{project, q}]
+	k := qname{project, q}
+	is, ok := r.userVars[k]
+	if !ok {
+		is = r.readUserVariable(r.ix.values[k])
+		r.userVars[k] = is
+	}
+	return is
+}
+
+func (r *accessReader) readUserVariable(vals []boundValue) bool {
+	seen := map[classKey]bool{} // a binding written again is read once
 	for _, v := range vals {
+		r.work++
 		e := v.expr
 		if v.in != nil || v.aug || e.Kind != syntax.ExprCall || e.Text != "get_user_model" {
 			return false
@@ -727,6 +842,11 @@ func (r *accessReader) userVariable(project, q string) bool {
 			}
 			parts = append(head, e.Text)
 		}
+		k := classKey{v.fc, strings.Join(parts, ".")}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
 		if !slices.Contains(r.ix.classesAt(v.fc, parts).outside, djangoGetUser) {
 			return false
 		}
@@ -743,8 +863,7 @@ func (s *fileScopes) root(steps []chainStep, sym int) (ormValue, int) {
 		return ormValue{unknown: true}, 1
 	}
 	k := scopeName{at, first.name}
-	bound := s.bound[k]
-	if len(bound) == 0 && first.called {
+	if len(s.bound[k]) == 0 && first.called {
 		switch {
 		case first.name == "super":
 			return s.super(sym), 1
@@ -752,14 +871,7 @@ func (s *fileScopes) root(steps []chainStep, sym int) (ormValue, int) {
 			return classOf(s.eval(&first.args[0], sym)), 1
 		}
 	}
-	if at < 0 && len(s.bound[scopeName{-1, "*"}]) > maxWildcards {
-		return ormValue{unseen: true}, 1
-	}
-	names := true // a class or module, whose attributes may be classes
-	for _, b := range bound {
-		names = names && (b.imported != nil || b.class >= 0 && at < 0)
-	}
-	if names {
+	if !s.plain[k] { // a class or module, whose attributes may be classes
 		v, n := s.dottedClass(s.importer(k), steps)
 		if s.elsewhere[k] {
 			v.unseen = true
@@ -806,17 +918,17 @@ func (s *fileScopes) dottedClass(fc *fileCtx, steps []chainStep) (ormValue, int)
 		}
 		parts = append(parts, st.name)
 		s.r.work++
-		if st.called && st.name == "get_user_model" &&
-			slices.Contains(s.r.ix.classesAt(fc, parts).outside, djangoGetUser) {
+		v := s.classRef(fc, parts)
+		if st.called && v.userFunc {
 			return s.r.userModel(s.fc.f.Project), i + 1
 		}
-		if v := s.classRef(fc, parts); !v.unseen || len(v.alts) > 0 {
+		if !v.unseen || len(v.alts) > 0 {
 			if st.called {
 				v = called(v)
 			}
 			return v, i + 1
 		}
-		if st.called {
+		if st.called || fc.crowded {
 			break
 		}
 	}
@@ -854,6 +966,15 @@ func classOf(v ormValue) ormValue {
 // super is super() in sym: the instance, of whose methods only Django's
 // matter.
 func (s *fileScopes) super(sym int) ormValue {
+	v, ok := s.supers[sym]
+	if !ok {
+		v = s.readSuper(sym)
+		s.supers[sym] = v
+	}
+	return v
+}
+
+func (s *fileScopes) readSuper(sym int) ormValue {
 	for n := 0; sym >= 0 && n < maxNesting; n++ {
 		if s.isClass(sym) {
 			break
@@ -1061,16 +1182,19 @@ type accessReader struct {
 	owns      map[*pyClass]bool           // memo of ownManagers
 	lines     map[*pyClass]ancestry
 	users     map[string]ormValue
+	userVars  map[qname]bool         // memo of userVariable
+	imports   map[importKey]ormValue // memo of imported
 	accesses  []TableAccess
 	missed    map[string]int
 	builtins  map[*djangoModel]bool // Django's own models that are accessed
-	work      int                   // steps, bindings and scopes looked at, for tests
+	work      int                   // steps, bindings, scopes and names looked at, for tests
+	joined    int                   // starts another chain continues, for tests
 }
 
 func newAccessReader(ix *djangoIndex, ambiguityCap int) *accessReader {
 	return &accessReader{
 		ix: ix, cap: ambiguityCap, managers: map[managerKey]*ormManager{}, fields: map[declaredKey]*ormManager{}, owns: map[*pyClass]bool{}, lines: map[*pyClass]ancestry{},
-		users: map[string]ormValue{}, missed: map[string]int{}, builtins: map[*djangoModel]bool{},
+		users: map[string]ormValue{}, userVars: map[qname]bool{}, imports: map[importKey]ormValue{}, missed: map[string]int{}, builtins: map[*djangoModel]bool{},
 		isManager: ix.derives(func(q string) bool { _, ok := djangoManagers[q]; return ok }),
 	}
 }
@@ -1078,9 +1202,11 @@ func newAccessReader(ix *djangoIndex, ambiguityCap int) *accessReader {
 // read looks at every file. Accesses come out in a fixed order whatever the
 // order of the files.
 func (r *accessReader) read() {
+	before := r.ix.visits
 	for _, fc := range r.ix.files {
 		r.readFile(fc)
 	}
+	r.work += r.ix.visits - before
 	slices.SortStableFunc(r.accesses, func(a, b TableAccess) int {
 		return cmp.Or(cmp.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line), cmp.Compare(a.FromSymbol, b.FromSymbol),
 			cmp.Compare(a.Table, b.Table), cmp.Compare(a.Direction, b.Direction), cmp.Compare(a.Class, b.Class),
@@ -1091,6 +1217,7 @@ func (r *accessReader) read() {
 // readFile takes each chain once, at its outermost call.
 func (r *accessReader) readFile(fc *fileCtx) {
 	s := r.scopes(fc)
+	chains := &fileChains{s: s, used: map[scopeName]*variableUse{}}
 	lost := map[int]int{}  // by symbol: chains without a readable root
 	begun := map[int]int{} // chains read whose first call has further calls
 	for i := range fc.f.Calls {
@@ -1107,8 +1234,10 @@ func (r *accessReader) readFile(fc *fileCtx) {
 		if started && calls(steps) > 1 {
 			begun[c.FromSymbol]++
 		}
-		r.emit(fc, c, v)
+		chains.add(r.end(fc, c, v), steps, root)
 	}
+	chains.join()
+	chains.flush()
 	if len(lost) == 0 {
 		return
 	}
@@ -1356,25 +1485,26 @@ func (r *accessReader) step(a *ormAlt, name string) (st ormStep, known bool) {
 
 // --- result ---
 
-// emit records the access a whole chain made, or counts it as unattached.
-func (r *accessReader) emit(fc *fileCtx, c *syntax.Call, v ormValue) {
+// end is what a whole chain that holds v comes to.
+func (r *accessReader) end(fc *fileCtx, c *syntax.Call, v ormValue) chainEnd {
+	out := chainEnd{call: c}
 	made := slices.DeleteFunc(slices.Clone(v.alts), func(a ormAlt) bool { return a.dir == "" })
 	switch {
 	case v.missed:
-		r.missed[missUnknownModel]++
-		return
+		out.reason = missUnknownModel
+		return out
 	case len(made) == 0:
-		return
+		return out
 	case v.unknown:
 		last := &made[0]
 		_, method := djangoSteps[c.Expr.Text]
 		switch {
 		case last.instance:
-			r.missed[missUnknownInstance]++
+			out.reason = missUnknownInstance
 		case method: // else it may be any object's method
-			r.missed[missUnknownModel]++
+			out.reason = missUnknownModel
 		}
-		return
+		return out
 	}
 	found := map[string]*TableAccess{}
 	hidden := ""
@@ -1409,23 +1539,24 @@ func (r *accessReader) emit(fc *fileCtx, c *syntax.Call, v ormValue) {
 	}
 	switch {
 	case v.many || n > 1 && n > r.cap:
-		r.missed[missTooManyModels]++
-		return
+		out.reason = missTooManyModels
+		return out
 	case n == 0:
-		r.missed[hidden]++
-		return
+		out.reason = hidden
+		return out
 	}
 	for _, t := range found {
 		if n > 1 {
 			t.Class, t.Candidates = ClassAmbiguous, n
 		}
-		r.accesses = append(r.accesses, *t)
+		out.accesses = append(out.accesses, *t)
 	}
 	for i := range made {
 		if m := made[i].model; m.cls == nil {
-			r.builtins[m] = true
+			out.builtins = append(out.builtins, m)
 		}
 	}
+	return out
 }
 
 // eitherDirection joins the directions two readings of one call have.
