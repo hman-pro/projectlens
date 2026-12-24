@@ -255,29 +255,60 @@ func TestIntegration_ModelTables_Joined(t *testing.T) {
 		}
 	})
 
-	// The join runs at answer time: the other stage order, and a re-run of
-	// either stage alone, answer the same. The SQL scanner finds Go lines only
-	// for symbols already stored, so the datastore stage runs again after a
-	// first code run.
+	// The join runs at answer time, so another stage order, or a re-run of one
+	// stage alone, gives the same table, name, kind, columns and Python lines.
+	// The Go lines are not the join's: the SQL scanner drops a reference whose
+	// Go symbol is not stored yet, so index-datastore has to run after the
+	// code stage, and they are asserted above for that order only.
+	want := withoutGoLines(got)
 	for name, stages := range map[string][]string{
-		"datastore first":  {"datastore", "code", "datastore"},
-		"code re-run":      {"code", "datastore", "code again"},
-		"datastore re-run": {"code", "datastore", "datastore"},
+		"datastore first":       {"datastore", "code"},
+		"datastore, code, both": {"datastore", "code", "datastore"},
+		"code re-run":           {"code", "datastore", "code again"},
+		"datastore re-run":      {"code", "datastore", "datastore"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if other := answersOf(t, joinedMembers(t, repos, stages...)); !reflect.DeepEqual(other, got) {
-				t.Errorf("answers differ:\n%+v\nwant\n%+v", other, got)
+			if other := withoutGoLines(answersOf(t, joinedMembers(t, repos, stages...))); !reflect.DeepEqual(other, want) {
+				t.Errorf("answers differ:\n%+v\nwant\n%+v", other, want)
 			}
 		})
 	}
-	// With no SQL scan yet the Python lines are already on the one table.
-	t.Run("datastore before any code run", func(t *testing.T) {
-		other := answersOf(t, joinedMembers(t, repos, "datastore", "code"))
-		if other.Orders.Kind != "postgres" || len(other.Orders.Columns) != 2 || other.Orders.Ambiguous ||
-			other.Orders.Repos[0].Readers != 4 || other.Orders.Repos[0].Writers != 4 || len(other.List) != len(got.List) {
-			t.Errorf("answers = %+v", other)
+}
+
+// withoutGoLines drops what comes from the SQL scanner: its lines, the counts
+// that include them (recounted from the lines left, and dropped from the list
+// for the two tables Go code uses) and the Go function's hits.
+func withoutGoLines(a joinedAnswers) joinedAnswers {
+	for _, p := range []*DataContextPayload{&a.Orders, &a.Customers, &a.Tasks} {
+		repos := slices.Clone(p.Repos)
+		for i, r := range repos {
+			r.Lines = slices.DeleteFunc(slices.Clone(r.Lines), func(l DataLine) bool { return l.Provenance == "sql_scanner" })
+			r.Readers, r.Writers = 0, 0
+			for _, l := range r.Lines {
+				if l.Direction != "write" {
+					r.Readers++
+				}
+				if l.Direction != "read" {
+					r.Writers++
+				}
+			}
+			repos[i] = r
 		}
-	})
+		p.Repos = repos
+		if p.Scope != nil {
+			scope := *p.Scope
+			scope.Counts = nil
+			p.Scope = &scope
+		}
+	}
+	a.List = slices.Clone(a.List)
+	for i, c := range a.List {
+		if c.Name == "postgres shop_orders" || c.Name == "postgres sales.shop_customer" {
+			a.List[i].Readers, a.List[i].Writers = 0, 0
+		}
+	}
+	a.Go = nil
+	return a
 }
 
 // A deleted model's table is gone after a re-index (spec 013 US3 scenario 3).

@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -49,6 +50,12 @@ func TestJoinModelTables(t *testing.T) {
 		{"both with a schema", []string{"hr.orders"}, []string{"sales.orders"}, []string{"sql sales.orders"}},
 		{"case", []string{"Orders", "sales.Users"}, []string{"orders", "users"}, []string{"sql orders", "sql users"}},
 		{"a longer name", []string{"old_orders"}, []string{"orders"}, []string{"sql orders"}},
+		// US4 scenario 3: another schema of the member has the name, in a model.
+		{"a model's second schema", []string{"sales.orders"}, []string{"hr.orders", "orders"}, []string{"sql hr.orders", "sql orders"}},
+		{"one schema on both sides", []string{"sales.orders"}, []string{"orders", "sales.orders"}, []string{"postgres sales.orders", "postgres sales.orders"}},
+		{"one schema, from a model", []string{"orders"}, []string{"orders", "hr.orders"}, []string{"postgres orders", "postgres orders"}},
+		{"two migration schemas, one named", []string{"hr.orders", "sales.orders"}, []string{"sales.orders"}, []string{"postgres sales.orders"}},
+		{"a migration without and one with", []string{"orders", "sales.orders"}, []string{"orders"}, []string{"postgres orders"}},
 	} {
 		var rows []storage.DataNodeRow
 		for i, n := range tc.migrations {
@@ -179,6 +186,50 @@ func TestMappedTableAndDeclaredContainer(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, []string{"write data_access", "read orm"}) {
 		t.Errorf("get_symbol_context hits = %v, want the container and the table apart", got)
+	}
+}
+
+// A failed or skipped table read never merges a mapped table with a declared
+// container: an orm line is a model table's by its provenance.
+func TestSymbolTableLines(t *testing.T) {
+	declared, model := declaredRow(1, "sql", "orders"), modelRow(2, "orders")
+	code := tableLine(declared, "writes_table", "data_access", "extracted", 1, 3)
+	orm := tableLine(model, "reads_table", "orm", "extracted", 1, 9)
+	reads := 0
+	read := func() ([]storage.DataNodeRow, error) {
+		reads++
+		return nil, errors.New("down")
+	}
+
+	lines, err := symbolTableLines([]storage.DataAccessLine{code, orm}, read)
+	if err == nil || reads != 1 {
+		t.Errorf("err = %v after %d reads, want the read's error", err, reads)
+	}
+	if hits := buildSymbolDataHits(lines, nil, catalogValues{}); len(hits) != 2 {
+		t.Errorf("hits after a failed read = %+v, want the container and the table apart", hits)
+	}
+
+	// No line can be into a table of the member's: nothing to read.
+	if _, err := symbolTableLines([]storage.DataAccessLine{code}, read); err != nil || reads != 1 {
+		t.Errorf("err = %v after %d reads, want no read for a data_access line", err, reads)
+	}
+	scanner := tableLine(migrationRow(3, "orders"), "reads_table", "sql_scanner", "extracted", 1, 4)
+	if _, err := symbolTableLines([]storage.DataAccessLine{scanner}, read); err == nil || reads != 2 {
+		t.Errorf("err = %v after %d reads, want a read for a sql_scanner line", err, reads)
+	}
+}
+
+// The text marks the hits into a model's table, and only those.
+func TestDataAccessText_ModelTable(t *testing.T) {
+	declared, model := declaredRow(1, "sql", "orders"), modelRow(2, "orders")
+	lines := joinedLines([]storage.DataAccessLine{
+		tableLine(declared, "writes_table", "data_access", "extracted", 1, 3),
+		tableLine(model, "reads_table", "orm", "extracted", 1, 9),
+	}, []storage.DataNodeRow{declared, model})
+	got := dataAccessText(buildSymbolDataHits(lines, nil, catalogValues{}))
+	want := "\nData access:\n  write  extracted  sql orders  line 3\n  read  extracted  sql orders (model table)  line 9\n"
+	if got != want {
+		t.Errorf("text = %q, want %q", got, want)
 	}
 }
 

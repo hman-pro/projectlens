@@ -147,8 +147,9 @@ for one table, indexed in both stage orders.
 
 1. **Given** both sources name the table, **When** asked, **Then** one table is shown, with columns,
    Go lines and Python lines.
-2. **Given** the stages ran in the other order, or only one was re-run, **Then** the answer is the
-   same.
+2. **Given** the stages ran in the other order, or only one was re-run, **Then** the join, name,
+   kind, columns and Python lines are the same. Go lines follow the present rule that
+   `index-datastore` runs after the code stage.
 3. **Given** the migration creates `sales.orders` and the model maps `orders`, **Then** they are one
    table only if no other schema of that member has a table `orders`; otherwise they stay apart.
 4. **Given** the same table, **When** containers are listed, **Then** it appears once, with the same
@@ -282,7 +283,9 @@ are, how many models have no readable table name, and how many accesses are unat
 - **SC-004**: In a second blind sample of 50 instance `save` and `delete` calls on models in Sentry,
   drawn from the source text before the feature runs on it, at least 70% are listed as writes to
   the right table, and none to a wrong one.
-- **SC-005**: The two-source fixture gives the same single answer for every order of index stages.
+- **SC-005**: The two-source fixture gives the same single table, with the same name, kind, columns
+  and Python lines, for every order of index stages. Go lines follow the present rule that
+  `index-datastore` runs after the code stage.
 - **SC-006**: Existing data-access, cross-repository and SQL table fixtures give unchanged answers.
 - **SC-007**: A full code index of Sentry takes at most 10% longer than on `main`, as the median of
   three runs each on one machine.

@@ -94,10 +94,12 @@
 
 ## R8. Joining the two sources
 
-- **Decision:** at answer time in the member: a `model` row whose name equals a `migration` row's,
-  or, when either has no schema, the only `migration` row whose name without its schema equals it,
-  takes that row's kind and name. Lines into either belong to one table. `kind` filters after the
-  join, accepting both kinds. The same function serves the three tools.
+- **Decision:** at answer time in the member: a `model` row whose name equals a `migration` row's
+  takes that row's kind and name. Else it takes those of the only `migration` row with its name
+  without the schema, provided the `migration` and `model` rows together give that name at most one
+  schema (so `sales.orders` and a model's `hr.orders` keep a plain `orders` model apart). Case
+  matters. Lines into either belong to one table. `kind` filters after the join, accepting both
+  kinds. The same function serves the three tools.
 - **Rationale:** the code stage runs before `index-datastore`, and either can run alone.
 - `list_data_containers` counts migration tables by stored name (existing P3 row); a joined table
   counts both rows' lines, so both tools agree for it.

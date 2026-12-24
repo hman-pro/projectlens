@@ -314,13 +314,12 @@ func (m *member) symbolContext(ctx context.Context, a symbolContextArgs) (Symbol
 			linked = nil
 		}
 	}
-	if len(lines) > 0 {
-		// A mapped table goes by its joined kind and name (spec 013).
-		if rows, err := m.db.DataNodes(ctx, storage.DataNodeFilter{}); err != nil {
-			slog.Warn("get_symbol_context: table lookup failed", "member", m.slug, "error", err)
-		} else {
-			lines = joinedLines(lines, rows)
-		}
+	// A mapped table goes by its joined kind and name (spec 013).
+	lines, err = symbolTableLines(lines, func() ([]storage.DataNodeRow, error) {
+		return m.db.DataNodes(ctx, storage.DataNodeFilter{})
+	})
+	if err != nil {
+		slog.Warn("get_symbol_context: table lookup failed", "member", m.slug, "error", err)
 	}
 	linkSkipped := uniqueSkipped(join.skippedMembers())
 	if len(lines) > 0 || len(linked) > 0 || len(linkSkipped) > 0 {

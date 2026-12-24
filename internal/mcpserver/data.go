@@ -80,6 +80,12 @@ type memberDataAccess struct {
 	modelsMissing bool
 }
 
+// Provenances of the lines into a member's SQL tables.
+const (
+	ormProvenance        = "orm"
+	sqlScannerProvenance = "sql_scanner"
+)
+
 // Origins of a datastore node that is a SQL table of its member's own
 // database: created by a migration file, or mapped by a model class.
 const (
@@ -117,28 +123,29 @@ func (n tableNode) ofKind(kind string) bool {
 // stages ran in does not matter. rows are all of the member's nodes, of
 // every kind; they keep their ids, origins and order.
 //
-// A mapped table is the migration table of equal name; else, when one of the
-// two names has no schema, the only migration table of that name without its
-// schema. Case matters. A name the models give two schemas is no single
-// migration table either.
+// A mapped table is the migration table of equal name. Else it is the only
+// migration table of that name without its schema, provided the migration
+// tables and models together give that name at most one schema. Case
+// matters.
 func joinModelTables(rows []storage.DataNodeRow) []tableNode {
 	out := make([]tableNode, len(rows))
 	byName, byBare := map[string][]int{}, map[string][]int{}
-	modelSchemas := map[string]map[string]bool{} // bare name -> the models' names with a schema
+	schemas := map[string]map[string]bool{} // bare name -> its names with a schema, either side's
 	for i, r := range rows {
 		out[i] = tableNode{DataNodeRow: r, mapped: r.Origin == originModel}
+		if !isTable(r.Origin) {
+			continue
+		}
 		bare, qualified := bareName(r.Name)
-		switch r.Origin {
-		case originMigration:
+		if qualified {
+			if schemas[bare] == nil {
+				schemas[bare] = map[string]bool{}
+			}
+			schemas[bare][strings.TrimSuffix(r.Name, bare)] = true
+		}
+		if r.Origin == originMigration {
 			byName[r.Name] = append(byName[r.Name], i)
 			byBare[bare] = append(byBare[bare], i)
-		case originModel:
-			if qualified {
-				if modelSchemas[bare] == nil {
-					modelSchemas[bare] = map[string]bool{}
-				}
-				modelSchemas[bare][r.Name] = true
-			}
 		}
 	}
 	for i, r := range rows {
@@ -147,12 +154,8 @@ func joinModelTables(rows []storage.DataNodeRow) []tableNode {
 		}
 		found := byName[r.Name]
 		if len(found) == 0 {
-			bare, qualified := bareName(r.Name)
-			found = byBare[bare]
-			if qualified && len(found) == 1 {
-				if _, has := bareName(rows[found[0]].Name); has || len(modelSchemas[bare]) > 1 {
-					found = nil
-				}
+			if bare, _ := bareName(r.Name); len(schemas[bare]) <= 1 {
+				found = byBare[bare]
 			}
 		}
 		if len(found) != 1 {
@@ -189,7 +192,8 @@ func listNodes(rows []storage.DataNodeRow, kind string) []storage.DataNodeRow {
 }
 
 // joinedLines gives a member's lines into mapped tables the joined table's
-// kind and name, and marks them; rows are all of the member's nodes.
+// kind and name, and marks them; rows are all of the member's nodes. An orm
+// line is into a model's table whatever rows says.
 func joinedLines(lines []storage.DataAccessLine, rows []storage.DataNodeRow) []storage.DataAccessLine {
 	tables := map[int64]tableNode{}
 	for _, n := range joinModelTables(rows) {
@@ -198,6 +202,7 @@ func joinedLines(lines []storage.DataAccessLine, rows []storage.DataNodeRow) []s
 		}
 	}
 	for i := range lines {
+		lines[i].Mapped = lines[i].Provenance == ormProvenance
 		if n, ok := tables[lines[i].NodeID]; ok {
 			lines[i].Node.Kind, lines[i].Node.Name, lines[i].Mapped = n.Kind, n.Name, true
 		}
@@ -930,6 +935,21 @@ func columnText(col TableColumn) string {
 
 // --- get_symbol_context: data_access ---------------------------------------
 
+// symbolTableLines is a symbol's lines with their mapped tables joined and
+// marked (joinedLines). read returns all of the member's nodes; it is asked
+// only when a line may be into a table. When it fails the lines keep their
+// stored names, orm ones still marked, and the error is returned to report.
+func symbolTableLines(lines []storage.DataAccessLine, read func() ([]storage.DataNodeRow, error)) ([]storage.DataAccessLine, error) {
+	var rows []storage.DataNodeRow
+	var err error
+	if slices.ContainsFunc(lines, func(l storage.DataAccessLine) bool {
+		return l.Provenance == ormProvenance || l.Provenance == sqlScannerProvenance
+	}) {
+		rows, err = read()
+	}
+	return joinedLines(lines, rows), err
+}
+
 // dataAccessKey groups one symbol's access edges into one hit: the same
 // container (after mapping catalog members to values) and, for lines whose
 // database is not determined, the ambiguous group of that container.
@@ -1149,6 +1169,9 @@ func dataAccessText(hits []DataAccessHit) string {
 		fmt.Fprintf(&b, "  %s  %s  %s %s", h.Direction, h.ConfidenceClass, h.Kind, name)
 		if h.Database != "" {
 			b.WriteString(" / " + h.Database)
+		}
+		if h.mapped { // apart from a declared container of its kind and name
+			b.WriteString(" (model table)")
 		}
 		fmt.Fprintf(&b, "  line %d", h.Line)
 		if h.Via != "" {
