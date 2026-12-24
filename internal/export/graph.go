@@ -390,7 +390,7 @@ func streamEdges(ctx context.Context, db *storage.DB, edgeTypes []string, includ
 		LEFT JOIN files f_tgt
 		  ON e.target_type = 'package' AND f_tgt.id = e.target_id
 		WHERE e.edge_type = ANY($1)
-		  AND e.provenance IS DISTINCT FROM 'data_access'
+		  AND (e.provenance IS NULL OR e.provenance NOT IN ('data_access', 'orm'))
 		ORDER BY e.id
 	`, edgeTypes)
 	if err != nil {

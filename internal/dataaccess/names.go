@@ -1,6 +1,7 @@
 package dataaccess
 
 import (
+	"iter"
 	"strings"
 
 	"github.com/hman-pro/projectlens/internal/syntax"
@@ -20,6 +21,14 @@ type fileCtx struct {
 	f       *syntax.FileResult
 	imports []syntax.Reference
 	assigns map[int][]syntax.Assign // by FromSymbol, in source order
+	// only, when set, are the imports of one name in one function: a name is
+	// followed through them alone (djangoIndex.search).
+	only []syntax.Reference
+	// crowded: there are more of them than maxImports, so the name is unseen.
+	crowded bool
+	// byName holds the positions in imports by bound name ("*" for a
+	// wildcard); importsOf fills it.
+	byName map[string][]int
 	// catalogFile marks a file that defines a declared catalog: its own
 	// definitions beside the class (partition-key or index tables)
 	// contribute nothing (rule 1).
@@ -40,6 +49,46 @@ func newFileCtx(f *syntax.FileResult) *fileCtx {
 		fc.assigns[a.FromSymbol] = append(fc.assigns[a.FromSymbol], a)
 	}
 	return fc
+}
+
+// importsOf returns the imports that may bind name, wildcards included, in
+// source order.
+func (fc *fileCtx) importsOf(name string) iter.Seq[syntax.Reference] {
+	if fc.byName == nil {
+		fc.byName = map[string][]int{}
+		for i, r := range fc.imports {
+			fc.byName[r.Name] = append(fc.byName[r.Name], i)
+		}
+	}
+	return func(yield func(syntax.Reference) bool) {
+		for i := range inOrder(fc.byName[name], fc.byName["*"]) {
+			if !yield(fc.imports[i]) {
+				return
+			}
+		}
+	}
+}
+
+// inOrder yields two ascending lists of positions as one, without copying
+// them: a caller may stop early.
+func inOrder(a, b []int) iter.Seq[int] {
+	return func(yield func(int) bool) {
+		a, b := a, b
+		for len(a) > 0 || len(b) > 0 {
+			var next int
+			switch {
+			case len(b) == 0 || len(a) > 0 && a[0] < b[0]:
+				next, a = a[0], a[1:]
+			case len(a) == 0 || b[0] < a[0]:
+				next, b = b[0], b[1:]
+			default: // the same list twice
+				next, a, b = a[0], a[1:], b[1:]
+			}
+			if !yield(next) {
+				return
+			}
+		}
+	}
 }
 
 func joinDot(parts ...string) string {
@@ -175,31 +224,37 @@ const maxReexportDepth = 8
 // only inside the project that holds them.
 type pyReexports struct {
 	rows map[[2]string][]resolve.Reexport // (project, module) -> its re-exports
+	// named holds, by (project, module, bound name), the positions in rows.
+	named map[[3]string][]int
 	// hidden holds (project, qualified name) of each type its module does
 	// not export (a literal __all__ leaves it out): no wildcard carries it.
 	hidden map[[2]string]bool
+	// exports holds, by (project, module), the names of a literal __all__:
+	// no wildcard carries another one, imported names included. Only the
+	// ORM step fills it (djangoIndex); Recognise goes by hidden alone.
+	exports map[[2]string]map[string]bool
 	// modules holds (project, module) of each Python file; defined holds
 	// (project, module, name) of each module-level definition or assignment.
 	modules map[[2]string]bool
 	defined map[[3]string]bool
-	bound   map[[3]string]bool     // (project, module, name) -> binds' answer
-	memo    map[[2]string][]string // (project, name) -> expand's answer
-	steps   int                    // rewrites applied, for tests
+	bound   map[[3]string]boundName // (project, module, name) -> binds' answer
+	memo    map[[2]string][]string  // (project, name) -> expand's answer
+	steps   int                     // rewrites applied, for tests
 }
 
 func newPyReexports(files []syntax.FileResult) *pyReexports {
 	rx := &pyReexports{
-		rows: map[[2]string][]resolve.Reexport{}, hidden: map[[2]string]bool{},
+		rows: map[[2]string][]resolve.Reexport{}, named: map[[3]string][]int{}, hidden: map[[2]string]bool{},
 		modules: map[[2]string]bool{}, defined: map[[3]string]bool{},
-		bound: map[[3]string]bool{}, memo: map[[2]string][]string{},
+		bound: map[[3]string]boundName{}, memo: map[[2]string][]string{},
 	}
-	project := map[string]string{} // Python file path -> project
+	byProject := map[string][]syntax.FileResult{}
 	for i := range files {
 		f := &files[i]
 		if f.Language != "python" {
 			continue
 		}
-		project[f.Path] = f.Project
+		byProject[f.Project] = append(byProject[f.Project], *f)
 		rx.modules[[2]string{f.Project, f.Package}] = true
 		for _, s := range f.Symbols {
 			if typeKinds[s.Kind] && !s.Exported {
@@ -218,9 +273,15 @@ func newPyReexports(files []syntax.FileResult) *pyReexports {
 			}
 		}
 	}
-	for _, re := range resolve.Reexports(files) {
-		k := [2]string{project[re.File], re.Module}
-		rx.rows[k] = append(rx.rows[k], re)
+	// Per project: Reexports keeps one row per module, name and target, and
+	// two projects may each hold that module.
+	for project, fs := range byProject {
+		for _, re := range resolve.Reexports(fs) {
+			k := [2]string{project, re.Module}
+			n := [3]string{project, re.Module, re.Name}
+			rx.named[n] = append(rx.named[n], len(rx.rows[k]))
+			rx.rows[k] = append(rx.rows[k], re)
+		}
 	}
 	return rx
 }
@@ -279,25 +340,71 @@ func (rx *pyReexports) expand(project, q string) []string {
 // (`from tm import *` -> tm.name.rest, only for a name tm binds, never a
 // private or unexported name).
 func (rx *pyReexports) rewrite(project string, n rxName) []rxName {
+	var out []rxName
+	rx.step(project, n, nil, func(to rxName, _ rxStep) { out = append(out, to) })
+	return out
+}
+
+// rxStep is the import statement behind one rewrite: the name bound in the
+// module ("*" for a wildcard) and that module.
+type rxStep struct{ module, name string }
+
+// visits is what is left of the steps one question may take (maxVisits). Nil
+// is no bound.
+type visits struct {
+	left  int
+	spent bool // more were needed: the answer is cut short
+}
+
+// take uses n steps and reports whether there were as many.
+func (v *visits) take(n int) bool {
+	if v == nil {
+		return true
+	}
+	if v.spent || n > v.left {
+		v.spent = true
+		return false
+	}
+	v.left -= n
+	return true
+}
+
+// step calls yield for each rewrite of n (see rewrite), until budget is
+// spent.
+func (rx *pyReexports) step(project string, n rxName, budget *visits, yield func(to rxName, by rxStep)) {
 	rx.steps++
 	segs := strings.Split(n.q, ".")
-	var out []rxName
 	for k := max(n.from, 1); k < len(segs); k++ {
 		mod, name, rest := strings.Join(segs[:k], "."), segs[k], strings.Join(segs[k+1:], ".")
-		for _, re := range rx.rows[[2]string{project, mod}] {
+		rows := rx.rows[[2]string{project, mod}]
+		if len(rows) == 0 {
+			continue
+		}
+		for i := range inOrder(rx.named[[3]string{project, mod, name}], rx.named[[3]string{project, mod, "*"}]) {
+			if !budget.take(1) {
+				return
+			}
+			re := rows[i]
 			from := strings.Count(re.TargetModule, ".") + 1
 			switch {
 			case re.Name == "*":
-				if !rx.wildcardCarries(project, re.TargetModule, name) {
+				if !rx.wildcardCarries(project, re.TargetModule, name, budget) {
 					continue
 				}
-				out = append(out, rxName{joinDot(re.TargetModule, name, rest), from})
+				yield(rxName{joinDot(re.TargetModule, name, rest), from}, rxStep{mod, "*"})
 			case re.Name == name:
-				out = append(out, rxName{joinDot(re.TargetModule, re.TargetName, rest), from})
+				yield(rxName{joinDot(re.TargetModule, re.TargetName, rest), from}, rxStep{mod, name})
 			}
 		}
 	}
-	return out
+}
+
+// boundName is an answer of binds and the modules it looked at. A question
+// with a budget pays for them whether or not the answer is remembered, so
+// what it is told does not depend on the questions before it.
+type boundName struct {
+	yes  bool
+	cost int
 }
 
 // wildcardCarries reports whether `from module import *` carries name: a
@@ -305,38 +412,59 @@ func (rx *pyReexports) rewrite(project string, n rxName) []rxName {
 // in turn through its own wildcards). A submodule of the importing package
 // is not bound by the module, so it is never rewritten through a wildcard.
 // A module outside the project's files binds names nobody can see: any
-// public name is taken.
-func (rx *pyReexports) wildcardCarries(project, module, name string) bool {
-	if strings.HasPrefix(name, "_") || rx.hidden[[2]string{project, joinDot(module, name)}] {
+// public name is taken. False when budget is spent.
+func (rx *pyReexports) wildcardCarries(project, module, name string, budget *visits) bool {
+	if strings.HasPrefix(name, "_") || rx.keeps(project, module, name) {
 		return false
 	}
 	key := [3]string{project, module, name}
 	b, ok := rx.bound[key]
-	if !ok {
-		b = rx.binds(project, module, name, map[string]bool{})
-		rx.bound[key] = b
+	if ok {
+		return budget.take(b.cost) && b.yes
 	}
-	return b
+	b.yes = rx.binds(project, module, name, map[string]bool{}, budget, &b.cost)
+	if budget != nil && budget.spent {
+		return false // cut short: no answer to remember
+	}
+	rx.bound[key] = b
+	return b.yes
+}
+
+// keeps reports whether module's __all__ leaves name out.
+func (rx *pyReexports) keeps(project, module, name string) bool {
+	if rx.hidden[[2]string{project, joinDot(module, name)}] {
+		return true
+	}
+	all, ok := rx.exports[[2]string{project, module}]
+	return ok && !all[name]
 }
 
 // binds reports whether module binds name; visited stops a wildcard cycle.
-func (rx *pyReexports) binds(project, module, name string, visited map[string]bool) bool {
+// It adds the modules and wildcards it looks at to cost, and gives up when
+// budget is spent.
+func (rx *pyReexports) binds(project, module, name string, visited map[string]bool, budget *visits, cost *int) bool {
+	*cost++
+	if !budget.take(1) {
+		return false
+	}
 	if !rx.modules[[2]string{project, module}] {
 		return true
 	}
-	if rx.defined[[3]string{project, module, name}] {
+	if rx.defined[[3]string{project, module, name}] || len(rx.named[[3]string{project, module, name}]) > 0 {
 		return true
 	}
 	if visited[module] {
 		return false
 	}
 	visited[module] = true
-	for _, re := range rx.rows[[2]string{project, module}] {
-		switch {
-		case re.Name == name:
-			return true
-		case re.Name == "*" && !rx.hidden[[2]string{project, joinDot(re.TargetModule, name)}] &&
-			rx.binds(project, re.TargetModule, name, visited):
+	rows := rx.rows[[2]string{project, module}]
+	for _, i := range rx.named[[3]string{project, module, "*"}] {
+		*cost++
+		if !budget.take(1) {
+			return false
+		}
+		if re := rows[i]; !rx.keeps(project, re.TargetModule, name) &&
+			rx.binds(project, re.TargetModule, name, visited, budget, cost) {
 			return true
 		}
 	}

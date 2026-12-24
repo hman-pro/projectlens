@@ -47,6 +47,7 @@ flowchart LR
 | Code | `files`, `symbols`, `chunks`, `edges` | `bootstrap`, `reindex`, `index-all` | MCP tools, CLI inspect/query/report/export |
 | Datastore | `datastore_tables` (`origin = 'migration'`), SQL scanner edges | `index-datastore`, `index-all` | `get_data_context`, `list_data_containers`, reports, graph export |
 | Data containers | `datastore_tables` (`origin = 'code'`), `data_catalog_values`, `data_access` edges, `outbound_calls`, `python_reexports` | code stage (`bootstrap`, `reindex`, `index-all`), only when the workspace declares `datastore.data` | `get_data_context`, `list_data_containers`, `get_symbol_context.data_access`, `index_status.data` |
+| Model tables | `datastore_tables` (`origin = 'model'`), `mapped_models`, `model_tables_meta`, `orm` edges | code stage (`bootstrap`, `reindex`, `index-all`), every member | `get_data_context`, `list_data_containers`, `get_symbol_context.data_access`, `index_status.model_tables` ([how](internals.md#model-tables-step)) |
 | HTTP links | Member: `http_facts_meta`, `http_endpoints`, `http_calls`, `http_config_values`. Catalog: `http_link_runs`, `http_link_endpoints`, `http_link_calls`, `http_link_candidates`, `http_link_decisions` | Member facts: the code stage (`bootstrap`, `reindex`, `index-all`). Link set: the workspace link step (`index-links`, and after those commands) | `get_http_links`, `get_symbol_context.http`, `index_status.http_links`, `lens status` |
 | Interface dispatch | `dispatch_meta`, `type_bases`, `dispatch_calls` | code stage (`bootstrap`, `reindex`, `index-all`) | `get_symbol_context`, `get_data_context`, `list_data_containers` ([how](internals.md#interface-dispatch)) |
 | History | `file_history`, `symbol_history`, coupling edges | `index-history`, `index-all` | `get_change_history`, `get_coupling`, reports |
@@ -100,7 +101,7 @@ Mechanics (schema naming, catalog tables, sync, merge rules): [`internals.md`](i
 
 Edges carry two trust axes alongside the numeric `confidence` score:
 
-- `provenance` — which producer wrote the edge (`parser`, `callgraph`, `sql_scanner`, `history`, `knowledge`, `docs`, `syntax`, `data_access`; HTTP links in the catalog use `http_rule` and `http_model`).
+- `provenance` — which producer wrote the edge (`parser`, `callgraph`, `sql_scanner`, `history`, `knowledge`, `docs`, `syntax`, `data_access`, `orm`; HTTP links in the catalog use `http_rule` and `http_model`).
 - `confidence_class` — graphify-style epistemic strength (`extracted`, `inferred`, `ambiguous`).
 
 Both are CHECK-constrained. `lens report`, `lens export graph` (schema `projectlens-graph/v2`), and the MCP tools that return edges (`get_symbol_context`, `get_data_context`, `get_coupling`) surface them as per-hit fields and a top-level `Trust.worst_class` summary.

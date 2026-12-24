@@ -143,6 +143,9 @@ type walker struct {
 	defParams  map[string]bool // PEP 695 type parameters of the def whose parameters are being read
 	symOf      map[uintptr]int // each def or class node's symbol index (Uses)
 	useSeen    map[useKey]bool
+	// inner holds the call nodes that a longer chain calls through
+	// (Call.Inner), marked from the outer call before the walk reaches them.
+	inner map[uintptr]bool
 	// inAnnotated: the Uses walk is inside an annotation naming Annotated.
 	inAnnotated bool
 	scopes      []scope
@@ -184,12 +187,14 @@ func (w *walker) walk(n *sitter.Node) {
 		w.assignmentFact(n)
 		w.fieldFact(n)
 		if left := n.ChildByFieldId(w.g.left); w.ident(left) == "" {
+			first := len(w.res.Locals)
 			w.locals(left, w.fromSymbol()) // a, b = ...; [a, *b] = ...
+			w.firstFrom(n, left, first)
 		} else {
 			w.declaration(n, left) // x: T; x: T = v
 		}
 	case "for_statement", "for_in_clause":
-		w.locals(n.ChildByFieldName("left"), w.fromSymbol())
+		w.iterLocals(n)
 	case "as_pattern": // with ... as x, except E as x
 		w.locals(n.ChildByFieldName("alias"), w.fromSymbol())
 	case "named_expression":
@@ -522,6 +527,7 @@ func (w *walker) call(n *sitter.Node) {
 		return
 	}
 	w.callRef(fn)
+	w.markInner(fn)
 	w.addCallFact(n, fn)
 	w.walkChildren(n, fn) // arguments
 
@@ -786,7 +792,13 @@ func (w *walker) addCallFact(n, fn *sitter.Node) {
 		}
 		pos = append(pos, p)
 	}
+	// An inner call gets no spine: the outermost call holds the whole chain,
+	// and a copy per call is quadratic in the chain's length.
+	if !w.inner[n.Id()] {
+		e.Spine = w.spine(n)
+	}
 	w.res.Calls = append(w.res.Calls, syntax.Call{
+		Inner:      w.inner[n.Id()],
 		FromSymbol: w.fromSymbol(),
 		Expr:       e,
 		Line:       int(name.StartPosition().Row) + 1,
@@ -818,7 +830,7 @@ func (w *walker) assignmentFact(n *sitter.Node) {
 	w.res.Assigns = append(w.res.Assigns, syntax.Assign{
 		FromSymbol: w.fromSymbol(),
 		Target:     name,
-		Value:      w.expr(right, 1),
+		Value:      w.rootExpr(right),
 		Line:       line,
 	})
 }
@@ -862,6 +874,52 @@ func (w *walker) locals(n *sitter.Node, sym int) {
 		for i := uint(0); i < n.NamedChildCount(); i++ {
 			w.locals(n.NamedChild(i), sym)
 		}
+	}
+}
+
+// iterLocals records the targets of a `for` statement or comprehension
+// clause n; a simple-name target takes From the iterated value.
+func (w *walker) iterLocals(n *sitter.Node) {
+	left := n.ChildByFieldName("left")
+	first := len(w.res.Locals)
+	w.locals(left, w.fromSymbol())
+	// A comprehension's `in a, b` repeats the right field: no one value.
+	if w.ident(left) != "" && len(w.res.Locals) > first && len(w.fieldChildren(n, w.g.right)) == 1 {
+		w.setFrom(first, n.ChildByFieldId(w.g.right), syntax.FromIter)
+	}
+}
+
+// firstFrom gives the first name of tuple or list target left, whose Locals
+// start at index first, From the value of assignment n. A first element that
+// is no simple name (nested, starred, attribute) gets nothing.
+func (w *walker) firstFrom(n, left *sitter.Node, first int) {
+	switch left.Kind() {
+	case "pattern_list", "tuple_pattern", "list_pattern":
+	default:
+		return
+	}
+	for i := uint(0); i < left.NamedChildCount(); i++ {
+		c := left.NamedChild(i)
+		if c.KindId() == w.g.kComment {
+			continue
+		}
+		if w.ident(c) != "" && len(w.res.Locals) > first {
+			w.setFrom(first, n.ChildByFieldId(w.g.right), syntax.FromFirst)
+		}
+		return
+	}
+}
+
+// setFrom sets From and FromKind of Local i, unless value n says nothing
+// (ExprOther, a literal or None).
+func (w *walker) setFrom(i int, n *sitter.Node, kind string) {
+	if n == nil {
+		return
+	}
+	switch e := w.rootExpr(n); e.Kind {
+	case syntax.ExprOther, syntax.ExprLiteral, syntax.ExprNull:
+	default:
+		w.res.Locals[i].From, w.res.Locals[i].FromKind = &e, kind
 	}
 }
 
@@ -933,7 +991,7 @@ func (w *walker) augmentedFact(n *sitter.Node) {
 		return
 	}
 	line := int(n.StartPosition().Row) + 1
-	v := w.expr(right, 1)
+	v := w.rootExpr(right)
 	top := w.top()
 	switch {
 	case left.KindId() == w.g.kAttribute:
@@ -965,7 +1023,7 @@ func (w *walker) returnFact(n *sitter.Node) {
 	v := syntax.Expr{Kind: syntax.ExprNull}
 	for i := uint(0); i < n.NamedChildCount(); i++ {
 		if c := n.NamedChild(i); c.Kind() != "comment" {
-			v = w.expr(c, 1)
+			v = w.rootExpr(c)
 			break
 		}
 	}
@@ -1031,7 +1089,7 @@ func (w *walker) fieldFact(n *sitter.Node) {
 	}
 	f := syntax.Field{FromSymbol: top.sym, Name: name, Line: int(n.StartPosition().Row) + 1}
 	if right := n.ChildByFieldId(w.g.right); right != nil {
-		v := w.expr(right, 1)
+		v := w.rootExpr(right)
 		f.Value = &v
 	}
 	if typ := n.ChildByFieldName("type"); typ != nil {
@@ -1295,6 +1353,8 @@ func (w *walker) constantClass() string {
 }
 
 // expr builds the bounded expression tree of n at the given depth (root 1).
+// chain repeats the receiver-step classification of expr and callExpr: a
+// change to what either reads as a step belongs there too.
 func (w *walker) expr(n *sitter.Node, depth int) syntax.Expr {
 	if n == nil || depth > syntax.MaxExprDepth || n.IsMissing() {
 		return otherExpr
@@ -1439,6 +1499,128 @@ func (w *walker) plusConcat(n *sitter.Node, depth int) (syntax.Expr, bool) {
 		}
 	}
 	return e, true
+}
+
+// rootExpr is the tree of a recorded expression n, with its Spine when the
+// tree lost the root of its receiver chain.
+func (w *walker) rootExpr(n *sitter.Node) syntax.Expr {
+	e := w.expr(n, 1)
+	e.Spine = w.spine(n)
+	return e
+}
+
+// spine is Expr.Spine of n: nil unless its receiver chain is deeper than
+// MaxExprDepth and at most MaxSpineSteps long. The chain is measured before
+// any step is allocated.
+func (w *walker) spine(n *sitter.Node) []syntax.SpineStep {
+	depth, ok := w.chain(n, nil)
+	if !ok || depth <= syntax.MaxExprDepth {
+		return nil
+	}
+	steps := make([]syntax.SpineStep, depth)
+	i := depth
+	w.chain(n, func(name *sitter.Node, called bool) {
+		i--
+		steps[i] = syntax.SpineStep{Name: "[]", Called: called}
+		if name != nil {
+			steps[i].Name = name.Utf8Text(w.src)
+		}
+	})
+	return steps
+}
+
+// chain follows the receiver chain of n from the outermost step to the root,
+// passing visit (when not nil) each step's name node, nil for a subscript. It
+// returns the number of steps, one per level of the tree expr builds, and
+// false when the chain starts at neither a name nor a call of a name or has
+// more than MaxSpineSteps steps, where it stops walking.
+func (w *walker) chain(n *sitter.Node, visit func(name *sitter.Node, called bool)) (int, bool) {
+	for depth := 1; depth <= syntax.MaxSpineSteps; depth++ {
+		n = w.transparent(n)
+		if n == nil || n.IsMissing() {
+			return 0, false
+		}
+		var name, next *sitter.Node
+		called := false
+		switch n.KindId() {
+		case w.g.kIdentifier:
+			name = n
+		case w.g.kAttribute:
+			name, next = n.ChildByFieldId(w.g.attribute), n.ChildByFieldId(w.g.object)
+			if !w.isName(name) || next == nil {
+				return 0, false
+			}
+		case w.g.kSubscript:
+			if next = n.ChildByFieldId(w.g.value); next == nil {
+				return 0, false
+			}
+		case w.g.kCall:
+			// The callee is read as callExpr reads it: a parenthesized one
+			// is no name.
+			fn := n.ChildByFieldId(w.g.function)
+			called = true
+			switch {
+			case w.isName(fn):
+				name = fn
+			case fn != nil && fn.KindId() == w.g.kAttribute:
+				name, next = fn.ChildByFieldId(w.g.attribute), fn.ChildByFieldId(w.g.object)
+				if !w.isName(name) || next == nil {
+					return 0, false
+				}
+			default:
+				return 0, false
+			}
+		default:
+			return 0, false
+		}
+		if visit != nil {
+			visit(name, called)
+		}
+		if next == nil {
+			return depth, true
+		}
+		n = next
+	}
+	return 0, false
+}
+
+// markInner marks the nearest call that callee fn is reached through, if
+// any: that call is Inner (the calls below it are marked by it in turn).
+func (w *walker) markInner(fn *sitter.Node) {
+	through := false // an attribute or subscript lies between
+	for n := fn; n != nil; {
+		switch n.KindId() {
+		case w.g.kAttribute:
+			n, through = n.ChildByFieldId(w.g.object), true
+		case w.g.kSubscript:
+			n, through = n.ChildByFieldId(w.g.value), true
+		case w.g.kAwait, w.g.kParenthesized:
+			n = w.soleChild(n)
+		case w.g.kCall:
+			if through {
+				if w.inner == nil {
+					w.inner = map[uintptr]bool{}
+				}
+				w.inner[n.Id()] = true
+			}
+			return
+		default:
+			return
+		}
+	}
+}
+
+// transparent strips the parentheses and `await` around n, as expr does.
+func (w *walker) transparent(n *sitter.Node) *sitter.Node {
+	for n != nil && (n.KindId() == w.g.kAwait || n.KindId() == w.g.kParenthesized) {
+		n = w.soleChild(n)
+	}
+	return n
+}
+
+// isName reports whether n is an identifier that is present.
+func (w *walker) isName(n *sitter.Node) bool {
+	return n != nil && n.KindId() == w.g.kIdentifier && !n.IsMissing()
 }
 
 // callArgNodes are the value nodes of call n's arguments, one per entry of

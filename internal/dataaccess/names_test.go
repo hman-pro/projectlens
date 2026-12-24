@@ -91,6 +91,41 @@ func TestReexportsStayInsideTheProject(t *testing.T) {
 	wantRows(t, recognise(t, 5, lib, rep))
 }
 
+// Two projects with one re-export in modules of one name each keep theirs.
+func TestReexportOfTwoProjects(t *testing.T) {
+	var fs []*fileBuilder
+	for _, p := range []string{"a", "b"} {
+		db := pyFile(t, p+"/pkg/db.py", "pkg.db").imp("C", "pkg.catalog", "C")
+		db.fr.Project = p
+		fs = append(fs, db)
+	}
+	rx := newPyReexports(files(fs...))
+	for _, p := range []string{"a", "b"} {
+		if got := rx.expand(p, "pkg.db.C"); len(got) != 2 || got[1] != "pkg.catalog.C" {
+			t.Errorf("pkg.db.C in %s = %q", p, got)
+		}
+	}
+}
+
+// The accesses behind such re-exports are found in both projects.
+func TestReexportOfTwoProjectsAccesses(t *testing.T) {
+	var bs []*fileBuilder
+	for _, p := range []string{"a", "b"} {
+		db := pyFile(t, p+"/pkg/shared.py", "pkg.shared").imp("C", "pkg.catalog", "C").imp("MainDb", "pkg.db", "MainDb")
+		db.fr.Project = p
+		app := pyFile(t, p+"/app/run.py", "app.run").imp("C", "pkg.shared", "C").imp("MainDb", "pkg.shared", "MainDb")
+		app.fr.Project = p
+		f := app.fn("run")
+		app.assign(f, 10, "db", `MainDb(?)`)
+		app.call(f, 11, `db.query(C.users, q)`)
+		bs = append(bs, db, app)
+	}
+	wantRows(t, recognise(t, 5, bs...),
+		"a/app/run.py:11 from=run read extracted "+users,
+		"b/app/run.py:11 from=run read extracted "+users,
+	)
+}
+
 func TestWildcardReexportCarriesOnlyExportedNames(t *testing.T) {
 	cat := pyFile(t, "pkg/catalog.py", "pkg.catalog")
 	cat.class("C", "") // not exported: a literal __all__ leaves it out

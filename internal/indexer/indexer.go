@@ -197,6 +197,12 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 	pipelineStart := time.Now()
 	stats := &Stats{}
 
+	// Before anything is stored: files a failed run stored count as unchanged
+	// in the next run, which would then not embed them.
+	if err := idx.checkMigrated(ctx); err != nil {
+		return nil, err
+	}
+
 	// ── Step 1: Census ──────────────────────────────────────────────────
 	logger.Step("Step 1: Census")
 	stepStart := time.Now()
@@ -261,6 +267,17 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 	}
 	if len(work) == 0 && deleted == 0 && healthy {
 		logger.Info("nothing to do — index is up to date")
+		// Model facts are read from the parse alone: a member indexed before
+		// spec 013 needs no new resolution.
+		modelsOK, err := idx.modelTablesCurrent(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if !modelsOK {
+			if err := idx.modelTablesStep(ctx, syntaxFiles); err != nil {
+				return nil, err
+			}
+		}
 		// A declaration change takes effect without a file change: recognise
 		// again, with hop edges from an in-memory resolution (research R9).
 		var links dataLinks
@@ -571,6 +588,11 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 		return nil, err // no C# or Python source: empty facts, so the member needs no re-index
 	}
 
+	// ── Step 9a: Model tables ───────────────────────────────────────────
+	if err := idx.modelTablesStep(ctx, syntaxFiles); err != nil {
+		return nil, err
+	}
+
 	// ── Step 9b: Data access ────────────────────────────────────────────
 	if idx.data != nil {
 		logger.Step("Step 9b: Data access")
@@ -750,6 +772,9 @@ func (idx *Indexer) completeWithoutSources(ctx context.Context, stats *Stats, de
 		logger.Info("data access: cleared, no source files")
 	}
 	if err := idx.dispatchStep(ctx, nil, resolve.Resolution{}); err != nil {
+		return nil, err
+	}
+	if err := idx.modelTablesStep(ctx, nil); err != nil {
 		return nil, err
 	}
 	logger.Warn(OutcomeNoSupportedFiles+": nothing to index (looked for .go, .cs and .py files)", "repo", idx.repo)

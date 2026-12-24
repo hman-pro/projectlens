@@ -140,33 +140,15 @@ func dataMetrics(edges []storage.DataEdge, matched []string) map[string]any {
 // the smallest line; a reference is dropped when that source reads or writes
 // the node.
 func (idx *Indexer) dataEdges(ctx context.Context, files []syntax.FileResult, accesses []dataaccess.Access) ([]storage.DataEdge, error) {
-	byPath := make(map[string]*syntax.FileResult, len(files))
-	for i := range files {
-		byPath[files[i].Path] = &files[i]
-	}
-	shared := sharedScips(files)
-
-	symIDs := map[string]map[string]int64{}
-	symbolIDs := func(lang string) (map[string]int64, error) {
-		if m, ok := symIDs[lang]; ok {
-			return m, nil
-		}
-		m, err := idx.db.GetSymbolIDsByLanguage(ctx, lang)
-		if err != nil {
-			return nil, fmt.Errorf("indexer: symbol ids for %s: %w", lang, err)
-		}
-		symIDs[lang] = m
-		return m, nil
-	}
-	var filePaths []string
+	var modulePaths []string
 	for _, a := range accesses {
 		if a.FromSymbol < 0 {
-			filePaths = append(filePaths, filepath.FromSlash(a.File))
+			modulePaths = append(modulePaths, a.File)
 		}
 	}
-	fileIDs, err := idx.db.FileIDsByPaths(ctx, filePaths)
+	sources, err := idx.newSources(ctx, files, modulePaths)
 	if err != nil {
-		return nil, fmt.Errorf("indexer: file ids: %w", err)
+		return nil, err
 	}
 
 	type edgeKey struct {
@@ -182,37 +164,13 @@ func (idx *Indexer) dataEdges(ctx context.Context, files []syntax.FileResult, ac
 	better := dataaccess.Preferred
 	index := map[edgeKey]int{}
 	var kept []candidate
-	noRow, sharedID := 0, 0
 	for _, a := range accesses {
-		srcType, srcID := "file", int64(0)
-		if a.FromSymbol < 0 {
-			id, ok := fileIDs[filepath.FromSlash(a.File)]
-			if !ok {
-				noRow++
-				continue
-			}
-			srcID = id
-		} else {
-			fr := byPath[a.File]
-			if fr == nil || a.FromSymbol >= len(fr.Symbols) {
-				noRow++
-				continue
-			}
-			scip := fr.Symbols[a.FromSymbol].Scip
-			if shared[fr.Language][scip] {
-				sharedID++
-				continue
-			}
-			ids, err := symbolIDs(fr.Language)
-			if err != nil {
-				return nil, err
-			}
-			id, ok := ids[scip]
-			if !ok {
-				noRow++
-				continue
-			}
-			srcType, srcID = "symbol", id
+		srcType, srcID, ok, err := sources.of(ctx, a.File, a.FromSymbol)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
 		}
 		node := storage.DataNode{Kind: a.Node.Kind, Database: a.Node.Database, Name: a.Node.Name,
 			Catalog: a.Node.Catalog, Member: a.Node.Member}
@@ -232,9 +190,7 @@ func (idx *Indexer) dataEdges(ctx context.Context, files []syntax.FileResult, ac
 			kept = append(kept, candidate{e, a})
 		}
 	}
-	if noRow > 0 || sharedID > 0 {
-		logger.Info("data access: skipped accesses", "no_source_row", noRow, "shared_scip", sharedID)
-	}
+	sources.logSkipped("data access: skipped accesses")
 
 	type srcNode struct {
 		srcType string

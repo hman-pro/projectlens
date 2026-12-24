@@ -188,7 +188,8 @@ type DataNodeFilter struct {
 }
 
 // DataNodeRow is one datastore_tables row: a code-derived node (origin
-// "code") or a migration table (origin "migration", with its Columns).
+// "code"), a migration table (origin "migration", with its Columns) or a
+// table a model maps (origin "model").
 type DataNodeRow struct {
 	DataNode
 	ID      int64
@@ -196,8 +197,8 @@ type DataNodeRow struct {
 	Columns json.RawMessage // migration tables; nil otherwise
 }
 
-// DataAccessLine is one edge into a datastore node, of either provenance
-// (data_access or sql_scanner), with its source: a symbol (name, kind,
+// DataAccessLine is one edge into a datastore node, of any provenance
+// (data_access, sql_scanner or orm), with its source: a symbol (name, kind,
 // receiver, SCIP id, file, first line) or a file (path only).
 type DataAccessLine struct {
 	NodeID          int64
@@ -218,8 +219,10 @@ type DataAccessLine struct {
 	// Package and Language are the source symbol's; empty for a file source.
 	Package  string
 	Language string
-	// Line is properties.line when set (data_access), else LineStart.
+	// Line is properties.line when set (data_access, orm), else LineStart.
 	Line int
+	// Mapped is not stored: an answer sets it on a line into a model's table.
+	Mapped bool
 }
 
 // CatalogValues returns the stored values of every catalog member, ordered
@@ -247,7 +250,7 @@ func (db *DB) CatalogValues(ctx context.Context) ([]CatalogValue, error) {
 	return out, nil
 }
 
-// DataNodes returns the datastore nodes of both origins that match f,
+// DataNodes returns the datastore nodes of every origin that match f,
 // ordered by kind, database, name, catalog, member and origin.
 func (db *DB) DataNodes(ctx context.Context, f DataNodeFilter) ([]DataNodeRow, error) {
 	rows, err := db.Pool.Query(ctx, `
@@ -307,8 +310,8 @@ const dataAccessLinesQuery = `
 const dataAccessLinesOrder = `
 	ORDER BY f.path COLLATE "C", line, e.target_id, e.edge_type, e.provenance, e.source_type, e.source_id`
 
-// DataAccessLines returns the access lines of the given nodes, both
-// provenances, ordered by file path and line.
+// DataAccessLines returns the access lines of the given nodes, every
+// provenance, ordered by file path and line.
 func (db *DB) DataAccessLines(ctx context.Context, nodeIDs []int64) ([]DataAccessLine, error) {
 	if len(nodeIDs) == 0 {
 		return nil, nil
@@ -318,7 +321,7 @@ func (db *DB) DataAccessLines(ctx context.Context, nodeIDs []int64) ([]DataAcces
 }
 
 // DataAccessBySource returns the access lines whose source is the symbol,
-// both provenances, ordered by file path and line.
+// every provenance, ordered by file path and line.
 func (db *DB) DataAccessBySource(ctx context.Context, symbolID int64) ([]DataAccessLine, error) {
 	return db.dataAccessLines(ctx, "data access by source",
 		`e.source_type = 'symbol' AND e.source_id = $1`+dataAccessLinesOrder, symbolID)

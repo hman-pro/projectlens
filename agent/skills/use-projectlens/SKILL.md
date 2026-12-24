@@ -325,7 +325,7 @@ These are the recurring shapes. Follow them — don't reinvent.
 2. `ambiguous: true` means the name exists in several databases
    (`candidates[]`): call again with `database` (and `kind`), or with
    `repo` for a SQL table candidate that carries one (each repository's
-   migration tables are its own database). Do not merge or pick one
+   SQL tables are its own database). Do not merge or pick one
    yourself. `not_found` and `ambiguous` answers still carry
    `unresolved[]` when there are any.
 3. Read the trust on each line: `extracted` is a direct access; `inferred`
@@ -349,6 +349,23 @@ These are the recurring shapes. Follow them — don't reinvent.
    the list may still reach the container through an untyped parameter or a
    second library, which are not linked. `through` on a line or an
    unresolved call is the interface method the call passes.
+   **SQL tables of Django models** (`provenance: orm`, `models[]` names the
+   classes) read differently:
+   - `extracted`: the code names the model, whose table name is stated.
+     `inferred`: the table name is Django's default, or the model is known
+     through a variable, a type or a project method (`via`). `ambiguous`:
+     the code allows several models, so the table itself is unsure and the
+     line has no `candidate_databases`; read the call site.
+   - `reference`: the code uses the table, but the direction is unknown (a
+     project method that shows no read or write, or `raw()`). Before a schema
+     change, treat it as a possible writer and open it.
+   - `model_tables_missing[]` names repositories whose model tables are
+     unknown until `lens reindex` runs there. A `not_found` or an empty
+     answer proves nothing about them.
+   - Lines are the code that makes the access, never its callers: use
+     `get_symbol_context` on a reader or writer for those.
+   - Go lines (`sql_scanner`) are missing if `index-datastore` has not run
+     since the last code run that changed the Go files.
 4. `get_symbol_context` on the most relevant writer to confirm the path;
    its `data_access[]` lists everything that symbol touches, including
    containers it reaches through a helper in another repository (`via_repo`).
@@ -359,8 +376,13 @@ For an overview ("what containers exist, and who touches them?") call
 `unresolved_call_count` counts unresolved calls across the workspace (not
 `unresolved_count`: catalog members without a value). Containers are
 recognised only when the workspace declares its data (`datastore.data`);
-with no declaration only SQL tables from migrations appear, and
-`index_status` shows a `data` block per member when there is one.
+with no declaration only SQL tables appear, from `.sql` migrations and from
+Django models (kind `sql`; listed even when no code uses them).
+`index_status` shows a `data` block per member when there is a declaration,
+and always `model_tables`: `null` means unknown, re-index the member, not
+"no tables". Its `models_without_table` and `unattached` counts are the known
+gaps; when they are not 0, say that the list of readers and writers may be
+incomplete. `accesses` and `unattached` are not parts of one total.
 
 ## Anti-patterns
 
@@ -389,10 +411,12 @@ These are the failure modes to avoid:
 - **gRPC, queue and generated-client dependencies** and **imports** — not
   recorded; use `repo: "*"` to find same-named symbols, then Read/Grep the
   call sites. (HTTP calls between services: `get_http_links`.)
-- **SQL or ORM access from C#/Python** — `get_data_context` lists a SQL
-  table's columns, but its SQL readers/writers come from the Go SQL
-  scanner, not C#/Python ORM code. Declared document-database access from
-  C#/Python is covered.
+- **SQL strings in C#/Python and ORMs other than Django** (EF Core,
+  SQLAlchemy, cursors) — not recorded, so a table without such readers may
+  still have them: Read/Grep. Covered: Django models, SQL in Go, and declared
+  document-database access from C#/Python. For Django, tables reached
+  through a relation, columns of a table with no `.sql` migration, and models
+  defined in another repository are not covered.
 - Questions about **the user's own intent or this conversation** — answer
   from context.
 
@@ -497,12 +521,12 @@ payload — text is for humans, fields are for you.
 | `search_code` | `SearchCodePayload` | `hits[].repo`, `hits[].scip_symbol`, `degradation{degraded,reason,fallback}`, `hits[].evidence`, `hits[].language`, `scope` |
 | `get_symbol_context` | `SymbolContextPayload` | `repo`, `target.scip_symbol`, `target.evidence`, `callers[]`, `callees[]`, `implementors[]`, `bases[]`, `derived[]` (each with `scip_symbol`, `provenance`, `confidence_class`), `data_access[]` (`direction`, `kind`, `database`, `name`, `line`, `confidence_class`, `provenance`, `via`, `hops`, `via_scip`, `calls`, `via_repo`, `through`, `candidate_databases`; absent when none), `dispatch{through,through_scip,through_repo,implementations}` on dispatched `callers[]`/`callees[]`, `dispatch_over_cap[]`, `reindex_needed[]`, `trust.worst_class`; or `ambiguous`, `candidates[]`, `candidate_count` |
 | `get_package_summary` | `PackageSummaryListPayload` | `packages[]` (each: `repo`, `generated_at`, `age_minutes`, `stale`, `exported_symbols[]`), home first; `scope` |
-| `get_data_context` | `DataContextPayload` | `name`, `kind`, `database`, `not_found`, `ambiguous` + `candidates[]` (`kind`, `database`, `repo` for SQL tables), `columns[]` (SQL tables), `repos[]` (`repo`, `readers`, `writers`, `references` (full counts), `lines[]`, `reference_lines[]`: `direction` ∈ `read\|write\|both\|reference`, `symbol`, `kind`, `scip_symbol`, `file_path`, `line`, `confidence_class`, `provenance` ∈ `data_access\|sql_scanner`, `via`, `via_scip`, `calls`, `via_repo`, `hops`, `through`, `candidate_databases`), `unresolved[]` + `unresolved_count`, `unresolved_calls[]` (`repo`, `symbol`, `file_path`, `line`, `name`, `candidates`, `through`) + `unresolved_call_count`, `reindex_needed[]`, `truncated` (lines capped at 200), `trust.worst_class`, `scope` |
-| `list_data_containers` | `DataListPayload` | `databases[]` (`kind`, `database`, `containers[]`: `name`, `repo` (SQL tables only), `readers`, `writers`, `references`, `repos[]`), `unresolved_count`, `unresolved_call_count`, `reindex_needed[]`, `scope` |
+| `get_data_context` | `DataContextPayload` | `name`, `kind`, `database`, `not_found`, `ambiguous` + `candidates[]` (`kind`, `database`, `repo` for SQL tables), `columns[]` (SQL tables from migrations), `models[]` (`repo`, `model`, `file_path`, `line`, `name_source`), `repos[]` (`repo`, `readers`, `writers`, `references` (full counts), `lines[]`, `reference_lines[]`: `direction` ∈ `read\|write\|both\|reference`, `symbol`, `kind`, `scip_symbol`, `file_path`, `line`, `confidence_class`, `provenance` ∈ `data_access\|sql_scanner\|orm`, `via`, `via_scip`, `calls`, `via_repo`, `hops`, `through`, `candidate_databases`), `unresolved[]` + `unresolved_count`, `unresolved_calls[]` (`repo`, `symbol`, `file_path`, `line`, `name`, `candidates`, `through`) + `unresolved_call_count`, `reindex_needed[]`, `model_tables_missing[]`, `truncated` (lines capped at 200), `trust.worst_class`, `scope` |
+| `list_data_containers` | `DataListPayload` | `databases[]` (`kind`, `database`, `containers[]`: `name`, `repo` (SQL tables only), `readers`, `writers`, `references`, `repos[]`), `unresolved_count`, `unresolved_call_count`, `reindex_needed[]`, `model_tables_missing[]`, `scope` |
 | `get_http_links` | `HTTPCallersPayload` (callers), `HTTPDependenciesPayload`, `HTTPDependentsPayload`, `HTTPMapPayload` | `mode`, `endpoint{identity,repo,methods,route,handler,scip_symbol}`, `callers{matched,model_linked,possible}[]`, `unresolved[]`, `unresolved_total`, `unresolved_capped`, `ambiguous`, `candidates[]`, `not_found`; `not_ruled_out[]`, `not_ruled_out_total`, `not_ruled_out_by_member`, `not_ruled_out_capped`, `not_fit[]` (empty unless `not_fit_repo` is given), `not_fit_total`, `not_fit_by_member`, `host_map_declared`, `members_without_path_state[]`, `members_without_value_sets[]`; callers carry `label`, `provenance`, `confidence_class`, `confidence`, `endpoint`, `evidence`, `rank`, `external_host`, `path_state`, `path_source`, `path_source_name`, `path_values`, `path_patterns`, `path_open_reason`, `measured`; `members_without_facts[]`, `link_run` |
 | `get_change_history` | `ChangeHistoryPayload` | `repo`, `target_kind` ∈ `file\|symbol`, `evidence` (set when symbol), `records[]`; or `ambiguous`, `candidates[]`, `candidate_count` |
 | `get_coupling` | `CouplingPayload` | `repo`, `coupled[].strength`, `min_strength` |
-| `index_status` | `IndexStatusPayload` | `workspace`, `home?`, `members[]` (`repo`, `state` ∈ `ready\|missing\|not_indexed\|not_ready`, `indexed_commit`, `head`, `dirty`, `stale` (ready only), `last_run`, `stages`, `languages`, `data?` (when the workspace declares data: `accesses`, `extracted`, `inferred`, `ambiguous`, `references`, `unresolved`; stage `metrics.data` also has `outbound_calls`, `reexports`)), `data_declarations_unmatched?` (declared entries no member matched, judged over every member whatever the scope; `[]` when all match, absent when it cannot be judged), `workspace_run?`, `providers[].state` ∈ `reachable\|configured\|not_configured\|error`, `scope`; `repo: "*"` or no home lists every member |
+| `index_status` | `IndexStatusPayload` | `workspace`, `home?`, `members[]` (`repo`, `state` ∈ `ready\|missing\|not_indexed\|not_ready`, `indexed_commit`, `head`, `dirty`, `stale` (ready only), `last_run`, `stages`, `languages`, `data?` (when the workspace declares data: `accesses`, `extracted`, `inferred`, `ambiguous`, `references`, `unresolved`; stage `metrics.data` also has `outbound_calls`, `reexports`), `model_tables` (`tables`, `models_without_table`, `accesses`, `unattached` by reason; `null` = re-index, absent = not indexed)), `data_declarations_unmatched?` (declared entries no member matched, judged over every member whatever the scope; `[]` when all match, absent when it cannot be judged), `workspace_run?`, `providers[].state` ∈ `reachable\|configured\|not_configured\|error`, `scope`; `repo: "*"` or no home lists every member |
 | `save_knowledge` | `SaveKnowledgePayload` | `knowledge_scope`, `repo`, `id`, `embedded`, `deduped`, `anchors_resolved`, `anchors_unresolved[]` |
 | `search_knowledge` | `SearchKnowledgePayload` | `entries[].knowledge_scope` ∈ `repo\|workspace`, `entries[].repo` (repo entries), `entries[].matched_via` ∈ `vector\|anchor\|both`, `scope` |
 

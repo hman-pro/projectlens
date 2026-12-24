@@ -300,6 +300,18 @@ func TestDataContextPayloadJSONKeys(t *testing.T) {
 		"name", "kind", "database", "not_found", "ambiguous", "unresolved", "unresolved_count", "truncated", "scope")
 }
 
+// Spec 013 adds models and model_tables_missing, both absent when empty.
+func TestModelTablesJSONKeys(t *testing.T) {
+	assertKeys(t, "DataContextPayload with models",
+		DataContextPayload{Name: "shop_orders", Repos: []RepoDataAccess{}, Models: []MappedModelRef{{}}, ModelTablesMissing: []string{"a"}, Scope: fullScope()},
+		"name", "kind", "database", "not_found", "ambiguous", "models", "repos", "truncated", "scope", "model_tables_missing")
+	assertKeys(t, "built-in MappedModelRef", MappedModelRef{Repo: "a", Model: "django.contrib.auth.models.User", NameSource: "builtin"},
+		"repo", "model", "file_path", "line", "name_source")
+	assertKeys(t, "DataListPayload with model_tables_missing",
+		DataListPayload{Databases: []DataDatabase{}, ModelTablesMissing: []string{"a"}, Scope: fullScope()},
+		"databases", "unresolved_count", "unresolved_call_count", "scope", "model_tables_missing")
+}
+
 func TestDataAccessPayloadJSONKeys(t *testing.T) {
 	assertKeys(t, "extracted DataAccessHit", DataAccessHit{Direction: "read", Kind: "cosmos", Database: "main", Name: "users", Line: 4},
 		"direction", "kind", "database", "name", "line", "confidence_class", "provenance")

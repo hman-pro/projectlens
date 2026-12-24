@@ -21,6 +21,15 @@ type FileRecord struct {
 	IndexedAt        time.Time `json:"indexed_at"`
 }
 
+// HasFiles reports whether any file of the language is stored.
+func (db *DB) HasFiles(ctx context.Context, language string) (bool, error) {
+	var ok bool
+	if err := db.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM files WHERE language = $1)`, language).Scan(&ok); err != nil {
+		return false, fmt.Errorf("storage: has %s files: %w", language, err)
+	}
+	return ok, nil
+}
+
 // UpsertFile inserts a new file record or updates it if the path already exists.
 // It returns the id of the upserted row.
 func (db *DB) UpsertFile(ctx context.Context, f *FileRecord) (int64, error) {

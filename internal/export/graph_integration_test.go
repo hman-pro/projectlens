@@ -84,6 +84,16 @@ func seedGraph(t *testing.T, db *storage.DB) graphFixture {
 	}); err != nil {
 		t.Fatalf("insert edges: %v", err)
 	}
+	// A mapped table and its orm edge (spec 013) are not exported: neither a
+	// node, an edge nor a skipped edge.
+	if err := db.ReplaceModelTables(ctx, storage.ModelTablesFacts{
+		Version: storage.ModelTablesVersion,
+		Models:  []storage.MappedModel{{Framework: "django", Model: "shop.models.Order", Table: "shop_orders", NameSource: "explicit", FilePath: "shop/models.py", Line: 1}},
+		Edges: []storage.TableEdge{{SourceType: "symbol", SourceID: sym["Save"], Table: "shop_orders", EdgeType: "reads_table",
+			ConfidenceClass: "extracted", Confidence: 1}},
+	}); err != nil {
+		t.Fatalf("replace model tables: %v", err)
+	}
 	return graphFixture{
 		edgeTypes: map[string]string{
 			"calls":           "callgraph",
