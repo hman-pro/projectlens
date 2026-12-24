@@ -51,7 +51,7 @@ table name, asked for each.
 
 **Independent Test**: a manager with a reading, a writing and an unclear method, and a caller of each.
 
-- [ ] T010 [US2] Managers and project methods in internal/dataaccess/django_models.go and internal/dataaccess/django_access.go (FR-009, FR-010, research.md R4): `from_queryset`, `as_manager`, inherited and renamed managers, `super()`, methods calling methods, a cycle, a class-body alias, a method no member defines; `via` and `via_scip`; tests in internal/dataaccess/django_access_test.go and one end-to-end case in internal/mcpserver/modeltables_integration_test.go
+- [X] T010 [US2] Managers and project methods in internal/dataaccess/django_models.go and internal/dataaccess/django_access.go (FR-009, FR-010, research.md R4): `from_queryset`, `as_manager`, inherited and renamed managers, `super()`, methods calling methods, a cycle, a class-body alias, a method no member defines; `via` and `via_scip`; tests in internal/dataaccess/django_access_test.go and one end-to-end case in internal/mcpserver/modeltables_integration_test.go
 
 ---
 

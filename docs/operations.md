@@ -474,7 +474,7 @@ Django model classes give a member its SQL tables, and the code that queries a m
   | `extracted` | The code names the model, and the table name is stated in `Meta.db_table` or is one of Django's own. |
   | `inferred` | The table name is Django's default, or the model is known through a variable, a declared type, `self` or a project method. |
   | `ambiguous` | The code allows several models. There is one line under each candidate table, up to `resolution.ambiguity_cap`; above it the access is unattached. |
-  | direction `reference` | The table is used, but the direction is unknown: a project method whose body shows no access or cannot be found, or `raw()`. Treat it as a possible writer. |
+  | direction `reference` | The table is used, but the direction is unknown: a project method whose body shows no access, cannot be found, or calls `save()`, `delete()` or the like on something it does not show, or `raw()`. Treat it as a possible writer. |
 
 - **Status.** `lens status` and `index_status` show `model_tables` for each indexed member, declaration or not:
 
@@ -490,7 +490,7 @@ Django model classes give a member its SQL tables, and the code that queries a m
   | `no_table_name` | The model's table name is not readable. |
   | `abstract_model` | The code names only an abstract model (`cls.objects` in one, for example). |
   | `too_many_models` | More models are possible than `resolution.ambiguity_cap`. |
-  | `unknown_instance` | `save()` or `delete()` on a name that holds a model instance in one place and something unknown in another. |
+  | `unknown_instance` | `save()` or `delete()` on a name that holds a model instance in one place and something unknown in another, or on what a manager method of the project returns when its body does not show a row of the model. |
 
 - **Members indexed before this feature** have no model facts: `model_tables` is `null` (text: `model tables: unknown, re-index`), and `get_data_context` and `list_data_containers` name those that hold Python files in `model_tables_missing[]`. Unknown does not mean no tables. Run `lens reindex` for each; `--full` is not needed.
 - **Limits.** Not covered:

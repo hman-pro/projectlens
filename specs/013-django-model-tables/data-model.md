@@ -38,7 +38,8 @@ The down migration deletes `orm` edges and `model` rows before restoring the CHE
 
 `unknown_model` (the name resolves to no model of the member), `no_table_name`, `abstract_model`,
 `too_many_models` (above `resolution.ambiguity_cap`), `unknown_instance` (`save()` or `delete()` on a
-name that some binding shows to be a model instance, while another binding is unknown). A `save()` on a
+name that some binding shows to be a model instance, while another binding is unknown, or on what a
+project manager method returns when its body does not show a row of the model). A `save()` on a
 name nothing connects to a model is not an access and is not counted.
 
 ## Lifecycle
