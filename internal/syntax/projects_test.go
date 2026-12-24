@@ -266,6 +266,73 @@ func TestPythonModulePath(t *testing.T) {
 	}
 }
 
+// TestProjectFor_ManagePy covers when a manage.py marks an import root: it is
+// Django's, not inside a package, and not in a src/ that already is one.
+func TestProjectFor_ManagePy(t *testing.T) {
+	const dj = "import sys\n\nfrom django.core.management import execute_from_command_line\n\nexecute_from_command_line(sys.argv)\n"
+	backend := map[string]string{"backend/manage.py": dj}
+
+	tests := []struct {
+		name       string
+		markers    []string
+		files      map[string]string
+		path       string
+		wantKey    string
+		wantModule string
+	}{
+		{"no other marker", []string{"backend/manage.py"}, backend,
+			"backend/shop/models.py", "backend", "shop.models"},
+		{"the file itself", []string{"backend/manage.py"}, backend,
+			"backend/manage.py", "backend", "manage"},
+		{"code beside the directory", []string{"backend/manage.py"}, backend,
+			"tools/run.py", "", "tools.run"},
+		{"settings string only", []string{"backend/manage.py"},
+			map[string]string{"backend/manage.py": "import os\nos.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"shop.settings\")\n"},
+			"backend/shop/models.py", "backend", "shop.models"},
+		{"packaging file above", []string{"pyproject.toml", "backend/manage.py"}, backend,
+			"backend/shop/models.py", "backend", "shop.models"},
+		{"packaging file beside", []string{"backend/setup.py", "backend/manage.py"}, backend,
+			"backend/shop/models.py", "backend", "shop.models"},
+		{"repository root", []string{"manage.py"}, map[string]string{"manage.py": dj},
+			"shop/models.py", "", "shop.models"},
+		{"not Django", []string{"backend/manage.py"},
+			map[string]string{"backend/manage.py": "from flask_script import Manager\n"},
+			"backend/shop/models.py", "", "backend.shop.models"},
+		{"inside a package", []string{"pkg/manage.py"},
+			map[string]string{"pkg/manage.py": dj, "pkg/__init__.py": ""},
+			"pkg/models.py", "", "pkg.models"},
+		{"src with no marker", []string{"src/manage.py"}, map[string]string{"src/manage.py": dj},
+			"src/shop/models.py", "", "shop.models"},
+		{"src under a project", []string{"svc/src/manage.py", "svc/pyproject.toml"},
+			map[string]string{"svc/src/manage.py": dj},
+			"svc/src/shop/models.py", "svc", "shop.models"},
+		{"src under a manage.py project", []string{"svc/src/manage.py", "svc/manage.py"},
+			map[string]string{"svc/src/manage.py": dj, "svc/manage.py": dj},
+			"svc/src/shop/models.py", "svc", "shop.models"},
+		{"src that is not an import root", []string{"a/src/manage.py"}, map[string]string{"a/src/manage.py": dj},
+			"a/src/shop/models.py", "a/src", "shop.models"},
+		{"unreadable", []string{"backend/manage.py"}, nil,
+			"backend/shop/models.py", "", "backend.shop.models"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			idx := BuildProjectIndex(tt.markers, fakeFS(tt.files))
+			if got := idx.ProjectFor("python", tt.path).Key; got != tt.wantKey {
+				t.Errorf("Key = %q, want %q", got, tt.wantKey)
+			}
+			if got := idx.PythonModulePath(tt.path); got != tt.wantModule {
+				t.Errorf("module = %q, want %q", got, tt.wantModule)
+			}
+		})
+	}
+	t.Run("nil readFile", func(t *testing.T) {
+		idx := BuildProjectIndex([]string{"backend/manage.py"}, nil)
+		if got := idx.ProjectFor("python", "backend/shop/models.py").Key; got != "" {
+			t.Errorf("Key = %q, want \"\"", got)
+		}
+	})
+}
+
 func TestIsProjectMarker(t *testing.T) {
 	tests := map[string]bool{
 		"svc/Svc.csproj":          true,
@@ -273,6 +340,9 @@ func TestIsProjectMarker(t *testing.T) {
 		"a/setup.py":              true,
 		"a/b/setup.cfg":           true,
 		"a/setup.py.orig":         false,
+		"a/manage.py":             true,
+		"a/manage.pyc":            false,
+		"a/my_manage.py":          false,
 		"a/csproj.txt":            false,
 		"a/Directory.Build.props": false,
 		"a/main.py":               false,
