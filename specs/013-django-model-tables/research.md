@@ -68,7 +68,8 @@
 
 - **Decision:** a name holds an instance of model M when every binding in the function agrees: a call
   of M; a chain on M's manager that ends in a step returning a row (`get`, `first`, `last`, `create`,
-  `earliest`, `latest`, or a project method); `iter` over a chain that returns rows (not `values`,
+  `earliest`, `latest`, or a project method whose
+  body returns such a row; a result nobody can read makes `save()` and `delete()` on it unattached); `iter` over a chain that returns rows (not `values`,
   `values_list`, `aggregate`, `count`, `exists`, `dates`, `datetimes`, `in_bulk`); `first` of
   `get_or_create` or `update_or_create`; a parameter or local whose declared type is M; `self` in a
   method of a concrete model, `super().save()` and `super().delete()` there included. A variable of an
