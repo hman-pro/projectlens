@@ -409,7 +409,7 @@ Rules worth knowing:
 - **Test code is skipped and not configurable:** Go `*_test.go`; Python `test_*.py`, `*_test.py`, `conftest.py`, and anything under `tests/` or `test/`; C# files under a test project (a `.csproj` named `*.Tests`/`*.Test`, or one that sets `<IsTestProject>true` or references a test framework or test SDK by its exact package id; otherwise `<IsTestProject>false` keeps it production; rule and ids in [spec 001 R10](../specs/001-multi-language-indexing/research.md#r10-test-project-detection-for-c)).
 - **Directory pruning:** the census never descends into hidden directories or into directories a global exclude pattern covers. The built-in C#/Python excludes never prune, because a Go file under `bin/` must still be found.
 - **Legacy entries still work:** a pattern with no glob metacharacter, such as `vendor/`, matches as a path-segment substring, as before.
-- **Project boundaries** for resolution come from the tree, not config: the nearest `*.csproj` for C#, the nearest `pyproject.toml`/`setup.py`/`setup.cfg` for Python (module paths are relative to its `src/` when present). `setup.py` is read only as a project marker; it is not indexed as Python source.
+- **Project boundaries** for resolution come from the tree, not config: the nearest `*.csproj` for C#, the nearest `pyproject.toml`/`setup.py`/`setup.cfg` for Python (module paths are relative to its `src/` when present). `setup.py` is read only as a project marker; it is not indexed as Python source. Django's `manage.py` also marks its directory, and stays indexed, when the file names `django.core.management` or `DJANGO_SETTINGS_MODULE`, has no `__init__.py` beside it, and is not in a `src/` that module paths already leave out. If that guess is wrong, put a `pyproject.toml` in the directory that is the import root.
 
 ### Data Containers
 
@@ -495,13 +495,14 @@ Django model classes give a member its SQL tables, and the code that queries a m
   | `unknown_instance` | `save()` or `delete()` on a name that holds a model instance in one place and something unknown in another, or on what a manager method of the project returns when its body does not show a row of the model. |
 
 - **Members indexed before this feature** have no model facts: `model_tables` is `null` (text: `model tables: unknown, re-index`), and `get_data_context` and `list_data_containers` name those that hold Python files in `model_tables_missing[]`. Unknown does not mean no tables. Run `lens migrate`, then `lens reindex` for each; `--full` is not needed.
+- **Django projects marked only by `manage.py`**, in a member indexed before `manage.py` counted, change module names and symbol ids (`backend.shop.models` becomes `shop.models`). The next `lens reindex` stores them again; `--full` is not needed. Knowledge saved against one of those symbols loses its link to it.
 - **Limits.** Not covered:
   - EF Core, SQLAlchemy, and raw SQL in C#/Python (cursors, and the SQL inside `raw()`).
   - Columns, keys and relations from model fields; Django migrations are not replayed, so a table known only from a model has no `columns`.
   - Tables reached through a relation (`select_related`, `order.items`, `filter(user__name=...)`) and the join tables of many-to-many fields.
   - Callers of an accessing function. Only the code that makes the access is listed.
   - A model defined in another member (its accesses are `unknown_model`), and a class whose only model base comes from an installed library (it is not listed as a model).
-  - Django code in a subdirectory (`backend/manage.py`) with no `pyproject.toml`, `setup.py` or `setup.cfg` there. Modules are then named from the repository root (`backend.shop.models`), so `from shop.models import Order` does not resolve: most accesses are missing, and a model whose abstract base is imported that way, or a save on its instance, is not even counted. Workaround: add one of those marker files to the directory and run `lens reindex --full` (the symbol ids change).
+  - Names shared between a Django project in a subdirectory and code outside it. `backend/manage.py` makes `backend/` a Python project of its own, so an import of a package beside `backend/` does not resolve, nor does an `example/manage.py` project's import of the library at the repository root.
   - Telling a declared `sql` container without a `database` from a mapped table of the same name in one member: the answer is ambiguous, and no second call picks one.
   - Which database: `using(...)` and routers are ignored, and services that share one database each show their own table.
   - Tests and Django `migrations` packages.

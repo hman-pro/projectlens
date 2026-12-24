@@ -84,7 +84,8 @@ Bounds name resolution (FR-015, FR-017).
 - **C#:** the nearest ancestor directory that contains a `*.csproj`. Its key is that
   `.csproj` file's repo-relative path.
 - **Python:** the nearest ancestor directory that contains `pyproject.toml`, `setup.py`,
-  or `setup.cfg`. Its key is that directory.
+  `setup.cfg`, or a Django `manage.py` that is not inside a package or a `src/` module
+  paths already leave out. Its key is that directory.
 - **Go:** the whole repo (one module at the root).
 - **No marker found:** an implicit project per language at the repo root (key `""`).
 
