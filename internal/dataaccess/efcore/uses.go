@@ -411,6 +411,9 @@ const lambdaType = "=>"
 // argType is the type of an argument that holds no value of the walk, as far as
 // the source shows it.
 func (w *walker) argType(n *syntax.Node) tref {
+	if n == nil {
+		return tref{}
+	}
 	switch n.Kind {
 	case "lambda_expression", "anonymous_method_expression":
 		return tref{name: lambdaType}
@@ -718,7 +721,9 @@ func (w *walker) keep(t, v *value) *value {
 		return nil
 	}
 	t = t.copy()
-	t.was = v
+	if t.was = v; v.was != nil { // one step back is enough
+		t.was = v.was
+	}
 	return t
 }
 

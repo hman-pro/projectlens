@@ -364,3 +364,20 @@ func TestUsesAreSeparate(t *testing.T) {
 		t.Errorf("a function without budget left takes another's access: %v", got)
 	}
 }
+
+// The arguments of a call on a name that keeps its written type are evaluated
+// once, however deep the calls nest.
+func TestNestedCallsAreCheap(t *testing.T) {
+	call := "o"
+	for range 40 {
+		call = "s.Same(" + call + ")"
+	}
+	in := shop(`interface IStore<K> { Order Same(Order o); } class Store<K> : IStore<K> { public Order Same(Order o) => o; } class S(ShopContext db) { void M(Order o) { db.Set<Order>(); IStore<int> s = new Store<int>(); ` + call + `; } }`).input(t)
+	done := make(chan bool, 1)
+	go func() { Recognise(in); done <- true }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("still running")
+	}
+}

@@ -217,28 +217,47 @@ func (w *walker) callOn(v *value, nameNode, n *syntax.Node) *value {
 	return w.unknownCall(v, name, nameNode, n)
 }
 
+// callArgs are the evaluated arguments of a call: without its lambdas, and all.
+type callArgs struct{ plain, all []*value }
+
 // methodOn calls a method the member defines on a type of its own: what it
 // declares to return. Its body is read only for what it does to a loaded row
 // it is called on, and for the model builder.
 func (w *walker) methodOn(v *value, name string, nameNode, n *syntax.Node) (*value, bool) {
+	return w.methodWith(v, name, nameNode, n, nil)
+}
+
+// methodWith is methodOn with the arguments already evaluated, when given.
+func (w *walker) methodWith(v *value, name string, nameNode, n *syntax.Node, given *callArgs) (*value, bool) {
 	c := w.r.c
 	ms, in := c.methods(v.in, name)
 	if len(ms) == 0 {
 		if m, ok := w.memberOf(v, name, nameNode); ok && m.is(kFunc) {
-			w.args(n, nil)
+			if given == nil {
+				w.args(n, nil)
+			}
 			return m.result, true
 		}
 		return nil, false
 	}
-	vals := w.plain(n)
-	plain := slices.Clone(vals)
+	var plain, vals []*value
+	if given != nil {
+		plain, vals = given.plain, slices.Clone(given.plain)
+	} else {
+		vals = w.plain(n)
+		plain = slices.Clone(vals)
+	}
 	if v.super && w.baseCalls != nil {
 		w.callsBase(v.in, name, argList(n), vals)
 	}
 	fit := w.overloads(ms, in, vals)
 	m := fit[0]
 	s := w.withTypeArgs(m, c.memberScope(m, in), nameNode)
-	vals = w.lambdas(n, vals, w.delegateArgs(m, s, n))
+	if given != nil {
+		vals = given.all
+	} else {
+		vals = w.lambdas(n, vals, w.delegateArgs(m, s, n))
+	}
 	if w.mapping != nil {
 		if holdsBuilder(vals) {
 			if len(fit) > 1 {
@@ -256,7 +275,7 @@ func (w *walker) methodOn(v *value, name string, nameNode, n *syntax.Node) (*val
 		return got, true
 	}
 	if v.was != nil {
-		if got, ok := w.methodOn(v.was, name, nameNode, n); ok {
+		if got, ok := w.methodWith(v.was, name, nameNode, n, &callArgs{plain, vals}); ok {
 			return got, true
 		}
 	}
