@@ -67,6 +67,13 @@ type textValue struct {
 	ok    bool
 }
 
+// constKey asks for the one string a qualified name holds. The depth is part
+// of the question: maxAliasDepth ends a chain of names.
+type constKey struct {
+	name  qname
+	depth int
+}
+
 type abstractFlag struct{ value, ok bool }
 
 func (c *pyClass) isOutside() bool { return c.fc == nil }
@@ -360,6 +367,7 @@ func (ix *djangoIndex) resolveClass(fc *fileCtx, parts []string, not *pyClass, d
 // ok is false for anything computed, bound to different values, or possibly
 // imported from outside the member.
 func (ix *djangoIndex) text(fc *fileCtx, in *pyClass, e *syntax.Expr, depth int) (string, bool) {
+	ix.reads++
 	switch e.Kind {
 	case syntax.ExprString:
 		// The literal is as written between its quotes.
@@ -372,28 +380,61 @@ func (ix *djangoIndex) text(fc *fileCtx, in *pyClass, e *syntax.Expr, depth int)
 	if !ok || depth >= maxAliasDepth {
 		return "", false
 	}
-	var vals []boundValue
+	var names []qname
 	if in != nil && len(parts) == 1 {
-		vals = ix.values[qname{fc.f.Project, joinDot(in.qual, parts[0])}]
+		if k := (qname{fc.f.Project, joinDot(in.qual, parts[0])}); len(ix.values[k]) > 0 {
+			names = []qname{k}
+		}
 	}
-	if len(vals) == 0 {
+	if len(names) == 0 {
 		t := ix.search(fc, parts,
 			func(k qname) bool { return len(ix.values[k]) > 0 },
 			func(qname) bool { return false })
 		if len(t.dead) > 0 {
 			return "", false
 		}
-		for _, k := range t.found {
-			vals = append(vals, ix.values[k]...)
-		}
+		names = t.found
 	}
-	return ix.agree(vals, depth+1)
+	var out string
+	for i, k := range names {
+		s, ok := ix.constant(k, depth+1)
+		if !ok || i > 0 && s != out {
+			return "", false
+		}
+		out = s
+	}
+	return out, len(names) > 0
 }
 
-// agree is the one string all bindings of a name hold.
+// constant is the one string the qualified name k holds.
+func (ix *djangoIndex) constant(k qname, depth int) (string, bool) {
+	key := constKey{k, depth}
+	t, done := ix.consts[key]
+	if !done {
+		t.value, t.ok = ix.agree(ix.values[k], depth)
+		ix.consts[key] = t
+	}
+	return t.value, t.ok
+}
+
+// agree is the one string all bindings of a name hold. A binding written
+// again (`A = B` twice in one body) is read once.
 func (ix *djangoIndex) agree(vals []boundValue, depth int) (string, bool) {
+	type written struct {
+		fc   *fileCtx
+		in   *pyClass
+		name string
+	}
 	var out string
+	seen := map[written]bool{}
 	for i, v := range vals {
+		if parts, ok := dotted(v.expr); ok && !v.aug {
+			w := written{v.fc, v.in, strings.Join(parts, ".")}
+			if seen[w] {
+				continue
+			}
+			seen[w] = true
+		}
 		s, ok := ix.text(v.fc, v.in, v.expr, depth)
 		if !ok || v.aug || i > 0 && s != out {
 			return "", false

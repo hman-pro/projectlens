@@ -494,3 +494,50 @@ func TestDjangoWorkIsBounded(t *testing.T) {
 		})
 	}
 }
+
+// The files of a member come in any order: a configuration whose readings
+// disagree gives the same names in each, never the first one's.
+func TestDjangoAppConfigReadingsDisagree(t *testing.T) {
+	a := src{"a:libs/base.py", "from django.apps import AppConfig\nclass B(AppConfig):\n    verbose_name = \"x\"\n"}
+	b := src{"b:libs/base.py", "from django.apps import AppConfig\nclass B(AppConfig):\n    name = \"shop\"\n    label = \"store\"\n"}
+	app := []src{
+		{"c:shop/apps.py", "from libs.base import B\nclass C(B):\n    x = 1\n"},
+		{"c:shop/models.py", importModels + "class A(models.Model): pass\n"},
+	}
+	want := []string{"shop.models.A  unreadable"}
+	for name, in := range map[string][]src{"no name first": {a, b}, "name first": {b, a}} {
+		t.Run(name, func(t *testing.T) {
+			if got := modelRows(RecogniseModels(parsePy(t, append(in, app...)...), 5)); !reflect.DeepEqual(got, want) {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
+	}
+	// Sure of having no name, a configuration is a shared base class.
+	if got := modelRows(RecogniseModels(parsePy(t, append([]src{a}, app...)...), 5)); !reflect.DeepEqual(got, []string{"shop.models.A shop_a default"}) {
+		t.Errorf("one base without a name: %q", got)
+	}
+}
+
+// Repeated bindings of a constant are read once, not once per model and per
+// binding of the name they lead to.
+func TestDjangoRepeatedConstants(t *testing.T) {
+	const n = 60
+	code := importModels + strings.Repeat("A = B\n", n) + strings.Repeat("B = \"t\"\n", n)
+	for i := range n {
+		code += fmt.Sprintf("class M%d(models.Model):\n    class Meta:\n        db_table = A\n", i)
+	}
+	ix := newDjangoIndex(parsePy(t, src{"shop/models.py", code}))
+	for _, m := range ix.models {
+		if m.table != "t" || m.nameSource != NameExplicit {
+			t.Fatalf("%s: table %q, %s", m.qual, m.table, m.nameSource)
+		}
+	}
+	// One read for each model's db_table, one for each literal, one for A = B.
+	if limit := 2*n + 10; ix.reads > limit {
+		t.Errorf("%d expressions read for %d models, want at most %d", ix.reads, n, limit)
+	}
+	mixed := strings.Replace(code, "B = \"t\"\n", "B = \"other\"\n", 1)
+	if got := sources(RecogniseModels(parsePy(t, src{"shop/models.py", mixed}), 5)); got[NameUnreadable] != n {
+		t.Errorf("two values: %v, want %d unreadable", got, n)
+	}
+}

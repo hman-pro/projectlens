@@ -102,6 +102,8 @@ type djangoIndex struct {
 	outside  map[string]*pyClass // stand-ins for bases outside the member (outsideClass)
 	isModel  map[*pyClass]bool   // the classes that reach one of Django's models
 	work     int                 // units charged to all questions (maxWork), for tests
+	reads    int                 // string expressions evaluated (text), for tests
+	consts   map[constKey]textValue
 	configs  map[qname]appConfig // by app package
 	builtins map[string]*djangoModel
 	users    map[string][]string // project -> AUTH_USER_MODEL literals
@@ -115,7 +117,7 @@ func newDjangoIndex(files []syntax.FileResult) *djangoIndex {
 		bySym: map[*fileCtx]map[int]*pyClass{}, values: map[qname][]boundValue{},
 		projects: map[string][]string{}, plain: map[qname]bool{},
 		configs: map[qname]appConfig{}, builtins: map[string]*djangoModel{},
-		users: map[string][]string{},
+		users: map[string][]string{}, consts: map[constKey]textValue{},
 	}
 	for q, b := range djangoBuiltins {
 		ix.builtins[q] = &djangoModel{qual: q, label: b.label, table: b.table, nameSource: NameBuiltin}
@@ -395,46 +397,59 @@ func (w *world) attr(c *pyClass, name string) (value string, set, ok bool) {
 	return "", line == nil, line != nil
 }
 
-// addAppConfig records the AppConfig subclass c when it has a name.
+// addAppConfig records the AppConfig subclass c when it has a name. When the
+// readings of the source differ, every name one of them gives is an app whose
+// label is not shown, whatever order the readings come in.
 func (ix *djangoIndex) addAppConfig(c *pyClass) {
 	type attrs struct {
 		name, label          string
 		nameSet, nameOK      bool
 		labelSet, labelShown bool
 	}
-	a, sure := agreed(ix, func(w *world) (a attrs) {
+	var seen []attrs
+	_, all := agreed(ix, func(w *world) (same struct{}) {
+		var a attrs
 		a.name, a.nameSet, a.nameOK = w.attr(c, "name")
 		a.label, a.labelSet, a.labelShown = w.attr(c, "label")
-		return a
+		seen = addNew(seen, a)
+		return same
 	})
-	if !a.nameSet {
-		return // a shared base class, not an app
-	}
-	// A computed name is taken to be the package that holds the
-	// configuration.
+	sure := all && len(seen) == 1
 	pkg := packageOf(c.fc.f)
-	name := a.name
-	if !a.nameOK || name == "" {
-		name = pkg
+	if !all { // an unread one may take the package's name
+		ix.addConfig(c, pkg, appConfig{})
 	}
-	cfg := appConfig{label: lastSegment(name), ok: true}
-	if a.labelSet {
-		cfg = appConfig{label: a.label, ok: a.labelShown && a.label != ""}
+	for _, a := range seen {
+		if !a.nameSet {
+			continue // a shared base class, not an app
+		}
+		// A computed name is taken to be the package that holds the
+		// configuration.
+		name := a.name
+		if !a.nameOK || name == "" {
+			name = pkg
+		}
+		cfg := appConfig{label: lastSegment(name), ok: true}
+		if a.labelSet {
+			cfg = appConfig{label: a.label, ok: a.labelShown && a.label != ""}
+		}
+		if !sure || !cfg.ok {
+			cfg = appConfig{}
+		}
+		ix.addConfig(c, name, cfg)
 	}
-	if !sure {
-		cfg = appConfig{}
-	}
+}
+
+// addConfig records what c says of the app called name.
+func (ix *djangoIndex) addConfig(c *pyClass, name string, cfg appConfig) {
 	// The name is the app's package as imported at run time; the module path
 	// may start higher (backend.shop for shop), and the configuration may lie
 	// in a package below the app's.
-	for p := pkg; p != ""; p = parentOf(p) {
+	for p := packageOf(c.fc.f); p != ""; p = parentOf(p) {
 		if p == name || strings.HasSuffix(p, "."+name) {
 			name = p
 			break
 		}
-	}
-	if !cfg.ok {
-		cfg.label = ""
 	}
 	k := qname{c.fc.f.Project, name}
 	if prev, dup := ix.configs[k]; dup && prev != cfg {
