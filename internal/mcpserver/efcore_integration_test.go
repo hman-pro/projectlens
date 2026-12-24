@@ -68,10 +68,10 @@ func TestIntegration_EFCore(t *testing.T) {
 			return DataContainer{Name: "sql " + name, Repo: repo, Readers: readers, Writers: writers, Repos: append([]string{}, repos...)}
 		}
 		want := []DataContainer{
-			row("Agents", "desk-svc", 1, 0, "desk-svc"),
+			row("Agents", "desk-svc", 2, 2, "desk-svc"),
 			row("coupons", "store-svc", 0, 0),
 			row("crm.customers", "store-svc", 2, 0, "store-svc"),
-			row("desk_tickets", "desk-svc", 2, 0, "desk-svc"),
+			row("desk_tickets", "desk-svc", 3, 1, "desk-svc"),
 			row("shop_orders", "store-svc", 5, 7, "store-svc"),
 		}
 		if !reflect.DeepEqual(got, want) {
@@ -90,8 +90,34 @@ func TestIntegration_EFCore(t *testing.T) {
 		}
 	})
 
+	t.Run("functions of a generic base", func(t *testing.T) {
+		p, text := dataContext(t, all, map[string]any{"name": "desk_tickets"})
+		// ArchiveService.Archive and Edit call Add and are no writers.
+		checkRepos(t, p.Repos, []repoWant{{repo: "desk-svc", readers: 3, writers: 1, lines: []string{
+			"write inferred EditableRepository.Add Desk/EditableRepository.cs:12 for=TicketArchive",
+			"read inferred Repository.All Desk/Repositories.cs:9 for=TicketArchive,TicketRepository",
+			"read extracted TicketRepository.Titled Desk/Repositories.cs:14",
+			"read extracted TicketRepository.Urgent Desk/Repositories.cs:16",
+		}}})
+		if !strings.Contains(text, "Desk/Repositories.cs:9  for TicketArchive, TicketRepository\n") {
+			t.Errorf("text:\n%s", text)
+		}
+
+		s, text := wsCall[SymbolContextPayload](t, all, "", "get_symbol_context", map[string]any{"name": "All", "repo": "desk-svc"})
+		var got []string
+		for _, h := range s.DataAccess {
+			got = append(got, h.Direction+" "+h.Name+" for "+strings.Join(h.ForClasses, ","))
+		}
+		if !reflect.DeepEqual(got, []string{"read Agents for AgentRepository", "read desk_tickets for TicketArchive,TicketRepository"}) || s.DataAccessCount != 0 {
+			t.Errorf("data access = %v, count %d", got, s.DataAccessCount)
+		}
+		if !strings.Contains(text, "line 9  for AgentRepository\n") {
+			t.Errorf("text:\n%s", text)
+		}
+	})
+
 	t.Run("old facts", func(t *testing.T) {
-		if _, err := dbs["store-svc"].Pool.Exec(context.Background(), `UPDATE model_tables_meta SET version = '1'`); err != nil {
+		if _, err := dbs["store-svc"].Pool.Exec(context.Background(), `UPDATE model_tables_meta SET version = '2'`); err != nil {
 			t.Fatal(err)
 		}
 		p, text := dataContext(t, all, map[string]any{"name": "nope"})

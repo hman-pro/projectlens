@@ -91,6 +91,9 @@ func lineRows(lines []DataLine) []string {
 		if len(l.CandidateDatabases) > 0 {
 			s += " candidates=" + strings.Join(l.CandidateDatabases, ",")
 		}
+		if len(l.ForClasses) > 0 {
+			s += " for=" + strings.Join(l.ForClasses, ",")
+		}
 		out = append(out, s)
 	}
 	return out

@@ -25,6 +25,7 @@ func TestModelTablesFromMeta(t *testing.T) {
 		{"missing", storage.ModelTablesMeta{}, `null`},
 		{"old version", meta("0", full), `null`},
 		{"facts of spec 013", meta("1", full), `null`},
+		{"facts of spec 014", meta("2", full), `null`},
 		{"current", meta(storage.ModelTablesVersion, full),
 			`{"tables":334,"models_without_table":1,"accesses":5012,"unattached":{"unknown_model":41}}`},
 		// Spec 014's reasons pass through; the snapshot digest stays inside.

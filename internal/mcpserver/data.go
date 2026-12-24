@@ -652,10 +652,22 @@ func repoAccess(repo string, lines []storage.DataAccessLine) RepoDataAccess {
 // mergeAccesses folds one source's edges into one: the smallest line, with
 // the class and properties (via, hops, candidate databases) of the least
 // trusted edge, so a merged line never overstates trust or drops the
-// helper an inferred access goes through.
+// helper an inferred access goes through. for_classes is the union, or none
+// when an edge has none (spec 015 FR-013).
 func mergeAccesses(ls []storage.DataAccessLine) storage.DataAccessLine {
+	if len(ls) == 1 {
+		return ls[0]
+	}
 	worst, first := ls[0], ls[0].Line
+	classes := propertyStrings(worst.Properties, forClassesKey)
 	for _, l := range ls[1:] {
+		if more := propertyStrings(l.Properties, forClassesKey); len(classes) == 0 || len(more) == 0 {
+			classes = nil
+		} else {
+			classes = append(classes, more...)
+			slices.Sort(classes)
+			classes = slices.Compact(classes)
+		}
 		first = min(first, l.Line)
 		rl, rw := worstClassRank[l.ConfidenceClass], worstClassRank[worst.ConfidenceClass]
 		if rl > rw || (rl == rw && l.Line < worst.Line) {
@@ -663,6 +675,17 @@ func mergeAccesses(ls []storage.DataAccessLine) storage.DataAccessLine {
 		}
 	}
 	worst.Line = first
+	if worst.Properties[forClassesKey] != nil {
+		worst.Properties = maps.Clone(worst.Properties)
+		delete(worst.Properties, forClassesKey)
+		if len(classes) > 0 {
+			names := make([]any, len(classes))
+			for i, c := range classes {
+				names[i] = c
+			}
+			worst.Properties[forClassesKey] = names
+		}
+	}
 	return worst
 }
 
@@ -696,6 +719,7 @@ func dataLine(dir string, l storage.DataAccessLine) DataLine {
 	d.Calls, _ = l.Properties["calls"].(string)
 	d.ViaRepo, _ = l.Properties["via_repo"].(string)
 	d.Through, _ = l.Properties["through"].(string)
+	d.ForClasses = propertyStrings(l.Properties, forClassesKey)
 	if hops, ok := l.Properties["hops"].(float64); ok {
 		d.Hops = int(hops)
 	}
@@ -904,7 +928,18 @@ func dataLineText(l DataLine) string {
 	if len(l.CandidateDatabases) > 0 {
 		s += "  databases " + strings.Join(l.CandidateDatabases, ", ")
 	}
-	return s + "\n"
+	return s + forClassesText(l.ForClasses) + "\n"
+}
+
+// forClassesKey is the edge property naming the closing classes of a function of
+// a generic base class.
+const forClassesKey = "for_classes"
+
+func forClassesText(classes []string) string {
+	if len(classes) == 0 {
+		return ""
+	}
+	return "  for " + strings.Join(classes, ", ")
 }
 
 func dbLabel(db string) string {
@@ -1043,6 +1078,7 @@ func buildDataAccessHits(lines []storage.DataAccessLine, values catalogValues) [
 		h.Calls, _ = m.Properties["calls"].(string)
 		h.ViaRepo, _ = m.Properties["via_repo"].(string)
 		h.Through, _ = m.Properties["through"].(string)
+		h.ForClasses = propertyStrings(m.Properties, forClassesKey)
 		if hops, ok := m.Properties["hops"].(float64); ok {
 			h.Hops = int(hops)
 		}
@@ -1191,9 +1227,23 @@ func dataAccessText(hits []DataAccessHit) string {
 		if len(h.CandidateDatabases) > 0 {
 			b.WriteString("  databases " + strings.Join(h.CandidateDatabases, ", "))
 		}
-		b.WriteString("\n")
+		b.WriteString(forClassesText(h.ForClasses) + "\n")
 	}
 	return b.String()
+}
+
+// setDataAccess puts a symbol's hits on the payload, the first dataLineCap of
+// them with the full count when there are more, and returns their text.
+func (p *SymbolContextPayload) setDataAccess(hits []DataAccessHit) string {
+	p.DataAccess = hits
+	if len(hits) == 0 {
+		return ""
+	}
+	if len(hits) <= dataLineCap {
+		return dataAccessText(hits)
+	}
+	p.DataAccess, p.DataAccessCount = hits[:dataLineCap], len(hits)
+	return dataAccessText(p.DataAccess) + fmt.Sprintf("  ... first %d of %d\n", dataLineCap, len(hits))
 }
 
 // --- list_data_containers --------------------------------------------------

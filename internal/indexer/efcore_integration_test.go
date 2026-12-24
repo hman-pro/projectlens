@@ -84,7 +84,12 @@ func TestIndexer_EFCore_MappingCode(t *testing.T) {
 	db := testdb.Scratch(t, "ix_ef_code")
 	runIndexerWith(t, db, efcoreRepo(t, "desk-svc"), true, Options{})
 	checkRows(t, "edges", ormEdgeRows(t, db), []string{
+		`Add|writes_table|inferred|0.80|Agents|12|["AgentRepository"]`,
+		`Add|writes_table|inferred|0.80|desk_tickets|12|["TicketArchive"]`,
 		"Agents|reads_table|inferred|0.80|Agents|20",
+		`All|reads_table|inferred|0.80|Agents|9|["AgentRepository"]`,
+		`All|reads_table|inferred|0.80|desk_tickets|9|["TicketArchive", "TicketRepository"]`,
+		`Remove|writes_table|inferred|0.80|Agents|14|["AgentRepository"]`,
 		"Titled|reads_table|extracted|1.00|desk_tickets|14",
 		"Urgent|reads_table|extracted|1.00|desk_tickets|16",
 	})
@@ -94,8 +99,8 @@ func TestIndexer_EFCore_MappingCode(t *testing.T) {
 		"Desk.Ticket|desk_tickets|explicit|Desk/DeskContext.cs|6",
 		"Desk.UrgentTicket|desk_tickets|explicit|Desk/DeskContext.cs|8",
 	})
-	checkCounts(t, db, map[string]any{"tables": 2.0, "models_without_table": 1.0, "accesses": 3.0,
-		"unattached": map[string]any{"generic_entity": 1.0, "no_table_name": 1.0, "raw_sql": 1.0}})
+	checkCounts(t, db, map[string]any{"tables": 2.0, "models_without_table": 1.0, "accesses": 8.0,
+		"unattached": map[string]any{"no_table_name": 1.0, "raw_sql": 1.0}})
 }
 
 // TestIndexer_EFCore_SnapshotChange: a run that finds only the snapshot
@@ -135,13 +140,18 @@ func TestIndexer_EFCore_SnapshotChange(t *testing.T) {
 		t.Errorf("current facts were stored again: %v", rows)
 	}
 
-	// Facts of spec 013's version are stored again.
-	if _, err := db.Pool.Exec(ctx, `UPDATE model_tables_meta SET version = '1'`); err != nil {
-		t.Fatal(err)
-	}
-	rerun()
-	if rows := modelRows(t, db); len(rows) != len(storeModels) {
-		t.Errorf("version 1: models = %v", rows)
+	// Facts of an earlier version are stored again.
+	for _, v := range []string{"1", "2"} {
+		if _, err := db.Pool.Exec(ctx, `UPDATE model_tables_meta SET version = $1`, v); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Pool.Exec(ctx, `DELETE FROM mapped_models`); err != nil {
+			t.Fatal(err)
+		}
+		rerun()
+		if rows := modelRows(t, db); len(rows) != len(storeModels) {
+			t.Errorf("version %s: models = %v", v, rows)
+		}
 	}
 
 	// Without the snapshot the mapping code names the tables.
@@ -172,7 +182,7 @@ func TestIndexer_EFCore_BesideDjango(t *testing.T) {
 			t.Errorf("missing Django edge %s", e)
 		}
 	}
-	if len(rows) != len(shopEdges)+3 {
+	if len(rows) != len(shopEdges)+8 {
 		t.Errorf("edges = %v", rows)
 	}
 }

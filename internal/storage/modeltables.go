@@ -17,8 +17,9 @@ import (
 // ModelTablesVersion names what the stored facts mean. A member with another
 // version, or none, stores them again on its next code run.
 //
-// Version 2 added EF Core (spec 014).
-const ModelTablesVersion = "2"
+// Version 2 added EF Core (spec 014), version 3 the functions of generic base
+// classes (spec 015).
+const ModelTablesVersion = "3"
 
 const ormProvenance = "orm"
 

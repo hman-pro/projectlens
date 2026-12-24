@@ -136,3 +136,60 @@ func TestBuildSymbolDataHits_Linked(t *testing.T) {
 		t.Errorf("direct hit json = %s", raw)
 	}
 }
+
+// Lines of generic base classes name their closing classes (spec 015 FR-013):
+// the union over merged edges, or none when one edge has none.
+func TestForClasses(t *testing.T) {
+	orders := storage.DataNode{Kind: "sql", Name: "orders"}
+	props := func(classes ...any) map[string]any {
+		p := map[string]any{"line": 1.0}
+		if len(classes) > 0 {
+			p["for_classes"] = classes
+		}
+		return p
+	}
+	for name, tc := range map[string]struct {
+		read, write map[string]any
+		want        []string
+	}{
+		"one list":        {props("B", "A"), nil, []string{"B", "A"}},
+		"union":           {props("A", "C"), props("B", "C"), []string{"A", "B", "C"}},
+		"the first lacks": {props(), props("B"), nil},
+		"the other lacks": {props("B"), props(), nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lines := []storage.DataAccessLine{nodeLine(orders, "reads_table", "inferred", 1, tc.read)}
+			if tc.write != nil {
+				lines = append(lines, nodeLine(orders, "writes_table", "inferred", 2, tc.write))
+			}
+			before, _ := json.Marshal(lines)
+			if hits := buildDataAccessHits(lines, nil); len(hits) != 1 || !reflect.DeepEqual(hits[0].ForClasses, tc.want) {
+				t.Errorf("hits = %+v, want for %v", hits, tc.want)
+			}
+			if r := repoAccess("a", lines); len(r.Lines) != 1 || !reflect.DeepEqual(r.Lines[0].ForClasses, tc.want) {
+				t.Errorf("lines = %+v, want for %v", r.Lines, tc.want)
+			}
+			if after, _ := json.Marshal(lines); string(after) != string(before) {
+				t.Errorf("the stored lines changed: %s", after)
+			}
+		})
+	}
+	raw, _ := json.Marshal([]any{DataLine{}, DataAccessHit{}, SymbolContextPayload{}})
+	if s := string(raw); strings.Contains(s, "for_classes") || strings.Contains(s, "data_access_count") {
+		t.Errorf("empty keys are written: %s", s)
+	}
+}
+
+func TestCapDataAccess(t *testing.T) {
+	hits := make([]DataAccessHit, dataLineCap+3)
+	for _, tc := range []struct{ n, listed, count int }{{dataLineCap, dataLineCap, 0}, {dataLineCap + 3, dataLineCap, dataLineCap + 3}, {0, 0, 0}} {
+		var p SymbolContextPayload
+		text := p.setDataAccess(hits[:tc.n])
+		if len(p.DataAccess) != tc.listed || p.DataAccessCount != tc.count {
+			t.Errorf("%d hits: %d listed, count %d", tc.n, len(p.DataAccess), p.DataAccessCount)
+		}
+		if strings.Contains(text, "first 200 of 203") != (tc.count > 0) {
+			t.Errorf("%d hits: text ends %q", tc.n, text[max(0, len(text)-80):])
+		}
+	}
+}

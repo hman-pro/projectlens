@@ -4,6 +4,7 @@ package indexer
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -54,7 +55,7 @@ func ormEdgeRows(t *testing.T, db *storage.DB) []string {
 		SELECT concat_ws('|',
 		       CASE e.source_type WHEN 'symbol' THEN s.name ELSE 'file:' || f.path END,
 		       e.edge_type, e.confidence_class, round(e.confidence::numeric, 2)::text,
-		       n.name, e.properties->>'line')
+		       n.name, e.properties->>'line', e.properties->>'for_classes')
 		FROM edges e
 		JOIN datastore_tables n ON n.id = e.target_id AND n.origin = 'model'
 		LEFT JOIN symbols s ON e.source_type = 'symbol' AND s.id = e.source_id
@@ -380,6 +381,46 @@ func TestIndexer_ModelEdges_NoSourceRow(t *testing.T) {
 	if err != nil || len(edges) != 0 {
 		t.Errorf("edges = %v, %v; want none", edges, err)
 	}
+}
+
+// TestIndexer_ModelEdges_ForClasses: every edge of a function to a table names
+// the same classes, or none when it also touches the table for itself (spec 015
+// FR-013).
+func TestIndexer_ModelEdges_ForClasses(t *testing.T) {
+	db := testdb.Scratch(t, "ix_models_for")
+	idx := New(db, nil, nil, tempRepo(t, map[string]string{"A.cs": "class A { void F() { } void G() { } }\n"}), classifier.DefaultConfig(), Options{})
+	if _, err := idx.Run(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	var files []syntax.FileResult
+	var scips []parser.Symbol
+	for _, s := range queryStrings(t, db, `SELECT scip_symbol FROM symbols WHERE name IN ('F', 'G') ORDER BY name`) {
+		scips = append(scips, parser.Symbol{Scip: s})
+	}
+	files = append(files, syntax.FileResult{Path: "A.cs", Language: "csharp", Symbols: scips})
+	access := func(sym int, table, dir string, line int, classes ...string) dataaccess.TableAccess {
+		return dataaccess.TableAccess{File: "A.cs", FromSymbol: sym, Table: table, Direction: dir, Class: dataaccess.ClassInferred, Line: line, For: classes}
+	}
+	edges, err := idx.modelEdges(context.Background(), files, []dataaccess.TableAccess{
+		access(0, "a", dataaccess.DirRead, 1, "X", "Y"), access(0, "a", dataaccess.DirWrite, 2, "X", "Z"),
+		access(0, "b", dataaccess.DirRead, 3, "X"), access(0, "b", dataaccess.DirWrite, 4),
+		access(1, "a", dataaccess.DirWrite, 5, "Y"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range edges {
+		got = append(got, fmt.Sprintf("%s %s %v", e.Table, e.EdgeType, e.Properties))
+	}
+	slices.Sort(got)
+	checkRows(t, "edges", got, []string{
+		"a reads_table map[for_classes:[X Y Z] line:1]",
+		"a writes_table map[for_classes:[X Y Z] line:2]",
+		"a writes_table map[for_classes:[Y] line:5]",
+		"b reads_table map[line:3]",
+		"b writes_table map[line:4]",
+	})
 }
 
 // TestIndexer_ModelTables_NoSource: a member left with no Python file, or no
