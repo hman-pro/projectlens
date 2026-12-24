@@ -95,6 +95,13 @@ func TestIndexer_EFCore_MappingCode(t *testing.T) {
 		"Agents|reads_table|inferred|0.80|Agents|20",
 		`All|reads_table|inferred|0.80|Agents|9|["AgentRepository"]`,
 		`All|reads_table|inferred|0.80|desk_tickets|9|["TicketArchive", "TicketRepository"]`,
+		// Uses of a generic repository without a subclass (spec 016).
+		"Close|reads_table|inferred|0.80|desk_tickets|31",
+		"Close|writes_table|inferred|0.80|desk_tickets|32",
+		"Dismiss|writes_table|inferred|0.80|Agents|35",
+		"Edit|writes_table|inferred|0.80|desk_tickets|28",
+		"Every|references_table|inferred|0.80|desk_tickets|37",
+		"Open|reads_table|inferred|0.80|desk_tickets|27",
 		`Remove|writes_table|inferred|0.80|Agents|14|["AgentRepository"]`,
 		"Titled|reads_table|extracted|1.00|desk_tickets|14",
 		"Urgent|reads_table|extracted|1.00|desk_tickets|16",
@@ -105,7 +112,7 @@ func TestIndexer_EFCore_MappingCode(t *testing.T) {
 		"Desk.Ticket|desk_tickets|explicit|Desk/DeskContext.cs|6",
 		"Desk.UrgentTicket|desk_tickets|explicit|Desk/DeskContext.cs|8",
 	})
-	checkCounts(t, db, map[string]any{"tables": 2.0, "models_without_table": 1.0, "accesses": 8.0,
+	checkCounts(t, db, map[string]any{"tables": 2.0, "models_without_table": 1.0, "accesses": 14.0,
 		"unattached": map[string]any{"no_table_name": 1.0, "raw_sql": 1.0}})
 }
 
@@ -147,7 +154,7 @@ func TestIndexer_EFCore_SnapshotChange(t *testing.T) {
 	}
 
 	// Facts of an earlier version are stored again.
-	for _, v := range []string{"1", "2"} {
+	for _, v := range []string{"1", "2", "3"} {
 		if _, err := db.Pool.Exec(ctx, `UPDATE model_tables_meta SET version = $1`, v); err != nil {
 			t.Fatal(err)
 		}
@@ -188,7 +195,7 @@ func TestIndexer_EFCore_BesideDjango(t *testing.T) {
 			t.Errorf("missing Django edge %s", e)
 		}
 	}
-	if len(rows) != len(shopEdges)+8 {
+	if len(rows) != len(shopEdges)+14 {
 		t.Errorf("edges = %v", rows)
 	}
 }

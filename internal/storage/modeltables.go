@@ -18,8 +18,9 @@ import (
 // version, or none, stores them again on its next code run.
 //
 // Version 2 added EF Core (spec 014), version 3 the functions of generic base
-// classes (spec 015).
-const ModelTablesVersion = "3"
+// classes (spec 015), version 4 the code that uses a generic repository for an
+// entity (spec 016).
+const ModelTablesVersion = "4"
 
 const ormProvenance = "orm"
 

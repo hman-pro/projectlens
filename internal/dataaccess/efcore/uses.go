@@ -1,0 +1,743 @@
+package efcore
+
+import (
+	"fmt"
+	"slices"
+
+	"github.com/hman-pro/projectlens/internal/dataaccess"
+	"github.com/hman-pro/projectlens/internal/syntax"
+)
+
+// Uses of a generic repository that name the entity (specs/016-efcore-open-repositories).
+//
+// `IRepository<Order> r; r.Remove(o)` is an access of the function that holds
+// it. The body of the function it leads to is walked for the caller, with the
+// type parameters bound to the arguments of the use: what it does to the
+// entity's sets moves to the caller, and what it returns is the call's value.
+
+// followSteps is what walking one more function costs of maxSteps.
+const followSteps = 100
+
+// followed is what one function did for a use.
+type followed struct {
+	m       *member
+	recs    []*access
+	got     *value
+	through []*typ
+}
+
+// useCall evaluates a call of a repository function; ok is false for any other
+// call, and for a function that touches no set of the entity.
+func (w *walker) useCall(v *value, name string, nameNode, n *syntax.Node, vals []*value) (*value, bool) {
+	list := w.r.c.positions(v, name, argList(n))
+	shape, same := w.shapeOf(list, vals)
+	same = same && len(typeArgs(nameNode)) == 0
+	return w.use(v, use{name: name, node: n, line: nameLine(n), list: list, vals: vals, shape: shape, same: same, kinds: []string{mMethod},
+		walk: func(t target, sub *walker) *value {
+			sub.s = w.withTypeArgs(t.m, sub.s, nameNode)
+			sub.takeParams(t.m.node.Child("parameters"), list, vals)
+			return merge(sub.eval(t.m.node.Child("body")), sub.rets)
+		}})
+}
+
+// useMember is useCall for a property, a field or an indexer, whose arguments
+// are list.
+func (w *walker) useMember(v *value, name string, n *syntax.Node, list []arg) (*value, bool) {
+	line := n.Line
+	if l := n.Child("name"); l != nil {
+		line = l.Line
+	}
+	vals := make([]*value, len(list))
+	shape, same := w.shapeOf(list, vals)
+	return w.use(v, use{name: name, node: n, line: line, list: list, vals: vals, shape: shape, same: same, kinds: []string{mProperty, mField, mIndexer},
+		walk: func(t target, sub *walker) *value {
+			sub.takeParams(t.m.node.Child("parameters"), nil, nil)
+			if body := t.m.getter(); body != nil {
+				return merge(sub.eval(body), sub.rets)
+			}
+			return sub.mention(sub.typed(t.m.typeNode), n)
+		}})
+}
+
+// shapeOf tells apart the arguments that can lead to different walks; ok is
+// false for a loaded row, whose walk is about that row.
+func (w *walker) shapeOf(list []arg, vals []*value) (shape string, ok bool) {
+	for i, v := range vals {
+		shape += "," + list[i].name + ":"
+		if v == nil {
+			t := w.argType(list[i].node)
+			left := maxTypeArgs
+			if !withinBudget(t.args, &left) {
+				return "", false
+			}
+			shape += t.key()
+			continue
+		}
+		e := v
+		if v.is(kQuery) {
+			e = v.elem
+		}
+		if len(v.recs) > 0 || e.is(kObject) && e.tracked || v.kind != kQuery && v.kind != kObject && v.kind != kString {
+			return "", false
+		}
+		shape += fmt.Sprintf("%d:%s", v.kind, v.str)
+		if e.is(kObject) {
+			shape += fmt.Sprintf(":%p:%t:%v", e.ent, e.generic, e.param)
+		}
+	}
+	return shape, true
+}
+
+// use is one place where code names a repository's member.
+type use struct {
+	name  string
+	node  *syntax.Node
+	line  int
+	kinds []string // of member
+	list  []arg
+	vals  []*value
+	// same says that arguments of this shape lead to the same walk, which then
+	// happens once for all uses of the type.
+	shape string
+	same  bool
+	// walk evaluates the member in its own walker.
+	walk func(t target, sub *walker) *value
+}
+
+// target is a member that runs for a use, seen from the type that declares it.
+type target struct {
+	m     *member
+	owner instance
+}
+
+// use finds the functions that a member of v leads to, has them walked and
+// moves what they do to this place.
+func (w *walker) use(v *value, u use) (*value, bool) {
+	n := u.node
+	if w.mapping != nil || !v.is(kObject) || v.in.typ == nil {
+		return nil, false
+	}
+	if got, ok := w.sink.uses[n]; ok {
+		return got.copy(), true
+	}
+	var classes []instance
+	var face *typ // the interface the use goes through
+	key := ""
+	switch {
+	case v.in.self:
+		if w.call == nil || !w.call.use {
+			return nil, false
+		}
+		classes = []instance{v.in}
+	case v.in.typ.arity == 0 || !w.r.repos[v.in.typ]:
+		return nil, false
+	default:
+		var args []tref
+		for _, p := range v.in.typ.params() {
+			a := v.in.binds[p]
+			a.outside = false
+			args = append(args, a)
+		}
+		left := maxTypeArgs
+		if !withinBudget(args, &left) {
+			return nil, false
+		}
+		var skip []*typ
+		if w.call != nil {
+			skip = w.call.in
+		}
+		if v.in.typ.kind == "interface" {
+			face = v.in.typ
+		}
+		if u.same && w.call == nil {
+			key = useKey(v.in.typ, args) + "." + u.name + u.shape
+			if f, ok := w.r.walks[key]; ok {
+				return w.move(f.clone(), n, u.line)
+			}
+			// A walk that others share has a budget of its own, so that it does
+			// not depend on what this function did before.
+			steps := w.steps
+			w.steps = new(int)
+			defer func() { w.steps = steps }()
+		}
+		classes = w.r.implementations(v.in.typ, args, skip)
+	}
+	var all []*followed
+	for _, in := range classes {
+		if w.spent() {
+			break
+		}
+		*w.steps += followSteps
+		self := in
+		if v.super {
+			self = *w.self
+		}
+		for _, t := range w.targets(in, u, face) {
+			if !t.owner.leavesOpen() {
+				continue
+			}
+			if f := w.follow(t, self, u.walk); f != nil && len(f.recs) > 0 {
+				all = append(all, f)
+			}
+		}
+	}
+	var f *followed
+	switch len(all) {
+	case 0:
+	case 1:
+		f = all[0]
+	default:
+		f = agree(all)
+	}
+	if key != "" {
+		w.r.walks[key] = f.clone()
+	}
+	return w.move(f, n, u.line)
+}
+
+// move makes what a repository function did an access of this place.
+func (w *walker) move(f *followed, n *syntax.Node, line int) (*value, bool) {
+	if f == nil {
+		return nil, false
+	}
+	open := map[typeParam]bool{}
+	for _, a := range f.recs {
+		if a.generic {
+			if open[a.param] { // an open entity is one gap at this place
+				continue
+			}
+			open[a.param] = true
+		}
+		a.stored = false
+		a.line, a.via, a.use, a.through = line, f.m, true, union(a.through, f.through)
+		a.key = sinkKey{node: n, line: -1}
+		w.sink.recs = append(w.sink.recs, a)
+	}
+	w.sink.uses[n] = f.got
+	return f.got, true
+}
+
+// withinBudget reports that types have at most left nested arguments. Types
+// built up from base to base share their parts, and can be far too large to
+// walk. Comparing one with another type stays within the smaller of the two.
+func withinBudget(ts []tref, left *int) bool {
+	for _, t := range ts {
+		if *left--; *left < 0 || !withinBudget(t.args, left) {
+			return false
+		}
+	}
+	return true
+}
+
+// targets finds the members that run when the use meets an object of a class:
+// those that fit best of the nearest class with some that fit, as C# does.
+// Seen through an interface, an explicit implementation of it comes first. The
+// body an interface gives a member runs when no class has one.
+func (w *walker) targets(in instance, u use, face *typ) []target {
+	var chain, faces []instance
+	w.r.c.ancestry(in, func(i instance, _ tref) bool {
+		switch {
+		case i.typ == nil:
+		case i.typ.kind == "interface":
+			faces = append(faces, i)
+		default:
+			chain = append(chain, i)
+		}
+		return true
+	})
+	// An interface leads to the nearest class that lists it, and up from there;
+	// below it, only to an override of what it leads to.
+	first := 0
+	if face != nil {
+		first = max(0, slices.IndexFunc(chain, func(i instance) bool { return w.r.c.lists(i.typ, face) }))
+	}
+	got := w.fitting(append(chain[first:len(chain):len(chain)], faces...), u, face, func(*member) bool { return true })
+	if len(got) > 0 && !got[0].m.explicit() {
+		if below := w.fitting(chain[:first], u, face, func(m *member) bool { return m.outer.HasModifier("override") }); len(below) > 0 {
+			return below
+		}
+	}
+	return got
+}
+
+// lists reports that the class names face, or an interface that extends it, in
+// its own base list.
+func (c *code) lists(t, face *typ) bool {
+	return slices.ContainsFunc(c.flatBases(t), func(b flatBase) bool {
+		return slices.ContainsFunc(b.typs, func(o *typ) bool { return o.kind == "interface" && c.derives(o, face) })
+	})
+}
+
+// fitting are the members that fit best of the nearest type with some.
+func (w *walker) fitting(types []instance, u use, face *typ, may func(*member) bool) []target {
+	var loose []target // of the nearest type with some that take as many arguments
+	for _, i := range types {
+		var plain, explicit, counted []target
+		best := map[bool]int{}
+		for _, m := range i.typ.members[u.name] {
+			if !slices.Contains(u.kinds, m.kind) || !may(m) || (m.kind == mMethod || i.typ.kind == "interface") && m.node.Child("body") == nil && m.getter() == nil {
+				continue
+			}
+			ex := m.explicit()
+			if ex && (face == nil || !w.r.implementsFor(m, i, face)) {
+				continue
+			}
+			t := target{m, i}
+			if accepts(m, len(u.list), 0) {
+				counted = append(counted, t)
+			}
+			score := w.fits(m, i, u.list, u.vals)
+			if score < 0 || score < best[ex] {
+				continue
+			}
+			to := &plain
+			if ex {
+				to = &explicit
+			}
+			if score > best[ex] {
+				best[ex], *to = score, nil
+			}
+			*to = append(*to, t)
+		}
+		if len(explicit) > 0 {
+			return explicit
+		}
+		if len(plain) > 0 {
+			return plain
+		}
+		if loose == nil {
+			loose = counted
+		}
+	}
+	return loose
+}
+
+// implementsFor reports that an explicit implementation is one of face, or of
+// an interface that face extends.
+func (r *reader) implementsFor(m *member, owner instance, face *typ) bool {
+	spec := m.outer.Of("explicit_interface_specifier")
+	name := spec.Child("name")
+	if name == nil {
+		name = spec.Last()
+	}
+	t := r.c.ref(name, r.c.memberScope(m, owner))
+	return len(t.typs) > 0 && r.c.derives(face, t.typs[0])
+}
+
+// positions finds the parameters of the arguments a call names. The names are
+// those of the declared type, an interface's say; the class behind it may call
+// its parameters otherwise.
+func (c *code) positions(v *value, name string, list []arg) []arg {
+	if v == nil || !slices.ContainsFunc(list, func(a arg) bool { return a.name != "" }) {
+		return list
+	}
+	list = slices.Clone(list)
+	c.ancestry(v.in, func(i instance, _ tref) bool {
+		if i.typ == nil {
+			return true
+		}
+		for _, m := range i.typ.members[name] {
+			ps := params(m.node.Child("parameters"))
+			if at, ok := place(ps, list); ok && m.kind == mMethod {
+				for k := range list {
+					list[k].at = at[k] + 1
+				}
+				return false
+			}
+		}
+		return true
+	})
+	return list
+}
+
+// place says which parameter each argument is for; ok is false when the call
+// cannot mean a member with these parameters.
+func place(ps []param, list []arg) (at []int, ok bool) {
+	given := make([]bool, len(ps))
+	for i, a := range list {
+		k := i
+		if a.at > 0 {
+			k = a.at - 1
+		} else if a.name != "" {
+			k = slices.IndexFunc(ps, func(p param) bool { return p.name == a.name })
+		} else if n := len(ps); n > 0 && ps[n-1].variadic && k >= n {
+			k = n - 1
+		}
+		if k < 0 || k >= len(ps) || given[k] && !ps[k].variadic {
+			return nil, false
+		}
+		given[k] = true
+		at = append(at, k)
+	}
+	for k, p := range ps {
+		if last := p.node.Last(); !given[k] && !p.variadic && (last == nil || last.Field != "" || last.Kind == "modifier") {
+			return nil, false
+		}
+	}
+	return at, true
+}
+
+// fits says how well a member fits a use with these arguments, -1 when it does
+// not.
+func (w *walker) fits(m *member, owner instance, list []arg, vals []*value) int {
+	ps := params(m.node.Child("parameters"))
+	at, ok := place(ps, list)
+	if !ok {
+		return -1
+	}
+	score := 0
+	s := w.r.c.memberScope(m, owner)
+	for i, k := range at {
+		p := ps[k]
+		if p.variadic || p.typeNode == nil {
+			continue
+		}
+		f := 0
+		if t := w.r.c.unalias(w.r.c.ref(p.typeNode, s), m.f); vals[i] != nil {
+			f = w.r.fit(vals[i], t)
+		} else {
+			f = w.fitPlain(list[i].node, t, m)
+		}
+		if f < 0 {
+			return -1
+		}
+		score += f
+	}
+	return score
+}
+
+const lambdaType = "=>"
+
+// argType is the type of an argument that holds no value of the walk, as far as
+// the source shows it.
+func (w *walker) argType(n *syntax.Node) tref {
+	if n == nil {
+		return tref{}
+	}
+	switch n.Kind {
+	case "lambda_expression", "anonymous_method_expression":
+		return tref{name: lambdaType}
+	case "integer_literal":
+		return tref{name: "int"}
+	case "boolean_literal":
+		return tref{name: "bool"}
+	case "character_literal":
+		return tref{name: "char"}
+	case "identifier":
+		if _, ok := w.env.get(n.Text); ok || w.self == nil {
+			return w.r.c.unalias(w.env.typeOf(n.Text), w.s.f)
+		}
+		return w.r.c.memberType(*w.self, n.Text)
+	case "invocation_expression": // int.Parse(s)
+		if fn := n.Child("function"); fn.Is("member_access_expression") && dotted(fn.Child("name")) == "Parse" {
+			if t := w.r.c.unalias(tref{name: fn.Child("expression").Str()}, w.s.f); numbers[t.name] || plains[t.name] {
+				return t
+			}
+		}
+	case "member_access_expression": // order.Id
+		if x := n.Child("expression"); x.Is("identifier") {
+			if v, ok := w.env.get(x.Text); ok && v.is(kObject) && v.in.typ != nil {
+				return w.r.c.memberType(v.in, dotted(n.Child("name")))
+			}
+		}
+	}
+	return tref{}
+}
+
+// memberType is the written type of a property, field or constructor parameter.
+func (c *code) memberType(in instance, name string) tref {
+	if m, owner := c.member(in, name); m != nil && m.typeNode != nil && (m.kind == mProperty || m.kind == mField || m.kind == mParam) {
+		return c.unalias(c.ref(m.typeNode, c.memberScope(m, owner)), m.f)
+	}
+	return tref{}
+}
+
+var (
+	numbers   = map[string]bool{"int": true, "long": true, "short": true, "byte": true, "decimal": true, "double": true, "float": true}
+	plains    = map[string]bool{"string": true, "bool": true, "char": true, "Guid": true, "DateTime": true, "DateTimeOffset": true}
+	delegates = map[string]bool{"Func": true, "Action": true, "Expression": true, "Predicate": true, "Comparison": true, "Delegate": true}
+	sequences = map[string]bool{"IQueryable": true, "IEnumerable": true, "ICollection": true, "IList": true, "List": true, "[]": true}
+)
+
+// fitPlain is fit for an argument that holds no value of the walk.
+func (w *walker) fitPlain(n *syntax.Node, t tref, m *member) int {
+	a := w.argType(n)
+	lambda := a.name == lambdaType
+	if !lambda && !numbers[a.name] && !plains[a.name] {
+		return 0 // nothing is known
+	}
+	class := len(t.typs) > 0 && t.typs[0].kind != "enum" && t.typs[0].kind != "delegate"
+	switch left := maxTypeArgs; {
+	case t.param != "" || t.name == "object" || t.name == "dynamic":
+		if lambda {
+			return -1
+		}
+		return 0
+	case class || sequences[t.name]:
+		return -1
+	case lambda:
+		if delegates[t.name] {
+			return 3
+		}
+		if numbers[t.name] || plains[t.name] {
+			return -1
+		}
+		return 0
+	case sameType(t, m, a, m, &left):
+		return 3
+	case numbers[a.name] && numbers[t.name]:
+		return 1
+	case numbers[t.name] || plains[t.name] || delegates[t.name]:
+		return -1
+	}
+	return 0
+}
+
+// leavesOpen reports that one of the type's own parameters stands for an
+// argument of the use: the entity is open in its code. A class that writes the
+// entity out is listed itself (FR-003).
+func (in instance) leavesOpen() bool {
+	for _, p := range in.typ.params() {
+		if in.names(in.binds[p]) != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// follow walks one function of the object self for a use and collects its
+// accesses to the entity.
+func (w *walker) follow(t target, self instance, body func(target, *walker) *value) *followed {
+	m := t.m
+	stack := w.stack()
+	if len(stack) >= maxMethodDepth || slices.Contains(stack, m) || w.spent() {
+		return nil
+	}
+	to := newSink()
+	call := &methodCall{via: m, root: to, line: m.node.Line, stack: append(stack[:len(stack):len(stack)], m), use: true}
+	if w.call != nil {
+		call.in = w.call.in
+	}
+	call.in = append(call.in[:len(call.in):len(call.in)], self.typ)
+	sub := &walker{r: w.r, s: w.r.c.memberScope(m, t.owner), self: &self, env: newEnv(nil, false), sink: to, call: call, maybe: w.maybe, steps: w.steps}
+	f := &followed{m: m, got: body(t, sub)}
+	for _, a := range to.recs {
+		if a.line == 0 || a.onlyStored() && !f.got.handsBack([]*access{a}) || !a.closed && !a.named && !(a.generic && self.names(tref{param: a.param.name, paramOf: a.param.of}) != nil) {
+			continue
+		}
+		f.recs = append(f.recs, a)
+	}
+	w.r.c.ancestry(self, func(i instance, _ tref) bool {
+		if i.typ != nil && i.typ.arity > 0 && i.typ.kind != "interface" {
+			f.through = append(f.through, i.typ)
+		}
+		return true
+	})
+	return f
+}
+
+// clone is f with accesses of its own: what a caller does to one is its own.
+func (f *followed) clone() *followed {
+	if f == nil {
+		return nil
+	}
+	recs := map[*access]*access{}
+	own := func(as []*access) []*access {
+		var out []*access
+		for _, a := range as {
+			if recs[a] == nil {
+				b := *a
+				recs[a] = &b
+			}
+			out = append(out, recs[a])
+		}
+		return out
+	}
+	vals := map[*value]*value{}
+	var copied func(*value) *value
+	copied = func(v *value) *value {
+		if v == nil || vals[v] != nil {
+			return vals[v]
+		}
+		o := *v
+		vals[v] = &o
+		o.recs, o.from = own(v.recs), own(v.from)
+		o.elem, o.row, o.result = copied(v.elem), copied(v.row), copied(v.result)
+		if v.parts != nil {
+			o.parts = make(map[string]*value, len(v.parts))
+			for k, p := range v.parts {
+				o.parts[k] = copied(p)
+			}
+		}
+		vals[v] = &o
+		return &o
+	}
+	return &followed{m: f.m, recs: own(f.recs), got: copied(f.got), through: f.through}
+}
+
+// takeParams declares the parameters by their types. Of an argument only what
+// it is as a row counts: loaded, and from where (research R3).
+func (w *walker) takeParams(l *syntax.Node, list []arg, vals []*value) {
+	ps := params(l)
+	vs := make([]*value, len(ps))
+	for k, p := range ps {
+		vs[k] = w.typed(p.typeNode)
+	}
+	at, _ := place(ps, list)
+	for i, k := range at {
+		x := vals[i]
+		if list[i].node.Is("lambda_expression", "anonymous_method_expression") {
+			continue
+		}
+		if ps[k].variadic && vs[k].is(kQuery) && x.is(kObject) { // one of several rows
+			x = &value{kind: kQuery, elem: x}
+		}
+		vs[k] = w.asLoaded(vs[k], x)
+	}
+	for k, p := range ps {
+		w.env.declareAs(p.name, vs[k], w.writtenType(p.typeNode))
+	}
+}
+
+// asLoaded is v as the row, or list of rows, that x is. A row is the caller's:
+// changing it is the use's write whatever type the parameter has (FR-008). A
+// write on the context itself is the repository's when it writes the type out.
+func (w *walker) asLoaded(v, x *value) *value {
+	switch {
+	case v == nil:
+		v = x.copy() // what the function does to it stays there
+		if v.is(kQuery) {
+			v.elem = v.elem.copy()
+		}
+	case v.is(kObject) && x.is(kObject) && x.tracked:
+		if !x.generic && (v.generic || !w.r.mapped(v.ent)) { // `U x`, `IHasStatus x`
+			v = x
+		}
+		v = v.copy()
+		v.tracked, v.passed, v.from = true, true, x.from
+	case v.is(kQuery) && x.is(kQuery) && !v.isSet && v.elem != nil:
+		v = v.copy()
+		v.elem = w.asLoaded(v.elem, x.elem)
+	}
+	return v
+}
+
+// entityKey tells the entities apart that one function accesses.
+type entityKey struct {
+	ent     *entity
+	generic bool
+	param   typeParam
+}
+
+// agree is what several functions that can be meant have in common (FR-011):
+// for each entity one access with the directions shared by all that touch it,
+// in the contexts of all. What they return goes on when each returns some of
+// the entity.
+func agree(all []*followed) *followed {
+	type shared struct {
+		*access
+		reads, writes bool
+	}
+	out := &followed{m: all[0].m}
+	of, now := map[entityKey]*shared{}, map[*access]*access{}
+	hands := true
+	for _, f := range all {
+		type did struct{ read, write, set bool }
+		mine := map[entityKey]*did{}
+		for _, x := range f.recs {
+			k := entityKey{x.ent, x.generic, x.param}
+			g := of[k]
+			if g == nil {
+				a := *x
+				a.read, a.run, a.write, a.raw, a.ctxs, a.through = mark{}, mark{}, mark{}, false, nil, nil
+				g = &shared{&a, true, true}
+				of[k] = g
+				out.recs = append(out.recs, &a)
+			}
+			d := mine[k]
+			if d == nil {
+				d = &did{}
+				mine[k] = d
+			}
+			now[x] = g.access
+			g.ctxs, g.through = union(g.ctxs, x.ctxs), union(g.through, x.through)
+			if !x.raw {
+				d.read, d.write, d.set = d.read || x.read.on || x.run.on, d.write || x.write.on, true
+			}
+		}
+		for k, d := range mine {
+			g := of[k]
+			g.reads, g.writes = g.reads && d.read, g.writes && d.write
+			g.raw = g.raw || !d.set // the rows of one come from a SQL string
+		}
+		hands = hands && f.got.handsBack(f.recs)
+		out.got, out.through = merge(out.got, f.got), union(out.through, f.through)
+	}
+	for _, g := range of {
+		g.run.on, g.write.on = g.reads, g.writes
+	}
+	if hands {
+		out.got = out.got.swapped(now)
+	} else {
+		out.got = nil
+	}
+	return out
+}
+
+// handsBack reports a query of the accesses, or a row loaded through them.
+func (v *value) handsBack(recs []*access) bool {
+	of := func(as []*access) bool {
+		return slices.ContainsFunc(as, func(a *access) bool { return slices.Contains(recs, a) })
+	}
+	return v.is(kQuery) && (of(v.recs) || v.elem.is(kObject) && of(v.elem.from)) || v.is(kObject) && of(v.from)
+}
+
+// swapped is v with the accesses behind it replaced.
+func (v *value) swapped(now map[*access]*access) *value {
+	if !v.is(kQuery) && !v.is(kObject) {
+		return v
+	}
+	swap := func(as []*access) []*access {
+		var out []*access
+		for _, a := range as {
+			if b := now[a]; b != nil {
+				a = b
+			}
+			out = union(out, []*access{a})
+		}
+		return out
+	}
+	v = v.copy()
+	v.recs, v.from, v.elem = swap(v.recs), swap(v.from), v.elem.swapped(now)
+	return v
+}
+
+// keep is what a name written with the type t holds when it gets the value v:
+// t, for a repository's type names who is behind it (research R8), with v for
+// what is no use of a repository. It is nil when v just goes on. A row stays
+// what it is, also as a generic base of its class.
+func (w *walker) keep(t, v *value) *value {
+	if !t.is(kObject) || !v.is(kObject) || !w.r.repos[t.in.typ] || v.in.typ == t.in.typ || v.in.self || v.tracked || len(v.from) > 0 || w.r.mapped(v.ent) {
+		return nil
+	}
+	t = t.copy()
+	if t.was = v; v.was != nil { // one step back is enough
+		t.was = v.was
+	}
+	return t
+}
+
+// mapped reports an entity that a context has a mapping for.
+func (r *reader) mapped(e *entity) bool {
+	return e != nil && slices.ContainsFunc(r.contexts, func(x *dbContext) bool { return x.maps[e] != nil })
+}
+
+// listed notes the generic classes that a use with a table went through: their
+// own accesses are no gap any more (FR-017).
+func (r *reader) listed(a *access, got []dataaccess.TableAccess) {
+	if len(got) > 0 {
+		for _, t := range a.through {
+			r.used[t] = true
+		}
+	}
+}

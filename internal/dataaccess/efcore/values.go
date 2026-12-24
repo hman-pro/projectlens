@@ -52,6 +52,8 @@ type value struct {
 	param   typeParam
 	bind    binding   // how the type parameter that is its type was bound
 	tracked bool      // a loaded or attached row
+	passed  bool      // the caller's row, in a repository function walked for a use
+	was     *value    // of a name that keeps its written type: what it holds (uses.go)
 	from    []*access // the sets it was loaded from
 
 	row    *value // kEntry, kEntryPart, kEntryAll
@@ -188,6 +190,9 @@ type access struct {
 	generic bool
 	param   typeParam // of a generic one, when a type declares it
 	closed  bool      // the closing class of the walk gives the entity
+	named   bool      // the use the function is walked for gives the entity
+	use     bool      // made by a repository function for the use at this place
+	through []*typ    // of a use: the generic classes it went through
 	stored  bool      // see onlyStored
 	ctxs    []*dbContext
 	sure    bool // the code names a set of these contexts
@@ -205,6 +210,7 @@ func (a *access) of(row *value) {
 		a.ent, a.generic, a.param = row.ent, row.generic, row.param
 	}
 	a.closed = row != nil && row.bind == bindClosed
+	a.named = row != nil && row.bind == bindUse
 }
 
 // onlyStored reports a set that went to a member, was compared with null or is
@@ -251,6 +257,7 @@ func (m mark) through() *member {
 type sink struct {
 	recs   []*access
 	byNode map[sinkKey]*access
+	uses   map[*syntax.Node]*value // what the uses evaluated so far gave
 }
 
 type sinkKey struct {
@@ -260,7 +267,7 @@ type sinkKey struct {
 	via  *member
 }
 
-func newSink() *sink { return &sink{byNode: map[sinkKey]*access{}} }
+func newSink() *sink { return &sink{byNode: map[sinkKey]*access{}, uses: map[*syntax.Node]*value{}} }
 
 // at returns the access recorded for the key, or records a new one: a node
 // that is looked at twice is still one mention.
@@ -278,6 +285,7 @@ func (s *sink) at(k sinkKey, a access) *access {
 type env struct {
 	up    *env
 	names map[string]*value
+	types map[string]tref // the written types of names, for those of no value, such as an id
 	// cond marks a block that may not run, or runs later: what it assigns to a
 	// name outside is one of two values.
 	cond bool
@@ -292,6 +300,27 @@ func (e *env) get(name string) (*value, bool) {
 		}
 	}
 	return nil, false
+}
+
+// typeOf is the written type of a name.
+func (e *env) typeOf(name string) tref {
+	for ; e != nil; e = e.up {
+		if _, ok := e.names[name]; ok {
+			return e.types[name]
+		}
+	}
+	return tref{}
+}
+
+// declareAs is declare for a name with a written type.
+func (e *env) declareAs(name string, v *value, t tref) {
+	e.declare(name, v)
+	if t.name != "" {
+		if e.types == nil {
+			e.types = map[string]tref{}
+		}
+		e.types[name] = t
+	}
 }
 
 func (e *env) declare(name string, v *value) {

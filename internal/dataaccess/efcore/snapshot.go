@@ -301,6 +301,7 @@ type arg struct {
 	name string
 	mode string // "out", "ref" or "in"
 	node *syntax.Node
+	at   int // of a named one: the parameter it is for, from 1, when known (uses.go)
 }
 
 func args(list *syntax.Node) []arg {

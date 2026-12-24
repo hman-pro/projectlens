@@ -27,6 +27,7 @@ type file struct {
 	usings        []using
 	types         []*typ // declared here, in source order
 	bySym         map[int]*typ
+	src           []byte // from indexNames until it is parsed: each file is read once
 	parsed        bool
 	convention    bool // it calls a Use...NamingConvention
 	tree          *syntax.Node
@@ -125,6 +126,7 @@ type binding int
 const (
 	bindNone      binding = iota // no type parameter: the type is written out
 	bindInherited                // by a base list in the chain of the class walked
+	bindUse                      // by a use that names the entity, `IRepository<Order>` (spec 016)
 	bindClosed                   // by the closing class a base function is walked for
 )
 
@@ -133,6 +135,9 @@ type instance struct {
 	typ   *typ
 	binds map[string]tref
 	self  bool // the object whose class is walked, seen as this type
+	// named are the type arguments of the use that led to this object, when its
+	// class is walked for one (uses.go).
+	named []tref
 }
 
 func newCode(in Input) *code {
@@ -364,6 +369,9 @@ func (c *code) derives(t, o *typ) bool {
 
 // source returns the file's text, nil when it cannot be read.
 func (c *code) source(f *file) []byte {
+	if f.src != nil {
+		return f.src
+	}
 	src, err := c.in.Source(f.path)
 	if err != nil {
 		return nil
@@ -379,6 +387,7 @@ func (c *code) load(f *file) *syntax.Node {
 	}
 	f.parsed = true
 	src := c.source(f)
+	f.src = nil
 	if src == nil {
 		return nil
 	}
@@ -657,14 +666,18 @@ func (c *code) instance(t *typ) instance {
 }
 
 // bound is the instance a reference to a member type denotes: its parameters
-// stand for the reference's arguments. self says that it is the object walked,
-// seen as one of its bases.
-func (c *code) bound(r tref, self bool) (instance, bool) {
+// stand for the reference's arguments.
+func (c *code) bound(r tref) (instance, bool) { return c.boundIn(r, instance{}) }
+
+// boundIn is bound for a reference in the base list of an instance: if that is
+// the object walked, so is this one, seen as one of its bases.
+func (c *code) boundIn(r tref, from instance) (instance, bool) {
 	if len(r.typs) == 0 {
 		return instance{}, false
 	}
+	self := from.self
 	in := c.instance(r.typs[0])
-	in.self = self
+	in.self, in.named = self, from.named
 	if len(in.typ.decls) == 0 {
 		return in, true
 	}
@@ -675,6 +688,9 @@ func (c *code) bound(r tref, self bool) (instance, bool) {
 				a.outside = !self
 				if self {
 					a.bind = max(a.bind, bindInherited)
+					if o := in.names(a); o != nil && a.param == "" {
+						a.bind = max(a.bind, bindUse, o.bind)
+					}
 				}
 				in.binds[p.Child("name").Str()] = a
 			}
@@ -710,7 +726,7 @@ func (c *code) bases(in instance) []tref {
 // superclass is the class in derives from, when the member has it.
 func (c *code) superclass(in instance) (instance, bool) {
 	for _, b := range c.bases(in) {
-		if i, ok := c.bound(b, in.self); ok && i.typ.kind != "interface" {
+		if i, ok := c.boundIn(b, in); ok && i.typ.kind != "interface" {
 			return i, true
 		}
 	}
@@ -730,7 +746,7 @@ func (c *code) ancestry(in instance, f func(instance, tref) bool) {
 		next := queue[0]
 		queue = queue[1:]
 		for _, b := range c.bases(next) {
-			bi, ok := c.bound(b, next.self)
+			bi, ok := c.boundIn(b, next)
 			if ok && seen[bi.typ] {
 				continue
 			}

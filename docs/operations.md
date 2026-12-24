@@ -492,12 +492,12 @@ Django model classes and Entity Framework Core entities give a member its SQL ta
   | `no_table_name` | The model's table name is not readable. |
   | `abstract_model` | The code names only an abstract model (`cls.objects` in one, for example). |
   | `too_many_models` | More models are possible than `resolution.ambiguity_cap`. |
-  | `generic_entity` | C#: the entity is a type parameter that no subclass gives a type, a method's own type parameter (`Get<T>()`), or the set of another object seen through its generic base. An access in a generic base class that is not abstract counts even when subclasses close it, because the class can also be used without one ([below](#generic-base-classes)). |
+  | `generic_entity` | C#: the entity is a type parameter that no subclass and no use gives a type, a method's own type parameter (`Get<T>()`), or the set of an object of a subclass, seen through its generic base. An access in a generic base class that is not abstract counts even when subclasses close it, because the class can also be used without one ([below](#generic-base-classes)); it stops counting once such a use is listed. |
   | `raw_sql` | C#: the rows of a set come from a SQL string (`FromSql`, `FromSqlRaw`, `FromSqlInterpolated`). |
   | `no_table` | C#: the entity maps to a view, a query or nothing. |
   | `unknown_instance` | `save()` or `delete()` on a name that holds a model instance in one place and something unknown in another, or on what a manager method of the project returns when its body does not show a row of the model. |
 
-- **Members indexed before this feature** have no model facts: `model_tables` is `null` (text: `model tables: unknown, re-index`), and the same holds for members last indexed before EF Core (spec 014) or its generic base classes (spec 015) were read, and `get_data_context` and `list_data_containers` name those that hold Python or C# files in `model_tables_missing[]`. Unknown does not mean no tables. Run `lens migrate`, then `lens reindex` for each; `--full` is not needed.
+- **Members indexed before this feature** have no model facts: `model_tables` is `null` (text: `model tables: unknown, re-index`), and the same holds for members last indexed before EF Core (spec 014), its generic base classes (spec 015) or generic repositories used without a subclass (spec 016) were read, and `get_data_context` and `list_data_containers` name those that hold Python or C# files in `model_tables_missing[]`. Unknown does not mean no tables. Run `lens migrate`, then `lens reindex` for each; `--full` is not needed.
 - **Django projects marked only by `manage.py`**, in a member indexed before `manage.py` counted, change module names and symbol ids (`backend.shop.models` becomes `shop.models`). The next `lens reindex` stores them again; `--full` is not needed. Saved under the old names, these stay behind: knowledge on one of those symbols, workspace knowledge on one of those packages, and package summaries (run `lens index-summarize` for the new names, if summarization is on).
 - **Limits.** Not covered (for C#, see also [EF Core](#ef-core-entities)):
   - SQLAlchemy, EF6, Dapper, and raw SQL in C#/Python (cursors, and the SQL inside `raw()`).
@@ -524,10 +524,14 @@ A class is a context when its bases reach EF Core's `DbContext`, or one of ASP.N
   - A function of the subclass that uses the set it inherits is a reader or writer of the entity's table.
   - A function of the base (`Repository<T>.DeleteAsync`) has one line under each table, ending in `for OrderRepository, ArchiveRepository`: the subclasses whose base list gives `T` that entity (`for_classes`). A function that also touches the table for itself has no `for`.
   - A subclass that overrides the function is left out, unless its code calls the base's version (`base.DeleteAsync(order)`).
-  - **Callers are not split by table.** `orders.DeleteAsync(order)` makes nobody a writer of the orders table; `get_symbol_context` on the base function lists the callers for all its tables together.
+  - **Callers through a subclass are not split by table.** `orders.DeleteAsync(order)` on an `OrderRepository`, or on an `IOrderRepository` of its own, makes nobody a writer of the orders table; `get_symbol_context` on the base function lists the callers for all its tables together.
+- <a id="generic-repositories"></a>**Generic repositories used without a subclass** (`IRepository<Order>` from the container, `new Repository<Order>(db)`), `inferred`, or `ambiguous` when the entity has several candidate tables:
+  - The declared type names the entity, so **the function that calls the repository is the reader or writer**: `repository.Remove(order)` is a write of the orders table by the function that holds the call, with `via Repository.Remove`. The repository's own function gets no line for that table.
+  - A query, set or loaded row the repository hands back is followed in that function: `repository.Query().Where(...).ToList()` is a read, and a change to a row loaded that way is a write.
+  - An interface leads to the class registered for it (`AddScoped(typeof(IRepository<>), typeof(Repository<>))`, `AddScoped<IRepository<Order>, OrderRepository>()`, a `ServiceDescriptor`, Autofac's `RegisterGeneric(...).As(...)`), else to the classes of the member that implement it. When several are possible, only what all that touch the table have in common is listed, a `reference` when that is nothing.
+  - A caller is listed also when `IRepository<Order>` is registered to a subclass. A function that the subclass itself writes for the entity (an override) is not followed: it has a line of its own.
 - **Not covered.**
-  - Generic bases used without a subclass: `IRepository<Order>` registered as an open generic, or `new Repository<Order>(db)`. **A table reached only that way shows no readers or writers.** Its accesses are in `generic_entity`.
-  - A query a member hands out (`protected IQueryable<T> Query()`): the member is listed as a `reference`, what its callers do with the query is not, a write included.
+  - A query a member hands out (`IQueryable<Order> Open()`), except by a [generic repository used without a subclass](#generic-repositories): the member is listed as a `reference`, what its callers do with the query is not, a write included.
   - Type parameters of methods, generic contexts (`ShopContext : TenantContext<Order>`), and a generic base in a library or another member.
   - Raw SQL, Dapper, stored procedures, EF6 (`System.Data.Entity`), linq2db without EF Core, and library services over a context such as `UserManager`.
   - Tables reached only through a relation (`Include`, `order.Items`), and accesses to many-to-many join tables. Join tables a snapshot names are listed.
@@ -1036,6 +1040,8 @@ Model tables (additive, spec 013; contract: [`contracts/mcp-tools.md`](../specs/
 EF Core entities (additive, spec 014; contract: [`contracts/mcp-tools.md`](../specs/014-efcore-model-tables/contracts/mcp-tools.md)): the same tools and fields also answer for tables EF Core entities map; `model_tables_missing[]` also names members with C# files; `unattached` has the new reasons `generic_entity`, `raw_sql` and `no_table`. Every indexed member shows `model_tables: null` until its next `lens reindex`.
 
 Generic base classes in EF Core (additive, spec 015; contract: [`contracts/mcp-tools.md`](../specs/015-efcore-generic-bases/contracts/mcp-tools.md)): the lines of `get_data_context` and the `data_access[]` of `get_symbol_context` have the new optional `for_classes[]`. `get_symbol_context` lists at most 200 `data_access[]` entries; `data_access_count` is the full number when some are cut. Indexed members show `model_tables: null` until their next `lens reindex`.
+
+Generic repositories used without a subclass in EF Core (additive, spec 016; contract: [`contracts/mcp-tools.md`](../specs/016-efcore-open-repositories/contracts/mcp-tools.md)): the same fields also list the functions that use `IRepository<Order>`, with the repository's function in `via`; `unattached.generic_entity` is smaller. Indexed members show `model_tables: null` until their next `lens reindex`.
 
 Exact symbol resolution changes (breaking; design: [`2026-11-30-exact-symbol-resolution-design.md`](2026-11-30-exact-symbol-resolution-design.md)):
 
