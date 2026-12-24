@@ -339,7 +339,8 @@ func TestIntegration_ModelTables_DeletedModel(t *testing.T) {
 	if err := os.WriteFile(path, []byte(without), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("git", "-C", repo, "commit", "-q", "-am", "drop models").CombinedOutput(); err != nil {
+	if out, err := exec.Command("git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com",
+		"-c", "commit.gpgsign=false", "commit", "-q", "-am", "drop models").CombinedOutput(); err != nil {
 		t.Fatalf("commit: %v: %s", err, out)
 	}
 	runIncremental(t, dbs["shop-svc"], repo)
