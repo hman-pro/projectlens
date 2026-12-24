@@ -21,7 +21,16 @@ before the reader changed.
 | SC-004 `generic_entity` | 4 to 0. |
 | SC-005 existing accesses | 0 lost or changed on all five; 0 new on the four regression codebases. |
 | SC-006 other fixtures | Unchanged. |
-| SC-007 full code index | bitwarden-server -0.8% (17.50 s to 17.36 s, 3 runs each); SimplCommerce +9.4% (2.77 s to 3.03 s, 9 runs each). |
+| SC-007 full code index | bitwarden-server -0.8% (17.50 s to 17.36 s, 3 runs each); SimplCommerce +9.4% (2.77 s to 3.03 s, 9 runs each). After the fixes below: +0.2% (17.99 s to 18.03 s, 3 runs) and +9.5% (2.81 s to 3.08 s, 7 runs; the version before the fixes took 3.10 s in the same session). |
 
 SimplCommerce tables with at least one line: 9 to 69 of 85. 23 accesses are `unknown_model`: their entities
 are in the Notifications module, which the solution and the snapshot leave out.
+
+## Reviews after merging
+
+The benchmark above scored perfectly while the code still had defects, so it only guards against regressions.
+Five more rounds of review looked for wrong answers in code the five codebases do not contain; what they found
+is fixed, with tests in `uses_review_test.go`, or listed in [docs/tasks.md](../../docs/tasks.md). The last
+one wrote 64 realistic samples and the right answer for each function before running them: of 319 functions, 306
+were exactly right, 13 lacked a read or a write or had a read as a `reference`, and none had a wrong table or
+direction. The results on the five codebases did not change.

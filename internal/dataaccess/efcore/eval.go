@@ -183,15 +183,7 @@ func (w *walker) eval(n *syntax.Node) *value {
 		w.all(n.Children)
 		return item(w.cond)
 	case "element_access_expression":
-		v := w.eval(n.Child("expression"))
-		if v != nil && v.super && w.baseCalls != nil {
-			w.callsBase(v.in, indexerName, nil, nil)
-		}
-		w.all(n.Child("subscript").Kids())
-		if got, ok := w.useMember(v, indexerName, n, args(n.Child("subscript"))); ok {
-			return got
-		}
-		return item(v)
+		return w.element(n, func(*value) bool { return false })
 
 	// Transparent and combining expressions.
 	case "parenthesized_expression", "await_expression", "checked_expression", "ref_expression", "expression_statement",
@@ -278,6 +270,23 @@ func (w *walker) eval(n *syntax.Node) *value {
 	return nil
 }
 
+// element is what `a[key]` holds. set is asked first whether it takes care of
+// the object, for one that is assigned to.
+func (w *walker) element(n *syntax.Node, set func(*value) bool) *value {
+	v := w.eval(n.Child("expression"))
+	if v != nil && v.super && w.baseCalls != nil {
+		w.callsBase(v.in, indexerName, nil, nil)
+	}
+	w.all(n.Child("subscript").Kids())
+	if set(v) {
+		return nil
+	}
+	if got, ok := w.useMember(v, indexerName, n, args(n.Child("subscript"))); ok {
+		return got
+	}
+	return item(v)
+}
+
 // item is what an index or key gives.
 func item(v *value) *value {
 	switch {
@@ -349,7 +358,9 @@ func (w *walker) enclosing(t *instance) *value {
 	if x := w.r.contextValue(t.typ); x != nil {
 		return x
 	}
-	return w.r.object(*t)
+	v := w.r.object(*t)
+	v.outer = t != w.self
+	return v
 }
 
 func (w *walker) typeName(n *syntax.Node) *value {
@@ -538,6 +549,16 @@ func (m *member) getter() *syntax.Node {
 			if a.Text == "get" {
 				return a.Child("body")
 			}
+		}
+	}
+	return nil
+}
+
+// setter is the body that sets a property or an indexer.
+func (m *member) setter() *syntax.Node {
+	for _, a := range m.node.Child("accessors").Kids() {
+		if a.Text == "set" {
+			return a.Child("body")
 		}
 	}
 	return nil
@@ -914,6 +935,10 @@ func (w *walker) assign(left *syntax.Node, v *value, right *syntax.Node) {
 			return
 		}
 	}
+	if left.Is("element_access_expression") {
+		w.overwrite(left, w.element(left, func(obj *value) bool { return w.setItem(obj, left, v) }))
+		return
+	}
 	w.write(left, right)
 }
 
@@ -937,11 +962,7 @@ func (w *walker) write(left, right *syntax.Node) {
 		w.cond = old
 		return
 	default:
-		v := w.eval(left)
-		if v.is(kEntryPart) {
-			w.rowWrite(v, left, dirWrite)
-		}
-		stored(v) // a new set in a member is no use of the old one
+		w.overwrite(left, w.eval(left))
 		return
 	}
 	switch {
@@ -964,6 +985,14 @@ func (w *walker) write(left, right *syntax.Node) {
 	case obj.is(kEntryPart) && name == "CurrentValue":
 		w.rowWrite(obj, left, dirWrite)
 	}
+}
+
+// overwrite is an assignment to a place that holds v.
+func (w *walker) overwrite(left *syntax.Node, v *value) {
+	if v.is(kEntryPart) {
+		w.rowWrite(v, left, dirWrite)
+	}
+	stored(v) // a new set in a member is no use of the old one
 }
 
 // Directions of a write that names no set.
@@ -996,7 +1025,7 @@ func (w *walker) changed(row *value, line int, n *syntax.Node, via *member) {
 	}
 	a := access{line: line, via: via}
 	a.of(row)
-	a.named = a.named || row.passed
+	a.named, a.row = a.named || row.arg != nil, row.arg
 	for _, f := range row.from {
 		a.ctxs = union(a.ctxs, f.ctxs)
 	}

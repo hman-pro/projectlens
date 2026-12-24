@@ -62,7 +62,9 @@ func (r *reader) closeBases() {
 			}
 			for _, fn := range byType[in.typ] {
 				if closes && r.serves(x, i+1, fn) {
+					r.closing = t
 					r.walkFunction(fn, in, nil, func(sym int, s *sink) { r.close(out, t, fn, sym, s) })
+					r.closing = nil
 				}
 			}
 		}
@@ -237,7 +239,12 @@ func (r *reader) sameMember(in instance, m *member, base instance) *member {
 }
 
 func (r *reader) sameSignature(a *member, ain instance, b *member, bin instance) bool {
-	if a.kind != b.kind || a.explicit() || b.explicit() {
+	return !a.explicit() && !b.explicit() && r.sameParams(a, ain, b, bin)
+}
+
+// sameParams is sameSignature for explicit implementations too.
+func (r *reader) sameParams(a *member, ain instance, b *member, bin instance) bool {
+	if a.kind != b.kind {
 		return false
 	}
 	if a.kind != mMethod && a.kind != mIndexer {
@@ -247,9 +254,15 @@ func (r *reader) sameSignature(a *member, ain instance, b *member, bin instance)
 	if len(as) != len(bs) || len(a.typeParams()) != len(b.typeParams()) {
 		return false
 	}
+	return r.sameFirst(a, ain, b, bin, len(as))
+}
+
+// sameFirst compares the types of the first n parameters.
+func (r *reader) sameFirst(a *member, ain instance, b *member, bin instance, n int) bool {
+	as, bs := params(a.node.Child("parameters")), params(b.node.Child("parameters"))
 	sa, sb := r.c.memberScope(a, ain), r.c.memberScope(b, bin)
 	left := maxTypeArgs
-	for i, p := range as {
+	for i, p := range as[:n] {
 		q := bs[i]
 		x, y := r.c.unalias(r.c.ref(p.typeNode, sa), a.f), r.c.unalias(r.c.ref(q.typeNode, sb), b.f)
 		if p.byRef() != q.byRef() || !sameType(x, a, y, b, &left) {
@@ -475,7 +488,7 @@ func (r *reader) close(out *baseAccesses, t *typ, fn function, sym int, s *sink)
 			out.missed[k] = true
 			r.res.Unattached[reason]++
 		}
-		r.listed(a, got)
+		r.listed(a, got, fn.t)
 		for _, g := range got {
 			k := accessKey{g.File, g.FromSymbol, g.Line, g.Candidates, g.Table, g.Direction, g.Class, g.Via, g.ViaScip}
 			i, ok := out.at[k]
