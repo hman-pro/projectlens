@@ -1,6 +1,7 @@
 package csharp
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/hman-pro/projectlens/internal/syntax"
@@ -114,5 +115,16 @@ func TestTreeKeepsThisAndBase(t *testing.T) {
 	as := find(root, "assignment_expression")
 	if l, r := as.Child("left").Child("expression"), as.Child("right").Child("expression"); l == nil || r == nil || l.Kind != "this" || r.Kind != "base" {
 		t.Errorf("left = %+v, right = %+v", as.Child("left").Children, as.Child("right").Children)
+	}
+}
+
+func TestTreeNamesAnonymousMembers(t *testing.T) {
+	root := parseTree(t, "class C { void M() { x = new { a, N = b.C }; } }")
+	var fields []string
+	for _, c := range find(root, "anonymous_object_creation_expression").Children {
+		fields = append(fields, c.Field)
+	}
+	if want := []string{"", "name", ""}; !slices.Equal(fields, want) {
+		t.Errorf("fields = %q, want %q", fields, want)
 	}
 }

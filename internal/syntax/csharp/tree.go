@@ -76,6 +76,9 @@ func copyNode(cur *sitter.TreeCursor, src []byte) *syntax.Node {
 				out.Children = append(out.Children, copyNode(cur, src))
 			case c.Kind() == "this" || c.Kind() == "base":
 				out.Children = append(out.Children, &syntax.Node{Kind: c.Kind(), Field: cur.FieldName(), Text: c.Kind(), Line: out.Line, EndLine: out.EndLine})
+			case c.Kind() == "=" && out.Kind == "anonymous_object_creation_expression" && len(out.Children) > 0:
+				// `new { N = x }` writes the name and the value as siblings.
+				out.Children[len(out.Children)-1].Field = "name"
 			case operatorKinds[out.Kind] && out.Text == "" && c.Kind() != ":":
 				out.Text = c.Kind()
 			}
