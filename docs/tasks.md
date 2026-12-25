@@ -40,13 +40,15 @@ Set 2026-12-10; every new feature follows it.
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
-| — | None. The pilot on a real rewrite is next. | — | — | — |
+| `P1` | Baseline: Lens against a plain coding agent on 100 real questions | In progress | A private set of 100 questions about a real rewrite, ordered by the need of the people who work on it. Answers are pooled from every contender and checked against the source and, for C#, the compiler. The same agent then answers with and without Lens, through a real MCP client. | Correct facts, wrong claims, tokens, calls and time are recorded per question for both, before Lens changes. |
 
 ## Next Tasks
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
-| `P1` | Pilot on a real rewrite: a new C# backend beside the Python service it replaces, in one repository | Next | Declare its Python import roots, index it, then ask 10 to 15 real questions about behaviour and dependencies, with the answers found by hand first. The kit and its results stay local. | Each question is scored right, incomplete or wrong with its cause, and the order of the rows below is confirmed or changed here. |
+| `P1` | Answers an agent can finish on | Next | From the pilot: `get_symbol_context` never returns the source of the symbol, its text cuts the description to one line and does not tell a direct caller from a second-level one, and an empty callers list says nothing about calls that are not indexed (another C# project, a module-level Python object). Show all of these. | The text and the structured answer carry the same facts, and an empty list names what it does not cover. |
+| `P1` | Measure facts from the compiler against facts from syntax | Next | Compare the C# callers, uses and implementations the .NET compiler reports for a real solution with the stored edges: missed, wrong, and cost to index. Do the same for Python with a type checker. Decides whether syntax stays the only source ("C#/Python via tree-sitter" in `CLAUDE.md`) or becomes the fallback where no toolchain is available. | Recall, precision and index time per edge kind are recorded, and the design decision is confirmed or changed. |
+| `P1` | Who uses a type | Planned | From the pilot: `get_symbol_context` on a class lists no user of it (constructor parameters, fields, registrations, `new`, generic arguments, casts), in any project. Store type uses and list them, split by kind. | A class injected into classes of three other projects lists all three. |
 
 ## Planned Tasks
 
@@ -66,11 +68,11 @@ Set 2026-12-10; every new feature follows it.
 | `P2` | A coding-agent decider for HTTP links | Planned | The privacy rule allows a coding agent the operator already uses on that code. Add a second decider behind `http_links.decider`, with its own cutoff entry and the same redacted prompt. | A workspace can pick a coding agent as the decider, with measured precision recorded per decider. |
 | `P3` | Python docstring and `'''` handling in comment blanking | Planned | `blankPyComments` (`internal/httpeval/consts.go`) blanks `#` comments and skips string literals by single-quote rules; it has no explicit handling of Python docstrings and `'''` strings, so a `#` or quote inside one may be misread. Handle them in the blanking step, with tests. | A `#` or quote inside a docstring or `'''` string neither blanks real code nor hides a following call or route. |
 | `P2` | Inherited library helpers | Planned | Split from spec 012. `self`/`this` in a subclass of a library class in another member reaches the helper the library class defines. The base links are stored now (`type_bases.targets`). | A consumer that subclasses a library's repository class and calls `self.save()` is listed for the container the library method reaches. |
-| `P1` | Calls with several implementations as `ambiguous` readers and writers | Planned | Spec 012 lists them only in `unresolved_calls`. Listing each candidate reverses a spec 004 rule and needs a ranking change so they never outrank certain lines. | A call whose implementations reach different containers is listed under each, `ambiguous`, below the certain lines. |
+| `P2` | Calls with several implementations as `ambiguous` readers and writers | Planned | Spec 012 lists them only in `unresolved_calls`. Listing each candidate reverses a spec 004 rule and needs a ranking change so they never outrank certain lines. | A call whose implementations reach different containers is listed under each, `ambiguous`, below the certain lines. |
 | `P2` | Generic arguments in interface dispatch | Planned | Spec 012 ignores them: a call on `IHandler<OrderPaid>` counts every `IHandler` implementation, usually above the cap; `IFoo` and `IFoo<T>` in one namespace make a base link a guess, so the answer is `ambiguous`. Store the arity and arguments of base references and declared types. | A call on `IHandler<OrderPaid>` lists only that handler. |
 | `P1` | Callers and callees across projects and members in `get_symbol_context` | Planned | Syntax edges never cross a project, so a call from one C# project of a solution to a concrete class in another is in neither symbol's context; spec 012 covers interface and abstract calls only, and lists dispatched callers of the symbol's own member only. Join at answer time. Needs outbound call facts without a data declaration. Agent-facing contract, so Spec Kit; split projects of one member from other members if that ships sooner. | A method's context lists its callers and callees in other projects of its member and in other members, with `repo`. |
-| `P2` | Links from ported code to the code it replaces | Planned | In a rewrite, comments of the new code often name the old file and line (`worker.py:715-767`). Read such references as facts and link the new symbol to the old one when the file is indexed; a reference that names several files or no symbol stays unresolved. Needs a new provenance and a spec. The pilot decides its priority. | A ported symbol's context names the old symbol it cites, and the old symbol's context lists the new code that cites it. |
-| `P3` | Dependency-injection registration picks the implementation | Planned | `services.AddScoped<IStore, SqlStore>()` and Python equivalents say which implementation runs. Read them as facts and narrow a several-implementation dispatch. | A call on an interface with two implementations and one registration is `inferred`. |
+| `P3` | Links from ported code to the code it replaces | Planned | In a rewrite, comments of the new code often name the old file and line (`worker.py:715-767`). Read such references as facts and link the new symbol to the old one when the file is indexed; a reference that names several files or no symbol stays unresolved. Needs a new provenance and a spec. The pilot found both counterparts it asked for without them. | A ported symbol's context names the old symbol it cites, and the old symbol's context lists the new code that cites it. |
+| `P1` | Dependency-injection registration picks the implementation | Planned | `services.AddScoped<IStore, SqlStore>()` and Python equivalents say which implementation runs. The pilot lost points here on three of five dependency questions. Read them as facts, show them on the interface and the class, and narrow a several-implementation dispatch. | A call on an interface with two implementations and one registration is `inferred`. |
 | `P3` | Overrides of a concrete virtual method | Planned | Spec 012 follows abstract methods only; a call on a base class with a body stays on that body. | A call on a virtual method lists its overrides, `ambiguous`. |
 | `P3` | Implementations of interfaces no member defines | Planned | A call on a third-party interface (`IHostedService`) keeps the name match. | Workspace types that implement the same outside interface are dispatched to. |
 | `P2` | Receiver types from function return types (`db = get_db()`, `var s = Factory.Create()`) | Planned | Follow-on of spec 005, which types a receiver only from declarations and constructor values. Use a project function's declared return type (C# return type, Python return annotation), through the same lookup as declared types; an unannotated return stays untyped. | A call on a name assigned from a project function with a declared return type resolves to that type's method. |
@@ -201,13 +203,14 @@ Additional future-spec inputs:
 
 ## Suggested Sequence
 
-1. Now: the pilot on a real rewrite.
-2. Then, unless the pilot changes the order: callers and callees across projects and
-   members; calls with several implementations; links from ported code.
-3. After those: re-anchoring knowledge after a reindex, summarization on by default,
-   TypeScript/JavaScript indexing. More Django, EF Core or HTTP value-set work only
-   where the pilot shows a need.
-4. Revisit Confluence only if external document/context ingestion becomes
+1. Now: the 100-question baseline, before anything in Lens changes.
+2. Answers an agent can finish on, then the compiler against syntax measurement: it
+   decides how the next step is built.
+3. Callers and callees across projects, who uses a type, and dependency-injection
+   registrations, in the order the baseline shows the need.
+4. After those: re-anchoring knowledge after a reindex, SQLAlchemy tables,
+   summarization on by default, TypeScript/JavaScript indexing.
+5. Revisit Confluence only if external document/context ingestion becomes
    a product priority again.
 
 Shipped steps and older Done rows are in
