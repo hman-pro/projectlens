@@ -10,7 +10,7 @@ extractor asks the second one while it reads imports, so every later stage sees 
 
 **Tech Stack:** Go, tree-sitter (existing), Postgres for the integration tests.
 
-**Spec:** `docs/superpowers/specs/2026-12-25-python-import-roots-design.md`
+**Spec:** `docs/history/superpowers/specs/2026-12-25-python-import-roots-design.md`
 
 ## Global Constraints
 

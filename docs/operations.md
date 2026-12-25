@@ -401,6 +401,7 @@ resolution:
 | `index.exclude_patterns` | Globs; replaces the global default list when set. Exclude wins over include. Unset: `**/vendor/**`, `**/third_party/**`, `**/testdata/**`, `**/node_modules/**`, `**/.git/**`, plus hidden directories. |
 | `index.generated_markers` | Substrings; replaces Go's default markers when set. An entry that looks like a filename suffix (`.pb.go`) matches the path; anything else matches the first 512 bytes of the file. Content markers such as `DO NOT EDIT` therefore also apply to C# and Python. |
 | `resolution.ambiguity_cap` | Integer ≥ 1, default 5. A C#/Python reference with 2..cap candidates is stored as one `ambiguous` edge per candidate; more than the cap stores nothing. Invalid values fail config loading. |
+| `python.projects[]` | Python projects whose import roots marker files do not show: `path` (relative to the repository) and `import_roots` (relative to `path`, in search order). See [Python import roots](#python-import-roots). |
 
 Rules worth knowing:
 
@@ -409,7 +410,28 @@ Rules worth knowing:
 - **Test code is skipped and not configurable:** Go `*_test.go`; Python `test_*.py`, `*_test.py`, `conftest.py`, and anything under `tests/` or `test/`; C# files under a test project (a `.csproj` named `*.Tests`/`*.Test`, or one that sets `<IsTestProject>true` or references a test framework or test SDK by its exact package id; otherwise `<IsTestProject>false` keeps it production; rule and ids in [spec 001 R10](../specs/001-multi-language-indexing/research.md#r10-test-project-detection-for-c)).
 - **Directory pruning:** the census never descends into hidden directories or into directories a global exclude pattern covers. The built-in C#/Python excludes never prune, because a Go file under `bin/` must still be found.
 - **Legacy entries still work:** a pattern with no glob metacharacter, such as `vendor/`, matches as a path-segment substring, as before.
-- **Project boundaries** for resolution come from the tree, not config: the nearest `*.csproj` for C#, the nearest `pyproject.toml`/`setup.py`/`setup.cfg` for Python (module paths are relative to its `src/` when present). `setup.py` is read only as a project marker; it is not indexed as Python source. Django's `manage.py` also marks its directory, and stays indexed, when the file names `django.core.management` or `DJANGO_SETTINGS_MODULE`, has no `__init__.py` beside it, and is not in a `src/` that module paths already leave out. Calls and other symbol links never cross a project boundary, so they are not recorded between `backend/` (with a `manage.py`) and a package beside it. To make a directory an import root that this rule misses, put a `pyproject.toml` in it. To stop a `manage.py` from making its directory one, for code that imports `backend.shop.models` rather than `shop.models`, put an `__init__.py` beside it; a `pyproject.toml` higher up does not, because the nearest marker wins.
+- **Project boundaries** for resolution come from the tree, not config: the nearest `*.csproj` for C#, the nearest `pyproject.toml`/`setup.py`/`setup.cfg` for Python (module paths are relative to its `src/` when present). `setup.py` is read only as a project marker; it is not indexed as Python source. Django's `manage.py` also marks its directory, and stays indexed, when the file names `django.core.management` or `DJANGO_SETTINGS_MODULE`, has no `__init__.py` beside it, and is not in a `src/` that module paths already leave out. Calls and other symbol links never cross a project boundary, so they are not recorded between `backend/` (with a `manage.py`) and a package beside it. To make a directory an import root that this rule misses, [declare it](#python-import-roots) or put a `pyproject.toml` in it. To stop a `manage.py` from making its directory one, for code that imports `backend.shop.models` rather than `shop.models`, put an `__init__.py` beside it; a `pyproject.toml` higher up does not, because the nearest marker wins.
+
+### Python Import Roots
+
+A Python file's module name, and what its imports reach, depend on the directories Python searches. ProjectLens takes them from the nearest `pyproject.toml`, `setup.py`, `setup.cfg` or Django `manage.py`. A service that has none of these, or that runs with more than one `PYTHONPATH` entry, needs its roots declared, or most of its own imports do not resolve:
+
+```yaml
+# In the config_path of the member that holds the service.
+python:
+  projects:
+    - path: services/api          # relative to the repository; "." is its root
+      import_roots: [".", "app"]  # relative to path; here PYTHONPATH=./:./app
+```
+
+- **What it does.** `path` becomes a Python project, also when a marker file sits in it; a marker file deeper inside still starts a project of its own. An absolute import is looked up in the import roots in order. A module file or a package with an `__init__.py` wins over a plain folder, as in Python, and a plain folder counts only when the import reaches a module in it. An import no root holds is a library's.
+- **Names.** A file is named from the outermost import root that holds it: `services/api/app/db.py` is `app.db`, and `from db import x` and `from app.db import x` both reach it. A file under no import root is named from `path`. The `src/` rule for marker files does not apply here; list `src` as a root.
+- **Taking effect.** A plain `lens reindex` picks up a new or changed declaration; `--full` is not needed. Module names and symbol ids of the service change, with the [same leftovers](#model-tables) as for `manage.py`.
+- **Limits.** Calls between a declared project and code beside it are not recorded, as for every project boundary. Roots outside `path` (`PYTHONPATH=../shared`) cannot be declared.
+- **Errors.** Loading the config fails on a missing, repeated or absolute path and on one that leaves its base with `..`. Indexing fails when a declared directory does not exist, before anything is stored. A workspace `config_path` serves every member without its own, so give the member its own `config_path` when only one of them has the service.
+- `lens status --json` shows the declaration the last code run used as the metric `python_projects`.
+
+A coding agent can find the roots and write this block: see [`AGENT_SETUP.md`](AGENT_SETUP.md#let-your-agent-declare-python-import-roots).
 
 ### Data Containers
 
