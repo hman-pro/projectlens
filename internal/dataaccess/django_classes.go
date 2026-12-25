@@ -303,7 +303,8 @@ func (t *tracer) visit(project string, n rxName, depth, hops int) bool {
 	if !led && hops < maxProjectHops && !t.ix.owns(k) {
 		top, _, _ := strings.Cut(n.q, ".")
 		for _, p := range t.ix.projects[top] {
-			if p != project && t.visit(p, rxName{q: n.q}, 0, hops+1) {
+			// A module no import reaches is known in its own project only.
+			if p != project && top != syntax.Unreached && t.visit(p, rxName{q: n.q}, 0, hops+1) {
 				led = true
 			}
 		}

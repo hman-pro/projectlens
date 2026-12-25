@@ -1,7 +1,6 @@
 package syntax
 
 import (
-	"path"
 	"strings"
 	"testing"
 
@@ -12,18 +11,23 @@ func declared(path string, roots ...string) config.PythonProject {
 	return config.PythonProject{Path: path, ImportRoots: roots}
 }
 
-// onDisk is what files offer an import at the top of a directory.
-func onDisk(files []string) func(string) []string {
-	return func(dir string) []string {
-		var names []string
+// onDisk is what directories offer an import when files are all there is.
+func onDisk(files []string) func(string) map[string]Offer {
+	return func(dir string) map[string]Offer {
+		names := map[string]Offer{}
 		for _, f := range files {
-			d := cleanDir(path.Dir(f))
-			switch {
-			case path.Base(f) == "__init__.py" && d != "" && cleanDir(path.Dir(d)) == dir:
-				names = append(names, path.Base(d))
-			case d == dir:
-				names = append(names, strings.TrimSuffix(path.Base(f), ".py"))
+			rest, ok := under(f, dir)
+			if !ok {
+				continue
 			}
+			name, inner, nested := strings.Cut(rest, "/")
+			offer := OffersFolder
+			if !nested {
+				name, offer = strings.TrimSuffix(name, ".py"), OffersModule
+			} else if inner == "__init__.py" {
+				offer = OffersPackage
+			}
+			names[name] = max(names[name], offer)
 		}
 		return names
 	}
@@ -162,19 +166,39 @@ func TestPythonImport(t *testing.T) {
 // also when the index does not hold it, and the later one keeps no name the
 // import could match.
 func TestPythonImport_Hidden(t *testing.T) {
-	files := []string{"svc/util.py", "svc/common.py", "svc/app/main.py", "svc/app/common/__init__.py"}
-	disk := append([]string{"svc/app/util.py"}, files...) // not indexed: vendored or linked
+	files := []string{"svc/util.py", "svc/common.py", "svc/app/main.py", "svc/app/common/__init__.py", "svc/lib.py", "svc/app/lib.py"}
+	disk := append([]string{"svc/app/util.py", "svc/app/lib/__init__.py"}, files...) // not indexed: vendored or linked
 	idx := BuildProjectIndex([]string{"svc/app/common/setup.py"}, nil)
 	if _, err := idx.DeclarePython([]config.PythonProject{declared("svc", "app", ".")}, files, onDisk(disk)); err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range []string{"util", "common"} {
+	for _, m := range []string{"util", "common", "lib"} {
 		if got := importOf(idx, "svc/app/main.py", m, "f"); got != m {
 			t.Errorf("import %s = %q, want it as written", m, got)
 		}
 		if got, want := idx.PythonModulePath("svc/"+m+".py"), "/."+m; got != want {
 			t.Errorf("module of svc/%s.py = %q, want %q", m, got, want)
 		}
+	}
+}
+
+// TestPythonImport_SharedFolder: a plain folder is searched together with the
+// one of its name in another root also when the index holds nothing of it.
+func TestPythonImport_SharedFolder(t *testing.T) {
+	files := []string{"svc/two/common/deep/x.py", "svc/two/common/y.py", "svc/two/use.py"}
+	disk := append([]string{"svc/one/common/deep/x.py", "svc/one/other/z.py"}, files...)
+	idx := BuildProjectIndex(nil, nil)
+	if _, err := idx.DeclarePython([]config.PythonProject{declared("svc", "one", "two")}, files, onDisk(disk)); err != nil {
+		t.Fatal(err)
+	}
+	if got := importOf(idx, "svc/two/use.py", "common.deep.x", "f"); got != "common.deep.x" {
+		t.Errorf("import = %q, want it as written", got)
+	}
+	if got := idx.PythonModulePath("svc/two/common/deep/x.py"); got != "/.two.common.deep.x" {
+		t.Errorf("module hidden by one/common/deep/x.py = %q", got)
+	}
+	if got := importOf(idx, "svc/two/use.py", "common.y", "f"); got != "common.y" || idx.PythonModulePath("svc/two/common/y.py") != got {
+		t.Errorf("import = %q, want common.y, the name of its file", got)
 	}
 }
 

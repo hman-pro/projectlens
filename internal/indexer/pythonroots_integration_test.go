@@ -124,6 +124,13 @@ func TestIndexer_PythonRootsStyles(t *testing.T) {
 			"two/ns/util/text.py":     "def f():\n    return 2\n",
 			"use.py":                  "from ns.util.text import f\n\n\ndef go():\n    return f()\n",
 		}, []string{"use.py go -> two/ns/util/text.py f"}},
+		{"another project's folder comes first", []string{"one", "two"}, map[string]string{
+			"one/common/setup.py": "",
+			"one/common/x.py":     "def f():\n    return 1\n",
+			"one/a.py":            "",
+			"two/common/x.py":     "def f():\n    return 2\n",
+			"two/use.py":          "from common.x import f\n\n\ndef go():\n    return f()\n",
+		}, []string{}},
 		{"a built-in module", []string{"app"}, map[string]string{
 			"app/time.py": "def sleep(n):\n    return n\n",
 			"app/a.py":    "import time\n\n\ndef go():\n    return time.sleep(1)\n",
@@ -215,6 +222,9 @@ func TestIndexer_PythonRootsDjango(t *testing.T) {
 		"services/api/shop/__init__.py": "",
 		"services/api/shop/apps.py":     "from django.apps import AppConfig\n\n\nclass ShopConfig(AppConfig):\n    name = 'shop'\n    label = 'store'\n",
 		"services/api/shop/models.py":   "from django.db import models\n\n\nclass Order(models.Model):\n    n = models.IntegerField()\n",
+		"services/api/models.py":        "from django.db import models\n\n\nclass Top(models.Model):\n    n = models.IntegerField()\n",
+		"services/api/gift.py":          "",
+		"services/api/gift/models.py":   "from django.db import models\n\n\nclass Card(models.Model):\n    n = models.IntegerField()\n",
 		"services/api/cart/__init__.py": "",
 		"services/api/cart/models.py":   "from django.db import models\n\n\nclass Line(models.Model):\n    n = models.IntegerField()\n",
 	} {
@@ -233,8 +243,14 @@ func TestIndexer_PythonRootsDjango(t *testing.T) {
 			t.Errorf("model tables = %s\nwant one with %s", got, want)
 		}
 	}
-	if strings.Contains(got, "|/") {
-		t.Errorf("a table name starts with a slash:\n%s", got)
+	// Top lies in no app, and nothing imports Card, which gift.py hides.
+	for _, m := range strings.Split(got, "\n") {
+		if strings.Contains(m, "|/") || (strings.Contains(m, "Top|") || strings.Contains(m, "Card|")) && !strings.Contains(m, "|-|unreadable|") {
+			t.Errorf("model %s, want no table read", m)
+		}
+	}
+	if n := strings.Count(got, "|unreadable|"); n != 2 {
+		t.Errorf("%d unreadable models, want Top and Card:\n%s", n, got)
 	}
 }
 

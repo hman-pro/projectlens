@@ -202,6 +202,17 @@ func TestOutboundPythonImportBinding(t *testing.T) {
 	)
 }
 
+// TestOutboundPythonUnreached: a module no import root reaches is named by its
+// path, which says nothing about another member's modules.
+func TestOutboundPythonUnreached(t *testing.T) {
+	f := py("scripts/run.py", "/.scripts.run", "orders")
+	f.imp("h", "/.scripts.gone", "h") // from .gone import h
+	a := f.def("func", "", "a")
+	f.callAt(a, 10, "", "h").callAt(a, 11, "h", "save_user")
+	_, out, _ := links(t, f)
+	wantOutbound(t, out)
+}
+
 func TestOutboundPythonQualifiers(t *testing.T) {
 	f := py("orders_svc/consumers.py", "orders_svc.consumers", "orders")
 	f.imp("shop_db", "shop_lib.db", "")     // import shop_lib.db as shop_db

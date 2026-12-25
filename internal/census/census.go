@@ -120,7 +120,7 @@ func WalkProjects(repoPath string, cfg classifier.Config, python []config.Python
 			pyFiles = append(pyFiles, rel)
 		}
 	}
-	if res.Warnings, err = res.Projects.DeclarePython(python, pyFiles, func(dir string) []string {
+	if res.Warnings, err = res.Projects.DeclarePython(python, pyFiles, func(dir string) map[string]syntax.Offer {
 		return importNames(filepath.Join(repoPath, filepath.FromSlash(dir)))
 	}); err != nil {
 		return nil, err
@@ -209,21 +209,25 @@ func checkPythonProjects(repoPath string, projects []config.PythonProject) error
 	return nil
 }
 
-// importNames lists the module files and packages at the top of dir, which
-// Python imports by name ahead of a plain folder. It reads the disk because an
-// unindexed one (vendored, linked) still hides a later root's module.
-func importNames(dir string) []string {
+// importNames lists what dir offers a Python import by name. It reads the disk
+// because what is not indexed (vendored, linked) still hides a later root's
+// module.
+func importNames(dir string) map[string]syntax.Offer {
 	entries, _ := os.ReadDir(dir) // checkPythonProjects reports a missing directory
-	var names []string
+	names := map[string]syntax.Offer{}
 	for _, e := range entries {
-		full := filepath.Join(dir, e.Name())
-		if name, ok := strings.CutSuffix(e.Name(), ".py"); ok {
+		name, offer := e.Name(), syntax.OffersNothing
+		full := filepath.Join(dir, name)
+		if module, ok := strings.CutSuffix(name, ".py"); ok {
 			if info, err := os.Stat(full); err == nil && info.Mode().IsRegular() {
-				names = append(names, name)
+				name, offer = module, syntax.OffersModule
 			}
 		} else if _, err := os.Stat(filepath.Join(full, "__init__.py")); err == nil {
-			names = append(names, e.Name())
+			offer = syntax.OffersPackage
+		} else if info, err := os.Stat(full); err == nil && info.IsDir() {
+			offer = syntax.OffersFolder
 		}
+		names[name] = max(names[name], offer)
 	}
 	return names
 }

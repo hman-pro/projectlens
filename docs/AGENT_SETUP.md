@@ -340,6 +340,8 @@ Declare the Python import roots of this repository for ProjectLens.
    and add python.projects to that file: one entry per service, import_roots
    in PYTHONPATH order. Add only roots you found stated or saw imports use.
    If other repositories share the file, give this one its own copy first.
+   If there is no config_path, create a file and set it for this repository;
+   keep the embedding model and size the workspace uses.
 4. Run `lens reindex`, then ask get_symbol_context for a function that another
    module of the service imports, and check that the caller is listed.
 Show me the block and where you found each root before you write it.

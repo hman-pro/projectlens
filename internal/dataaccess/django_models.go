@@ -506,15 +506,24 @@ func (ix *djangoIndex) appLabel(f *syntax.FileResult) string {
 	for i := len(segs) - 1; i > 0; i-- {
 		// shop/models/models.py lies in the app shop.
 		if segs[i] == "models" && segs[i-1] != "models" {
-			return segs[i-1]
+			return importedLabel(segs[i-1])
 		}
 	}
 	for p := packageOf(f); p != ""; p = parentOf(p) {
 		if lastSegment(p) != "models" && ix.rx.modules[[2]string{f.Project, p + ".models"}] {
-			return lastSegment(p)
+			return importedLabel(lastSegment(p))
 		}
 	}
 	return ""
+}
+
+// importedLabel is segment as an app label, "" for one that names no package:
+// the start of a module no import reaches, or a folder a module file hides.
+func importedLabel(segment string) string {
+	if strings.HasPrefix(segment, syntax.Unreached) {
+		return ""
+	}
+	return segment
 }
 
 // --- models ---
