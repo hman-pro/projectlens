@@ -1,6 +1,6 @@
 # ProjectLens Tasks
 
-Date: 2026-12-10
+Date: 2026-12-25
 Status: canonical project task list
 
 This file owns the current task queue. Older dated priority notes and parked
@@ -40,13 +40,13 @@ Set 2026-12-10; every new feature follows it.
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
-| — | None. | — | — | — |
+| `P1` | `pixi.toml` as a Python project marker | Active | A service directory with only a `pixi.toml` gets module names from the repository root, so its own absolute imports do not resolve. Count it as a marker, guarded as `manage.py` is. Light flow: a short design, then a plan. | A service in a subdirectory with only `pixi.toml` resolves its own absolute imports, and a repository that resolves today keeps its module names. |
 
 ## Next Tasks
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
-| — | None. | — | — | — |
+| `P1` | Pilot on a real rewrite: a new C# backend beside the Python service it replaces, in one repository | Next | After the marker above. Index it, then ask 10 to 15 real questions about behaviour and dependencies, with the answers found by hand first. The kit and its results stay local. | Each question is scored right, incomplete or wrong with its cause, and the order of the rows below is confirmed or changed here. |
 
 ## Planned Tasks
 
@@ -65,10 +65,11 @@ Set 2026-12-10; every new feature follows it.
 | `P2` | `lens eval-http` reading stored facts | Planned | Today `eval-http` re-extracts from the checkouts; read the stored member facts (`http_endpoints`, `http_calls`, `http_config_values`) so an evaluation matches what the link step saw, and a cutoff can be re-measured without re-reading checkouts. | `eval-http` on a workspace uses stored facts, with the same report keys. |
 | `P2` | A coding-agent decider for HTTP links | Planned | The privacy rule allows a coding agent the operator already uses on that code. Add a second decider behind `http_links.decider`, with its own cutoff entry and the same redacted prompt. | A workspace can pick a coding agent as the decider, with measured precision recorded per decider. |
 | `P3` | Python docstring and `'''` handling in comment blanking | Planned | `blankPyComments` (`internal/httpeval/consts.go`) blanks `#` comments and skips string literals by single-quote rules; it has no explicit handling of Python docstrings and `'''` strings, so a `#` or quote inside one may be misread. Handle them in the blanking step, with tests. | A `#` or quote inside a docstring or `'''` string neither blanks real code nor hides a following call or route. |
-| `P1` | Inherited library helpers | Planned | Split from spec 012. `self`/`this` in a subclass of a library class in another member reaches the helper the library class defines. The base links are stored now (`type_bases.targets`). | A consumer that subclasses a library's repository class and calls `self.save()` is listed for the container the library method reaches. |
-| `P2` | Calls with several implementations as `ambiguous` readers and writers | Planned | Spec 012 lists them only in `unresolved_calls`. Listing each candidate reverses a spec 004 rule and needs a ranking change so they never outrank certain lines. | A call whose implementations reach different containers is listed under each, `ambiguous`, below the certain lines. |
+| `P2` | Inherited library helpers | Planned | Split from spec 012. `self`/`this` in a subclass of a library class in another member reaches the helper the library class defines. The base links are stored now (`type_bases.targets`). | A consumer that subclasses a library's repository class and calls `self.save()` is listed for the container the library method reaches. |
+| `P1` | Calls with several implementations as `ambiguous` readers and writers | Planned | Spec 012 lists them only in `unresolved_calls`. Listing each candidate reverses a spec 004 rule and needs a ranking change so they never outrank certain lines. | A call whose implementations reach different containers is listed under each, `ambiguous`, below the certain lines. |
 | `P2` | Generic arguments in interface dispatch | Planned | Spec 012 ignores them: a call on `IHandler<OrderPaid>` counts every `IHandler` implementation, usually above the cap; `IFoo` and `IFoo<T>` in one namespace make a base link a guess, so the answer is `ambiguous`. Store the arity and arguments of base references and declared types. | A call on `IHandler<OrderPaid>` lists only that handler. |
-| `P2` | Callers in other members in `get_symbol_context` | Planned | Spec 012 lists dispatched callers of the symbol's own member only. Needs outbound call facts without a data declaration. | A library method's context lists its callers in other members, with `repo`. |
+| `P1` | Callers and callees across projects and members in `get_symbol_context` | Planned | Syntax edges never cross a project, so a call from one C# project of a solution to a concrete class in another is in neither symbol's context; spec 012 covers interface and abstract calls only, and lists dispatched callers of the symbol's own member only. Join at answer time. Needs outbound call facts without a data declaration. Agent-facing contract, so Spec Kit; split projects of one member from other members if that ships sooner. | A method's context lists its callers and callees in other projects of its member and in other members, with `repo`. |
+| `P2` | Links from ported code to the code it replaces | Planned | In a rewrite, comments of the new code often name the old file and line (`worker.py:715-767`). Read such references as facts and link the new symbol to the old one when the file is indexed; a reference that names several files or no symbol stays unresolved. Needs a new provenance and a spec. The pilot decides its priority. | A ported symbol's context names the old symbol it cites, and the old symbol's context lists the new code that cites it. |
 | `P3` | Dependency-injection registration picks the implementation | Planned | `services.AddScoped<IStore, SqlStore>()` and Python equivalents say which implementation runs. Read them as facts and narrow a several-implementation dispatch. | A call on an interface with two implementations and one registration is `inferred`. |
 | `P3` | Overrides of a concrete virtual method | Planned | Spec 012 follows abstract methods only; a call on a base class with a body stays on that body. | A call on a virtual method lists its overrides, `ambiguous`. |
 | `P3` | Implementations of interfaces no member defines | Planned | A call on a third-party interface (`IHostedService`) keeps the name match. | Workspace types that implement the same outside interface are dispatched to. |
@@ -120,7 +121,7 @@ Set 2026-12-10; every new feature follows it.
 | `P2` | Python wildcard imports in consumers | Planned | `from m import *` in a consumer does not bind bare names for outbound calls. | A bare call to a name a wildcard import binds links to the library helper. |
 | `P3` | C# resolver gaps: `global using`, keyword arguments, registration code | Planned | The in-project C# resolver ignores `global using`; a `container_arg` declared by position misses keyword-argument calls; C# composition code that only builds objects holding lambdas is counted as a data access at registration. | `global using` names resolve; keyword-argument calls read their container; registration code is not listed as a reader. |
 | `P2` | Package lookups that tell projects apart | Planned | Package lookups match the name alone (`GetSymbolsByPackage` in `internal/storage/symbols.go`), so two services of one member that both hold a `core.models` answer together, in package summaries and package knowledge too. Python projects marked by `manage.py` make this more common. | Asking for a package that two projects of a member hold lists each project's symbols apart, with a test. |
-| `P2` | Python project roots inside a monorepo | Planned | Today a Python root is the nearest `pyproject.toml`/`setup.py`/`setup.cfg`/Django `manage.py`; packages under source roots without a marker get wrong module paths, so imports and catalogs do not resolve. Let the config declare source roots. | Module paths, imports and catalog classes resolve for packages under declared source roots. |
+| `P2` | Python project roots inside a monorepo | Planned | Today a Python root is the nearest `pyproject.toml`/`setup.py`/`setup.cfg`/Django `manage.py` (`pixi.toml`: Active Tasks); packages under source roots without a marker get wrong module paths, so imports and catalogs do not resolve. Let the config declare source roots. | Module paths, imports and catalog classes resolve for packages under declared source roots. |
 | `P2` | Go import edges are not stored (their endpoint is a package, not a symbol) | Planned | Since exact Go edge matching, the indexer skips every `imports` edge (logged as `imports_skipped`). Resolve them to packages, or keep them out on purpose; confirm with a test on ProjectLens itself. | Go `imports` edges either resolve correctly or are deliberately not produced, with docs matching. |
 | `P2` | Re-anchor knowledge edges to new symbol ids by `scip_symbol` after reindex (anchors dangle when a file changes) | Planned | Design how a reindex re-points `knowledge_about` edges whose symbol row was replaced; orphan-edge cleanup currently keeps them dangling on purpose. | A knowledge entry anchored to a symbol still resolves after its file is edited and reindexed. |
 | `P2` | Surface workspace-scoped knowledge in `get_symbol_context` (and `get_package_summary`) text | Planned | Look up `knowledge_member_anchors` for the resolved symbol/package in the catalog next to the member's own related-knowledge block (research R11). | A workspace entry anchored to a member symbol appears in that symbol's context without a `search_knowledge` call. |
@@ -196,9 +197,13 @@ Additional future-spec inputs:
 
 ## Suggested Sequence
 
-1. Now: inherited library helpers; the HTTP value-set
-   follow-ups (memory, list size, residuals) when callers work resumes.
-2. Revisit Confluence only if external document/context ingestion becomes
+1. Now: `pixi.toml` as a Python project marker, then the pilot.
+2. Then, unless the pilot changes the order: callers and callees across projects and
+   members; calls with several implementations; links from ported code.
+3. After those: re-anchoring knowledge after a reindex, summarization on by default,
+   TypeScript/JavaScript indexing. More Django, EF Core or HTTP value-set work only
+   where the pilot shows a need.
+4. Revisit Confluence only if external document/context ingestion becomes
    a product priority again.
 
 Shipped steps and older Done rows are in
