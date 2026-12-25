@@ -12,6 +12,8 @@ extractor asks the second one while it reads imports, so every later stage sees 
 
 **Spec:** `docs/history/superpowers/specs/2026-12-25-python-import-roots-design.md`
 
+**As built:** two reviews changed the lookup, the names and the signatures below; the design holds the final rules.
+
 ## Global Constraints
 
 - A repository without `python.projects` keeps every module name, SCIP id and edge.
@@ -39,10 +41,10 @@ extractor asks the second one while it reads imports, so every later stage sees 
 - `(*syntax.ProjectIndex).DeclarePython(projects []config.PythonProject, pyFiles []string)`
 - `(*syntax.ProjectIndex).PythonImport(relPath, module string) string`
 
-- [ ] Failing tests: each config error of the spec; module names and imports for roots `[".", "app"]`, `["app", "."]`, `["code"]`, `["src"]` and `path: "."`; regular package before plain folder; a file of a nested project does not count; a library import is unchanged; an undeclared project is unchanged
-- [ ] Run `go test ./internal/config ./internal/syntax`: FAIL
-- [ ] Implement
-- [ ] Run again: PASS, and commit
+- [x] Failing tests: each config error of the spec; module names and imports for roots `[".", "app"]`, `["app", "."]`, `["code"]`, `["src"]` and `path: "."`; regular package before plain folder; a file of a nested project does not count; a library import is unchanged; an undeclared project is unchanged
+- [x] Run `go test ./internal/config ./internal/syntax`: FAIL
+- [x] Implement
+- [x] Run again: PASS, and commit
 
 ### Task 2: The extractor records the module an import stands for
 
@@ -50,10 +52,10 @@ extractor asks the second one while it reads imports, so every later stage sees 
 
 **Interfaces — produces:** `syntax.FileContext.Import func(module string) string` (nil: as written)
 
-- [ ] Failing tests: `from db import x`, `import db`, `import db as d`, `import pkg.mod` (binds `pkg`), `from db import *`, a relative import never passed to `Import`
-- [ ] Run `go test ./internal/syntax/...`: FAIL
-- [ ] Implement in `importStatement` and `importFrom`
-- [ ] Run again: PASS, and commit
+- [x] Failing tests: `from db import x`, `import db`, `import db as d`, `import pkg.mod` (binds `pkg`), `from db import *`, a relative import never passed to `Import`
+- [x] Run `go test ./internal/syntax/...`: FAIL
+- [x] Implement in `importStatement` and `importFrom`
+- [x] Run again: PASS, and commit
 
 ### Task 3: Index with the declaration
 
@@ -63,15 +65,15 @@ extractor asks the second one while it reads imports, so every later stage sees 
 **Interfaces — produces:** `census.WalkProjects(repoPath string, cfg classifier.Config, python []config.PythonProject) (*Result, error)`
 (`Walk` calls it with none), `indexer.Options.Python []config.PythonProject`, code-run metric `python_projects`
 
-- [ ] Failing tests: a missing `path` or root fails and names it; a two-root service has the call edges of both import styles; adding a nested root to an indexed member adds the edges on a plain run, equal to a fresh full run; an unchanged declaration still ends at "nothing to do"
-- [ ] Run `go test -tags integration -run PythonRoots ./internal/indexer`: FAIL
-- [ ] Implement, passing `cfg.Python` at every `indexer.New` and census call in `cmd/lens`
-- [ ] Run again: PASS, and commit
+- [x] Failing tests: a missing `path` or root fails and names it; a two-root service has the call edges of both import styles; adding a nested root to an indexed member adds the edges on a plain run, equal to a fresh full run; an unchanged declaration still ends at "nothing to do"
+- [x] Run `go test -tags integration -run PythonRoots ./internal/indexer`: FAIL
+- [x] Implement, passing `cfg.Python` at every `indexer.New` and census call in `cmd/lens`
+- [x] Run again: PASS, and commit
 
 ### Task 4: Docs and agent guidance
 
 **Files:** `docs/operations.md`, `docs/internals.md`, `docs/AGENT_SETUP.md`, `configs/index.yaml` (comment), `docs/tasks.md`
 
-- [ ] Config key, errors and limits in operations; naming rule in internals; in AGENT_SETUP, where to look (`PYTHONPATH` in Makefiles, Dockerfiles, CI and agent files; `pythonpath` of pytest; `extraPaths` of pyright; `pathex` of PyInstaller) and how to check the result
-- [ ] Full checks: `make vet`, `make test`, `make test-int`, `make smoke`; private pilot counts before and after
-- [ ] Adversarial review until a round has no serious finding; commit, push, open the PR, watch CI
+- [x] Config key, errors and limits in operations; naming rule in internals; in AGENT_SETUP, where to look (`PYTHONPATH` in Makefiles, Dockerfiles, CI and agent files; `pythonpath` of pytest; `extraPaths` of pyright; `pathex` of PyInstaller) and how to check the result
+- [x] Full checks: `make vet`, `make test`, `make test-int`, `make smoke`; private pilot counts before and after
+- [x] Adversarial review until a round has no serious finding; commit, push, open the PR, watch CI

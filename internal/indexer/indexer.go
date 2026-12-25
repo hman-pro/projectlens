@@ -258,7 +258,8 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 	// healthy index. After an interrupted run or a degraded language, run
 	// the pipeline anyway: the Go graph is rebuilt over the whole module and
 	// syntax edges are fully re-resolved, which repairs what that run missed.
-	healthy := idx.lastCodeRunHealthy(ctx)
+	declared := idx.pythonProjects(censusResult.Projects)
+	healthy := idx.lastCodeRunHealthy(ctx, declared)
 	if len(work) == 0 && deleted == 0 && !healthy {
 		logger.Info("no file changed, but the previous code run was interrupted or degraded, or python.projects changed; re-resolving edges")
 	}
@@ -332,7 +333,7 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 		defer cancel()
 		idx.fillLanguageTotals(bg, langs)
 		metrics := map[string]any{"files": 0, "symbols": 0, "edges": 0, "chunks": 0, "languages": languageMetrics(langs)}
-		idx.recordPythonProjects(metrics)
+		recordPythonProjects(metrics, declared)
 		if dataMetrics != nil {
 			metrics["data"] = dataMetrics
 		}
@@ -724,7 +725,7 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 		"chunks":    stats.ChunksCreated,
 		"languages": languages,
 	}
-	idx.recordPythonProjects(runMetrics)
+	recordPythonProjects(runMetrics, declared)
 	if dataMetrics != nil {
 		runMetrics["data"] = dataMetrics
 	}
@@ -744,7 +745,7 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 // lastCodeRunHealthy reports whether the latest code run completed with
 // every language in metrics.languages ok. Any doubt (no run, a read error)
 // counts as unhealthy, so the caller runs the pipeline rather than skip it.
-func (idx *Indexer) lastCodeRunHealthy(ctx context.Context) bool {
+func (idx *Indexer) lastCodeRunHealthy(ctx context.Context, declared string) bool {
 	runs, err := idx.db.GetLatestRunsByStage(ctx)
 	if err != nil {
 		logger.Warn("cannot read the latest code run; running the pipeline", "err", err)
@@ -754,9 +755,10 @@ func (idx *Indexer) lastCodeRunHealthy(ctx context.Context) bool {
 	if !ok || run.Status != "completed" {
 		return false
 	}
-	// Declared import roots decide which imports resolve, and a nested one
-	// changes no module name, so the work list does not show the change.
-	if declared, _ := run.Metrics[metricPythonProjects].(string); declared != idx.pythonProjects() {
+	// Declared import roots decide which imports resolve. A nested root, or an
+	// unindexed file that hides a module, changes no name, so the work list does
+	// not show it.
+	if last, _ := run.Metrics[metricPythonProjects].(string); last != declared {
 		return false
 	}
 	langs, _ := run.Metrics["languages"].(map[string]any)
@@ -770,24 +772,27 @@ func (idx *Indexer) lastCodeRunHealthy(ctx context.Context) bool {
 }
 
 // metricPythonProjects is the code-run metric that holds the python.projects
-// the run resolved with.
+// the run resolved with, and a digest of the modules their import roots offered.
 const metricPythonProjects = "python_projects"
 
 // pythonProjects renders the declaration for metricPythonProjects; "" when
 // nothing is declared, as for runs from before the metric.
-func (idx *Indexer) pythonProjects() string {
+func (idx *Indexer) pythonProjects(projects *syntax.ProjectIndex) string {
+	if len(idx.python) == 0 {
+		return ""
+	}
 	var b strings.Builder
 	for _, p := range idx.python {
 		fmt.Fprintf(&b, "%q:%q;", p.Path, p.ImportRoots)
 	}
-	return b.String()
+	return b.String() + " layout " + projects.PythonLayout()
 }
 
 // recordPythonProjects adds the declaration to a code run's metrics, which
 // status output shows; nothing declared adds nothing.
-func (idx *Indexer) recordPythonProjects(metrics map[string]any) {
-	if d := idx.pythonProjects(); d != "" {
-		metrics[metricPythonProjects] = d
+func recordPythonProjects(metrics map[string]any, declared string) {
+	if declared != "" {
+		metrics[metricPythonProjects] = declared
 	}
 }
 
@@ -890,7 +895,7 @@ func (idx *Indexer) parseSyntax(candidates []census.FileEntry, projects *syntax.
 		fc := syntax.FileContext{RelPath: rel, Project: c.Project}
 		if c.Language == classifier.LangPython && projects != nil {
 			fc.Module = projects.PythonModulePath(rel)
-			fc.Import = func(module, member string) string { return projects.PythonImport(rel, module, member) }
+			fc.Import = projects.PythonImports(rel)
 		}
 		empty := syntax.FileResult{Path: rel, Language: c.Language, Package: fc.Module}
 		src, err := os.ReadFile(c.Path)

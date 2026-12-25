@@ -646,12 +646,10 @@ func (w *walker) importStatement(n *sitter.Node) {
 func (w *walker) addModuleImport(name, module, inner string, line int) {
 	at := w.absolute(module, "")
 	w.addImport(name, at, "", line)
-	if at != module {
-		w.res.Refs[len(w.res.Refs)-1].Binds = strings.TrimSuffix(strings.TrimSuffix(at, inner), ".")
-	}
+	w.res.Refs[len(w.res.Refs)-1].Binds = strings.TrimSuffix(strings.TrimSuffix(at, inner), ".")
 }
 
-// absolute is the module name an absolute import of the file stands for.
+// absolute is the module name an import of the file stands for.
 func (w *walker) absolute(module, member string) string {
 	if w.fc.Import == nil {
 		return module
@@ -665,7 +663,6 @@ func (w *walker) importFrom(n *sitter.Node) {
 		return
 	}
 	var module string
-	from := func(string) string { return module } // a relative import is exact already
 	switch modNode.Kind() {
 	case "dotted_name":
 		m, ok := dottedName(modNode, w.src)
@@ -673,7 +670,6 @@ func (w *walker) importFrom(n *sitter.Node) {
 			return
 		}
 		module = m
-		from = func(member string) string { return w.absolute(module, member) }
 	case "relative_import":
 		module = w.resolveRelative(modNode)
 	default:
@@ -683,7 +679,7 @@ func (w *walker) importFrom(n *sitter.Node) {
 	children := n.Children(w.cursor)
 	for i := range children {
 		if children[i].Kind() == "wildcard_import" {
-			w.addImport("*", from(""), "", line)
+			w.addImport("*", w.absolute(module, ""), "", line)
 			return
 		}
 	}
@@ -692,13 +688,13 @@ func (w *walker) importFrom(n *sitter.Node) {
 		case "dotted_name":
 			member, ok := dottedName(&c, w.src)
 			if ok {
-				w.addImport(member, from(member), member, line)
+				w.addImport(member, w.absolute(module, member), member, line)
 			}
 		case "aliased_import":
 			member, ok := dottedName(c.ChildByFieldName("name"), w.src)
 			alias := identText(c.ChildByFieldName("alias"), w.src)
 			if ok && alias != "" {
-				w.addImport(alias, from(member), member, line)
+				w.addImport(alias, w.absolute(module, member), member, line)
 			}
 		}
 	}
@@ -719,7 +715,8 @@ func (w *walker) addImport(name, imported, member string, line int) {
 // resolveRelative turns `.`, `..sub` etc. into an absolute dotted module path
 // using the file's own module. The package of a module is the module minus its
 // last segment, except in an __init__.py, which is its package. Levels above
-// the project root are clamped at the root.
+// the project root are clamped at the root. In a declared project the dots stay,
+// for FileContext.Import.
 func (w *walker) resolveRelative(rel *sitter.Node) string {
 	dots := 0
 	sub := ""
@@ -732,6 +729,9 @@ func (w *walker) resolveRelative(rel *sitter.Node) string {
 		case "dotted_name":
 			sub, _ = dottedName(c, w.src)
 		}
+	}
+	if w.fc.Import != nil {
+		return strings.Repeat(".", dots) + sub
 	}
 	var parts []string
 	if w.fc.Module != "" {

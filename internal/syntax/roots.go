@@ -1,8 +1,11 @@
 package syntax
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"path"
+	"sort"
 	"strings"
 
 	"github.com/hman-pro/projectlens/internal/config"
@@ -12,23 +15,25 @@ import (
 // (python.projects in the config).
 type importRoots struct {
 	dirs []string // repo-relative ("" for the repository root), in search order
-	// regular holds, per root, the names a module file or a package with an
+	// regular holds, per root and per directory with a module of the project
+	// somewhere below it, the names a module file or a package with an
 	// __init__.py on disk gives, indexed or not; Python takes one of these
 	// before a plain folder.
-	regular map[string]map[string]bool
-	modules map[string]bool // the project's modules and packages, as repo-relative paths without .py
+	regular  map[string]map[string]bool
+	modules  map[string]bool // the project's modules and packages, as repo-relative paths without .py
+	packages map[string]bool // those of modules that are an __init__.py
 }
 
 // startupModules are the standard library modules Python finds before it
 // searches any import root: built in, or frozen into the interpreter. A local
 // file of the same name at the top of a root is never imported.
 var startupModules = map[string]bool{
-	"_abc": true, "_codecs": true, "_collections": true, "_collections_abc": true, "_functools": true,
-	"_imp": true, "_io": true, "_operator": true, "_signal": true, "_sitebuiltins": true, "_sre": true,
+	"_abc": true, "_ast": true, "_codecs": true, "_collections": true, "_collections_abc": true,
+	"_functools": true, "_imp": true, "_io": true, "_locale": true, "_operator": true, "_signal": true, "_sitebuiltins": true, "_sre": true,
 	"_stat": true, "_string": true, "_symtable": true, "_thread": true, "_tracemalloc": true,
 	"_warnings": true, "_weakref": true, "abc": true, "atexit": true, "builtins": true, "codecs": true,
 	"errno": true, "faulthandler": true, "gc": true, "genericpath": true, "io": true, "itertools": true,
-	"marshal": true, "ntpath": true, "os": true, "posixpath": true, "runpy": true, "site": true,
+	"marshal": true, "ntpath": true, "os": true, "posix": true, "posixpath": true, "pwd": true, "runpy": true, "site": true,
 	"stat": true, "sys": true, "time": true, "zipimport": true,
 }
 
@@ -47,14 +52,11 @@ func (idx *ProjectIndex) DeclarePython(projects []config.PythonProject, pyFiles 
 	idx.roots = make(map[string]*importRoots, len(projects))
 	for _, p := range projects {
 		dir := cleanDir(path.Clean(p.Path))
-		r := &importRoots{regular: map[string]map[string]bool{}, modules: map[string]bool{}}
+		r := &importRoots{regular: map[string]map[string]bool{}, modules: map[string]bool{}, packages: map[string]bool{}}
 		for _, root := range p.ImportRoots {
 			d := cleanDir(path.Join(dir, root))
 			r.dirs = append(r.dirs, d)
-			r.regular[d] = map[string]bool{}
-			for _, name := range regular(d) {
-				r.regular[d][name] = true
-			}
+			r.list(d, regular)
 			delete(idx.python, d)
 		}
 		idx.roots[dir] = r
@@ -63,8 +65,23 @@ func (idx *ProjectIndex) DeclarePython(projects []config.PythonProject, pyFiles 
 		idx.python[dir] = Project{Language: "python", Key: dir, Root: dir}
 	}
 	for _, f := range pyFiles {
-		if r := idx.roots[idx.ProjectFor("python", f).Root]; r != nil && strings.HasSuffix(f, ".py") {
-			r.modules[strings.TrimSuffix(strings.TrimSuffix(f, ".py"), "/__init__")] = true
+		project := idx.ProjectFor("python", f).Root
+		r := idx.roots[project]
+		if r == nil || !strings.HasSuffix(f, ".py") {
+			continue
+		}
+		module, isPackage := strings.CutSuffix(strings.TrimSuffix(f, ".py"), "/__init__")
+		r.modules[module] = true
+		if isPackage {
+			r.packages[module] = true
+		}
+		for d := cleanDir(path.Dir(f)); ; d = cleanDir(path.Dir(d)) {
+			if r.regular[d] == nil {
+				r.list(d, regular)
+			}
+			if d == project || d == "" {
+				break
+			}
 		}
 	}
 	for i, p := range projects {
@@ -81,6 +98,15 @@ func (idx *ProjectIndex) DeclarePython(projects []config.PythonProject, pyFiles 
 		}
 	}
 	return warnings, nil
+}
+
+// list records what directory d offers an import by name.
+func (r *importRoots) list(d string, regular func(string) []string) {
+	names := map[string]bool{}
+	for _, name := range regular(d) {
+		names[name] = true
+	}
+	r.regular[d] = names
 }
 
 // holds reports whether a module of the project lies in directory d.
@@ -102,74 +128,215 @@ func under(p, dir string) (string, bool) {
 	return strings.CutPrefix(p, dir+"/")
 }
 
-// find looks an absolute import up as Python does: module (slash-separated)
-// by its first segment in each root, in order. It returns the path the import
-// stands for, and false for one that reaches no module of the project: a
-// library's, or a local one the index does not hold. member is the name in
-// `from module import member` ("" for none), which may be a module too.
+// find looks an absolute import up as Python does: segment by segment, where a
+// module file or a package wins over plain folders, and plain folders of one
+// name in several roots are searched together. module is slash-separated. It
+// returns the path the import stands for, and false for one that reaches no
+// module of the project: a library's, or a local one the index does not hold.
+// member is the name in `from module import member` ("" for none), which may be
+// a module too.
 func (r *importRoots) find(module, member string) (string, bool) {
-	first, _, _ := strings.Cut(module, "/")
-	if startupModules[first] {
+	segs := strings.Split(module, "/")
+	if startupModules[segs[0]] {
 		return "", false
 	}
-	for _, d := range r.dirs {
-		if r.regular[d][first] {
-			return path.Join(d, module), r.modules[path.Join(d, first)]
+	dirs, inPackage := r.dirs, false
+	for i, seg := range segs {
+		at, plain := r.step(dirs, seg)
+		switch {
+		case at != "":
+			if !r.modules[at] || !r.packages[at] && i < len(segs)-1 {
+				return "", false // not the project's, or a module file, which holds no module
+			}
+			dirs, inPackage = []string{at}, true
+		case len(plain) > 0:
+			dirs = plain
+		case inPackage: // a module the package does not have
+			return path.Join(append([]string{dirs[0]}, segs[i:]...)...), true
+		default:
+			return "", false
+		}
+	}
+	if r.modules[dirs[0]] {
+		return dirs[0], true
+	}
+	if member != "" { // from folder import member
+		if at, _ := r.step(dirs, member); at != "" {
+			return path.Dir(at), r.modules[at]
 		}
 	}
 	// A plain folder counts only when the import reaches a module in it: a
 	// folder of scripts named docker/ is not the docker library.
-	for _, d := range r.dirs {
-		if p := path.Join(d, module); r.modules[p] || member != "" && r.modules[path.Join(p, member)] {
-			return p, true
-		}
-	}
-	return "", false
+	return dirs[0], inPackage
 }
 
-// name is the module name of the module at path p: the longest dotted name an
-// import reaches it by, so it does not depend on the order of the roots. A
-// module no import reaches (it lies under no root, or an earlier root has the
-// name) gets its path in the project behind a slash, which no import matches
-// and no other module has.
+// step looks one name up in dirs: the module file or package that has it, else
+// the plain folders of that name.
+func (r *importRoots) step(dirs []string, name string) (at string, plain []string) {
+	for _, d := range dirs {
+		if r.regular[d][name] {
+			return path.Join(d, name), nil
+		}
+		if p := path.Join(d, name); r.regular[p] != nil {
+			plain = append(plain, p)
+		}
+	}
+	return "", plain
+}
+
+// Unreached starts the name of a module no import reaches. It is a segment of
+// its own, so what reads the segments of a name (a Django app label) still can.
+const Unreached = "/"
+
+// name is the module name of the module at path p: the longest name an import
+// reaches it by, so that every other one is a suffix of it and the order of the
+// roots does not matter. A module no import reaches (it lies under no root, or
+// something else has the name) gets its path in the project behind the Unreached
+// segment.
 func (r *importRoots) name(p, projectDir string) string {
 	best := ""
 	for _, d := range r.dirs {
-		if rest, ok := under(p, d); ok && len(rest) > len(best) {
-			if q, ok := r.find(rest, ""); ok && q == p {
-				best = rest
-			}
+		rest, ok := under(p, d)
+		if !ok || len(rest) <= len(best) || strings.Contains(rest, ".") {
+			continue
+		}
+		if q, ok := r.find(rest, ""); ok && q == p {
+			best = rest
 		}
 	}
 	if best == "" {
-		rest, _ := under(p, projectDir)
-		return "/" + strings.ReplaceAll(rest, "/", ".")
+		return r.pathName(p, projectDir)
 	}
 	return strings.ReplaceAll(best, "/", ".")
 }
 
-// PythonImport returns the module name of what an absolute import in relPath
-// names: module, or in `from module import member` maybe the module member of
-// it ("" for none). What the project's import roots do not hold is a library's
-// and comes back as written, as every import of an undeclared project does.
-func (idx *ProjectIndex) PythonImport(relPath, module, member string) string {
-	project := idx.ProjectFor("python", relPath)
-	r := idx.roots[project.Root]
-	if r == nil || module == "" {
-		return module
+// pathName is the name of a module no import reaches. A folder beside a module
+// file of its name is marked, for x.y is then a name in x.py and not x/y.py.
+func (r *importRoots) pathName(p, projectDir string) string {
+	rest, ok := under(p, projectDir)
+	if !ok || p == projectDir || rest == "." {
+		return Unreached // the project's own __init__.py
 	}
-	p, ok := r.find(strings.ReplaceAll(module, ".", "/"), member)
-	if !ok {
-		return module
+	name, dir := Unreached, projectDir
+	segs := strings.Split(rest, "/")
+	for i, seg := range segs {
+		dir = path.Join(dir, seg)
+		if name += "."; i < len(segs)-1 && r.modules[dir] && !r.packages[dir] {
+			name += "/"
+		}
+		name += seg
 	}
-	if !r.modules[p] && r.modules[path.Join(p, member)] {
-		return strings.TrimSuffix(r.name(path.Join(p, member), project.Root), "."+member)
+	return name
+}
+
+// fileName is the module name of file rel, relative to the project's directory.
+func (r *importRoots) fileName(rel, projectDir string) string {
+	module := strings.TrimSuffix(rel, ".py")
+	if module == "__init__" {
+		return Unreached
+	}
+	module = strings.TrimSuffix(module, "/__init__")
+	p := path.Join(projectDir, module)
+	if module+".py" == rel && r.packages[p] {
+		// x.py beside the package x/, which has the name.
+		return r.pathName(path.Dir(p), projectDir) + "./" + path.Base(p)
+	}
+	return r.name(p, projectDir)
+}
+
+// importName is the module name of what is at path p, or with member of the
+// package at p from which member is imported: "" when member is a module at the
+// top of a root. ok is false when p leads to no module of the project.
+func (r *importRoots) importName(p, member, projectDir string) (name string, ok bool) {
+	if m := path.Join(p, member); member != "" && r.modules[m] && (r.packages[p] || !r.modules[p]) {
+		if n := r.name(m, projectDir); n != member {
+			return strings.TrimSuffix(n, "."+member), true
+		}
+		return "", true
 	}
 	// A module the package does not have is named after the package.
 	rest := ""
 	for !r.modules[p] {
+		if p == projectDir || p == "." {
+			return "", false
+		}
 		rest = "." + path.Base(p) + rest
 		p = path.Dir(p)
 	}
-	return r.name(p, project.Root) + rest
+	return r.name(p, projectDir) + rest, true
+}
+
+// PythonImports returns how the imports of file relPath are named (see
+// FileContext.Import), or nil when its project is not declared.
+func (idx *ProjectIndex) PythonImports(relPath string) func(module, member string) string {
+	project := idx.ProjectFor("python", relPath).Root
+	r := idx.roots[project]
+	if r == nil {
+		return nil
+	}
+	return func(module, member string) string {
+		if strings.HasPrefix(module, ".") {
+			return r.relative(relPath, module, member, project)
+		}
+		if p, ok := r.find(strings.ReplaceAll(module, ".", "/"), member); ok {
+			if n, ok := r.importName(p, member, project); ok {
+				return n
+			}
+		}
+		return module
+	}
+}
+
+// relative names a relative import (".a", "..", "...a.b") of file relPath. It
+// starts at the package the file is imported as, whose modules may lie in
+// another root, else at the file's own directory.
+func (r *importRoots) relative(relPath, module, member, project string) string {
+	sub := strings.TrimLeft(module, ".")
+	up := len(module) - len(sub) - 1
+	sub = strings.ReplaceAll(sub, ".", "/")
+
+	rel, _ := under(relPath, project)
+	own := strings.Split(r.fileName(rel, project), ".")
+	if path.Base(relPath) != "__init__.py" {
+		own = own[:len(own)-1]
+	}
+	if len(own) > up && own[0] != Unreached {
+		if p, ok := r.find(path.Join(path.Join(own[:len(own)-up]...), sub), member); ok {
+			if n, ok := r.importName(p, member, project); ok {
+				return n
+			}
+		}
+	}
+	dir := path.Dir(relPath)
+	for ; up > 0 && cleanDir(dir) != project; up-- {
+		dir = path.Dir(dir)
+	}
+	p := cleanDir(path.Join(dir, sub))
+	if n, ok := r.importName(p, member, project); ok {
+		return n
+	}
+	return r.pathName(p, project)
+}
+
+// PythonLayout is a digest of what decides the imports of the declared
+// projects: it changes with a file that hides a module even when that file is
+// not indexed. It is empty when nothing is declared.
+func (idx *ProjectIndex) PythonLayout() string {
+	if len(idx.roots) == 0 {
+		return ""
+	}
+	var lines []string
+	for project, r := range idx.roots {
+		for dir, names := range r.regular {
+			for n := range names {
+				lines = append(lines, project+"\x00"+dir+"\x00"+n)
+			}
+		}
+		for m := range r.modules {
+			lines = append(lines, project+"\x00"+m)
+		}
+	}
+	sort.Strings(lines)
+	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
+	return hex.EncodeToString(sum[:8])
 }

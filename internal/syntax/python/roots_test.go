@@ -8,13 +8,17 @@ import (
 )
 
 // TestExtract_ImportRoots: absolute imports are recorded under the module name
-// they stand for, bound to the names the statement binds; relative imports and
-// libraries are not touched.
+// they stand for, bound to the names the statement binds. Relative ones are
+// looked up with their dots.
 func TestExtract_ImportRoots(t *testing.T) {
 	lookup := func(module, member string) string {
 		switch {
 		case module == "db", module == "core.auth", module == "sibling":
 			return "app." + module
+		case module == ".sibling":
+			return "pkg.sibling"
+		case module == "." && member == "db":
+			return "" // at the top of a root
 		case module == "jobs" && member == "nightly":
 			return "app.jobs"
 		}
@@ -33,8 +37,8 @@ func TestExtract_ImportRoots(t *testing.T) {
 		{"import core.auth\n", []imp{{"core", "app.core.auth", "", "app.core"}}},
 		{"import core.auth as a\n", []imp{{"a", "app.core.auth", "", "app.core.auth"}}},
 		{"from jobs import nightly, other\n", []imp{{"nightly", "app.jobs", "nightly", ""}, {"other", "jobs", "other", ""}}},
-		{"import os.path\nimport requests\n", []imp{{"os", "os.path", "", ""}, {"requests", "requests", "", ""}}},
-		{"from .sibling import x\nfrom . import db\n", []imp{{"x", "pkg.sibling", "x", ""}, {"db", "pkg", "db", ""}}},
+		{"import os.path\nimport requests\n", []imp{{"os", "os.path", "", "os"}, {"requests", "requests", "", "requests"}}},
+		{"from .sibling import x\nfrom . import db\n", []imp{{"x", "pkg.sibling", "x", ""}, {"db", "", "db", ""}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.src, func(t *testing.T) {

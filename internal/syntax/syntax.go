@@ -39,9 +39,9 @@ type Reference struct {
 	Imported string
 	Member   string
 
-	// Binds is, for a Python `import a.b [as c]` found through a declared
-	// import root, the module Name stands for, by its module name. Empty means
-	// as written; read it through ModuleBound.
+	// Binds is, for a Python `import a.b [as c]`, the module Name stands for: a,
+	// or a.b with an alias. Like Imported it is that module's own name, which a
+	// declared import root can make longer than the name written.
 	Binds string
 
 	// IsConstructor marks `new T(...)` (C#) or a call whose target is
@@ -62,8 +62,8 @@ type Reference struct {
 	Line int // 1-based
 }
 
-// ModuleBound returns the module the name of a Python `import a.b` stands for:
-// a, or a.b in `import a.b as c`.
+// ModuleBound returns Binds or, for a reference made without it, the reading
+// of the statement that Name and Imported suggest.
 func (r Reference) ModuleBound() string {
 	if r.Binds != "" {
 		return r.Binds
@@ -79,8 +79,12 @@ type FileContext struct {
 	RelPath string  // repo-relative, slash-separated
 	Project Project // from ProjectIndex.ProjectFor
 	Module  string  // Python dotted module path (ProjectIndex.PythonModulePath); empty for C#
-	// Import returns the module name an absolute Python import stands for
-	// (ProjectIndex.PythonImport for this file). nil keeps imports as written.
+	// Import names what an import of a Python file in a declared project stands
+	// for (ProjectIndex.PythonImports): module as written, a relative one with
+	// its dots, and in `from module import member` the member, which may be a
+	// module itself. The result is the module's own name, module as written for
+	// a library's, or "" for a member at the top of an import root. nil: absolute
+	// imports stay as written and relative ones start at Module.
 	Import func(module, member string) string
 }
 

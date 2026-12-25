@@ -29,6 +29,14 @@ func onDisk(files []string) func(string) []string {
 	}
 }
 
+// importOf is the name an import in file gets.
+func importOf(idx *ProjectIndex, file, module, member string) string {
+	if f := idx.PythonImports(file); f != nil {
+		return f(module, member)
+	}
+	return module
+}
+
 // declare declares projects over files, all of them on disk.
 func declare(t *testing.T, idx *ProjectIndex, projects []config.PythonProject, files []string) {
 	t.Helper()
@@ -50,24 +58,27 @@ func TestDeclarePython_Modules(t *testing.T) {
 		wantModule string
 		others     []string
 	}{
-		{"nested root", nil, []config.PythonProject{declared("svc/api", ".", "app")}, "svc/api/app/db.py", "svc/api", "app.db", nil},
-		{"nested root first", nil, []config.PythonProject{declared("svc/api", "app", ".")}, "svc/api/app/db.py", "svc/api", "app.db", nil},
+		{"nested root", nil, []config.PythonProject{declared("svc/api", ".", "app")}, "svc/api/app/db.py", "svc/api", "app.db", []string{"svc/api/app/__init__.py"}},
+		{"nested root first", nil, []config.PythonProject{declared("svc/api", "app", ".")}, "svc/api/app/db.py", "svc/api", "app.db", []string{"svc/api/app/__init__.py"}},
 		{"only an inner root", nil, []config.PythonProject{declared("svc/api", "code")}, "svc/api/code/pkg/__init__.py", "svc/api", "pkg", nil},
-		{"under no root", nil, []config.PythonProject{declared("svc/api", "code")}, "svc/api/scripts/run.py", "svc/api", "/scripts.run", []string{"svc/api/code/a.py"}},
+		{"under no root", nil, []config.PythonProject{declared("svc/api", "code")}, "svc/api/scripts/run.py", "svc/api", "/.scripts.run", []string{"svc/api/code/a.py"}},
 		{"src is not special", nil, []config.PythonProject{declared("svc/api", ".")}, "svc/api/src/a.py", "svc/api", "src.a", nil},
 		{"src declared", nil, []config.PythonProject{declared("svc/api", "src")}, "svc/api/src/a.py", "svc/api", "a", nil},
-		{"a name that only starts like a root", nil, []config.PythonProject{declared("svc/api", "app")}, "svc/api/app2/a.py", "svc/api", "/app2.a", []string{"svc/api/app/a.py"}},
-		{"repository root", nil, []config.PythonProject{declared(".", ".", "app")}, "app/db.py", "", "app.db", nil},
+		{"a name that only starts like a root", nil, []config.PythonProject{declared("svc/api", "app")}, "svc/api/app2/a.py", "svc/api", "/.app2.a", []string{"svc/api/app/a.py"}},
+		{"repository root", nil, []config.PythonProject{declared(".", ".", "app")}, "app/db.py", "", "app.db", []string{"app/__init__.py"}},
 		{"beats a marker beside it", []string{"svc/api/pyproject.toml"}, []config.PythonProject{declared("svc/api", "code")}, "svc/api/code/a.py", "svc/api", "a", nil},
 		{"a marker inside starts its own project", []string{"svc/api/ext/lib/setup.py"}, []config.PythonProject{declared("svc/api", ".")}, "svc/api/ext/lib/x/a.py", "svc/api/ext/lib", "x.a", []string{"svc/api/a.py"}},
 		{"another directory", nil, []config.PythonProject{declared("svc/api", ".")}, "src/tools/a.py", "", "tools.a", []string{"svc/api/a.py"}},
-		{"a marker in an import root", []string{"svc/api/app/setup.py"}, []config.PythonProject{declared("svc/api", ".", "app")}, "svc/api/app/db.py", "svc/api", "app.db", nil},
-		{"hidden by an earlier root", nil, []config.PythonProject{declared("svc", "one", "two")}, "svc/two/util.py", "svc", "/two.util", []string{"svc/one/util.py"}},
-		{"in a package an earlier root hides", nil, []config.PythonProject{declared("svc", "one", "two")}, "svc/two/pkg/a.py", "svc", "/two.pkg.a", []string{"svc/two/pkg/__init__.py", "svc/one/pkg.py"}},
+		{"a marker in an import root", []string{"svc/api/app/setup.py"}, []config.PythonProject{declared("svc/api", ".", "app")}, "svc/api/app/db.py", "svc/api", "app.db", []string{"svc/api/app/__init__.py"}},
+		{"hidden by an earlier root", nil, []config.PythonProject{declared("svc", "one", "two")}, "svc/two/util.py", "svc", "/.two.util", []string{"svc/one/util.py"}},
+		{"in a package an earlier root hides", nil, []config.PythonProject{declared("svc", "one", "two")}, "svc/two/pkg/a.py", "svc", "/.two.pkg.a", []string{"svc/two/pkg/__init__.py", "svc/one/pkg.py"}},
 		{"the outer name is hidden, the inner is not", nil, []config.PythonProject{declared("svc", "app", ".")}, "svc/app/db.py", "svc", "db", []string{"svc/app/app.py"}},
-		{"named like a built-in module", nil, []config.PythonProject{declared("svc", "app")}, "svc/app/time.py", "svc", "/app.time", nil},
-		{"built-in name inside a package", nil, []config.PythonProject{declared("svc", ".", "app")}, "svc/app/time.py", "svc", "app.time", nil},
-		{"the project's own __init__", nil, []config.PythonProject{declared("svc", ".")}, "svc/__init__.py", "svc", "", []string{"svc/a.py"}},
+		{"in a plain folder", nil, []config.PythonProject{declared("svc", ".", "src")}, "svc/src/lib/db.py", "svc", "src.lib.db", []string{"svc/src/lib/__init__.py"}},
+		{"beside a package of its name", nil, []config.PythonProject{declared("svc", ".")}, "svc/a/x.py", "svc", "/.a./x", []string{"svc/a/x/__init__.py"}},
+		{"in a folder a module file hides", nil, []config.PythonProject{declared("svc", ".")}, "svc/x/a.py", "svc", "/./x.a", []string{"svc/x.py"}},
+		{"named like a built-in module", nil, []config.PythonProject{declared("svc", "app")}, "svc/app/time.py", "svc", "/.app.time", nil},
+		{"built-in name inside a package", nil, []config.PythonProject{declared("svc", ".", "app")}, "svc/app/time.py", "svc", "app.time", []string{"svc/app/__init__.py"}},
+		{"the project's own __init__", nil, []config.PythonProject{declared("svc", ".")}, "svc/__init__.py", "svc", "/", []string{"svc/a.py"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -134,14 +145,14 @@ func TestPythonImport(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			idx := BuildProjectIndex(markers, nil)
 			declare(t, idx, []config.PythonProject{declared("svc/api", tt.roots...)}, files)
-			if got := idx.PythonImport(tt.from, tt.module, tt.member); got != tt.want {
+			if got := importOf(idx, tt.from, tt.module, tt.member); got != tt.want {
 				t.Errorf("PythonImport(%q, %q) = %q, want %q", tt.module, tt.member, got, tt.want)
 			}
 		})
 	}
 	t.Run("nothing declared", func(t *testing.T) {
 		idx := BuildProjectIndex(nil, nil)
-		if got := idx.PythonImport(from, "db", ""); got != "db" {
+		if got := importOf(idx, from, "db", ""); got != "db" {
 			t.Errorf("PythonImport = %q, want \"db\"", got)
 		}
 	})
@@ -158,10 +169,10 @@ func TestPythonImport_Hidden(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, m := range []string{"util", "common"} {
-		if got := idx.PythonImport("svc/app/main.py", m, "f"); got != m {
+		if got := importOf(idx, "svc/app/main.py", m, "f"); got != m {
 			t.Errorf("import %s = %q, want it as written", m, got)
 		}
-		if got, want := idx.PythonModulePath("svc/"+m+".py"), "/"+m; got != want {
+		if got, want := idx.PythonModulePath("svc/"+m+".py"), "/."+m; got != want {
 			t.Errorf("module of svc/%s.py = %q, want %q", m, got, want)
 		}
 	}

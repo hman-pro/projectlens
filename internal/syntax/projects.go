@@ -171,25 +171,22 @@ func (idx *ProjectIndex) ProjectFor(lang, relPath string) Project {
 // PythonModulePath returns the dotted module path of a Python file: its path
 // relative to its project root (or to <root>/src when the file is under it),
 // without the .py extension. In a declared project it is the name imports
-// reach the file by (importRoots.name). An __init__.py maps to its package path.
+// reach the file by (importRoots.fileName). An __init__.py maps to its package path.
 func (idx *ProjectIndex) PythonModulePath(relPath string) string {
 	root := idx.ProjectFor("python", relPath).Root
 	rel := relPath
 	if root != "" {
 		rel = strings.TrimPrefix(relPath, root+"/")
 	}
-	declared := idx.roots[root]
-	if declared == nil {
-		rel = strings.TrimPrefix(rel, "src/")
+	if declared := idx.roots[root]; declared != nil {
+		return declared.fileName(rel, root)
 	}
+	rel = strings.TrimPrefix(rel, "src/")
 	rel = strings.TrimSuffix(rel, ".py")
 	if rel == "__init__" {
 		return ""
 	}
 	rel = strings.TrimSuffix(rel, "/__init__")
-	if declared != nil {
-		return declared.name(path.Join(root, rel), root)
-	}
 	return strings.ReplaceAll(rel, "/", ".")
 }
 
