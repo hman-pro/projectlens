@@ -43,9 +43,10 @@ type Indexer struct {
 	cfg               classifier.Config
 	ambiguityCap      int                  // max candidates stored as ambiguous syntax edges
 	data              *dataaccess.Compiled // nil: no data declaration
-	embedIdentity     string               // captured from embedder.EmbedIdentity() at construction
-	summarizeIdentity string               // captured from summarizer.SummaryIdentity()
-	httpFactsLoad     httpCorpusLoader     // loads the member corpus for the HTTP facts step; tests replace it
+	python            []config.PythonProject
+	embedIdentity     string           // captured from embedder.EmbedIdentity() at construction
+	summarizeIdentity string           // captured from summarizer.SummaryIdentity()
+	httpFactsLoad     httpCorpusLoader // loads the member corpus for the HTTP facts step; tests replace it
 }
 
 // Stats records what the pipeline produced.
@@ -71,6 +72,9 @@ type Options struct {
 	// workspace declares none, which skips data-access recognition and
 	// clears rows an earlier declaration left (spec 003, research R9).
 	Data *dataaccess.Compiled
+	// Python is python.projects: the declared Python projects and their
+	// import roots.
+	Python []config.PythonProject
 }
 
 // New creates an Indexer. The embedder and summarizer may be nil if embedding
@@ -84,6 +88,7 @@ func New(db *storage.DB, embedder embeddings.Embedder, summarizer summaries.Pack
 		cfg:          cfg,
 		ambiguityCap: opts.AmbiguityCap,
 		data:         opts.Data,
+		python:       opts.Python,
 
 		httpFactsLoad: httpeval.LoadCorpus,
 	}
@@ -206,7 +211,7 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 	// ── Step 1: Census ──────────────────────────────────────────────────
 	logger.Step("Step 1: Census")
 	stepStart := time.Now()
-	censusResult, err := census.Walk(idx.repo, idx.cfg)
+	censusResult, err := census.WalkProjects(idx.repo, idx.cfg, idx.python)
 	if err != nil {
 		return nil, fmt.Errorf("indexer: census: %w", err)
 	}
@@ -254,7 +259,7 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 	// syntax edges are fully re-resolved, which repairs what that run missed.
 	healthy := idx.lastCodeRunHealthy(ctx)
 	if len(work) == 0 && deleted == 0 && !healthy {
-		logger.Info("no file changed, but the previous code run was interrupted or degraded; re-resolving edges")
+		logger.Info("no file changed, but the previous code run was interrupted or degraded, or python.projects changed; re-resolving edges")
 	}
 	// A member indexed before spec 012 has edges to name-matched methods and
 	// no dispatch facts: both come from a new resolution.
@@ -326,6 +331,7 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 		defer cancel()
 		idx.fillLanguageTotals(bg, langs)
 		metrics := map[string]any{"files": 0, "symbols": 0, "edges": 0, "chunks": 0, "languages": languageMetrics(langs)}
+		idx.recordPythonProjects(metrics)
 		if dataMetrics != nil {
 			metrics["data"] = dataMetrics
 		}
@@ -717,6 +723,7 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 		"chunks":    stats.ChunksCreated,
 		"languages": languages,
 	}
+	idx.recordPythonProjects(runMetrics)
 	if dataMetrics != nil {
 		runMetrics["data"] = dataMetrics
 	}
@@ -746,6 +753,11 @@ func (idx *Indexer) lastCodeRunHealthy(ctx context.Context) bool {
 	if !ok || run.Status != "completed" {
 		return false
 	}
+	// Declared import roots decide which imports resolve, and a nested one
+	// changes no module name, so the work list does not show the change.
+	if declared, _ := run.Metrics[metricPythonProjects].(string); declared != idx.pythonProjects() {
+		return false
+	}
 	langs, _ := run.Metrics["languages"].(map[string]any)
 	for _, v := range langs {
 		m, _ := v.(map[string]any)
@@ -754,6 +766,28 @@ func (idx *Indexer) lastCodeRunHealthy(ctx context.Context) bool {
 		}
 	}
 	return true
+}
+
+// metricPythonProjects is the code-run metric that holds the python.projects
+// the run resolved with.
+const metricPythonProjects = "python_projects"
+
+// pythonProjects renders the declaration for metricPythonProjects; "" when
+// nothing is declared, as for runs from before the metric.
+func (idx *Indexer) pythonProjects() string {
+	var b strings.Builder
+	for _, p := range idx.python {
+		fmt.Fprintf(&b, "%q:%q;", p.Path, p.ImportRoots)
+	}
+	return b.String()
+}
+
+// recordPythonProjects adds the declaration to a code run's metrics, which
+// status output shows; nothing declared adds nothing.
+func (idx *Indexer) recordPythonProjects(metrics map[string]any) {
+	if d := idx.pythonProjects(); d != "" {
+		metrics[metricPythonProjects] = d
+	}
 }
 
 // completeWithoutSources finishes a run whose census found no supported
@@ -855,6 +889,7 @@ func (idx *Indexer) parseSyntax(candidates []census.FileEntry, projects *syntax.
 		fc := syntax.FileContext{RelPath: rel, Project: c.Project}
 		if c.Language == classifier.LangPython && projects != nil {
 			fc.Module = projects.PythonModulePath(rel)
+			fc.Import = func(module, member string) string { return projects.PythonImport(rel, module, member) }
 		}
 		empty := syntax.FileResult{Path: rel, Language: c.Language, Package: fc.Module}
 		src, err := os.ReadFile(c.Path)
@@ -1348,7 +1383,7 @@ func flatten(m map[string]any) []any {
 // DryRun runs only the census and work-list determination and returns what
 // would be indexed without making any changes.
 func (idx *Indexer) DryRun(ctx context.Context) error {
-	censusResult, err := census.Walk(idx.repo, idx.cfg)
+	censusResult, err := census.WalkProjects(idx.repo, idx.cfg, idx.python)
 	if err != nil {
 		return fmt.Errorf("indexer: census: %w", err)
 	}

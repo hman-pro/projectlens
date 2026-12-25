@@ -163,7 +163,7 @@ func newCensusCmd() *cobra.Command {
 					fmt.Fprintf(warn, "%s: skipped (directory does not exist)\n", m.Slug)
 					continue
 				}
-				result, err := census.Walk(m.Path, classifier.FromIndexConfig(cfg.Index))
+				result, err := census.WalkProjects(m.Path, classifier.FromIndexConfig(cfg.Index), cfg.Python.Projects)
 				if err != nil {
 					return fmt.Errorf("census of %s: %w", m.Slug, err)
 				}
@@ -818,7 +818,7 @@ func buildProviders(cfg *config.Config) (embeddings.Embedder, summaries.PackageS
 // data declaration (datastore.data), when present, is compiled here; a
 // declaration that does not compile stops the command.
 func indexerOptions(cfg *config.Config) (indexer.Options, error) {
-	opts := indexer.Options{AmbiguityCap: cfg.Resolution.AmbiguityCap}
+	opts := indexer.Options{AmbiguityCap: cfg.Resolution.AmbiguityCap, Python: cfg.Python.Projects}
 	if cfg.Datastore.Data != nil {
 		data, err := dataaccess.Compile(cfg.Datastore.Data, cfg.Resolution.AmbiguityCap)
 		if err != nil {

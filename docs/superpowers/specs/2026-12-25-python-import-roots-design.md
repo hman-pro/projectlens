@@ -69,4 +69,5 @@ a run that finds another one resolves again instead of stopping at "nothing to d
   the old names stay behind (existing behavior, documented for `manage.py`).
 - A declared service is its own project: calls between it and a package beside it are no longer recorded.
 - `docs/AGENT_SETUP.md` tells a coding agent where a repository states its roots and how to declare them.
-- No schema change and no MCP or `--json` change, so no Spec Kit spec.
+- No schema change and no change to MCP payloads, so no Spec Kit spec. `lens status --json` passes run
+  metrics through: a member that declares projects shows one more metric, `python_projects`.

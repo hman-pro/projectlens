@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/hman-pro/projectlens/internal/classifier"
+	"github.com/hman-pro/projectlens/internal/config"
 	"github.com/hman-pro/projectlens/internal/syntax"
 )
 
@@ -59,6 +61,15 @@ type Result struct {
 // the same walk and decide each file's project, C# test status and Python module
 // path; only manage.py is also indexed.
 func Walk(repoPath string, cfg classifier.Config) (*Result, error) {
+	return WalkProjects(repoPath, cfg, nil)
+}
+
+// WalkProjects is Walk for a repository whose config declares Python projects
+// (python.projects). It fails when a declared directory does not exist.
+func WalkProjects(repoPath string, cfg classifier.Config, python []config.PythonProject) (*Result, error) {
+	if err := checkPythonProjects(repoPath, python); err != nil {
+		return nil, err
+	}
 	var sources, markers []string // repo-relative, slash-separated
 
 	err := filepath.WalkDir(repoPath, func(path string, d fs.DirEntry, err error) error {
@@ -100,6 +111,14 @@ func Walk(repoPath string, cfg classifier.Config) (*Result, error) {
 			return os.ReadFile(filepath.Join(repoPath, filepath.FromSlash(rel)))
 		}),
 	}
+
+	var pyFiles []string
+	for _, rel := range sources {
+		if classifier.LanguageFromPath(rel) == classifier.LangPython {
+			pyFiles = append(pyFiles, rel)
+		}
+	}
+	res.Projects.DeclarePython(python, pyFiles)
 
 	for _, rel := range sources {
 		relPath := filepath.FromSlash(rel)
@@ -164,6 +183,24 @@ func Walk(repoPath string, cfg classifier.Config) (*Result, error) {
 	}
 
 	return res, nil
+}
+
+// checkPythonProjects reports a declared directory the repository lacks. A
+// workspace config serves every member without one of its own, so the usual
+// cause is a declaration meant for another member.
+func checkPythonProjects(repoPath string, projects []config.PythonProject) error {
+	for i, p := range projects {
+		dirs := []string{p.Path}
+		for _, r := range p.ImportRoots {
+			dirs = append(dirs, path.Join(p.Path, r))
+		}
+		for _, d := range dirs {
+			if info, err := os.Stat(filepath.Join(repoPath, filepath.FromSlash(d))); err != nil || !info.IsDir() {
+				return fmt.Errorf("python.projects[%d]: %q is not a directory of %s; declare python.projects in the config_path of the member it belongs to", i, d, repoPath)
+			}
+		}
+	}
+	return nil
 }
 
 // notText returns why content cannot be indexed as source text, or "".
