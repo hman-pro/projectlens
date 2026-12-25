@@ -222,6 +222,7 @@ func (idx *Indexer) Run(ctx context.Context, full bool) (_ *Stats, runErr error)
 		"excluded", censusResult.Excluded,
 		"elapsed", time.Since(stepStart).Round(time.Millisecond))
 	logSkipped(censusResult.Skipped)
+	logWarnings(censusResult.Warnings)
 
 	// Only handwritten, non-test, non-generated Go, C# and Python files are
 	// candidates.
@@ -1391,6 +1392,7 @@ func (idx *Indexer) DryRun(ctx context.Context) error {
 	fmt.Printf("Census: %d handwritten, %d test, %d generated, %d excluded\n",
 		censusResult.Handwritten, censusResult.Test, censusResult.Generated, censusResult.Excluded)
 	logSkipped(censusResult.Skipped)
+	logWarnings(censusResult.Warnings)
 
 	candidates := supportedCandidates(censusResult.Files)
 
@@ -1437,6 +1439,13 @@ func supportedCandidates(files []census.FileEntry) []census.FileEntry {
 func logSkipped(skipped []census.SkippedFile) {
 	for _, s := range skipped {
 		logger.Warn("skipping source file", "path", s.RelPath, "reason", s.Reason)
+	}
+}
+
+// logWarnings warns about declared Python import roots without effect.
+func logWarnings(warnings []string) {
+	for _, w := range warnings {
+		logger.Warn(w)
 	}
 }
 

@@ -174,6 +174,9 @@ func newCensusCmd() *cobra.Command {
 				for _, s := range result.Skipped {
 					logger.Warn("skipping source file", "repo", m.Slug, "path", s.RelPath, "reason", s.Reason)
 				}
+				for _, w := range result.Warnings {
+					logger.Warn(w, "repo", m.Slug)
+				}
 
 				fmt.Fprintf(out, "repo: %s\n", m.Slug)
 				fmt.Fprintf(out, "Repository Census: %s\n", m.Path)

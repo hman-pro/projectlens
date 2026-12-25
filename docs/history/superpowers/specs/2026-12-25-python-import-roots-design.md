@@ -39,22 +39,30 @@ python:
       import_roots: [".", "app"]  # relative to path, in PYTHONPATH order
 ```
 
-1. `path` is a Python project root. The nearest root wins, as with marker files, and a declaration wins
-   over a marker in the same directory. A marker deeper inside still starts its own project.
-2. A file's module name is its path from the **outermost** import root that contains it, whatever the
-   order: `services/api/app/db.py` is `app.db`. A file under no import root is named from `path`. The
-   built-in `src/` rule does not apply; declare `src` instead.
-3. An absolute import is looked up by its first segment in each import root, in order. A module file or a
-   package with `__init__.py` wins over a plain folder in any root, as in Python. The import is then
-   recorded under the module's name from rule 2 (`from db import x` as `app.db`). An import no root holds
-   is a library's and stays as written. Relative imports are exact already and are not looked up.
-4. Only files of the project itself count in rule 3.
+1. `path` is a Python project root. The nearest root wins, as with marker files. A declaration wins over a
+   marker in the same directory or in one of its import roots; a marker anywhere else inside still starts
+   its own project.
+2. An absolute import is looked up by its first segment in each import root, in order. A module file or a
+   package with `__init__.py` wins over a plain folder in any root, as in Python, and hides a later root's
+   module even when the index does not hold it (vendored, linked, another project's). Modules Python finds
+   before any root (`time`, `io`, `os`) are never looked up.
+3. A file's module name is the longest name an import reaches it by: `services/api/app/db.py` is `app.db`,
+   whatever the order of the roots. A file no import reaches is named by its path behind a slash
+   (`/scripts.run`), so nothing links to it by mistake and no two files share a name. The built-in `src/`
+   rule does not apply; declare `src` instead.
+4. The import is recorded under the module's name from rule 3 (`from db import x` as `app.db`), with what
+   the bound name stands for beside it (`import core.auth` binds `app.core`). One that reaches no module of
+   the project stays as written. Relative imports are exact already and are not looked up.
+
+Rules 2 to 4 are stricter than the first draft, which named every file from its outermost root. The review
+showed wrong links from it: two files with one name, and an alias read as a package.
 
 ## Errors
 
 Loading the config fails for: a missing or repeated `path`, empty or repeated `import_roots`, an absolute
 path, or one that leaves its base with `..`. Indexing fails when a `path` or an import root is not a
-directory of the repository; the message says to put `python.projects` in the config of the member it
+directory of the repository, or when none of a project's roots holds a Python file of it (one such root is
+a warning); the message for a missing directory says to put `python.projects` in the config of the member it
 belongs to, since a workspace config is shared by every member without its own.
 
 ## A changed declaration takes effect

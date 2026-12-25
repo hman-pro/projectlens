@@ -64,6 +64,76 @@ func TestIndexer_PythonRoots(t *testing.T) {
 	}
 }
 
+// TestIndexer_PythonRootsStyles: each import reaches the module Python reaches,
+// by file and line of the callee.
+func TestIndexer_PythonRootsStyles(t *testing.T) {
+	const login = "class %s:\n    def login(self):\n        return 1\n"
+	tests := []struct {
+		name  string
+		roots []string
+		files map[string]string
+		want  []string
+	}{
+		{"a submodule's methods, not its package's", []string{".", "app"}, map[string]string{
+			"app/core/__init__.py": strings.Replace(login, "%s", "Base", 1),
+			"app/core/auth.py":     strings.Replace(login, "%s", "Auth", 1),
+			"app/v.py":             "import core.auth\n\n\ndef go(x):\n    return x.login()\n",
+		}, []string{"app/v.py go -> app/core/auth.py login"}},
+		{"an alias named like the folder", []string{".", "config"}, map[string]string{
+			"config/__init__.py": "def load():\n    return 1\n",
+			"config/settings.py": "def load():\n    return 2\n",
+			"run.py":             "import settings as config\n\n\ndef go():\n    return config.load()\n",
+		}, []string{"run.py go -> config/settings.py load"}},
+		{"a module named like its folder", []string{"app", "."}, map[string]string{
+			"app/__init__.py": "def create():\n    return 1\n",
+			"app/app.py":      "def create():\n    return 2\n",
+			"run.py":          "import app\n\n\ndef go():\n    return app.create()\n",
+		}, []string{"run.py go -> app/app.py create"}},
+		{"the same names inside and outside the root", []string{"app"}, map[string]string{
+			"main.py":     "def main():\n    return 1\n",
+			"app/main.py": "from db import load\n\n\ndef main():\n    return load()\n",
+			"app/cli.py":  "from main import main\n\n\ndef go():\n    return main()\n",
+			"app/db.py":   "def load():\n    return 1\n",
+		}, []string{"app/cli.py go -> app/main.py main", "app/main.py main -> app/db.py load"}},
+		{"the same module in two roots", []string{"one", "two"}, map[string]string{
+			"one/util.py": "def f():\n    return 1\n",
+			"two/util.py": "def f():\n    return 2\n",
+			"two/use.py":  "from util import f\n\n\ndef go():\n    return f()\n",
+		}, []string{"two/use.py go -> one/util.py f"}},
+		{"a vendored module hides the project's", []string{"app", "."}, map[string]string{
+			"app/util/setup.py":    "",
+			"app/util/__init__.py": "def f():\n    return 1\n",
+			"app/a.py":             "from util import f\n\n\ndef go():\n    return f()\n",
+			"util.py":              "def f():\n    return 2\n",
+		}, []string{}},
+		{"a built-in module", []string{"app"}, map[string]string{
+			"app/time.py": "def sleep(n):\n    return n\n",
+			"app/a.py":    "import time\n\n\ndef go():\n    return time.sleep(1)\n",
+		}, []string{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for rel, body := range tt.files {
+				writeFile(t, filepath.Join(dir, "services/api", rel), body)
+			}
+			runGit(t, dir, "init", "-q")
+			commitAll(t, dir, "init")
+			db := testdb.Scratch(t, "ix_pyroots_styles")
+			runIndexerWith(t, db, dir, true, rootsOptions(tt.roots...))
+			got := queryStrings(t, db, `
+				SELECT replace(f.path, 'services/api/', '') || ' ' || s.name || ' -> ' || replace(g.path, 'services/api/', '') || ' ' || d.name
+				FROM edges e JOIN symbols s ON s.id = e.source_id JOIN files f ON f.id = s.file_id
+				JOIN symbols d ON d.id = e.target_id JOIN files g ON g.id = d.file_id
+				WHERE e.edge_type = 'calls' AND e.source_type = 'symbol' AND e.target_type = 'symbol'
+				  AND e.properties->>'narrowed_by' IN ('import', 'scope') AND e.confidence_class = 'inferred' ORDER BY 1`)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("edges = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 // TestIndexer_PythonRootsChanged: a declaration that changes no module name
 // still takes effect on a plain run; an unchanged one stays a no-op.
 func TestIndexer_PythonRootsChanged(t *testing.T) {

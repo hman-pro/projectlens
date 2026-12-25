@@ -629,19 +629,25 @@ func (w *walker) importStatement(n *sitter.Node) {
 				continue
 			}
 			top, rest, _ := strings.Cut(mod, ".")
-			if at := w.absolute(mod, ""); at != mod {
-				// The statement binds top, which stands for the package at
-				// the head of the module it reaches.
-				mod = strings.TrimSuffix(strings.TrimSuffix(at, rest), ".")
-			}
-			w.addImport(top, mod, "", line)
+			// The name bound is top's, the package at the head of the module.
+			w.addModuleImport(top, mod, rest, line)
 		case "aliased_import":
 			mod, ok := dottedName(c.ChildByFieldName("name"), w.src)
 			alias := identText(c.ChildByFieldName("alias"), w.src)
 			if ok && alias != "" {
-				w.addImport(alias, w.absolute(mod, ""), "", line)
+				w.addModuleImport(alias, mod, "", line)
 			}
 		}
+	}
+}
+
+// addModuleImport records `import module [as name]`; inner is the part of
+// module past the one the name is bound to.
+func (w *walker) addModuleImport(name, module, inner string, line int) {
+	at := w.absolute(module, "")
+	w.addImport(name, at, "", line)
+	if at != module {
+		w.res.Refs[len(w.res.Refs)-1].Binds = strings.TrimSuffix(strings.TrimSuffix(at, inner), ".")
 	}
 }
 

@@ -184,10 +184,8 @@ func (fc *fileCtx) qualifiedCandidates(sym int, parts []string) []string {
 		case r.Name != parts[0]:
 		case r.Member != "":
 			out = append(out, joinDot(r.Imported, r.Member, rest))
-		case r.Imported == r.Name || strings.HasPrefix(r.Imported, r.Name+"."):
-			out = append(out, path) // import a.b binds a
-		default:
-			out = append(out, joinDot(r.Imported, rest)) // import a.b as x
+		default: // import a.b [as x]
+			out = append(out, joinDot(r.ModuleBound(), rest))
 		}
 	}
 	return out

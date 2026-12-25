@@ -328,10 +328,8 @@ func importedName(r syntax.Reference, parts []string) rxName {
 		return rxName{joinDot(r.Imported, path), segments(r.Imported)}
 	case r.Member != "":
 		return rxName{joinDot(r.Imported, r.Member, rest), segments(r.Imported)}
-	case r.Imported != r.Name && !strings.HasPrefix(r.Imported, r.Name+"."):
-		return rxName{q: joinDot(r.Imported, rest)} // import a.b as x
 	}
-	return rxName{q: path} // import a.b binds a
+	return rxName{q: joinDot(r.ModuleBound(), rest)} // import a.b [as x]
 }
 
 // search follows a dotted name of fc's module to the definitions has accepts:

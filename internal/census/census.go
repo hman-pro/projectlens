@@ -50,6 +50,8 @@ type Result struct {
 	// Skipped lists files with a supported extension that are not valid
 	// UTF-8 or contain NUL bytes (spec Edge Cases). Callers log a warning.
 	Skipped []SkippedFile
+	// Warnings are declared Python import roots that have no effect.
+	Warnings []string
 }
 
 // Walk scans repoPath for .go, .cs and .py files, classifies each one, and
@@ -118,7 +120,11 @@ func WalkProjects(repoPath string, cfg classifier.Config, python []config.Python
 			pyFiles = append(pyFiles, rel)
 		}
 	}
-	res.Projects.DeclarePython(python, pyFiles)
+	if res.Warnings, err = res.Projects.DeclarePython(python, pyFiles, func(dir string) []string {
+		return importNames(filepath.Join(repoPath, filepath.FromSlash(dir)))
+	}); err != nil {
+		return nil, err
+	}
 
 	for _, rel := range sources {
 		relPath := filepath.FromSlash(rel)
@@ -201,6 +207,25 @@ func checkPythonProjects(repoPath string, projects []config.PythonProject) error
 		}
 	}
 	return nil
+}
+
+// importNames lists the module files and packages at the top of dir, which
+// Python imports by name ahead of a plain folder. It reads the disk because an
+// unindexed one (vendored, linked) still hides a later root's module.
+func importNames(dir string) []string {
+	entries, _ := os.ReadDir(dir) // checkPythonProjects reports a missing directory
+	var names []string
+	for _, e := range entries {
+		full := filepath.Join(dir, e.Name())
+		if name, ok := strings.CutSuffix(e.Name(), ".py"); ok {
+			if info, err := os.Stat(full); err == nil && info.Mode().IsRegular() {
+				names = append(names, name)
+			}
+		} else if _, err := os.Stat(filepath.Join(full, "__init__.py")); err == nil {
+			names = append(names, e.Name())
+		}
+	}
+	return names
 }
 
 // notText returns why content cannot be indexed as source text, or "".

@@ -20,21 +20,21 @@ func TestExtract_ImportRoots(t *testing.T) {
 		}
 		return module
 	}
-	type imp struct{ Name, Imported, Member string }
+	type imp struct{ Name, Imported, Member, Binds string }
 	tests := []struct {
 		src  string
 		want []imp
 	}{
-		{"from db import Session\n", []imp{{"Session", "app.db", "Session"}}},
-		{"from db import Session as S\n", []imp{{"S", "app.db", "Session"}}},
-		{"from db import *\n", []imp{{"*", "app.db", ""}}},
-		{"import db\n", []imp{{"db", "app.db", ""}}},
-		{"import db as d\n", []imp{{"d", "app.db", ""}}},
-		{"import core.auth\n", []imp{{"core", "app.core", ""}}},
-		{"import core.auth as a\n", []imp{{"a", "app.core.auth", ""}}},
-		{"from jobs import nightly, other\n", []imp{{"nightly", "app.jobs", "nightly"}, {"other", "jobs", "other"}}},
-		{"import os.path\nimport requests\n", []imp{{"os", "os.path", ""}, {"requests", "requests", ""}}},
-		{"from .sibling import x\nfrom . import db\n", []imp{{"x", "pkg.sibling", "x"}, {"db", "pkg", "db"}}},
+		{"from db import Session\n", []imp{{"Session", "app.db", "Session", ""}}},
+		{"from db import Session as S\n", []imp{{"S", "app.db", "Session", ""}}},
+		{"from db import *\n", []imp{{"*", "app.db", "", ""}}},
+		{"import db\n", []imp{{"db", "app.db", "", "app.db"}}},
+		{"import db as d\n", []imp{{"d", "app.db", "", "app.db"}}},
+		{"import core.auth\n", []imp{{"core", "app.core.auth", "", "app.core"}}},
+		{"import core.auth as a\n", []imp{{"a", "app.core.auth", "", "app.core.auth"}}},
+		{"from jobs import nightly, other\n", []imp{{"nightly", "app.jobs", "nightly", ""}, {"other", "jobs", "other", ""}}},
+		{"import os.path\nimport requests\n", []imp{{"os", "os.path", "", ""}, {"requests", "requests", "", ""}}},
+		{"from .sibling import x\nfrom . import db\n", []imp{{"x", "pkg.sibling", "x", ""}, {"db", "pkg", "db", ""}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.src, func(t *testing.T) {
@@ -45,7 +45,7 @@ func TestExtract_ImportRoots(t *testing.T) {
 			var got []imp
 			for _, r := range res.Refs {
 				if r.Kind == syntax.RefImport {
-					got = append(got, imp{r.Name, r.Imported, r.Member})
+					got = append(got, imp{r.Name, r.Imported, r.Member, r.Binds})
 				}
 			}
 			if !reflect.DeepEqual(got, tt.want) {

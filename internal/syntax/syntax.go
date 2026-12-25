@@ -39,6 +39,11 @@ type Reference struct {
 	Imported string
 	Member   string
 
+	// Binds is, for a Python `import a.b [as c]` found through a declared
+	// import root, the module Name stands for, by its module name. Empty means
+	// as written; read it through ModuleBound.
+	Binds string
+
 	// IsConstructor marks `new T(...)` (C#) or a call whose target is
 	// resolved as a type (Python `T()`); the resolver then looks for a type
 	// or constructor named Name.
@@ -55,6 +60,18 @@ type Reference struct {
 	Static, Global, Nested bool
 
 	Line int // 1-based
+}
+
+// ModuleBound returns the module the name of a Python `import a.b` stands for:
+// a, or a.b in `import a.b as c`.
+func (r Reference) ModuleBound() string {
+	if r.Binds != "" {
+		return r.Binds
+	}
+	if top, _, _ := strings.Cut(r.Imported, "."); top == r.Name {
+		return top
+	}
+	return r.Imported
 }
 
 // FileContext tells an extractor where a file lives.
