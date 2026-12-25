@@ -194,7 +194,7 @@ func (l *linker) call(c refCtx, ref syntax.Reference, cands []*entry, step strin
 	}
 	for _, row := range l.classify(c, ref) {
 		// A module no import reaches is no other member's.
-		row.targets = slices.DeleteFunc(row.targets, func(t string) bool { return strings.HasPrefix(t, syntax.Unreached) })
+		row.targets = slices.DeleteFunc(slices.Clone(row.targets), func(t string) bool { return strings.HasPrefix(t, syntax.Unreached) })
 		if len(row.targets) == 0 {
 			continue
 		}

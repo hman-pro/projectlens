@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"sort"
@@ -125,7 +126,9 @@ func (r *importRoots) listShared(dirs []string, list func(string) map[string]Off
 			}
 		}
 	}
-	for _, same := range folders {
+	names := slices.Sorted(maps.Keys(folders)) // nested roots: one listing can decide another
+	for _, name := range names {
+		same := folders[name]
 		if !slices.ContainsFunc(same, func(d string) bool { return r.offers[d] != nil }) {
 			continue
 		}
@@ -327,7 +330,8 @@ func (idx *ProjectIndex) PythonImports(relPath string) func(module, member strin
 
 // relative names a relative import (".a", "..", "...a.b") of file relPath. It
 // starts at the package the file is imported as, whose modules may lie in
-// another root, else at the file's own directory.
+// another root; for a file no import reaches, or one that climbs above its
+// root, at the file's own directory.
 func (r *importRoots) relative(relPath, module, member, project string) string {
 	sub := strings.TrimLeft(module, ".")
 	up := len(module) - len(sub) - 1
@@ -339,11 +343,15 @@ func (r *importRoots) relative(relPath, module, member, project string) string {
 		own = own[:len(own)-1]
 	}
 	if len(own) > up && own[0] != Unreached {
-		if p, ok := r.find(path.Join(path.Join(own[:len(own)-up]...), sub), member); ok {
+		full := path.Join(path.Join(own[:len(own)-up]...), sub)
+		if p, ok := r.find(full, member); ok {
 			if n, ok := r.importName(p, member, project); ok {
 				return n
 			}
 		}
+		// Python takes a module the index does not hold, or none: the one in
+		// the file's own directory may be hidden.
+		return strings.ReplaceAll(full, "/", ".")
 	}
 	dir := path.Dir(relPath)
 	for ; up > 0 && cleanDir(dir) != project; up-- {

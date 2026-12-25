@@ -208,7 +208,8 @@ func TestOutboundPythonUnreached(t *testing.T) {
 	f := py("scripts/run.py", "/.scripts.run", "orders")
 	f.imp("h", "/.scripts.gone", "h") // from .gone import h
 	a := f.def("func", "", "a")
-	f.callAt(a, 10, "", "h").callAt(a, 11, "h", "save_user")
+	b := f.def("func", "", "b", "store")
+	f.callAt(a, 10, "", "h").callAt(a, 11, "h", "save_user").callAt(a, 12, "store", "save").callAt(b, 13, "store", "load")
 	_, out, _ := links(t, f)
 	wantOutbound(t, out)
 }

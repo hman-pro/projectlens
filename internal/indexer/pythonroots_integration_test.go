@@ -131,6 +131,13 @@ func TestIndexer_PythonRootsStyles(t *testing.T) {
 			"two/common/x.py":     "def f():\n    return 2\n",
 			"two/use.py":          "from common.x import f\n\n\ndef go():\n    return f()\n",
 		}, []string{}},
+		{"a relative import in a folder shared with another project", []string{"one", "two"}, map[string]string{
+			"one/common/setup.py": "",
+			"one/common/x.py":     "def f():\n    return 1\n",
+			"one/a.py":            "",
+			"two/common/x.py":     "def f():\n    return 2\n",
+			"two/common/use.py":   "from .x import f\n\n\ndef go():\n    return f()\n",
+		}, []string{}},
 		{"a built-in module", []string{"app"}, map[string]string{
 			"app/time.py": "def sleep(n):\n    return n\n",
 			"app/a.py":    "import time\n\n\ndef go():\n    return time.sleep(1)\n",
