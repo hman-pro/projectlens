@@ -40,7 +40,7 @@ Set 2026-12-10; every new feature follows it.
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
-| `P1` | `pixi.toml` as a Python project marker | Active | A service directory with only a `pixi.toml` gets module names from the repository root, so its own absolute imports do not resolve. Count it as a marker, guarded as `manage.py` is. Light flow: a short design, then a plan. | A service in a subdirectory with only `pixi.toml` resolves its own absolute imports, and a repository that resolves today keeps its module names. |
+| `P1` | Python import roots declared in the config | Active | A service without a packaging file gets module names from the repository root, and one that runs with several `PYTHONPATH` entries has more than one import root, so most of its own imports do not resolve. The config declares each service and its roots (`python.projects`); nothing is guessed from folders, which links library imports to local files of the same name. Light flow. | The imports of a declared service resolve as Python resolves them, a repository that declares nothing keeps its results, and `docs/AGENT_SETUP.md` tells a coding agent how to find the roots. |
 
 ## Next Tasks
 
@@ -121,7 +121,7 @@ Set 2026-12-10; every new feature follows it.
 | `P2` | Python wildcard imports in consumers | Planned | `from m import *` in a consumer does not bind bare names for outbound calls. | A bare call to a name a wildcard import binds links to the library helper. |
 | `P3` | C# resolver gaps: `global using`, keyword arguments, registration code | Planned | The in-project C# resolver ignores `global using`; a `container_arg` declared by position misses keyword-argument calls; C# composition code that only builds objects holding lambdas is counted as a data access at registration. | `global using` names resolve; keyword-argument calls read their container; registration code is not listed as a reader. |
 | `P2` | Package lookups that tell projects apart | Planned | Package lookups match the name alone (`GetSymbolsByPackage` in `internal/storage/symbols.go`), so two services of one member that both hold a `core.models` answer together, in package summaries and package knowledge too. Python projects marked by `manage.py` make this more common. | Asking for a package that two projects of a member hold lists each project's symbols apart, with a test. |
-| `P2` | Python project roots inside a monorepo | Planned | Today a Python root is the nearest `pyproject.toml`/`setup.py`/`setup.cfg`/Django `manage.py` (`pixi.toml`: Active Tasks); packages under source roots without a marker get wrong module paths, so imports and catalogs do not resolve. Let the config declare source roots. | Module paths, imports and catalog classes resolve for packages under declared source roots. |
+| `P2` | Point out import roots that are not declared | Planned | Follow-on of declared import roots. An index run counts Python imports that match a file in the importing file's own folder or one above it but resolve to nothing, and names the folders, as a hint and never as a link. With it, a setup skill that lets a coding agent write the config (see the `lens` CLI row). | A run on a repository with an undeclared root names that folder; a repository that resolves today gets no hint for its library imports. |
 | `P2` | Go import edges are not stored (their endpoint is a package, not a symbol) | Planned | Since exact Go edge matching, the indexer skips every `imports` edge (logged as `imports_skipped`). Resolve them to packages, or keep them out on purpose; confirm with a test on ProjectLens itself. | Go `imports` edges either resolve correctly or are deliberately not produced, with docs matching. |
 | `P2` | Re-anchor knowledge edges to new symbol ids by `scip_symbol` after reindex (anchors dangle when a file changes) | Planned | Design how a reindex re-points `knowledge_about` edges whose symbol row was replaced; orphan-edge cleanup currently keeps them dangling on purpose. | A knowledge entry anchored to a symbol still resolves after its file is edited and reindexed. |
 | `P2` | Surface workspace-scoped knowledge in `get_symbol_context` (and `get_package_summary`) text | Planned | Look up `knowledge_member_anchors` for the resolved symbol/package in the catalog next to the member's own related-knowledge block (research R11). | A workspace entry anchored to a member symbol appears in that symbol's context without a `search_knowledge` call. |
@@ -197,7 +197,7 @@ Additional future-spec inputs:
 
 ## Suggested Sequence
 
-1. Now: `pixi.toml` as a Python project marker, then the pilot.
+1. Now: Python import roots declared in the config, then the pilot.
 2. Then, unless the pilot changes the order: callers and callees across projects and
    members; calls with several implementations; links from ported code.
 3. After those: re-anchoring knowledge after a reindex, summarization on by default,
