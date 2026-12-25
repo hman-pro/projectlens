@@ -1,0 +1,72 @@
+# Python import roots declared in the config
+
+Task: `docs/tasks.md`, `P1` "Python import roots declared in the config".
+
+## Why
+
+ProjectLens names a Python module from its project root, the nearest `pyproject.toml`, `setup.py`,
+`setup.cfg` or Django `manage.py`. A service without such a file is named from the repository root, and
+one that runs with `PYTHONPATH=./:./app` has two import roots, so `from app.db import x` and
+`from db import x` both work for Python and neither does for ProjectLens. Measured on three services of
+one private repository: 62 of their 875 imports of their own code match a module today. With
+`pixi.toml` as one more marker file, 298 would; with declared roots, about 860.
+
+## Goal
+
+The imports of a declared service resolve as Python resolves them. A repository that declares nothing
+keeps its results exactly.
+
+**Not goals:** links between Python projects (the next `P1`); finding undeclared roots (a `P2` row);
+roots for C# or Go.
+
+## Approaches
+
+| | Rule | Cost |
+|---|---|---|
+| 1. Marker | `pixi.toml` counts like `setup.py` | One root per service: about a third of the imports |
+| **2. Declared (picked)** | The config names each service and its roots | The operator, or their coding agent, writes a few lines |
+| 3. Inferred | An import is also tried in the file's own folder and those above | Wrong links: in Sentry's source it matches 79 library imports (`pytest`, `requests`) to local files |
+
+Picked by the user on 2026-12-25. The project states its roots, so ProjectLens reads them instead of
+guessing.
+
+## The rule
+
+```yaml
+python:
+  projects:
+    - path: services/api          # relative to the repository; "." is its root
+      import_roots: [".", "app"]  # relative to path, in PYTHONPATH order
+```
+
+1. `path` is a Python project root. The nearest root wins, as with marker files, and a declaration wins
+   over a marker in the same directory. A marker deeper inside still starts its own project.
+2. A file's module name is its path from the **outermost** import root that contains it, whatever the
+   order: `services/api/app/db.py` is `app.db`. A file under no import root is named from `path`. The
+   built-in `src/` rule does not apply; declare `src` instead.
+3. An absolute import is looked up by its first segment in each import root, in order. A module file or a
+   package with `__init__.py` wins over a plain folder in any root, as in Python. The import is then
+   recorded under the module's name from rule 2 (`from db import x` as `app.db`). An import no root holds
+   is a library's and stays as written. Relative imports are exact already and are not looked up.
+4. Only files of the project itself count in rule 3.
+
+## Errors
+
+Loading the config fails for: a missing or repeated `path`, empty or repeated `import_roots`, an absolute
+path, or one that leaves its base with `..`. Indexing fails when a `path` or an import root is not a
+directory of the repository; the message says to put `python.projects` in the config of the member it
+belongs to, since a workspace config is shared by every member without its own.
+
+## A changed declaration takes effect
+
+The next `lens reindex` stores the files whose names changed, as with a marker file. Adding a nested root
+changes no name, only which imports resolve, so each code run records the declaration in its metrics, and
+a run that finds another one resolves again instead of stopping at "nothing to do". No schema change.
+
+## Consequences
+
+- Symbol ids change in a declared service, so knowledge saved on its symbols and package summaries under
+  the old names stay behind (existing behavior, documented for `manage.py`).
+- A declared service is its own project: calls between it and a package beside it are no longer recorded.
+- `docs/AGENT_SETUP.md` tells a coding agent where a repository states its roots and how to declare them.
+- No schema change and no MCP or `--json` change, so no Spec Kit spec.
