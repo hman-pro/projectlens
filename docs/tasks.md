@@ -40,13 +40,13 @@ Set 2026-12-10; every new feature follows it.
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
-| `P1` | Python import roots declared in the config | Active | A service without a packaging file gets module names from the repository root, and one that runs with several `PYTHONPATH` entries has more than one import root, so most of its own imports do not resolve. The config declares each service and its roots (`python.projects`); nothing is guessed from folders, which links library imports to local files of the same name. Light flow. | The imports of a declared service resolve as Python resolves them, a repository that declares nothing keeps its results, and `docs/AGENT_SETUP.md` tells a coding agent how to find the roots. |
+| — | None. The pilot on a real rewrite is next. | — | — | — |
 
 ## Next Tasks
 
 | Priority | Task | Status | Next Action | Done When |
 |---|---|---|---|---|
-| `P1` | Pilot on a real rewrite: a new C# backend beside the Python service it replaces, in one repository | Next | After the marker above. Index it, then ask 10 to 15 real questions about behaviour and dependencies, with the answers found by hand first. The kit and its results stay local. | Each question is scored right, incomplete or wrong with its cause, and the order of the rows below is confirmed or changed here. |
+| `P1` | Pilot on a real rewrite: a new C# backend beside the Python service it replaces, in one repository | Next | Declare its Python import roots, index it, then ask 10 to 15 real questions about behaviour and dependencies, with the answers found by hand first. The kit and its results stay local. | Each question is scored right, incomplete or wrong with its cause, and the order of the rows below is confirmed or changed here. |
 
 ## Planned Tasks
 
@@ -145,6 +145,8 @@ Set 2026-12-10; every new feature follows it.
 | `P3` | `list_data_containers` does no schema-suffix matching of migration tables | Planned | `get_data_context` matches a bare table name to a schema-qualified one; `list_data_containers` counts per stored name, so its counts for schema-qualified tables can differ from `get_data_context`'s. | Both tools give the same counts for every table. |
 | `P3` | A data-step failure on the no-op code path records no failed run | Planned | When nothing changed, `dataStep` errors return before any `index_runs` row is written, so `index_status` keeps the previous run as latest. Record a failed code run there. | A data-step failure on an up-to-date member shows as a failed code run with its reason. |
 | `P3` | Make `SymbolContextPayload.Target` a pointer, and add SCIP ids to the callers/callees text | Planned | Ambiguous and not-found payloads then omit `target`; the text lines list `scip_symbol` so a name can be pinned from them. | Ambiguous and not-found JSON has no `target` key; callers/callees text shows ids. |
+| `P3` | Smoke tests reach the machine's own Ollama | Planned | The smoke config sends embeddings to the fake Ollama, but the HTTP link decider keeps its default endpoint on localhost, so the tests wait behind real model work and time out. Point the decider at the fake in `smokeEnv`. | The smoke tests pass while the local Ollama is busy, and send it nothing. |
+| `P3` | A relative import of a missing module is followed into another project | Planned | `from .gone import Order`, where the project has no `gone.py`, is recorded under its dotted name, and the cross-project step (`visit` in `internal/dataaccess/django_classes.go`) and the outbound targets match another project's or member's module of that name. Mark the names of relative imports that reach no module, so neither follows them. | Such an import gives no table access and no outbound target, with a test. |
 | `P3` | Index without embeddings | Planned | `lens reindex` always embeds through Ollama (`buildProviders` in `cmd/lens/main.go` has no off switch), so a code-stage-only index, as the `bench/eval-http-oss/` benchmark needs, still requires the embedding model. | A config key or flag skips the embed step, with a test. |
 | `P3` | `symbol_history` is never populated, so `get_change_history` for a symbol without a repository path returns no records | Planned | No indexer stage writes `symbol_history` (`internal/mcpserver/handlers.go` notes the fallback). Populate it in the history stage, or drop the table and the fallback path. | `get_change_history` on a symbol returns its records, or the table and fallback no longer exist. |
 | `P3` | TUI pipeline summarize card hints "missing summaries → press S" from packages considered, not missing summaries | Planned | The hint keys off `metrics.packages`; have the summarize stage record a missing-count metric and key the hint off it. | The hint shows only when summaries are actually missing. |
@@ -154,6 +156,7 @@ Set 2026-12-10; every new feature follows it.
 
 | Priority | Task | Status | Evidence |
 |---|---|---|---|
+| `P1` | Python import roots declared in the config (`python.projects`): the imports of a service that runs with several `PYTHONPATH` entries resolve as Python resolves them; a plain `lens reindex` picks up a changed declaration; `docs/AGENT_SETUP.md` tells a coding agent how to find the roots | Done | [Design](history/superpowers/specs/2026-12-25-python-import-roots-design.md); `TestDeclarePython_Modules`, `TestPythonImport`, `TestExtract_ImportRoots`, `TestIndexer_PythonRoots`, `TestIndexer_PythonRootsChanged` |
 | `P1` | EF Core tables through generic repositories used without a subclass (spec 016, [specs/016-efcore-open-repositories/](../specs/016-efcore-open-repositories/)): code that uses `IRepository<Order>` or `new Repository<Order>(db)` is a reader or writer of the orders table, `via` the repository's function; the queries and rows it hands back are followed there. `internal/dataaccess/efcore/uses.go`, `implement.go`. | Done | SimplCommerce: 384 of 384 expected pairs of function and table, no other; tables with a reader or writer 9 to 69 of 85; `generic_entity` 4 to 0; blind sample of 50: 0 wrong tables or directions; no earlier access changed on five codebases; index time -0.8% (Bitwarden) and +9.4% (SimplCommerce). Results: [quickstart](../specs/016-efcore-open-repositories/quickstart.md#results-on-public-code). |
 | `P1` | EF Core tables through generic base classes (spec 015, [specs/015-efcore-generic-bases/](../specs/015-efcore-generic-bases/)): a subclass that uses the set it inherits is a reader or writer of its entity's table, and a function of the base has one line per table that names the subclasses behind it (`for_classes`). `internal/dataaccess/efcore/closings.go`. | Done | Bitwarden: 250 of 250 pairs of base function and subclass, no other; `generic_entity` 67 to 5; all 7 loaded-row functions spec 014 missed; blind sample of 50: 0 wrong tables or directions; no earlier access changed; index time +0.9%. Results: [quickstart](../specs/015-efcore-generic-bases/quickstart.md#results-on-public-code). |
 | `P1` | SQL tables through EF Core entities (spec 014, [specs/014-efcore-model-tables/](../specs/014-efcore-model-tables/)): each entity's table comes from EF Core's model snapshot, else from the mapping code; the C# code that queries the entity, writes it or changes a loaded row reads or writes the table. `internal/dataaccess/efcore/`. | Done | Bitwarden: 73 of 73 tables, no other; 80 of 81 names right without the snapshots, none wrong; blind sample of 100 accesses: 0 wrong tables, 0 wrong directions; 90% of the functions that change a loaded row; code index time +3.1%. Results: [quickstart](../specs/014-efcore-model-tables/quickstart.md#results-on-public-code). |
@@ -197,7 +200,7 @@ Additional future-spec inputs:
 
 ## Suggested Sequence
 
-1. Now: Python import roots declared in the config, then the pilot.
+1. Now: the pilot on a real rewrite.
 2. Then, unless the pilot changes the order: callers and callees across projects and
    members; calls with several implementations; links from ported code.
 3. After those: re-anchoring knowledge after a reindex, summarization on by default,

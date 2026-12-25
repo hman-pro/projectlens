@@ -30,6 +30,9 @@ type Project struct {
 type ProjectIndex struct {
 	csharp map[string]Project // keyed by directory
 	python map[string]Project // keyed by directory
+	// roots are the declared import roots (DeclarePython), keyed by project
+	// directory; a project known from a marker has none.
+	roots map[string]*importRoots
 }
 
 // Python project markers (research R9).
@@ -167,16 +170,18 @@ func (idx *ProjectIndex) ProjectFor(lang, relPath string) Project {
 
 // PythonModulePath returns the dotted module path of a Python file: its path
 // relative to its project root (or to <root>/src when the file is under it),
-// without the .py extension. An __init__.py maps to its package path.
+// without the .py extension. In a declared project it is the name imports
+// reach the file by (importRoots.fileName). An __init__.py maps to its package path.
 func (idx *ProjectIndex) PythonModulePath(relPath string) string {
 	root := idx.ProjectFor("python", relPath).Root
 	rel := relPath
 	if root != "" {
 		rel = strings.TrimPrefix(relPath, root+"/")
 	}
-	if strings.HasPrefix(rel, "src/") {
-		rel = strings.TrimPrefix(rel, "src/")
+	if declared := idx.roots[root]; declared != nil {
+		return declared.fileName(rel, root)
 	}
+	rel = strings.TrimPrefix(rel, "src/")
 	rel = strings.TrimSuffix(rel, ".py")
 	if rel == "__init__" {
 		return ""

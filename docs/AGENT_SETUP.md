@@ -19,6 +19,7 @@ server, CLI, TUI, Docker, and troubleshooting commands, see
 - [Connect Your Agent](#connect-your-agent)
 - [Install the Skills](#install-the-skills)
 - [Install the Hooks](#install-the-hooks)
+- [Let Your Agent Declare Python Import Roots](#let-your-agent-declare-python-import-roots)
 - [Check, Repair, and Uninstall](#check-repair-and-uninstall)
 - [Limitations](#limitations)
 - [How It All Fits Together](#how-it-all-fits-together)
@@ -316,6 +317,38 @@ private code.
 `.claude/settings.local.json`, keeping any other settings in that file.
 Codex has no hooks. Each hook carries an ID prefix so lens can find, update,
 and remove its own hooks without touching yours.
+
+---
+
+## Let Your Agent Declare Python Import Roots
+
+Skip this when every Python service has a `pyproject.toml`, `setup.py`,
+`setup.cfg` or Django `manage.py` at the directory its imports start from.
+Otherwise most calls inside the service are missing from the answers until
+its import roots are declared. The repository already states them; ask your
+coding agent to copy them into the config:
+
+```text
+Declare the Python import roots of this repository for ProjectLens.
+1. For each Python service, find the directories it is run with. Look for
+   PYTHONPATH in Makefiles, Dockerfiles, CI workflows, .env files and agent
+   instructions (CLAUDE.md, AGENTS.md); `pythonpath` in the pytest settings;
+   `extraPaths` in the pyright settings; `pathex` in PyInstaller .spec files.
+2. Check them against the code: take five imports of the service's own
+   modules and name the root that holds each one.
+3. Find this repository's config_path in ProjectLens's configs/workspaces.yaml
+   and add python.projects to that file: one entry per service, import_roots
+   in PYTHONPATH order. Add only roots you found stated or saw imports use.
+   If other repositories share the file, give this one its own copy first.
+   If there is no config_path, create a file and set it for this repository;
+   keep the embedding model and size the workspace uses.
+4. Run `lens reindex`, then ask get_symbol_context for a function that another
+   module of the service imports, and check that the caller is listed.
+Show me the block and where you found each root before you write it.
+```
+
+The key and its rules are in
+[`operations.md`](operations.md#python-import-roots).
 
 ---
 

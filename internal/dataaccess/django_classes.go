@@ -303,7 +303,8 @@ func (t *tracer) visit(project string, n rxName, depth, hops int) bool {
 	if !led && hops < maxProjectHops && !t.ix.owns(k) {
 		top, _, _ := strings.Cut(n.q, ".")
 		for _, p := range t.ix.projects[top] {
-			if p != project && t.visit(p, rxName{q: n.q}, 0, hops+1) {
+			// A module no import reaches is known in its own project only.
+			if p != project && top != syntax.Unreached && t.visit(p, rxName{q: n.q}, 0, hops+1) {
 				led = true
 			}
 		}
@@ -328,10 +329,8 @@ func importedName(r syntax.Reference, parts []string) rxName {
 		return rxName{joinDot(r.Imported, path), segments(r.Imported)}
 	case r.Member != "":
 		return rxName{joinDot(r.Imported, r.Member, rest), segments(r.Imported)}
-	case r.Imported != r.Name && !strings.HasPrefix(r.Imported, r.Name+"."):
-		return rxName{q: joinDot(r.Imported, rest)} // import a.b as x
 	}
-	return rxName{q: path} // import a.b binds a
+	return rxName{q: joinDot(r.ModuleBound(), rest)} // import a.b [as x]
 }
 
 // search follows a dotted name of fc's module to the definitions has accepts:

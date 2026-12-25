@@ -1,6 +1,7 @@
 package resolve
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -192,6 +193,8 @@ func (l *linker) call(c refCtx, ref syntax.Reference, cands []*entry, step strin
 		return
 	}
 	for _, row := range l.classify(c, ref) {
+		// A module no import reaches is no other member's.
+		row.targets = slices.DeleteFunc(slices.Clone(row.targets), func(t string) bool { return strings.HasPrefix(t, syntax.Unreached) })
 		if len(row.targets) == 0 {
 			continue
 		}
@@ -517,13 +520,12 @@ func (l *linker) boundPath(c refCtx, imp syntax.Reference, rest string) (p strin
 	switch {
 	case imp.Member != "": // from m import x [as y]: x is a submodule or a name of m
 		denoted, floor = join(imp.Imported, imp.Member), segments(imp.Imported)
-	case py && firstSegment(imp.Imported) == imp.Name: // import a.b binds a
-		denoted = imp.Name
+	case py: // import a.b [as c]
+		denoted = imp.ModuleBound()
+		floor = segments(denoted)
 		if p := join(denoted, rest); p == imp.Imported || strings.HasPrefix(p, imp.Imported+".") {
 			floor = segments(imp.Imported)
 		}
-	case py: // import a.b as c
-		floor = segments(imp.Imported)
 	}
 	return join(denoted, rest), floor
 }

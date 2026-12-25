@@ -686,9 +686,9 @@ func boundPathsIn(c refCtx, q string, imps []syntax.Reference) ([]string, bool) 
 		switch {
 		case imp.Member != "": // from m import x [as y]: submodule m.x or symbol x of m
 			denoted = join(imp.Imported, imp.Member)
-		case c.lang == "python" && firstSegment(imp.Imported) == imp.Name: // import a.b binds a
-			denoted = imp.Name
-		default: // import a.b as c; using X = A.B;
+		case c.lang == "python": // import a.b [as c]
+			denoted = imp.ModuleBound()
+		default: // using X = A.B;
 			denoted = imp.Imported
 		}
 		paths = append(paths, join(denoted, rest))
@@ -865,9 +865,4 @@ func splitLast(q string) (last, prefix string) {
 		return q[i+1:], q[:i]
 	}
 	return q, ""
-}
-
-func firstSegment(p string) string {
-	first, _, _ := strings.Cut(p, ".")
-	return first
 }

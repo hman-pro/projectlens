@@ -38,6 +38,13 @@ index:
 resolution:
   ambiguity_cap: 5
 
+# Python services whose import roots no marker file shows (docs/operations.md,
+# "Python Import Roots"). Paths are relative to the repository, roots to path.
+# python:
+#   projects:
+#     - path: services/api
+#       import_roots: [".", "app"]   # PYTHONPATH=./:./app
+
 embeddings:
   provider: ollama
   model: qwen3-embedding:0.6b
