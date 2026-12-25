@@ -628,16 +628,29 @@ func (w *walker) importStatement(n *sitter.Node) {
 			if !ok {
 				continue
 			}
-			top, _, _ := strings.Cut(mod, ".")
+			top, rest, _ := strings.Cut(mod, ".")
+			if at := w.absolute(mod, ""); at != mod {
+				// The statement binds top, which stands for the package at
+				// the head of the module it reaches.
+				mod = strings.TrimSuffix(strings.TrimSuffix(at, rest), ".")
+			}
 			w.addImport(top, mod, "", line)
 		case "aliased_import":
 			mod, ok := dottedName(c.ChildByFieldName("name"), w.src)
 			alias := identText(c.ChildByFieldName("alias"), w.src)
 			if ok && alias != "" {
-				w.addImport(alias, mod, "", line)
+				w.addImport(alias, w.absolute(mod, ""), "", line)
 			}
 		}
 	}
+}
+
+// absolute is the module name an absolute import of the file stands for.
+func (w *walker) absolute(module, member string) string {
+	if w.fc.Import == nil {
+		return module
+	}
+	return w.fc.Import(module, member)
 }
 
 func (w *walker) importFrom(n *sitter.Node) {
@@ -646,6 +659,7 @@ func (w *walker) importFrom(n *sitter.Node) {
 		return
 	}
 	var module string
+	from := func(string) string { return module } // a relative import is exact already
 	switch modNode.Kind() {
 	case "dotted_name":
 		m, ok := dottedName(modNode, w.src)
@@ -653,6 +667,7 @@ func (w *walker) importFrom(n *sitter.Node) {
 			return
 		}
 		module = m
+		from = func(member string) string { return w.absolute(module, member) }
 	case "relative_import":
 		module = w.resolveRelative(modNode)
 	default:
@@ -662,7 +677,7 @@ func (w *walker) importFrom(n *sitter.Node) {
 	children := n.Children(w.cursor)
 	for i := range children {
 		if children[i].Kind() == "wildcard_import" {
-			w.addImport("*", module, "", line)
+			w.addImport("*", from(""), "", line)
 			return
 		}
 	}
@@ -671,13 +686,13 @@ func (w *walker) importFrom(n *sitter.Node) {
 		case "dotted_name":
 			member, ok := dottedName(&c, w.src)
 			if ok {
-				w.addImport(member, module, member, line)
+				w.addImport(member, from(member), member, line)
 			}
 		case "aliased_import":
 			member, ok := dottedName(c.ChildByFieldName("name"), w.src)
 			alias := identText(c.ChildByFieldName("alias"), w.src)
 			if ok && alias != "" {
-				w.addImport(alias, module, member, line)
+				w.addImport(alias, from(member), member, line)
 			}
 		}
 	}

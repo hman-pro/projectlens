@@ -20,6 +20,7 @@ type Config struct {
 	History       HistoryConfig       `yaml:"history"`
 	Resolution    ResolutionConfig    `yaml:"resolution"`
 	HTTPLinks     HTTPLinksConfig     `yaml:"http_links"`
+	Python        PythonConfig        `yaml:"python"`
 }
 
 // HTTPLinksConfig controls cross-service HTTP links (contracts/config.md).
@@ -237,6 +238,9 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("config %s: %w", path, err)
 	}
 	if err := cfg.HTTPLinks.validateMembers(); err != nil {
+		return nil, fmt.Errorf("config %s: %w", path, err)
+	}
+	if err := cfg.Python.validate(); err != nil {
 		return nil, fmt.Errorf("config %s: %w", path, err)
 	}
 	return &cfg, nil

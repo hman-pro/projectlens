@@ -62,6 +62,9 @@ type FileContext struct {
 	RelPath string  // repo-relative, slash-separated
 	Project Project // from ProjectIndex.ProjectFor
 	Module  string  // Python dotted module path (ProjectIndex.PythonModulePath); empty for C#
+	// Import returns the module name an absolute Python import stands for
+	// (ProjectIndex.PythonImport for this file). nil keeps imports as written.
+	Import func(module, member string) string
 }
 
 // FileResult is everything an extractor produced for one file.
