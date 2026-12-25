@@ -1,5 +1,8 @@
 # ProjectLens
 
+> [!NOTE]
+> **This project is paused and archived (December 2026).** In a first test of 10 questions on a private, medium-sized codebase, a strong coding agent found the same facts with and without ProjectLens, and using ProjectLens cost slightly more. The test was small: one model, one run per question. The code stays here for reference and is not maintained.
+
 **Local-first codebase intelligence for AI coding agents.**
 
 ProjectLens indexes your Go, C#, and Python code, database schemas, git history, package summaries, embeddings, and captured project knowledge into Postgres, then serves it over [MCP](https://modelcontextprotocol.io). Claude, Codex, Cursor, and any other MCP-capable agent can ask grounded questions about the repo instead of re-reading files and rebuilding context every session.
