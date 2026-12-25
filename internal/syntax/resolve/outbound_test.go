@@ -208,8 +208,10 @@ func TestOutboundPythonUnreached(t *testing.T) {
 	f := py("scripts/run.py", "/.scripts.run", "orders")
 	f.imp("h", "/.scripts.gone", "h") // from .gone import h
 	a := f.def("func", "", "a")
-	b := f.def("func", "", "b", "store")
-	f.callAt(a, 10, "", "h").callAt(a, 11, "h", "save_user").callAt(a, 12, "store", "save").callAt(b, 13, "store", "load")
+	f.def("class", "", "Svc")
+	m := f.def("method", "Svc", "run")
+	f.callAt(a, 10, "", "h").callAt(a, 11, "h", "save_user").
+		callAt(m, 14, "self.store", "save").callAt(m, 15, "self.store", "load") // member calls share the file's targets
 	_, out, _ := links(t, f)
 	wantOutbound(t, out)
 }
